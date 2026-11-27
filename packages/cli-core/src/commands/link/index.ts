@@ -1,7 +1,7 @@
 import type { Program } from "../../cli-program.ts";
 import { basename } from "node:path";
 import { confirm } from "../../lib/prompts.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import { getToken } from "../../lib/credential-store.ts";
 import { login } from "../auth/login.ts";
 import { createApplication, fetchApplication, type Application } from "../../lib/plapi.ts";
@@ -9,7 +9,7 @@ import { appLabel, fetchAppsTolerantly, pickOrCreateApp } from "../../lib/app-pi
 import { setProfile, resolveProfile, moveProfile } from "../../lib/config.ts";
 import { autolink, findClerkKeys, matchKeyToApp } from "../../lib/autolink.ts";
 import { getGitRepoIdentifier, getGitRepoRoot, getGitNormalizedRemote } from "../../lib/git.ts";
-import { dim, cyan } from "../../lib/color.ts";
+import { dim, cyan } from "../../startup/color.ts";
 import { NEXT_STEPS } from "../../lib/next-steps.ts";
 import {
   ApiError,

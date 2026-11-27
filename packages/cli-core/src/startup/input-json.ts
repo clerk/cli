@@ -1,4 +1,4 @@
-import { throwUsageError, ERROR_CODE } from "./errors.ts";
+import { throwUsageError, ERROR_CODE } from "../lib/errors.ts";
 
 const INPUT_JSON_FLAG = "--input-json";
 const FILE_PREFIX = "@";

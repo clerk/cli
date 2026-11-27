@@ -7,9 +7,9 @@
  * `-y -g` so it runs unattended with global scope and auto-detected agents.
  */
 
-import { dim } from "./color.js";
+import { dim } from "../startup/color.js";
 import { log } from "./log.js";
-import { select } from "./listage.js";
+import { select } from "../startup/listage.js";
 import {
   type Runner,
   detectAvailableRunners,

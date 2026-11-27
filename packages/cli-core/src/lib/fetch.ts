@@ -14,7 +14,7 @@ import { withNetworkAccess } from "./host-execution.ts";
 import { buildUserAgent } from "./user-agent.ts";
 import { optOutEnvVar } from "./env-signals.ts";
 import { getTelemetryDisabled, getTelemetryNoticeShown } from "./config.ts";
-import { IS_DEV_BUILD } from "./version.ts";
+import { IS_DEV_BUILD } from "../startup/version.ts";
 
 let omitAnalyticsPromise: Promise<boolean> | undefined;
 let migrateRequests = false;

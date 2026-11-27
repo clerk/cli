@@ -1,6 +1,6 @@
 import { createArgument } from "@commander-js/extra-typings";
 import type { Program } from "../../cli-program.ts";
-import { parseIntegerOption } from "../../lib/option-parsers.ts";
+import { parseIntegerOption } from "../../startup/option-parsers.ts";
 import { impersonate } from "./impersonate.ts";
 import { revoke } from "./revoke.ts";
 

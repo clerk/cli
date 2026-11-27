@@ -1,7 +1,7 @@
 import type { Command } from "@commander-js/extra-typings";
 import { throwUsageError } from "../../../lib/errors.ts";
-import { select } from "../../../lib/listage.ts";
-import { isAgent, isHuman } from "../../../mode.ts";
+import { select } from "../../../startup/listage.ts";
+import { isAgent, isHuman } from "../../../startup/mode.ts";
 import { exportAuth0 } from "./auth0.ts";
 import { exportAuthJs } from "./authjs.ts";
 import { exportBetterAuth } from "./betterauth.ts";

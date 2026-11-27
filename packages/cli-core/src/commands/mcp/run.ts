@@ -16,7 +16,7 @@
 
 import { CliError, ERROR_CODE } from "../../lib/errors.ts";
 import { log } from "../../lib/log.ts";
-import { isRecord } from "../../lib/objects.ts";
+import { isRecord } from "../../startup/objects.ts";
 import { MCP_DOCS_URL } from "./clients/types.ts";
 
 /** Injectable stdin (and read timeout) so the stub can be driven in-process by tests. */

@@ -12,7 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { _setConfigDir, setProfile } from "../../../lib/config.ts";
-import { _resetMode, setMode } from "../../../mode.ts";
+import { _resetMode, setMode } from "../../../startup/mode.ts";
 import { EXIT_CODE, type CliError } from "../../../lib/errors.ts";
 import { useCaptureLog } from "../../../test/lib/stubs.ts";
 import {

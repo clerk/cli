@@ -13,7 +13,7 @@ import {
 } from "../../lib/framework.ts";
 import { parseEnvFile } from "../../lib/dotenv.ts";
 import type { KeylessTarget } from "../../lib/keyless-target.ts";
-import { CURRENT_VERSION, IS_DEV_BUILD } from "../../lib/version.ts";
+import { CURRENT_VERSION, IS_DEV_BUILD } from "../../startup/version.ts";
 import {
   getUpdateChannel,
   compareSemver,
@@ -21,9 +21,9 @@ import {
   writeUpdateCache,
   formatChannelFlag,
   formatChannelLabel,
-} from "../../lib/update-check.ts";
+} from "../../startup/update-check.ts";
 import { formatHostStateProbeFailures, getAgentHostStateProbe } from "../../lib/host-execution.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import { CHECK_NAME } from "./types.ts";
 import type { CheckResult, DoctorContext, FixAction, KeylessInstanceInfo } from "./types.ts";
 

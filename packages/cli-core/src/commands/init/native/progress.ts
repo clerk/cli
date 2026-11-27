@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { isHuman } from "../../../mode.ts";
+import { isHuman } from "../../../startup/mode.ts";
 import { getLogLevel } from "../../../lib/log.ts";
 import { createSpinner, withSpinner, type SpinnerControls } from "../../../lib/spinner.ts";
 

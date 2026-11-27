@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { isAgent } from "../mode.ts";
-import { CONFIG_FILE, CREDENTIALS_FILE } from "./constants.ts";
+import { isAgent } from "../startup/mode.ts";
+import { CONFIG_FILE, CREDENTIALS_FILE } from "../startup/constants.ts";
 import { errorMessage } from "./errors.ts";
 import { log } from "./log.ts";
 

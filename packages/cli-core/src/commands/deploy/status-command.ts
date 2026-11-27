@@ -1,4 +1,4 @@
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import { CliError, ERROR_CODE, EXIT_CODE } from "../../lib/errors.ts";
 import { log } from "../../lib/log.ts";
 import { interruptedExitCode } from "../../lib/signals.ts";

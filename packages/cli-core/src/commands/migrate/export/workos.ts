@@ -18,12 +18,12 @@
 
 import { ApiError, CliError, EXIT_CODE, throwUsageError } from "../../../lib/errors.ts";
 import { loggedFetch } from "../../../lib/fetch.ts";
-import { dim } from "../../../lib/color.ts";
+import { dim } from "../../../startup/color.ts";
 import { log } from "../../../lib/log.ts";
 import { isCancelled } from "../../../lib/signals.ts";
 import { confirm, password as passwordPrompt } from "../../../lib/prompts.ts";
 import { withGutter, withSpinner, type SpinnerControls } from "../../../lib/spinner.ts";
-import { isAgent, isHuman } from "../../../mode.ts";
+import { isAgent, isHuman } from "../../../startup/mode.ts";
 import type { UserLine } from "../lib/run-store.ts";
 import { printTarget } from "../lib/target.ts";
 import { isAssumeYes } from "../lib/assume-yes.ts";

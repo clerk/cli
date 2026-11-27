@@ -1,10 +1,10 @@
 import { OAUTH_PROVIDERS } from "@clerk/shared/oauth";
 import { bundleIdentifiersEqual } from "../../lib/apple-native-identity.ts";
-import { bold, cyan, dim, yellow } from "../../lib/color.ts";
+import { bold, cyan, dim, yellow } from "../../startup/color.ts";
 import { clerkSubdomains } from "./copy.ts";
 import { log } from "../../lib/log.ts";
 import { OAUTH_KEY_PREFIX, isCredentialPlaceholder } from "../../lib/oauth-config.ts";
-import { wrap } from "../../lib/wrap.ts";
+import { wrap } from "../../startup/wrap.ts";
 import { openBrowser } from "../../lib/open.ts";
 import type {
   ConfigSchemaProperty,

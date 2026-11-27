@@ -1,4 +1,4 @@
-import { bold, cyan, dim } from "../../lib/color.ts";
+import { bold, cyan, dim } from "../../startup/color.ts";
 import { createActorToken } from "../../lib/actor-tokens.ts";
 import {
   BapiError,
@@ -14,7 +14,7 @@ import { log } from "../../lib/log.ts";
 import { openBrowser } from "../../lib/open.ts";
 import { confirm } from "../../lib/prompts.ts";
 import { withSpinner } from "../../lib/spinner.ts";
-import { isAgent, isHuman } from "../../mode.ts";
+import { isAgent, isHuman } from "../../startup/mode.ts";
 import {
   resolveUsersInstanceContext,
   type UsersInstanceContext,

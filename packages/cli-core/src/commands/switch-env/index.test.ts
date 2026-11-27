@@ -34,7 +34,7 @@ mock.module("../../lib/environment.ts", () => ({
 }));
 
 let _modeOverride: string | undefined;
-mock.module("../../mode.ts", () => ({
+mock.module("../../startup/mode.ts", () => ({
   isAgent: () => _modeOverride === "agent",
   isHuman: () => _modeOverride !== "agent",
   setMode: (m: string) => {
@@ -43,7 +43,7 @@ mock.module("../../mode.ts", () => ({
   getMode: () => _modeOverride ?? "human",
 }));
 
-mock.module("../../lib/listage.ts", () => ({
+mock.module("../../startup/listage.ts", () => ({
   ...listageStubs,
   select: (...args: unknown[]) => mockSelect(...args),
 }));

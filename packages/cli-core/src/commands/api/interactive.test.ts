@@ -10,7 +10,7 @@ import {
 } from "../../test/lib/stubs.ts";
 
 let _mode = "human";
-mock.module("../../mode.ts", () => ({
+mock.module("../../startup/mode.ts", () => ({
   setMode: (m: string) => {
     _mode = m;
   },
@@ -21,7 +21,7 @@ mock.module("../../mode.ts", () => ({
 
 const { parseSpec, _setCacheDir } = (await import("./catalog.ts")) as any;
 const { _setConfigDir } = await import("../../lib/config.ts");
-const { setMode } = (await import("../../mode.ts")) as any;
+const { setMode } = (await import("../../startup/mode.ts")) as any;
 
 const MINIMAL_SPEC = `
 openapi: "3.0.0"
@@ -68,7 +68,7 @@ mock.module("../../lib/prompts.ts", () => ({
   editor: async () => inputResponses.shift(),
 }));
 
-mock.module("../../lib/listage.ts", () => ({
+mock.module("../../startup/listage.ts", () => ({
   ...listageStubs,
   select: async () => selectResponses.shift(),
 }));

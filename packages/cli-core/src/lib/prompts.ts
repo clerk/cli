@@ -15,7 +15,7 @@ import {
 } from "@clack/prompts";
 import { editAsync } from "external-editor";
 import { throwUserAbort } from "./errors.ts";
-import { ttyContext } from "./listage.ts";
+import { ttyContext } from "../startup/listage.ts";
 import { log } from "./log.ts";
 import { whileAwaitingUser } from "./signals.ts";
 

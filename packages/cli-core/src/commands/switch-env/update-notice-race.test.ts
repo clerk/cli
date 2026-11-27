@@ -10,7 +10,7 @@
  */
 import { test, expect, describe, beforeEach, afterEach, mock } from "bun:test";
 import { log } from "../../lib/log.ts";
-import { setMode } from "../../mode.ts";
+import { setMode } from "../../startup/mode.ts";
 import { useCaptureLog, configStubs, credentialStoreStubs } from "../../test/lib/stubs.ts";
 
 const MOCK_ENVS = ["production", "staging"];

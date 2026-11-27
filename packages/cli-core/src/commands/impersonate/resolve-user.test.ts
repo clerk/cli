@@ -1,5 +1,5 @@
 import { test, expect, describe, beforeEach } from "bun:test";
-import { setMode } from "../../mode.ts";
+import { setMode } from "../../startup/mode.ts";
 import { CliError } from "../../lib/errors.ts";
 import { mock } from "bun:test";
 

@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { isHuman } from "../../../mode.ts";
+import { isHuman } from "../../../startup/mode.ts";
 
 /**
  * Whether a prompt has a terminal to read: stdin, or `/dev/tty` behind a piped

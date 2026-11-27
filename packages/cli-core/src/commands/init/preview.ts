@@ -1,5 +1,5 @@
 import { confirm } from "../../lib/prompts.ts";
-import { cyan, dim, green, yellow } from "../../lib/color.js";
+import { cyan, dim, green, yellow } from "../../startup/color.js";
 import { log } from "../../lib/log.js";
 import type { FileAction, ScaffoldPlan } from "./frameworks/types.js";
 

@@ -1,5 +1,5 @@
 import { colorDisabled } from "./color.ts";
-import { log } from "./log.ts";
+import { log } from "../lib/log.ts";
 
 export function hslToRgb(h: number, s: number, l: number): [number, number, number] {
   const c = (1 - Math.abs(2 * l - 1)) * s;

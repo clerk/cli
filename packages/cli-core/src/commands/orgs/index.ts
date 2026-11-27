@@ -1,7 +1,7 @@
 import { fetchInstanceConfig } from "../../lib/plapi.ts";
 import { throwUsageError, withApiContext } from "../../lib/errors.ts";
 import { withGutter, withSpinner } from "../../lib/spinner.ts";
-import { isHuman } from "../../mode.ts";
+import { isHuman } from "../../startup/mode.ts";
 import { NEXT_STEPS } from "../../lib/next-steps.ts";
 import { applyConfigPatch } from "../config/apply-patch.ts";
 import { resolveInstanceTarget } from "../../lib/keyless-target.ts";

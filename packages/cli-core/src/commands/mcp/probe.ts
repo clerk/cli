@@ -8,10 +8,10 @@
  * caller can fold it into a `CheckResult`.
  */
 
-import { isRecord } from "../../lib/objects.ts";
+import { isRecord } from "../../startup/objects.ts";
 import { errorMessage } from "../../lib/errors.ts";
 import { loggedFetch } from "../../lib/fetch.ts";
-import { CURRENT_VERSION } from "../../lib/version.ts";
+import { CURRENT_VERSION } from "../../startup/version.ts";
 // Type-only: erased at compile, so the SDK stays a devDependency and is never
 // bundled — it exists purely as a TS gate keeping this request spec-valid.
 import type { InitializeRequest, JSONRPCRequest } from "@modelcontextprotocol/sdk/types.js";

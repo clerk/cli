@@ -4,10 +4,10 @@
  * which no longer connect.
  */
 
-import { cyan, dim, green, yellow } from "../../lib/color.ts";
+import { cyan, dim, green, yellow } from "../../startup/color.ts";
 import { log } from "../../lib/log.ts";
 import { withGutter } from "../../lib/spinner.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import { CLIENTS } from "./clients/registry.ts";
 import { collectEntries } from "./collect.ts";
 import type { McpClient, RemoveResult } from "./clients/types.ts";

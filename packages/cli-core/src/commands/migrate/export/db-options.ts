@@ -6,11 +6,11 @@
  */
 
 import { CliError, throwUsageError } from "../../../lib/errors.ts";
-import { dim } from "../../../lib/color.ts";
+import { dim } from "../../../startup/color.ts";
 import { log } from "../../../lib/log.ts";
 import { password as passwordPrompt } from "../../../lib/prompts.ts";
 import { withSpinner } from "../../../lib/spinner.ts";
-import { isAgent, isHuman } from "../../../mode.ts";
+import { isAgent, isHuman } from "../../../startup/mode.ts";
 import {
   createDbClient,
   describeDbError,

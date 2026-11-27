@@ -1,7 +1,7 @@
 import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import { log, setLogLevel, getLogLevel, pushPrefix, popPrefix, type LogLevel } from "./log.ts";
-import { dim } from "./color.ts";
-import { _resetMode, setMode } from "../mode.ts";
+import { dim } from "../startup/color.ts";
+import { _resetMode, setMode } from "../startup/mode.ts";
 import { useCaptureLog } from "../test/lib/stubs.ts";
 
 let savedLevel: LogLevel;

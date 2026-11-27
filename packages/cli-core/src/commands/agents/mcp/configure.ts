@@ -8,7 +8,7 @@ import {
 } from "../../../lib/errors.ts";
 import { confirm } from "../../../lib/prompts.ts";
 import { withSpinner } from "../../../lib/spinner.ts";
-import { isHuman } from "../../../mode.ts";
+import { isHuman } from "../../../startup/mode.ts";
 import {
   createOAuthResource,
   patchOAuthApplicationSettings,

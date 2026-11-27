@@ -1,5 +1,5 @@
-import { cyan } from "./color.ts";
-import { isHuman } from "../mode.ts";
+import { cyan } from "../startup/color.ts";
+import { isHuman } from "../startup/mode.ts";
 import { log } from "./log.ts";
 
 export const NEXT_STEPS = {

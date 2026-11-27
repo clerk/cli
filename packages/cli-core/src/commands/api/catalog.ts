@@ -6,7 +6,7 @@
 import { parse as parseYaml } from "yaml";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { CLERK_CACHE_DIR, CACHE_TTL_MS, OPENAPI_SPEC_URLS } from "../../lib/constants.ts";
+import { CLERK_CACHE_DIR, CACHE_TTL_MS, OPENAPI_SPEC_URLS } from "../../startup/constants.ts";
 import { CliError, ERROR_CODE } from "../../lib/errors.ts";
 import { loggedFetch } from "../../lib/fetch.ts";
 import { withHomeFsAccess } from "../../lib/host-execution.ts";

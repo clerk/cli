@@ -15,9 +15,9 @@ import {
   type OAuthSession,
 } from "../../lib/credential-store.ts";
 import { getAuth, setAuth, resolveProfile } from "../../lib/config.ts";
-import { AUTH_TIMEOUT_MS, CALLBACK_PATH, CLERK_CLIENT_CLI } from "../../lib/constants.ts";
+import { AUTH_TIMEOUT_MS, CALLBACK_PATH, CLERK_CLIENT_CLI } from "../../startup/constants.ts";
 import { confirm, text } from "../../lib/prompts.ts";
-import { isHuman } from "../../mode.ts";
+import { isHuman } from "../../startup/mode.ts";
 import { ERROR_CODE, errorMessage, throwUserAbort } from "../../lib/errors.ts";
 import { intro, outro, bar, withSpinner } from "../../lib/spinner.ts";
 import { NEXT_STEPS } from "../../lib/next-steps.ts";
@@ -29,7 +29,7 @@ import {
   type AutoclaimResult,
 } from "../../lib/autoclaim.ts";
 import { openBrowser } from "../../lib/open.ts";
-import { cyan, dim } from "../../lib/color.ts";
+import { cyan, dim } from "../../startup/color.ts";
 import { log } from "../../lib/log.ts";
 import { currentTelemetryStage, setTelemetryStage } from "../../lib/telemetry.ts";
 import { ensureFirstApplication } from "../../lib/first-application.ts";

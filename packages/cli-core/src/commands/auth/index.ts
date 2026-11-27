@@ -1,5 +1,5 @@
 import type { Program } from "../../cli-program.ts";
-import { printBanner } from "../../lib/banner.ts";
+import { printBanner } from "../../startup/banner.ts";
 import { login } from "./login.ts";
 import { logout } from "./logout.ts";
 

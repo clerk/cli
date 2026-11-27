@@ -1,7 +1,7 @@
 import { throwUserAbort } from "../../lib/errors.ts";
 import { withSpinner } from "../../lib/spinner.ts";
 import { confirm } from "../../lib/prompts.ts";
-import { isHuman } from "../../mode.ts";
+import { isHuman } from "../../startup/mode.ts";
 import { log } from "../../lib/log.ts";
 import { hasConfigChanges, printDiff, reportWriteOutcome } from "./push.ts";
 import { redactSecrets } from "./redact.ts";

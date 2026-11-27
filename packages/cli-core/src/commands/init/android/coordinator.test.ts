@@ -3,7 +3,7 @@ import { readFile, rm } from "node:fs/promises";
 import { writeAndroidStarter } from "./starter-project.ts";
 import { join } from "node:path";
 import * as prompts from "../../../lib/prompts.ts";
-import * as lists from "../../../lib/listage.ts";
+import * as lists from "../../../startup/listage.ts";
 import * as spinner from "../../../lib/spinner.ts";
 import { useCaptureLog } from "../../../test/lib/stubs.ts";
 import { runAndroidInit } from "./coordinator.ts";

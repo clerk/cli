@@ -18,7 +18,7 @@
  */
 
 import { detectAiAgent, type EnvLike } from "./env-signals.ts";
-import { CURRENT_VERSION } from "./version.ts";
+import { CURRENT_VERSION } from "../startup/version.ts";
 
 export function buildUserAgent(
   env: EnvLike = process.env,

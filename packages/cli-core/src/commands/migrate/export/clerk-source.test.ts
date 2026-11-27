@@ -20,7 +20,7 @@ mock.module("../../../lib/app-picker.ts", () => ({
 }));
 
 const mockSearch = mock();
-mock.module("../../../lib/listage.ts", () => ({
+mock.module("../../../startup/listage.ts", () => ({
   search: (...args: unknown[]) => mockSearch(...args),
 }));
 
@@ -35,7 +35,7 @@ mock.module("../../../lib/prompts.ts", () => ({
 }));
 
 let human = true;
-mock.module("../../../mode.ts", () => ({
+mock.module("../../../startup/mode.ts", () => ({
   isHuman: () => human,
   isAgent: () => !human,
   getMode: () => (human ? "human" : "agent"),

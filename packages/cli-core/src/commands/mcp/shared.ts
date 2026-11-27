@@ -6,7 +6,7 @@ import { getMcpUrl } from "../../lib/environment.ts";
 import { CliError, ERROR_CODE, errorMessage, throwUsageError } from "../../lib/errors.ts";
 import { log } from "../../lib/log.ts";
 import { declareSoftExitError } from "../../lib/telemetry.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import { CLIENT_ALIASES, CLIENT_IDS, CLIENTS, detectInstalledClients } from "./clients/registry.ts";
 import { MCP_DOCS_URL } from "./clients/types.ts";
 import type { ClientId, McpClient } from "./clients/types.ts";

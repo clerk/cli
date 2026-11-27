@@ -1,4 +1,4 @@
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 
 /** Flags inherited from the `webhooks` group. V1 only carries `--json`. */
 export interface WebhooksGlobalOptions {

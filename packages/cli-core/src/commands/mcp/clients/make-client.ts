@@ -14,7 +14,7 @@
 
 import { getMcpUrl } from "../../../lib/environment.ts";
 import { log } from "../../../lib/log.ts";
-import { isRecord } from "../../../lib/objects.ts";
+import { isRecord } from "../../../startup/objects.ts";
 import { isLegacyBridgeEntry } from "./legacy-bridge.ts";
 import {
   getServerMap,

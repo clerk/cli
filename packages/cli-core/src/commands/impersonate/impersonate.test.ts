@@ -1,5 +1,5 @@
 import { test, expect, describe, beforeEach, afterEach, mock } from "bun:test";
-import { setMode } from "../../mode.ts";
+import { setMode } from "../../startup/mode.ts";
 import { useCaptureLog } from "../../test/lib/stubs.ts";
 import { BapiError, BillingError, CliError, ERROR_CODE } from "../../lib/errors.ts";
 import { getDashboardUrl } from "../../lib/environment.ts";

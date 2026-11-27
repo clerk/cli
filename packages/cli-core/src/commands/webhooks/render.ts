@@ -4,7 +4,7 @@
  * throttle per 1s window that would eat delivery bursts.
  */
 
-import { bold, cyan, dim, green, red, yellow } from "../../lib/color.ts";
+import { bold, cyan, dim, green, red, yellow } from "../../startup/color.ts";
 import { log } from "../../lib/log.ts";
 import type { ForwardOutcome } from "./forward.ts";
 

@@ -17,11 +17,11 @@
 
 import { ApiError, CliError, throwUsageError } from "../../../lib/errors.ts";
 import { loggedFetch } from "../../../lib/fetch.ts";
-import { dim } from "../../../lib/color.ts";
+import { dim } from "../../../startup/color.ts";
 import { log } from "../../../lib/log.ts";
 import { password as passwordPrompt, text } from "../../../lib/prompts.ts";
 import { withGutter, withSpinner, type SpinnerControls } from "../../../lib/spinner.ts";
-import { isAgent, isHuman } from "../../../mode.ts";
+import { isAgent, isHuman } from "../../../startup/mode.ts";
 import { isAssumeYes } from "../lib/assume-yes.ts";
 import type { UserLine } from "../lib/run-store.ts";
 import { printTarget } from "../lib/target.ts";

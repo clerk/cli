@@ -15,7 +15,7 @@ const mockSelect = mock(async (_config: SelectPrompt) => undefined as unknown);
 const mockText = mock(async (_config: Prompt) => "" as unknown);
 const mockPassword = mock(async (_config: Prompt) => "" as unknown);
 
-mock.module("../../lib/listage.ts", () => ({
+mock.module("../../startup/listage.ts", () => ({
   ...listageStubs,
   select: (config: SelectPrompt) => mockSelect(config),
 }));

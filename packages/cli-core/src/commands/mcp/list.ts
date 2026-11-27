@@ -7,7 +7,7 @@
  * was removed in 4.0; `clerk mcp install` replaces them).
  */
 
-import { cyan, dim, yellow } from "../../lib/color.ts";
+import { cyan, dim, yellow } from "../../startup/color.ts";
 import { log } from "../../lib/log.ts";
 import { withGutter } from "../../lib/spinner.ts";
 import { ui } from "../../lib/ui.ts";

@@ -1,9 +1,9 @@
 import type { Program } from "../../cli-program.ts";
 import { deployStatus } from "./status-command.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import { applyPrefix, isInsideGutter, log } from "../../lib/log.ts";
-import { bold, dim } from "../../lib/color.ts";
-import { animateHeader } from "../../lib/gradient.ts";
+import { bold, dim } from "../../startup/color.ts";
+import { animateHeader } from "../../startup/gradient.ts";
 import { bar, intro, outro, pausedOutro, withSpinner } from "../../lib/spinner.ts";
 import {
   CliError,

@@ -12,12 +12,12 @@ import {
   listageStubs,
 } from "../../test/lib/stubs.ts";
 import { AuthError, CliError, ERROR_CODE, EXIT_CODE, PlapiError } from "../../lib/errors.ts";
-import "../../lib/help.ts";
+import "../../startup/help.ts";
 import { NEXT_STEPS } from "../../lib/next-steps.ts";
 
 const mockIsAgent = mock();
 let _modeOverride: string | undefined;
-mock.module("../../mode.ts", () => ({
+mock.module("../../startup/mode.ts", () => ({
   isAgent: (...args: unknown[]) =>
     _modeOverride !== undefined ? _modeOverride === "agent" : mockIsAgent(...args),
   isHuman: (...args: unknown[]) =>
@@ -98,7 +98,7 @@ mock.module("../../lib/prompts.ts", () => ({
   editor: async () => "",
 }));
 
-mock.module("../../lib/listage.ts", () => ({
+mock.module("../../startup/listage.ts", () => ({
   ...listageStubs,
   search: (...args: unknown[]) => mockSearch(...args),
 }));

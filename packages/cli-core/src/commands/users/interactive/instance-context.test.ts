@@ -10,7 +10,7 @@ const mockPickOrCreateApp = mock();
 const mockSelect = mock();
 const mockIsHuman = mock(() => true);
 
-mock.module("../../../lib/listage.ts", () => ({
+mock.module("../../../startup/listage.ts", () => ({
   select: (...args: unknown[]) => mockSelect(...args),
 }));
 
@@ -55,7 +55,7 @@ mock.module("../../../lib/app-picker.ts", () => ({
   pickOrCreateApp: (...args: unknown[]) => mockPickOrCreateApp(...args),
   appLabel: (a: { application_id: string }) => a.application_id,
 }));
-mock.module("../../../mode.ts", () => ({
+mock.module("../../../startup/mode.ts", () => ({
   isHuman: () => mockIsHuman(),
   isAgent: () => !mockIsHuman(),
   setMode: () => {},

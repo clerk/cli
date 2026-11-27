@@ -5,12 +5,12 @@ import {
   throwUsageError,
   throwUserAbort,
 } from "../../lib/errors.ts";
-import type { Example } from "../../lib/help.ts";
+import type { Example } from "../../startup/help.ts";
 import { log } from "../../lib/log.ts";
 import { NEXT_STEPS } from "../../lib/next-steps.ts";
-import { isRecord } from "../../lib/objects.ts";
+import { isRecord } from "../../startup/objects.ts";
 import { withGutter } from "../../lib/spinner.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import { applyConfigPatch } from "../config/apply-patch.ts";
 import { CHECK_IDS, findCheck } from "./catalog.ts";
 import { evaluate, fixCommand, fixableIds, inTier } from "./evaluate.ts";
@@ -230,7 +230,7 @@ async function resolveDecision(
     if (values.length === 0) throwUserAbort();
     return values;
   }
-  const { select } = await import("../../lib/listage.ts");
+  const { select } = await import("../../startup/listage.ts");
   const value = await select<string>({
     message: decision.prompt,
     choices: decision.options.map((o) => ({ value: o.value, name: o.label })),

@@ -15,9 +15,9 @@
  */
 
 import { log } from "../../lib/log.ts";
-import { cyan, dim, green } from "../../lib/color.ts";
+import { cyan, dim, green } from "../../startup/color.ts";
 import { withGutter } from "../../lib/spinner.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import {
   failWhenAllFailed,
   legacyEntryNames,

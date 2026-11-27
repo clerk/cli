@@ -5,7 +5,7 @@
 
 import { dirname, join } from "node:path";
 import { mkdir } from "node:fs/promises";
-import { CONFIG_FILE } from "./constants.ts";
+import { CONFIG_FILE } from "../startup/constants.ts";
 import { getCurrentEnvName } from "./environment.ts";
 import { getGitRepoIdentifier, getGitNormalizedRemote } from "./git.ts";
 import { CliError, ERROR_CODE } from "./errors.ts";

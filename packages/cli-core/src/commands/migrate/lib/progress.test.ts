@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { getMode, setMode, type Mode } from "../../../mode.ts";
+import { getMode, setMode, type Mode } from "../../../startup/mode.ts";
 import { useCaptureLog } from "../../../test/lib/stubs.ts";
 import { formatProgress, formatRemaining, withProgress } from "./progress.ts";
 

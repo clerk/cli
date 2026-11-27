@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { throwUsageError } from "../../lib/errors.ts";
-import { select } from "../../lib/listage.ts";
+import { select } from "../../startup/listage.ts";
 import { confirm, password, text } from "../../lib/prompts.ts";
 import { type OAuthPromptField, type OAuthProviderDescriptor } from "./providers.ts";
 

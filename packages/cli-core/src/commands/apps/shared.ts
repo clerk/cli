@@ -1,5 +1,5 @@
 import type { Application } from "../../lib/plapi.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import { log } from "../../lib/log.ts";
 
 export type AppsOptions = {

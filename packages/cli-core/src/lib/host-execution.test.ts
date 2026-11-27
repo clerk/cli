@@ -1,6 +1,6 @@
 import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import { observeHostCapabilityFailure, _resetAgentHostStateProbe } from "./host-execution.ts";
-import { setMode } from "../mode.ts";
+import { setMode } from "../startup/mode.ts";
 import { useCaptureLog } from "../test/lib/stubs.ts";
 
 describe("observeHostCapabilityFailure sandbox hinting", () => {

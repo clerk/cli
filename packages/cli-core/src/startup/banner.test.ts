@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { _resetMode, setMode } from "../mode.ts";
+import { _resetMode, setMode } from "./mode.ts";
 import { renderBanner, shouldShowBanner } from "./banner.ts";
 
 const ESC = new RegExp(String.raw`\u001b\[[0-9;]*m`, "g");

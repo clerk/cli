@@ -1,5 +1,5 @@
 import { confirm } from "../../../lib/prompts.ts";
-import { select } from "../../../lib/listage.ts";
+import { select } from "../../../startup/listage.ts";
 import { log } from "../../../lib/log.ts";
 import { CliError, ERROR_CODE, throwUserAbort } from "../../../lib/errors.ts";
 import { setTelemetryStage } from "../../../lib/telemetry.ts";

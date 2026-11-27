@@ -1,7 +1,7 @@
 import type { Program } from "../../cli-program.ts";
 import { markMigrateRequests } from "../../lib/fetch.ts";
-import { parseIntegerOption } from "../../lib/option-parsers.ts";
-import { setMode } from "../../mode.ts";
+import { parseIntegerOption } from "../../startup/option-parsers.ts";
+import { setMode } from "../../startup/mode.ts";
 import { setAssumeYes } from "./lib/assume-yes.ts";
 import { recordMigrateTarget } from "./telemetry.ts";
 import { registerMigrateExport } from "./export/index.ts";

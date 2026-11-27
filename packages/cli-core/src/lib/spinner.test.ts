@@ -48,7 +48,7 @@ mock.module("@clack/prompts", () => ({
   password: async () => "",
 }));
 
-mock.module("../mode.ts", () => ({
+mock.module("../startup/mode.ts", () => ({
   isHuman: () => true,
   isAgent: () => false,
   getMode: () => "human",

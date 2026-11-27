@@ -1,11 +1,11 @@
 import { listApplications, type Application } from "../../lib/plapi.ts";
 import { withApiContext } from "../../lib/errors.ts";
-import { dim, cyan } from "../../lib/color.ts";
+import { dim, cyan } from "../../startup/color.ts";
 import { withSpinner, intro, outro, pausedOutro } from "../../lib/spinner.ts";
 import { closeStatusForError } from "../../lib/signals.ts";
 import { ui } from "../../lib/ui.ts";
 import { stripSecrets, displayName, printJson, type AppsOptions } from "./shared.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 
 const COLUMN_PADDING = 2;
 

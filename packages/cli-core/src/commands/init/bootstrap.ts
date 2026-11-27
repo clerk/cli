@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { statSync } from "node:fs";
 import { confirm, text } from "../../lib/prompts.ts";
-import { search, filterChoices } from "../../lib/listage.ts";
+import { search, filterChoices } from "../../startup/listage.ts";
 import { throwUserAbort, throwUsageError, CliError, ERROR_CODE } from "../../lib/errors.js";
 import { log } from "../../lib/log.js";
 import type { FrameworkInfo } from "../../lib/framework.js";

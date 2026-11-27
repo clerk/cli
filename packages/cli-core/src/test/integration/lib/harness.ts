@@ -102,7 +102,7 @@ mock.module(
 
 let _mode: "human" | "agent" = "human";
 mock.module(
-  "../../../mode.ts",
+  "../../../startup/mode.ts",
   () =>
     ({
       getMode: () => _mode,
@@ -115,7 +115,7 @@ mock.module(
       resolveMode: () => _mode,
       isHuman: () => _mode === "human",
       isAgent: () => _mode === "agent",
-    }) satisfies typeof import("../../../mode.ts"),
+    }) satisfies typeof import("../../../startup/mode.ts"),
 );
 
 // ── Prompt queue (drives lib/prompts.ts and lib/listage.ts mocks) ────────────
@@ -192,7 +192,7 @@ function assertPromptQueuesEmpty() {
   }
 }
 
-mock.module("../../../lib/listage.ts", () => ({
+mock.module("../../../startup/listage.ts", () => ({
   select: dequeuePrompt("select"),
   search: dequeuePrompt("search"),
   filterChoices: <T extends { name: string }>(choices: T[], term: string | undefined): T[] => {

@@ -7,7 +7,7 @@ import {
   detectInstallMethod,
   detectInTmux,
   detectTerminalProgram,
-} from "./env-signals.ts";
+} from "../lib/env-signals.ts";
 
 describe("detectAiAgent", () => {
   test.each([

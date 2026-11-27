@@ -1,4 +1,4 @@
-import { bold, cyan, dim, green, red, yellow } from "../../lib/color.ts";
+import { bold, cyan, dim, green, red, yellow } from "../../startup/color.ts";
 import { SEVERITY_ORDER, describeDecision } from "./evaluate.ts";
 import type {
   AuditReport,

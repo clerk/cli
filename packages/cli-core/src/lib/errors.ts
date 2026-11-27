@@ -1,5 +1,5 @@
-import type { Example } from "./help.ts";
-import { isAgent } from "../mode.ts";
+import type { Example } from "../startup/help.ts";
+import { isAgent } from "../startup/mode.ts";
 
 /** Standard process exit codes used by the CLI. */
 export const EXIT_CODE = {

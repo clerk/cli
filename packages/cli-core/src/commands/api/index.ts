@@ -9,7 +9,7 @@ import { resolveFapiHost } from "./fapi.ts";
 import { ApiError, ERROR_CODE, throwUsageError, throwUserAbort } from "../../lib/errors.ts";
 import { declareSoftExitError } from "../../lib/telemetry.ts";
 import { validateJsonBody } from "../../lib/json-body.ts";
-import { isHuman } from "../../mode.ts";
+import { isHuman } from "../../startup/mode.ts";
 import { confirm } from "../../lib/prompts.ts";
 import { withSpinner, intro, outro, pausedOutro } from "../../lib/spinner.ts";
 import { closeStatusForError } from "../../lib/signals.ts";

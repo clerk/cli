@@ -1,5 +1,5 @@
 import { log } from "../../lib/log.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import { CHECKS } from "./catalog.ts";
 import { formatCatalogHuman, formatCatalogJson } from "./format.ts";
 

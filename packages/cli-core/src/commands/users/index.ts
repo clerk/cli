@@ -1,6 +1,6 @@
 import { createOption, createArgument } from "@commander-js/extra-typings";
 import type { Program } from "../../cli-program.ts";
-import { parseIntegerOption, collectOptionValues } from "../../lib/option-parsers.ts";
+import { parseIntegerOption, collectOptionValues } from "../../startup/option-parsers.ts";
 import { create } from "./create.ts";
 import { list } from "./list.ts";
 import { usersMenu } from "./menu.ts";

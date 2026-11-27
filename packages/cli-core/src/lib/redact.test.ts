@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { homedir } from "node:os";
-import { FEEDBACK_FIELD_MAX_LENGTH } from "./constants.ts";
+import { FEEDBACK_FIELD_MAX_LENGTH } from "../startup/constants.ts";
 import {
   EMAIL_MARKER,
   REDACTED,

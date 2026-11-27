@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BOOTSTRAP_REGISTRY } from "./bootstrap-registry.ts";
-import * as listage from "../../lib/listage.ts";
+import * as listage from "../../startup/listage.ts";
 import * as coordinator from "./ios/coordinator.ts";
 import * as appleStarter from "./ios/starter-bootstrap.ts";
 import {

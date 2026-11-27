@@ -6,7 +6,7 @@ import { log } from "../../lib/log.ts";
 import { AuthError, errorMessage, withApiContext } from "../../lib/errors.ts";
 import { profileLabel, resolveProfile } from "../../lib/config.ts";
 import { NEXT_STEPS, printNextSteps } from "../../lib/next-steps.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import { bapiRequest } from "../../lib/bapi.ts";
 import {
   findLocalPublishableKey,

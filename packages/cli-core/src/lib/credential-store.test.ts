@@ -21,7 +21,7 @@ mock.module("@napi-rs/keyring", () => ({
   },
 }));
 
-mock.module("./version.ts", () => ({
+mock.module("../startup/version.ts", () => ({
   CURRENT_VERSION: "0.0.0-dev",
   IS_DEV_BUILD: true,
 }));

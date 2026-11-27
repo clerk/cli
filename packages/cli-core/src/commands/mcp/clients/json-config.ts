@@ -17,7 +17,7 @@
  * possible.
  */
 
-import { isRecord } from "../../../lib/objects.ts";
+import { isRecord } from "../../../startup/objects.ts";
 import {
   access,
   chmod,

@@ -1,5 +1,5 @@
 import { agentDocsUrl } from "../../lib/errors.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import { buildDashboardUrl } from "../open/index.ts";
 import { CHECKS, findCheck } from "./catalog.ts";
 import { computeScore } from "./score.ts";

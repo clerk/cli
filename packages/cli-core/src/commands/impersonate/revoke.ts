@@ -3,7 +3,7 @@ import { CliError, ERROR_CODE, throwUsageError, withApiContext } from "../../lib
 import { log } from "../../lib/log.ts";
 import { listUserSessions, revokeSession } from "../../lib/sessions.ts";
 import { withSpinner } from "../../lib/spinner.ts";
-import { isAgent, isHuman } from "../../mode.ts";
+import { isAgent, isHuman } from "../../startup/mode.ts";
 import { resolveUsersInstanceContext } from "../users/interactive/instance-context.ts";
 import { buildActorStamp, requireLoginEmail } from "./actor.ts";
 

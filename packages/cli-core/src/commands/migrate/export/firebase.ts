@@ -25,11 +25,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { CliError, ERROR_CODE, throwUsageError } from "../../../lib/errors.ts";
-import { bold, dim } from "../../../lib/color.ts";
+import { bold, dim } from "../../../startup/color.ts";
 import { loggedFetch } from "../../../lib/fetch.ts";
 import { log } from "../../../lib/log.ts";
 import { password as passwordPrompt } from "../../../lib/prompts.ts";
-import { isHuman } from "../../../mode.ts";
+import { isHuman } from "../../../startup/mode.ts";
 import { isAssumeYes } from "../lib/assume-yes.ts";
 import { firebaseHashConfigProblem } from "../lib/firebase-hash.ts";
 import { withGutter, withSpinner, type SpinnerControls } from "../../../lib/spinner.ts";

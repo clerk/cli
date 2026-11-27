@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { yellow, dim, cyan } from "../../lib/color.js";
+import { yellow, dim, cyan } from "../../startup/color.js";
 import { log, plain } from "../../lib/log.js";
 
 type AuthLibraryScan = {

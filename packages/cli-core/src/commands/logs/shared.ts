@@ -5,7 +5,7 @@
  */
 
 import { bapiRequest } from "../../lib/bapi.ts";
-import { cyan, dim } from "../../lib/color.ts";
+import { cyan, dim } from "../../startup/color.ts";
 import type { ApiResponse } from "../../lib/fetch.ts";
 
 /** The BAPI version whose `/v1/logs` response shape the CLI is written against. */

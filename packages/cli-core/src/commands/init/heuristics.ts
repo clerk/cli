@@ -1,6 +1,6 @@
 import { join, dirname } from "node:path";
 import { mkdir } from "node:fs/promises";
-import { dim, cyan, green, yellow, bold } from "../../lib/color.js";
+import { dim, cyan, green, yellow, bold } from "../../startup/color.js";
 import { printNextSteps } from "../../lib/next-steps.js";
 import { log } from "../../lib/log.js";
 import { getValidToken, hasAccountCredentials } from "../../lib/credential-store.js";

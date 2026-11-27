@@ -17,7 +17,7 @@
  */
 
 import { bapiRequest } from "../../lib/bapi.ts";
-import { bold, dim, green, red } from "../../lib/color.ts";
+import { bold, dim, green, red } from "../../startup/color.ts";
 import { BapiError, CliError, throwUsageError, throwUserAbort } from "../../lib/errors.ts";
 import { log } from "../../lib/log.ts";
 import { interruptedExitCode } from "../../lib/signals.ts";

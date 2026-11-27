@@ -1,9 +1,9 @@
 import type { Program } from "../../cli-program.ts";
 import { confirm } from "../../lib/prompts.ts";
-import { isAgent, isHuman } from "../../mode.ts";
+import { isAgent, isHuman } from "../../startup/mode.ts";
 import { resolveProfile, removeProfile } from "../../lib/config.ts";
 import { getGitRepoRoot } from "../../lib/git.ts";
-import { dim, cyan } from "../../lib/color.ts";
+import { dim, cyan } from "../../startup/color.ts";
 import { CliError, ERROR_CODE, throwUsageError, throwUserAbort } from "../../lib/errors.ts";
 import { log, plain } from "../../lib/log.ts";
 import { intro, outro } from "../../lib/spinner.ts";

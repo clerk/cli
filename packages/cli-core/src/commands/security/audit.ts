@@ -1,7 +1,7 @@
 import { log } from "../../lib/log.ts";
 import { NEXT_STEPS } from "../../lib/next-steps.ts";
 import { intro, outro } from "../../lib/spinner.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import { inTier } from "./evaluate.ts";
 import { formatReportHuman, formatReportJson } from "./format.ts";
 import { loadAudit } from "./load.ts";

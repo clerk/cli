@@ -363,7 +363,7 @@ test("agent-mode first run also gets the notice and sends nothing", async () => 
     else process.env.CI = originalCi;
     // --mode agent sets the mocked mode module's state, which the harness does
     // not reset between tests in the same file — restore it.
-    const { setMode } = await import("../../mode.ts");
+    const { setMode } = await import("../../startup/mode.ts");
     setMode("human");
   }
 });

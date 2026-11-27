@@ -9,7 +9,7 @@
  */
 
 import { throwUsageError } from "../../lib/errors.ts";
-import type { Example } from "../../lib/help.ts";
+import type { Example } from "../../startup/help.ts";
 import { log } from "../../lib/log.ts";
 
 export const FILTER_MATCH_CHOICES = ["all", "any"] as const;

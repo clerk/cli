@@ -9,9 +9,9 @@
  * requests abort, and the process exits 130 (`.claude/rules/interrupts.md`).
  */
 
-import { dim } from "../../../lib/color.ts";
+import { dim } from "../../../startup/color.ts";
 import { log } from "../../../lib/log.ts";
-import { isHuman } from "../../../mode.ts";
+import { isHuman } from "../../../startup/mode.ts";
 
 export type ProgressCounts = { done: number; ok: number; failed: number };
 

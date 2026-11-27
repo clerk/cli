@@ -12,7 +12,7 @@
  */
 
 import { describeBapiTarget, resolveBapiSecretKey } from "../../lib/bapi-command.ts";
-import { bold, dim } from "../../lib/color.ts";
+import { bold, dim } from "../../startup/color.ts";
 import {
   BapiError,
   CliError,
@@ -23,7 +23,7 @@ import {
 import { isInsideGutter, log } from "../../lib/log.ts";
 import { closeStatusForError } from "../../lib/signals.ts";
 import { intro, outro, pausedOutro, withSpinner } from "../../lib/spinner.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import { resolveFilters, type LogFilterOptions, type LogFilters } from "./filters.ts";
 import { printTable, readLogsPage } from "./list.ts";
 import { formatLogTime, logsRequest, type Log, type LogsTargetingOptions } from "./shared.ts";
