@@ -1,20 +1,17 @@
-import { log } from "../../../lib/log.ts";
+import { Effect } from "effect";
 import {
-  ApiError,
-  CliError,
-  ERROR_CODE,
-  errorMessage,
-  throwUserAbort,
+  AgentsMcpError,
+  PlapiRequestError,
+  toFailure,
+  UserAbortError,
 } from "../../../lib/errors.ts";
-import { confirm } from "../../../lib/prompts.ts";
-import { withSpinner } from "../../../lib/spinner.ts";
-import { isHuman } from "../../../startup/mode.ts";
-import {
-  createOAuthResource,
-  patchOAuthApplicationSettings,
-  updateOAuthResource,
-  type OAuthApplicationSettings,
-} from "../../../lib/plapi.ts";
+import { Log } from "../../../lib/log.ts";
+import { Mode } from "../../../lib/mode.ts";
+import { Plapi, type OAuthApplicationSettings } from "../../../lib/plapi.ts";
+import { answeredByYes, Prompts } from "../../../lib/prompts.ts";
+import { MainLayer, runCliEffect } from "../../../lib/runtime.ts";
+import { Output } from "../../../lib/ui.ts";
+import { ERROR_CODE } from "../../../startup/errors.ts";
 import { mcpResourceName, sameResource } from "./resource-url.ts";
 import {
   authorizationServer,
@@ -120,12 +117,12 @@ function blockerSteps(blockers: McpBlocker[]): string[] {
  * change to either must be made to both. The tool's `replace_resource_url`
  * input and hosted discovery check have no counterpart here.
  */
-async function configureMcpServer(
+const configureMcpServer = Effect.fn("agents.mcp.configureServer")(function* (
   target: McpInstance,
   requested: string,
   { settings, resources }: McpOAuthState,
   { dryRun = false, yes = false }: ConfigureOptions,
-): Promise<ConfigureResult> {
+) {
   const report = (
     resource: McpServerSummary | null,
     status: ConfigureResult["configuration"]["status"],
@@ -165,10 +162,10 @@ async function configureMcpServer(
   // Refuse unrelated resources before changing first-server settings.
   const conflicting = resources.find((r) => sameResource(r.uri, requested));
   if (conflicting && !isLegacyMcpServer(conflicting)) {
-    throw new CliError(
-      `${requested} is already registered on this instance as an OAuth resource (${conflicting.id}) that is not marked as an MCP server.`,
-      { code: ERROR_CODE.OAUTH_RESOURCE_CONFLICT },
-    );
+    return yield* new AgentsMcpError({
+      message: `${requested} is already registered on this instance as an OAuth resource (${conflicting.id}) that is not marked as an MCP server.`,
+      code: ERROR_CODE.OAUTH_RESOURCE_CONFLICT,
+    });
   }
 
   const legacy = conflicting;
@@ -181,10 +178,13 @@ async function configureMcpServer(
   const enabled = Object.keys(patch) as (keyof FirstServerSettings)[];
   const { applicationId, instanceId } = target;
   const status = legacy ? "marked" : "created";
+  const mode = yield* Mode;
 
   // For a person the warning prints whenever settings would change, even when --yes skips the
   // prompt. Agent mode keeps stderr for its JSON errors; enabled_settings says the same.
-  if (enabled.length && isHuman()) log.warn(instanceWideWarning(enabled, target));
+  if (enabled.length && mode.isHuman) {
+    yield* (yield* Log).warn(instanceWideWarning(enabled, target));
+  }
 
   if (dryRun) {
     return report(legacy ? serverSummary(legacy) : null, status, enabled, {
@@ -193,20 +193,24 @@ async function configureMcpServer(
     });
   }
 
-  if (enabled.length && isHuman() && !yes) {
-    const ok = await confirm({ message: "Proceed?" });
-    if (!ok) throwUserAbort();
+  // Agent mode never prompts: it proceeds as with --yes.
+  if (enabled.length) {
+    const ok = yield* (yield* Prompts).confirm({
+      message: "Proceed?",
+      answeredBy: answeredByYes(yes || !mode.isHuman),
+    });
+    if (!ok) return yield* new UserAbortError();
   }
 
-  return withSpinner(`Configuring ${requested} on ${target.label}...`, async () => {
+  const plapi = yield* Plapi;
+  const apply = Effect.gen(function* () {
     // Settings first: both switches are idempotent and wanted for the first server, so a
     // failed create or marker update is safe to retry. Otherwise a server could be left
     // without discovery or audience settings and no retry path.
     const saved = enabled.length
-      ? await withProviderGuard(
-          patchOAuthApplicationSettings(applicationId, instanceId, patch),
-          "Failed to update OAuth settings",
-        )
+      ? yield* plapi
+          .patchOAuthApplicationSettings(applicationId, instanceId, patch)
+          .pipe(withProviderGuard("Failed to update OAuth settings"))
       : settings;
     // A failure past this point leaves the settings changed, so the error says so.
     const failure = `Failed to ${legacy ? "mark the OAuth resource as an MCP server" : "register the OAuth resource"}${
@@ -214,26 +218,38 @@ async function configureMcpServer(
         ? ` after turning on ${enabled.join(", ")} for the whole instance, which stay on; run the command again to finish`
         : ""
     }`;
-    const resource = await withProviderGuard(
+    const resource = yield* (
       legacy
-        ? updateOAuthResource(applicationId, instanceId, legacy.id, { mcp_server: true })
-        : createOAuthResource(applicationId, instanceId, {
+        ? plapi.updateOAuthResource(applicationId, instanceId, legacy.id, { mcp_server: true })
+        : plapi.createOAuthResource(applicationId, instanceId, {
             uri: requested,
             name: mcpResourceName(requested),
             mcp_server: true,
-          }),
-      failure,
-    ).catch((error: unknown) => {
-      // An API error carries the failure as its context; anything else is wrapped to carry it.
-      if (!enabled.length || error instanceof ApiError) throw error;
-      throw new CliError(`${failure}: ${errorMessage(error)}`, {
-        code: error instanceof CliError ? error.code : undefined,
-      });
-    });
+          })
+    ).pipe(
+      withProviderGuard(failure),
+      Effect.mapError((error) => {
+        // An API error carries the failure as its context; anything else is wrapped to carry it.
+        if (!enabled.length || error instanceof PlapiRequestError) return error;
+        const reported = toFailure(error);
+        const code = Object.values(ERROR_CODE).find(
+          (known) => reported.kind === "cli" && reported.code === known,
+        );
+        return new AgentsMcpError({
+          message: `${failure}: ${reported.message}`,
+          ...(code ? { code } : {}),
+        });
+      }),
+    );
 
     return report(serverSummary(resource), status, enabled, saved);
   });
-}
+
+  return yield* (yield* Output).withSpinner(
+    `Configuring ${requested} on ${target.label}...`,
+    apply,
+  );
+});
 
 function headline(result: ConfigureResult, target: McpInstance): string {
   const url = result.resource_url;
@@ -257,39 +273,57 @@ function headline(result: ConfigureResult, target: McpInstance): string {
   }
 }
 
-function printHuman(result: ConfigureResult, target: McpInstance): void {
+const printHuman = Effect.fn("agents.mcp.configure.printHuman")(function* (
+  result: ConfigureResult,
+  target: McpInstance,
+) {
+  const log = yield* Log;
   const { configuration, authorization_server: server } = result;
-  log.success(headline(result, target));
+  yield* log.success(headline(result, target));
   if (configuration.enabled_settings.length) {
-    log.info(
+    yield* log.info(
       `${result.dry_run ? "Would enable" : "Enabled"} OAuth settings: ${configuration.enabled_settings.join(", ")}`,
     );
   }
-  for (const blocker of configuration.blockers) log.warn(`${blocker.setting}: ${blocker.reason}`);
-  log.blank();
-  log.info(`Issuer: ${server.issuer ?? "unknown"}`);
-  log.info(`Audience: ${server.audience}`);
-  log.info(`Protected resource metadata: ${server.protected_resource_metadata_url}`);
-  log.blank();
-  log.info("Setup prompt for your MCP server:");
-  log.info(result.setup_prompt);
+  for (const blocker of configuration.blockers) {
+    yield* log.warn(`${blocker.setting}: ${blocker.reason}`);
+  }
+  yield* log.blank;
+  yield* log.info(`Issuer: ${server.issuer ?? "unknown"}`);
+  yield* log.info(`Audience: ${server.audience}`);
+  yield* log.info(`Protected resource metadata: ${server.protected_resource_metadata_url}`);
+  yield* log.blank;
+  yield* log.info("Setup prompt for your MCP server:");
+  yield* log.info(result.setup_prompt);
   // The setup step is the prompt printed above; only the blocker steps follow it.
   for (const step of blockerSteps(configuration.blockers)) {
-    log.blank();
-    log.warn(step);
+    yield* log.blank;
+    yield* log.warn(step);
   }
   if (result.dry_run && configuration.status !== "unchanged") {
-    log.blank();
-    log.info(DRY_RUN_STEP);
+    yield* log.blank;
+    yield* log.info(DRY_RUN_STEP);
   }
-}
+});
 
 /**
- * `clerk agents mcp configure <url>`: registers a user's MCP server with Clerk.
+ * `clerk agents mcp configure <url>` as an Effect program: registers a
+ * user's MCP server with Clerk.
  */
-export async function configure(url: string, options: ConfigureOptions = {}): Promise<void> {
-  await runMcpCommand(url, options, {
-    run: async (target, state) => configureMcpServer(target, url, state, options),
+export const agentsMcpConfigureProgram = Effect.fn("agents.mcp.configure")(function* (
+  url: string,
+  options: ConfigureOptions,
+  cwd: string,
+) {
+  return yield* runMcpCommand(url, options, cwd, {
+    run: (target, state) => configureMcpServer(target, url, state, options),
     printHuman,
   });
+});
+
+/**
+ * Commander action for `clerk agents mcp configure`.
+ */
+export async function configure(url: string, options: ConfigureOptions = {}): Promise<void> {
+  await runCliEffect(agentsMcpConfigureProgram(url, options, process.cwd()), MainLayer);
 }

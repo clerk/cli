@@ -1,17 +1,19 @@
 import { test, expect, describe, afterEach } from "bun:test";
-import { CliError, ERROR_CODE } from "./errors.ts";
-import { validateJsonBody, type JsonBodyRequest, type JsonBodySource } from "./json-body.ts";
+import { ERROR_CODE } from "../startup/errors.ts";
+import {
+  checkJsonBody,
+  type JsonBodyRejection,
+  type JsonBodyRequest,
+  type JsonBodySource,
+} from "./json-body.ts";
 
 const DATA: JsonBodySource = { kind: "data" };
 const USERS: JsonBodyRequest = { endpoint: "/users" };
 
-function rejection(raw: string, source: JsonBodySource = DATA, request = USERS): CliError {
-  try {
-    validateJsonBody(raw, source, request);
-  } catch (error) {
-    return error as CliError;
-  }
-  throw new Error(`expected ${raw} to be rejected`);
+function rejection(raw: string, source: JsonBodySource = DATA, request = USERS): JsonBodyRejection {
+  const rejected = checkJsonBody(raw, source, request);
+  if (!rejected) throw new Error(`expected ${raw} to be rejected`);
+  return rejected;
 }
 
 const originalPlatform = process.platform;
@@ -20,24 +22,21 @@ function setPlatform(platform: NodeJS.Platform): void {
 }
 afterEach(() => setPlatform(originalPlatform));
 
-describe("validateJsonBody", () => {
-  test("returns the body byte-for-byte when it parses", () => {
-    const raw = '  {"first_name": "Alice"}\n';
-    expect(validateJsonBody(raw, DATA, USERS)).toBe(raw);
+describe("checkJsonBody", () => {
+  test("accepts a body that parses, whitespace and all", () => {
+    expect(checkJsonBody('  {"first_name": "Alice"}\n', DATA, USERS)).toBeUndefined();
   });
 
   test("accepts arrays and top-level primitives", () => {
     // The API decodes into a struct, so a non-object is a type error there, not
     // a syntax error — this check only stands in for the syntax check.
-    expect(validateJsonBody('[{"id":1}]', DATA, USERS)).toBe('[{"id":1}]');
-    expect(validateJsonBody("42", DATA, USERS)).toBe("42");
+    expect(checkJsonBody('[{"id":1}]', DATA, USERS)).toBeUndefined();
+    expect(checkJsonBody("42", DATA, USERS)).toBeUndefined();
   });
 
-  test("rejects malformed JSON as a usage error with INVALID_JSON", () => {
+  test("rejects malformed JSON with INVALID_JSON", () => {
     const error = rejection('{"first_name":"Jo"');
-    expect(error).toBeInstanceOf(CliError);
     expect(error.code).toBe(ERROR_CODE.INVALID_JSON);
-    expect(error.exitCode).toBe(2);
   });
 
   test("rejects an empty body without echoing a blank Received line", () => {

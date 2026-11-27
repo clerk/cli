@@ -1,4 +1,5 @@
 import { parse } from "@bacons/xcode/json";
+import { Effect } from "effect";
 import semver from "semver";
 import { parseXCProjSource, xcprojPackages } from "./xcproj.ts";
 import { isClerkRepository } from "./xcproj-sdk.ts";
@@ -14,13 +15,17 @@ export interface Check {
 }
 
 /** The project resolver's lockfile can establish compatibility without raising its minimum. */
-export async function resolvedSDKHealth(input: SetupInput): Promise<Check | undefined> {
+export const resolvedSDKHealth = Effect.fn("ios.resolvedSDKHealth")(function* (input: SetupInput) {
+  const file = yield* snapshotFile(
+    input.selection.root,
+    `${input.selection.project}/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`,
+  ).pipe(Effect.option);
+  return file._tag === "Some" ? lockfileHealth(input, file.value.source) : undefined;
+});
+
+function lockfileHealth(input: SetupInput, source: string): Check | undefined {
   try {
-    const file = await snapshotFile(
-      input.selection.root,
-      `${input.selection.project}/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`,
-    );
-    const lock = JSON.parse(file.source);
+    const lock = JSON.parse(source);
     const pins = (lock.pins ?? lock.object?.pins) as Record<string, any>[];
     if (!Array.isArray(pins)) return undefined;
     const clerk = pins.filter((pin) => isClerkRepository(pin.location ?? pin.repositoryURL));

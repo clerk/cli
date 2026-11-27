@@ -77,7 +77,7 @@ A source checkout sends nothing today because the dev-build guard in `telemetryE
 `src/test/preload.ts` isolates every unit test file from the host before any test code runs (registered in both the root and `packages/cli-core` `bunfig.toml`, since Bun only reads the one in the working directory; E2E uses `test/e2e/bunfig.toml` and skips it). Bun runs a preload once per test file, so each file gets:
 
 - Its own temp dir as `TMPDIR`, removed in a preload-level `afterAll`. Concurrent files and concurrent `bun run test` processes never share an `os.tmpdir()` path.
-- `GIT_CEILING_DIRECTORIES` set to that dir's parent, and the repo-selecting `GIT_*` vars (`REPOSITORY_GIT_VARIABLES` in `commands/init/native/files.ts`) deleted, so git never finds a checkout that encloses `TMPDIR`. Tests that `git init` inside the temp dir still work.
+- `GIT_CEILING_DIRECTORIES` set to that dir's parent, and the repo-selecting `GIT_*` vars (`REPOSITORY_GIT_VARIABLES` in `startup/git-env.ts`) deleted, so git never finds a checkout that encloses `TMPDIR`. Tests that `git init` inside the temp dir still work.
 - `CLERK_CONFIG_DIR` pointing at a subdir of it, so nothing reaches the developer's real config or data dirs.
 - Every other `CLERK_*` var deleted, including `CLERK_MIGRATE_DIR` (migrate runs go to the project-relative default, which the git ceiling keeps inside the temp dir), except `CLERK_TELEMETRY_DISABLED`, plus `NO_COLOR` and `FORCE_COLOR`. A test that needs one sets it.
 

@@ -1,7 +1,8 @@
-import { join } from "node:path";
-import { findFirstFile, indentBlock, insertAfterLastImport, safeAddImport } from "./helpers.js";
+import { Effect } from "effect";
+import { indentBlock, insertAfterLastImport, safeAddImport } from "./templates.js";
+import { findFirstFile, readProjectFile } from "./helpers.js";
 import { findMatchingDelimiter, maskCommentsAndStrings } from "./source-scan.js";
-import type { FileAction, FrameworkScaffold, ProjectContext, ScaffoldPlan } from "./types.js";
+import type { FrameworkScaffold, FileAction, ProjectContext, ScaffoldPlan } from "./types.js";
 
 const EXPO_QUICKSTART_URL = "https://clerk.com/docs/expo/getting-started/quickstart";
 
@@ -183,7 +184,7 @@ export function wrapLastReturnWithProvider(content: string): string | null {
   return content.slice(0, absIdx) + `return ${wrapJsx(jsx)};` + content.slice(spliceEnd);
 }
 
-async function findLayoutFile(ctx: ProjectContext): Promise<string | null> {
+function findLayoutFile(ctx: ProjectContext) {
   const base = `${ctx.srcDir ? "src/" : ""}app/_layout`;
   return findFirstFile(ctx.cwd, [`${base}.tsx`, `${base}.jsx`, `${base}.js`]);
 }
@@ -192,8 +193,8 @@ function usesExpoRouter(ctx: ProjectContext): boolean {
   return Boolean(ctx.deps["expo-router"]);
 }
 
-async function scaffoldLayout(ctx: ProjectContext): Promise<FileAction | null> {
-  const layoutPath = await findLayoutFile(ctx);
+const scaffoldLayout = Effect.fn("expo.scaffoldLayout")(function* (ctx: ProjectContext) {
+  const layoutPath = yield* findLayoutFile(ctx);
 
   if (!layoutPath) {
     if (!usesExpoRouter(ctx)) return null;
@@ -203,15 +204,19 @@ async function scaffoldLayout(ctx: ProjectContext): Promise<FileAction | null> {
       path: `${ctx.srcDir ? "src/" : ""}app/_layout.${ext}`,
       content: newLayoutContent(ctx.envFile),
       description: "Create root layout with ClerkProvider and token cache",
-    };
+    } satisfies FileAction;
   }
 
-  const content = await Bun.file(join(ctx.cwd, layoutPath)).text();
+  const content = yield* readProjectFile(ctx.cwd, layoutPath);
 
   // Masked: a `// TODO: wrap in <ClerkProvider>` left over from a manual
   // attempt would otherwise skip the file with no wiring and no warning.
   if (maskCommentsAndStrings(content).includes("ClerkProvider")) {
-    return { type: "skip", path: layoutPath, skipReason: "Already has ClerkProvider" };
+    return {
+      type: "skip",
+      path: layoutPath,
+      skipReason: "Already has ClerkProvider",
+    } satisfies FileAction;
   }
 
   const wrapped = wrapLastReturnWithProvider(content);
@@ -220,7 +225,7 @@ async function scaffoldLayout(ctx: ProjectContext): Promise<FileAction | null> {
       type: "skip",
       path: layoutPath,
       skipReason: "Root layout uses an unsupported shape for automatic ClerkProvider wrapping",
-    };
+    } satisfies FileAction;
   }
 
   // magicast prepends each new import, so add in reverse of the desired
@@ -234,8 +239,8 @@ async function scaffoldLayout(ctx: ProjectContext): Promise<FileAction | null> {
     type: "modify",
     content: newContent,
     description: "Wrap root layout with ClerkProvider and token cache",
-  };
-}
+  } satisfies FileAction;
+});
 
 export const expo: FrameworkScaffold = {
   name: "Expo",
@@ -243,8 +248,8 @@ export const expo: FrameworkScaffold = {
 
   matches: (ctx) => ctx.framework.dep === "expo",
 
-  async scaffold(ctx: ProjectContext): Promise<ScaffoldPlan> {
-    const layoutAction = await scaffoldLayout(ctx);
+  scaffold: Effect.fn("expo.scaffold")(function* (ctx: ProjectContext) {
+    const layoutAction = yield* scaffoldLayout(ctx);
 
     const actions: FileAction[] = [];
     const postInstructions: string[] = [];
@@ -271,6 +276,6 @@ export const expo: FrameworkScaffold = {
       `Add sign-in and sign-up screens, and enable the Native API at https://dashboard.clerk.com/~/native-applications — see: ${EXPO_QUICKSTART_URL}`,
     );
 
-    return { actions, postInstructions };
-  },
+    return { actions, postInstructions } satisfies ScaffoldPlan;
+  }),
 };

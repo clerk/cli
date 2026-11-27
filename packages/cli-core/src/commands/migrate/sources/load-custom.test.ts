@@ -2,24 +2,43 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CliError } from "../../../lib/errors.ts";
-import { loadCustomSource, validateSource } from "./load-custom.ts";
-import { __resetCustomSourcesForTesting, resolveSource } from "./registry.ts";
+import { Cause, Effect, Exit, FileSystem } from "effect";
+import { toFailure, UsageError } from "../../../lib/errors.ts";
+import { realFileSystem } from "../test-helpers.ts";
+import type { SourceEntry } from "../types.ts";
+import { loadCustomSource as loadEffect, validateSource as validateEffect } from "./load-custom.ts";
+import { __resetCustomSourcesForTesting } from "./registry.ts";
+import { resolveSource as resolveEffect } from "./resolve.ts";
 
 let workDir: string;
-let originalCwd: string;
 let counter = 0;
 
 beforeAll(() => {
-  originalCwd = process.cwd();
   workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "clerk-migrate-custom-")));
-  process.chdir(workDir);
 });
 
 afterAll(() => {
-  process.chdir(originalCwd);
   fs.rmSync(workDir, { recursive: true, force: true });
 });
+
+/** Runs a load on the real disk, rejecting with what the global handler would print. */
+async function onDisk<A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>): Promise<A> {
+  const exit = await Effect.runPromiseExit(
+    effect.pipe(Effect.provideService(FileSystem.FileSystem, realFileSystem())),
+  );
+  if (Exit.isFailure(exit)) throw new Error(toFailure(Cause.squash(exit.cause)).message);
+  return exit.value;
+}
+
+const loadCustomSource = async (file: string) => onDisk(loadEffect(file, { cwd: workDir }));
+const resolveSource = async (value: string) => onDisk(resolveEffect(value, { cwd: workDir }));
+
+/** Validates synchronously, throwing the tagged failure. */
+function validateSource(value: unknown, file: string, reserved?: readonly string[]): SourceEntry {
+  const result = Effect.runSync(Effect.result(validateEffect(value, file, reserved)));
+  if (result._tag === "Failure") throw result.failure;
+  return result.success;
+}
 
 afterEach(() => {
   __resetCustomSourcesForTesting();
@@ -172,7 +191,7 @@ describe("validateSource", () => {
       validateSource(null, "f.ts");
       throw new Error("expected a rejection");
     } catch (error) {
-      expect((error as CliError).docsUrl).toContain(
+      expect((error as UsageError).docsUrl).toContain(
         "docs/guides/development/migrating/custom-source",
       );
     }
@@ -275,7 +294,7 @@ describe("validateSource", () => {
     expect(() => validateSource({}, "./their-file.ts")).toThrow(/\.\/their-file\.ts/);
   });
 
-  test("raises CliError, so the global handler formats it", () => {
-    expect(() => validateSource({}, "f.ts")).toThrow(CliError);
+  test("fails with a usage error, so the global handler formats it", () => {
+    expect(() => validateSource({}, "f.ts")).toThrow(UsageError);
   });
 });

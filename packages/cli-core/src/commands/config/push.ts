@@ -1,28 +1,27 @@
-import { isHuman } from "../../startup/mode.ts";
-import { CliError, throwUsageError, throwUserAbort, ERROR_CODE } from "../../lib/errors.ts";
-import { confirm } from "../../lib/prompts.ts";
-import { dim, bold, red, green } from "../../startup/color.ts";
-import { withSpinner, intro, outro, pausedOutro } from "../../lib/spinner.ts";
-import { closeStatusForError } from "../../lib/signals.ts";
-import { isInsideGutter, log } from "../../lib/log.ts";
+import { Effect, FileSystem, Stdio, Stream } from "effect";
+import { Mode } from "../../lib/mode.ts";
+import type { AppContextOptions } from "../../startup/config.ts";
 import { keylessCopy } from "../../lib/copy.ts";
-import { NEXT_STEPS, printNextSteps } from "../../lib/next-steps.ts";
-import { keyAccess, resolveInstanceTarget } from "../../lib/keyless-target.ts";
-import { credentialPlaceholder, credentialPlaceholderPaths } from "../../lib/oauth-config.ts";
-import type { KeylessWriteVerification } from "./keyless.ts";
-import { REDACTED, redactSecrets, redactedSecretPaths } from "./redact.ts";
+import { ERROR_CODE } from "../../startup/errors.ts";
 import {
-  assertPayloadWritable,
-  LOCAL_DRY_RUN_MESSAGE,
-  readInstanceConfig,
-  supportsServerDryRun,
-  writeInstanceConfig,
-  type ConfigMethod,
-} from "./io.ts";
+  ClaimRequiredError,
+  InputFileError,
+  UsageError,
+  UserAbortError,
+} from "../../lib/errors.ts";
+import { keyAccess, resolveInstanceTarget } from "../../lib/keyless-target.ts";
+import { Log } from "../../lib/log.ts";
+import { credentialPlaceholder, credentialPlaceholderPaths } from "../../lib/oauth-config.ts";
+import { NEXT_STEPS } from "../../lib/next-steps.ts";
+import { answeredByYes, Prompts } from "../../lib/prompts.ts";
+import { MainLayer, runCliEffect } from "../../lib/runtime.ts";
+import { Output } from "../../lib/ui.ts";
+import { diffLines, hasConfigChanges, writeOutcome } from "./diff.ts";
+import { LOCAL_DRY_RUN_MESSAGE, supportsServerDryRun, type ConfigMethod } from "./io-types.ts";
+import { assertPayloadWritable, readInstanceConfig, writeInstanceConfig } from "./io.ts";
+import { REDACTED, redactSecrets, redactedSecretPaths } from "./redact.ts";
 
-interface ConfigPushOptions {
-  app?: string;
-  instance?: string;
+interface ConfigPushOptions extends AppContextOptions {
   file?: string;
   json?: string;
   dryRun?: boolean;
@@ -50,104 +49,73 @@ const PATCH_OP: Operation = {
   title: "Patching configuration",
 };
 
-export async function configPut(options: ConfigPushOptions): Promise<void> {
-  return configPush(options, PUT_OP);
-}
+const NO_INPUT_MESSAGE =
+  "No input provided. Use --file <path>, --json <string>, or pipe JSON to stdin.\n" +
+  "  Example: clerk config patch --file config.json\n" +
+  '  Example: clerk config patch --json \'{"session":{"lifetime":3600}}\'\n' +
+  "  Example: cat config.json | clerk config patch";
 
-export async function configPatch(options: ConfigPushOptions): Promise<void> {
-  return configPush(options, PATCH_OP);
-}
+/**
+ * The raw config JSON from `--json`, `--file`, or piped stdin, in that order.
+ */
+const readInput = Effect.fn("config.readInput")(function* (options: ConfigPushOptions) {
+  if (options.json) return options.json;
 
-async function configPush(options: ConfigPushOptions, op: Operation): Promise<void> {
-  const target = await resolveInstanceTarget(options);
+  if (options.file) {
+    const path = options.file;
+    const fs = yield* FileSystem.FileSystem;
+    // Only a regular file counts: a directory is "not found", as `Bun.file`
+    // reported it on main.
+    const isFile = yield* fs.stat(path).pipe(
+      Effect.map((info) => info.type === "File"),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!isFile) {
+      return yield* new UsageError({
+        message: `File not found: ${path}`,
+        code: ERROR_CODE.FILE_NOT_FOUND,
+      });
+    }
+    return yield* fs
+      .readFileString(path)
+      .pipe(Effect.mapError((cause) => new InputFileError({ path, cause })));
+  }
 
-  if (target.kind === "keyless" && op.method === "PUT") {
-    throw new CliError(keylessCopy.putNeedsClaimedApplication(await keyAccess(target.keyless)), {
-      code: ERROR_CODE.AUTH_REQUIRED,
+  if (!(yield* Prompts).stdinIsTerminal) {
+    const stdio = yield* Stdio.Stdio;
+    const text = (yield* Stream.mkString(Stream.decodeText(stdio.stdin)).pipe(Effect.orDie)).trim();
+    if (!text) return yield* new UsageError({ message: "No input received from stdin" });
+    return text;
+  }
+
+  return yield* new UsageError({ message: NO_INPUT_MESSAGE });
+});
+
+/**
+ * Parses the raw input into a config object, rejecting anything else.
+ */
+const parsePayload = Effect.fn("config.parsePayload")(function* (rawInput: string) {
+  const payload: unknown = yield* Effect.try({
+    try: () => JSON.parse(rawInput) as unknown,
+    catch: () =>
+      new UsageError({
+        message: "Invalid JSON input. Please provide valid JSON.",
+        code: ERROR_CODE.INVALID_JSON,
+      }),
+  });
+
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+    return yield* new UsageError({
+      message: "Config must be a JSON object.",
+      code: ERROR_CODE.INVALID_JSON,
     });
   }
 
-  const configPayload = parsePayload(await readInput(options));
-  assertNoCredentialPlaceholders(configPayload);
-  assertNoRedactedSecrets(configPayload);
-  await assertPayloadWritable(target, configPayload);
-
-  const shouldWrap = !isInsideGutter();
-  if (shouldWrap) intro(op.title);
-  let closeStatus: "success" | "failed" | "paused" | undefined;
-
-  try {
-    const currentConfig = await withSpinner("Fetching current config...", async () =>
-      readInstanceConfig(target, configPayload),
-    );
-    delete currentConfig.config_version;
-
-    const isPatch = op.method === "PATCH";
-
-    if (!hasConfigChanges(currentConfig, configPayload, isPatch)) {
-      log.info(options.dryRun ? "[dry-run] No changes detected" : "No changes detected");
-      closeStatus = "success";
-      return;
-    }
-
-    const prefix = options.dryRun ? `[dry-run] Proposing ${op.method}` : op.verb;
-    log.info(`\n${prefix} config on ${target.label}:\n`);
-    printDiff(currentConfig, configPayload, isPatch);
-
-    if (options.dryRun && !supportsServerDryRun(target)) {
-      log.success(LOCAL_DRY_RUN_MESSAGE);
-      printNextSteps(NEXT_STEPS.CONFIG_DRY_RUN_PATCH);
-      closeStatus = "success";
-      return;
-    }
-
-    if (!options.dryRun && isHuman() && !options.yes) {
-      if (op.warning) {
-        log.warn(`${op.warning}`);
-      }
-      const ok = await confirm({ message: "Proceed?" });
-      if (!ok) {
-        throwUserAbort();
-      }
-    }
-
-    const spinnerMsg = options.dryRun
-      ? `[dry-run] Validating config on ${target.label}...`
-      : `${op.verb} config on ${target.label}...`;
-    const result = await withSpinner(spinnerMsg, async () =>
-      writeInstanceConfig(target, configPayload, {
-        method: op.method,
-        destructive: options.destructive,
-        dryRun: options.dryRun,
-        failureContext: "Failed to push config",
-      }),
-    );
-    log.data(JSON.stringify(redactSecrets(result.body), null, 2));
-    if (options.dryRun) {
-      log.success("[dry-run] Validation passed — no changes applied");
-      printNextSteps(
-        op.method === "PATCH" ? NEXT_STEPS.CONFIG_DRY_RUN_PATCH : NEXT_STEPS.CONFIG_DRY_RUN_PUT,
-      );
-    } else {
-      reportWriteOutcome(result.verification, "Config pushed successfully");
-      printNextSteps(NEXT_STEPS.CONFIG_PUSH);
-    }
-    closeStatus = "success";
-  } catch (error) {
-    closeStatus = closeStatusForError(error);
-    throw error;
-  } finally {
-    if (shouldWrap) {
-      if (closeStatus === "paused") {
-        pausedOutro();
-      } else if (closeStatus === "failed") {
-        await outro("Failed");
-      } else if (closeStatus === "success") {
-        await outro();
-      }
-    }
-  }
-}
+  // Strip config_version — it's returned by pull but not accepted by the backend
+  const config = { ...(payload as Record<string, unknown>) };
+  delete config.config_version;
+  return config;
+});
 
 /**
  * `clerk deploy`'s `oauth.setup` payload is a template the user fills in.
@@ -155,247 +123,160 @@ async function configPush(options: ConfigPushOptions, op: Operation): Promise<vo
  * credential, so it is refused before any config read or write, dry runs
  * included. The message names fields and placeholders only, never a value.
  */
-function assertNoCredentialPlaceholders(payload: Record<string, unknown>): void {
-  const paths = credentialPlaceholderPaths(payload);
-  if (paths.length === 0) return;
-  const placeholders = paths.map((path) =>
-    credentialPlaceholder(path.slice(path.lastIndexOf(".") + 1)),
-  );
-  throwUsageError(
-    paths.length === 1
-      ? `Nothing was saved: ${paths[0]} still holds its placeholder, ${placeholders[0]}. ` +
-          "Replace it with the real value, then run the command again."
-      : `Nothing was saved: ${new Intl.ListFormat("en", { type: "conjunction" }).format(paths)} ` +
-          `still hold their placeholders (${placeholders.join(", ")}). ` +
-          "Replace them with the real values, then run the command again.",
-  );
-}
+const assertNoCredentialPlaceholders = Effect.fn("config.assertNoCredentialPlaceholders")(
+  function* (payload: Record<string, unknown>) {
+    const paths = credentialPlaceholderPaths(payload);
+    if (paths.length === 0) return;
+    const placeholders = paths.map((path) =>
+      credentialPlaceholder(path.slice(path.lastIndexOf(".") + 1)),
+    );
+    return yield* new UsageError({
+      message:
+        paths.length === 1
+          ? `Nothing was saved: ${paths[0]} still holds its placeholder, ${placeholders[0]}. ` +
+            "Replace it with the real value, then run the command again."
+          : `Nothing was saved: ${new Intl.ListFormat("en", { type: "conjunction" }).format(paths)} ` +
+            `still hold their placeholders (${placeholders.join(", ")}). ` +
+            "Replace them with the real values, then run the command again.",
+    });
+  },
+);
 
 /**
  * `patch` and `put` print secret-named values as `[REDACTED]`. That output fed
  * back in would save the text over the real secret, so it is refused before
  * any config read or write, dry runs included.
  */
-function assertNoRedactedSecrets(payload: Record<string, unknown>): void {
+const assertNoRedactedSecrets = Effect.fn("config.assertNoRedactedSecrets")(function* (
+  payload: Record<string, unknown>,
+) {
   const paths = redactedSecretPaths(payload);
   if (paths.length === 0) return;
-  throwUsageError(
-    paths.length === 1
-      ? `Nothing was saved: ${paths[0]} holds ${REDACTED}, which \`clerk config\` prints in place ` +
+  return yield* new UsageError({
+    message:
+      paths.length === 1
+        ? `Nothing was saved: ${paths[0]} holds ${REDACTED}, which \`clerk config\` prints in place ` +
           "of a secret. Replace it with the real value, then run the command again."
-      : `Nothing was saved: ${new Intl.ListFormat("en", { type: "conjunction" }).format(paths)} ` +
+        : `Nothing was saved: ${new Intl.ListFormat("en", { type: "conjunction" }).format(paths)} ` +
           `hold ${REDACTED}, which \`clerk config\` prints in place of a secret. ` +
           "Replace them with the real values, then run the command again.",
-  );
-}
+  });
+});
 
-/** Parses the raw input into a config object, rejecting anything else. */
-function parsePayload(rawInput: string): Record<string, unknown> {
-  let payload: Record<string, unknown>;
-  try {
-    payload = JSON.parse(rawInput);
-  } catch {
-    throwUsageError(
-      "Invalid JSON input. Please provide valid JSON.",
-      undefined,
-      ERROR_CODE.INVALID_JSON,
-    );
+const configPush = Effect.fn("config.push")(function* (options: ConfigPushOptions, op: Operation) {
+  const target = yield* resolveInstanceTarget({ ...options, cwd: options.cwd ?? process.cwd() });
+
+  if (target.kind === "keyless" && op.method === "PUT") {
+    return yield* new ClaimRequiredError({
+      message: keylessCopy.putNeedsClaimedApplication(yield* keyAccess(target.keyless)),
+    });
   }
 
-  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
-    throwUsageError("Config must be a JSON object.", undefined, ERROR_CODE.INVALID_JSON);
-  }
+  const configPayload = yield* parsePayload(yield* readInput(options));
+  yield* assertNoCredentialPlaceholders(configPayload);
+  yield* assertNoRedactedSecrets(configPayload);
+  yield* assertPayloadWritable(target, configPayload);
 
-  // Strip config_version — it's returned by pull but not accepted by the backend
-  delete payload.config_version;
-  return payload;
-}
+  const output = yield* Output;
+  const log = yield* Log;
+  const { isHuman } = yield* Mode;
+  const isPatch = op.method === "PATCH";
 
-export async function readInput(options: { file?: string; json?: string }): Promise<string> {
-  if (options.json) {
-    return options.json;
-  }
+  const push = Effect.gen(function* () {
+    const currentConfig = {
+      ...(yield* output.withSpinner(
+        "Fetching current config...",
+        readInstanceConfig(target, configPayload),
+      )),
+    };
+    delete currentConfig.config_version;
 
-  if (options.file) {
-    const file = Bun.file(options.file);
-    if (!(await file.exists())) {
-      throwUsageError(`File not found: ${options.file}`, undefined, ERROR_CODE.FILE_NOT_FOUND);
-    }
-    return file.text();
-  }
-
-  if (!process.stdin.isTTY) {
-    const chunks: Buffer[] = [];
-    for await (const chunk of process.stdin) {
-      chunks.push(Buffer.from(chunk));
-    }
-    const text = Buffer.concat(chunks).toString("utf-8").trim();
-    if (!text) {
-      throwUsageError("No input received from stdin");
-    }
-    return text;
-  }
-
-  throwUsageError(
-    "No input provided. Use --file <path>, --json <string>, or pipe JSON to stdin.\n" +
-      "  Example: clerk config patch --file config.json\n" +
-      '  Example: clerk config patch --json \'{"session":{"lifetime":3600}}\'\n' +
-      "  Example: cat config.json | clerk config patch",
-  );
-}
-
-type Change = { path: string; oldVal?: unknown; newVal?: unknown };
-
-/**
- * Recursively collects leaf-level differences between two values.
- *
- * When `patchMode` is true, only keys present in the new (payload) side
- * are walked, so extra keys on the old side are ignored.
- * When false (PUT), keys from both sides are walked so deletions are visible.
- */
-function collectChanges(
-  oldObj: unknown,
-  newObj: unknown,
-  path: string,
-  out: Change[],
-  patchMode: boolean,
-): void {
-  if (JSON.stringify(oldObj) === JSON.stringify(newObj)) return;
-
-  const bothObjects =
-    oldObj != null &&
-    newObj != null &&
-    typeof oldObj === "object" &&
-    typeof newObj === "object" &&
-    !Array.isArray(oldObj) &&
-    !Array.isArray(newObj);
-
-  if (bothObjects) {
-    const keys = patchMode
-      ? Object.keys(newObj as Record<string, unknown>)
-      : [
-          ...new Set([
-            ...Object.keys(oldObj as Record<string, unknown>),
-            ...Object.keys(newObj as Record<string, unknown>),
-          ]),
-        ];
-    for (const key of keys) {
-      collectChanges(
-        (oldObj as Record<string, unknown>)[key],
-        (newObj as Record<string, unknown>)[key],
-        path ? `${path}.${key}` : key,
-        out,
-        patchMode,
+    if (!hasConfigChanges(currentConfig, configPayload, isPatch)) {
+      return yield* log.info(
+        options.dryRun ? "[dry-run] No changes detected" : "No changes detected",
       );
     }
-    return;
-  }
 
-  out.push({ path, oldVal: oldObj, newVal: newObj });
-}
-
-function topLevelKeys(
-  current: Record<string, unknown>,
-  payload: Record<string, unknown>,
-  patchMode: boolean,
-): string[] {
-  return patchMode
-    ? Object.keys(payload)
-    : [...new Set([...Object.keys(current), ...Object.keys(payload)])];
-}
-
-/**
- * Returns true if the payload would change any config values.
- * Uses the same recursive walker as printDiff so partial nested
- * payloads (e.g. patching only session.lifetime) are compared correctly.
- */
-export function hasConfigChanges(
-  current: Record<string, unknown>,
-  payload: Record<string, unknown>,
-  patchMode: boolean,
-): boolean {
-  for (const key of topLevelKeys(current, payload, patchMode)) {
-    const changes: Change[] = [];
-    collectChanges(current[key], payload[key], "", changes, patchMode);
-    if (changes.length > 0) return true;
-  }
-  return false;
-}
-
-/**
- * Prints a diff showing only leaf values that actually changed,
- * grouped by top-level config key.
- *
- * When `patchMode` is true, only keys present in the payload are walked.
- * When false (PUT), all keys from both current and payload are walked
- * so removed keys are visible too.
- */
-export function printDiff(
-  current: Record<string, unknown>,
-  payload: Record<string, unknown>,
-  patchMode: boolean,
-): void {
-  const keys = topLevelKeys(current, payload, patchMode);
-
-  for (const key of keys) {
-    const changes: Change[] = [];
-    collectChanges(current[key], payload[key], "", changes, patchMode);
-    if (changes.length === 0) continue;
-
-    log.raw(`  ${key}:`);
-    for (const { path, oldVal, newVal } of changes) {
-      if (path) {
-        log.raw(`    ${path}:`);
-      }
-      const indent = path ? "      " : "    ";
-      const useColor = isHuman();
-      const leaf = path.split(".").pop() || key;
-      if (oldVal !== undefined) {
-        const line = `${indent}- ${JSON.stringify(redactSecrets(oldVal, leaf))}`;
-        log.raw(useColor ? dim(red(line)) : line);
-      }
-      if (newVal !== undefined) {
-        const line = `${indent}+ ${JSON.stringify(redactSecrets(newVal, leaf))}`;
-        log.raw(useColor ? bold(green(line)) : line);
-      }
+    const prefix = options.dryRun ? `[dry-run] Proposing ${op.method}` : op.verb;
+    yield* log.info(`\n${prefix} config on ${target.label}:\n`);
+    for (const line of diffLines(currentConfig, configPayload, isPatch, isHuman)) {
+      yield* log.raw(line);
     }
-  }
+
+    if (options.dryRun && !supportsServerDryRun(target)) {
+      yield* log.success(LOCAL_DRY_RUN_MESSAGE);
+      return yield* output.nextSteps(NEXT_STEPS.CONFIG_DRY_RUN_PATCH);
+    }
+
+    if (!options.dryRun) {
+      // Agent mode proceeds without asking, as `--yes` does.
+      const answered = options.yes || !isHuman;
+      if (!answered && op.warning) yield* log.warn(op.warning);
+      const ok = yield* (yield* Prompts).confirm({
+        message: "Proceed?",
+        answeredBy: answeredByYes(answered),
+      });
+      if (!ok) return yield* new UserAbortError();
+    }
+
+    const spinnerMsg = options.dryRun
+      ? `[dry-run] Validating config on ${target.label}...`
+      : `${op.verb} config on ${target.label}...`;
+    const result = yield* output.withSpinner(
+      spinnerMsg,
+      writeInstanceConfig(target, configPayload, {
+        method: op.method,
+        destructive: options.destructive,
+        dryRun: options.dryRun,
+        failureContext: "Failed to push config",
+      }),
+    );
+    yield* log.data(JSON.stringify(redactSecrets(result.body), null, 2));
+
+    if (options.dryRun) {
+      yield* log.success("[dry-run] Validation passed — no changes applied");
+      return yield* output.nextSteps(
+        isPatch ? NEXT_STEPS.CONFIG_DRY_RUN_PATCH : NEXT_STEPS.CONFIG_DRY_RUN_PUT,
+      );
+    }
+
+    const outcome = writeOutcome(result.verification, "Config pushed successfully");
+    if (outcome.warning) yield* log.warn(outcome.warning);
+    yield* log.success(outcome.success);
+    yield* output.nextSteps(NEXT_STEPS.CONFIG_PUSH);
+  });
+
+  // The frame opens only once the input is known to be writable, as before:
+  // a usage error prints without one.
+  yield* output.withGutter(op.title, push);
+});
+
+/**
+ * `clerk config patch` as an Effect program: merges the input into the
+ * targeted instance's config after showing the diff.
+ */
+export const configPatchProgram = Effect.fn("config.patch")(function* (options: ConfigPushOptions) {
+  yield* configPush(options, PATCH_OP);
+});
+
+/**
+ * `clerk config put` as an Effect program: replaces the targeted instance's
+ * config with the input after showing the diff.
+ */
+export const configPutProgram = Effect.fn("config.put")(function* (options: ConfigPushOptions) {
+  yield* configPush(options, PUT_OP);
+});
+
+/**
+ * Commander action for `clerk config patch`.
+ */
+export async function configPatch(options: ConfigPushOptions): Promise<void> {
+  await runCliEffect(configPatchProgram(options), MainLayer);
 }
 
 /**
- * Prints what actually took after a write, instead of an unconditional
- * success line. Account-mode writes have no `verification` — the Platform
- * API's response body is the config document, trusted outright. A keyless
- * write only gets a 200/204 for "the request was accepted": Clerk's Backend
- * API silently drops fields it doesn't recognize inside a group rather than
- * rejecting them, so dropped fields are named instead of folded into a
- * "successfully" that isn't true for them.
+ * Commander action for `clerk config put`.
  */
-export function reportWriteOutcome(
-  verification: KeylessWriteVerification | undefined,
-  successMessage: string,
-): void {
-  if (!verification) {
-    log.success(successMessage);
-    return;
-  }
-
-  const { droppedFields, unverifiableGroups } = verification;
-
-  if (droppedFields.length > 0) {
-    const [one, them] =
-      droppedFields.length === 1 ? ["This field", "it"] : ["These fields", "them"];
-    log.warn(
-      `${one} didn't come back in Clerk's Backend API response: ${droppedFields.join(", ")}. ` +
-        `The API ignores field names it doesn't recognise rather than rejecting them, so check ${them} for a typo against the diff above.`,
-    );
-  }
-
-  // Always close with a success line: the write was accepted, and a run that
-  // ends on a warning alone reads as a failure that never happened.
-  log.success(
-    unverifiableGroups.length > 0
-      ? `${successMessage} — ${unverifiableGroups.join(", ")} answered with no body, so ${unverifiableGroups.length === 1 ? "that group" : "those groups"} couldn't be confirmed`
-      : successMessage,
-  );
+export async function configPut(options: ConfigPushOptions): Promise<void> {
+  await runCliEffect(configPutProgram(options), MainLayer);
 }

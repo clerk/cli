@@ -1,15 +1,39 @@
-import { test, expect, beforeEach, afterEach } from "bun:test";
-import { join } from "node:path";
-import { mkdtemp, rm, mkdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { _resetMode } from "../../../startup/mode.ts";
+import { ERROR_CODE, EXIT_CODE } from "../../../startup/errors.ts";
+import {
+  commandLines,
+  type InitScenario,
+  type InitWorld,
+  makeInitWorld,
+  runInit,
+} from "../../../test/lib/init-platform.ts";
+import { failureOf } from "../../../test/lib/platform.ts";
+import {
+  findAction,
+  PROJECT,
+  planInProject,
+  runInProject,
+} from "../../../test/lib/scaffold-platform.ts";
+import { useCaptureLog } from "../../../test/lib/stubs.ts";
+import type { InitOptions } from "../init.ts";
 import { reactVite } from "./react.ts";
-import type { FileAction, ProjectContext } from "./types.ts";
+import type { ProjectContext } from "./types.ts";
 
-let tempDir: string;
+const STRICT_MODE_ENTRY = `import { StrictMode } from "react";
+import ReactDOM from "react-dom/client";
+import App from "./App";
+
+ReactDOM.createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);
+`;
 
 function makeCtx(overrides?: Partial<ProjectContext>): ProjectContext {
   return {
-    cwd: tempDir,
+    cwd: PROJECT,
     framework: {
       dep: "react",
       name: "React",
@@ -27,28 +51,13 @@ function makeCtx(overrides?: Partial<ProjectContext>): ProjectContext {
   };
 }
 
-function findAction(actions: FileAction[], path: string): FileAction {
-  const action = actions.find((a) => a.path === path);
-  if (!action) {
-    const paths = actions.map((a) => a.path).join(", ");
-    throw new Error(`No action found for path "${path}". Available: ${paths}`);
-  }
-  return action;
-}
-
-beforeEach(async () => {
-  tempDir = await mkdtemp(join(tmpdir(), "clerk-react-"));
-});
-
-afterEach(async () => {
-  await rm(tempDir, { recursive: true, force: true });
-});
+/** The plan for `ctx` over a project holding `files`. */
+const plan = async (ctx: ProjectContext, files: Record<string, string> = {}) =>
+  planInProject(reactVite.scaffold(ctx), files);
 
 test("wraps inside StrictMode when present", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/main.tsx"),
-    `import React from "react";
+  const { actions } = await plan(makeCtx(), {
+    "src/main.tsx": `import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 
@@ -58,11 +67,9 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
   </StrictMode>,
 );
 `,
-  );
+  });
 
-  const plan = await reactVite.scaffold(makeCtx());
-
-  const entry = findAction(plan.actions, "src/main.tsx");
+  const entry = findAction(actions, "src/main.tsx");
   expect(entry.type).toBe("modify");
   if (entry.type === "modify") {
     expect(entry.content).toContain("ClerkProvider");
@@ -73,20 +80,46 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
   }
 });
 
+test("plans exactly one entry modify and the env reminder", async () => {
+  expect(await plan(makeCtx(), { "src/main.tsx": STRICT_MODE_ENTRY })).toEqual({
+    actions: [
+      {
+        path: "src/main.tsx",
+        type: "modify",
+        content: [
+          'import { ClerkProvider } from "@clerk/react";',
+          'import { StrictMode } from "react";',
+          'import ReactDOM from "react-dom/client";',
+          'import App from "./App";',
+          "",
+          'ReactDOM.createRoot(document.getElementById("root")!).render(',
+          "  <StrictMode>",
+          '    <ClerkProvider afterSignOutUrl="/">',
+          "<App />",
+          "</ClerkProvider>",
+          "  </StrictMode>,",
+          ");",
+          "",
+        ].join("\n"),
+        description: "Add ClerkProvider import and wrap app root",
+      },
+    ],
+    postInstructions: [
+      "Ensure VITE_CLERK_PUBLISHABLE_KEY is set in your .env (pulled via `clerk env pull`)",
+    ],
+  });
+});
+
 test("wraps App when no StrictMode present", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/main.tsx"),
-    `import ReactDOM from "react-dom/client";
+  const { actions } = await plan(makeCtx(), {
+    "src/main.tsx": `import ReactDOM from "react-dom/client";
 import App from "./App";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(<App />);
 `,
-  );
+  });
 
-  const plan = await reactVite.scaffold(makeCtx());
-
-  const entry = findAction(plan.actions, "src/main.tsx");
+  const entry = findAction(actions, "src/main.tsx");
   expect(entry.type).toBe("modify");
   if (entry.type === "modify") {
     expect(entry.content).toContain('<ClerkProvider afterSignOutUrl="/">');
@@ -96,38 +129,45 @@ ReactDOM.createRoot(document.getElementById("root")!).render(<App />);
 });
 
 test("skips when entry already has ClerkProvider", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/main.tsx"),
-    `import { ClerkProvider } from "@clerk/react";
+  const { actions } = await plan(makeCtx(), {
+    "src/main.tsx": `import { ClerkProvider } from "@clerk/react";
 import App from "./App";
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <ClerkProvider><App /></ClerkProvider>
 );
 `,
-  );
+  });
 
-  const plan = await reactVite.scaffold(makeCtx());
-
-  expect(findAction(plan.actions, "src/main.tsx")).toMatchObject({
+  expect(findAction(actions, "src/main.tsx")).toMatchObject({
     type: "skip",
     skipReason: "Already has ClerkProvider",
   });
 });
 
 test("returns empty actions with post-instruction when no entry file found", async () => {
-  const plan = await reactVite.scaffold(makeCtx());
+  const { actions, postInstructions } = await plan(makeCtx());
 
-  expect(plan.actions).toHaveLength(0);
-  expect(plan.postInstructions.some((i) => i.includes("ClerkProvider"))).toBe(true);
-  expect(plan.postInstructions.some((i) => i.includes("@clerk/react"))).toBe(true);
+  expect(actions).toHaveLength(0);
+  expect(postInstructions.some((i) => i.includes("ClerkProvider"))).toBe(true);
+  expect(postInstructions.some((i) => i.includes("@clerk/react"))).toBe(true);
+});
+
+test("an entry file that can't be read fails the plan with the file's error", async () => {
+  const exit = await runInProject(
+    reactVite.scaffold(makeCtx()),
+    { "src/main.tsx": STRICT_MODE_ENTRY },
+    { unreadable: ["src/main.tsx"] },
+  );
+
+  expect(failureOf(exit)).toMatchObject({
+    _tag: "ProjectFileError",
+    path: `${PROJECT}/src/main.tsx`,
+  });
 });
 
 test("uses .jsx extension when typescript is false", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/main.jsx"),
-    `import React from "react";
+  const { actions } = await plan(makeCtx({ typescript: false }), {
+    "src/main.jsx": `import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 
@@ -137,50 +177,30 @@ ReactDOM.createRoot(document.getElementById("root")).render(
   </StrictMode>,
 );
 `,
-  );
+  });
 
-  const plan = await reactVite.scaffold(makeCtx({ typescript: false }));
-
-  const entry = findAction(plan.actions, "src/main.jsx");
+  const entry = findAction(actions, "src/main.jsx");
   expect(entry.type).toBe("modify");
 });
 
 test("finds root main.tsx when srcDir is false", async () => {
-  await Bun.write(
-    join(tempDir, "main.tsx"),
-    `import ReactDOM from "react-dom/client";
+  const { actions } = await plan(makeCtx({ srcDir: false }), {
+    "main.tsx": `import ReactDOM from "react-dom/client";
 import App from "./App";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(<App />);
 `,
-  );
+  });
 
-  const plan = await reactVite.scaffold(makeCtx({ srcDir: false }));
-
-  const entry = findAction(plan.actions, "main.tsx");
+  const entry = findAction(actions, "main.tsx");
   expect(entry.type).toBe("modify");
 });
 
 test("adds auth header in entry during bootstrap with Tailwind", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/main.tsx"),
-    `import { StrictMode } from "react";
-import ReactDOM from "react-dom/client";
-import App from "./App";
-
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
-`,
-  );
-
-  const plan = await reactVite.scaffold(
-    makeCtx({ isBootstrap: true, deps: { tailwindcss: "4.0.0" } }),
-  );
-  const entry = findAction(plan.actions, "src/main.tsx");
+  const { actions } = await plan(makeCtx({ isBootstrap: true, deps: { tailwindcss: "4.0.0" } }), {
+    "src/main.tsx": STRICT_MODE_ENTRY,
+  });
+  const entry = findAction(actions, "src/main.tsx");
 
   expect(entry.type).toBe("modify");
   if (entry.type !== "modify") throw new Error("Expected modify action");
@@ -197,23 +217,8 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
 });
 
 test("does not add auth header for non-bootstrap init", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/main.tsx"),
-    `import { StrictMode } from "react";
-import ReactDOM from "react-dom/client";
-import App from "./App";
-
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
-`,
-  );
-
-  const plan = await reactVite.scaffold(makeCtx());
-  const entry = findAction(plan.actions, "src/main.tsx");
+  const { actions } = await plan(makeCtx(), { "src/main.tsx": STRICT_MODE_ENTRY });
+  const entry = findAction(actions, "src/main.tsx");
 
   expect(entry.type).toBe("modify");
   if (entry.type !== "modify") throw new Error("Expected modify action");
@@ -225,23 +230,10 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
 });
 
 test("uses plain styles for auth header when no Tailwind", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/main.tsx"),
-    `import { StrictMode } from "react";
-import ReactDOM from "react-dom/client";
-import App from "./App";
-
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
-`,
-  );
-
-  const plan = await reactVite.scaffold(makeCtx({ isBootstrap: true, deps: {} }));
-  const entry = findAction(plan.actions, "src/main.tsx");
+  const { actions } = await plan(makeCtx({ isBootstrap: true, deps: {} }), {
+    "src/main.tsx": STRICT_MODE_ENTRY,
+  });
+  const entry = findAction(actions, "src/main.tsx");
 
   expect(entry.type).toBe("modify");
   if (entry.type !== "modify") throw new Error("Expected modify action");
@@ -252,16 +244,166 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
 });
 
 test("includes env var post-instruction", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/main.tsx"),
-    `import ReactDOM from "react-dom/client";
+  const { postInstructions } = await plan(makeCtx(), {
+    "src/main.tsx": `import ReactDOM from "react-dom/client";
 import App from "./App";
 ReactDOM.createRoot(document.getElementById("root")!).render(<App />);
 `,
+  });
+
+  expect(postInstructions.some((i) => i.includes("VITE_CLERK_PUBLISHABLE_KEY"))).toBe(true);
+});
+
+// `clerk init` in a React project held in memory, over the real service graph.
+describe("clerk init in an in-memory React project", () => {
+  const captured = useCaptureLog();
+  let world: InitWorld;
+
+  beforeEach(() => {
+    world = makeInitWorld();
+  });
+
+  afterEach(() => {
+    _resetMode();
+  });
+
+  const PACKAGE_JSON = JSON.stringify({
+    name: "web",
+    dependencies: { react: "19.0.0", vite: "6.0.0" },
+  });
+  const ENV_STEP =
+    "Ensure VITE_CLERK_PUBLISHABLE_KEY is set in your .env.local (pulled via `clerk env pull`)";
+  const DETECTED = ["", "Detected React", "", "Installing @clerk/react for React...", ""];
+  const MANUAL_KEY_STEPS = [
+    "",
+    "  Set up Clerk for React:",
+    "    React requires API keys — set them up manually:",
+    "    clerk init --app <app_id>",
+    "    clerk env pull",
+    "",
+    "No package runner found on PATH (looked for bunx, npx, pnpm, yarn). Install one and run `npx skills add <source>` manually.",
+  ];
+
+  const run = async (options: InitOptions = {}, scenario: InitScenario = {}) =>
+    runInit(world, options, { mode: "agent", onPath: ["npm"], ...scenario });
+  const err = () => Bun.stripANSI(captured.err);
+
+  test("an agent's run wraps the entry in ClerkProvider and prints the manual key steps", async () => {
+    await world.write({
+      "package.json": PACKAGE_JSON,
+      "tsconfig.json": "{}",
+      "src/main.tsx": STRICT_MODE_ENTRY,
+    });
+
+    const result = await run();
+
+    expect(result.error).toBeUndefined();
+    const plan = await planInProject(reactVite.scaffold(makeCtx({ envFile: ".env.local" })), {
+      "src/main.tsx": STRICT_MODE_ENTRY,
+    });
+    expect(await world.read("src/main.tsx")).toBe(
+      plan.actions[0]?.type === "modify" ? plan.actions[0].content : undefined,
+    );
+    expect(captured.out).toBe("");
+    expect(err()).toBe(
+      [
+        ...DETECTED,
+        "clerk init will make the following changes:",
+        "",
+        "  MODIFY  src/main.tsx — Add ClerkProvider import and wrap app root",
+        "",
+        "  After scaffolding, you'll need to:",
+        `  • ${ENV_STEP}`,
+        "",
+        "",
+        "✓ Clerk has been set up in your project",
+        "",
+        "  ~ src/main.tsx",
+        "",
+        ...MANUAL_KEY_STEPS,
+      ].join("\n"),
+    );
+    expect(commandLines(result.spawned)).toEqual(["npm install --ignore-scripts @clerk/react"]);
+    expect(result.stage).toBe("done");
+  });
+
+  test("an entry that already has ClerkProvider is left alone", async () => {
+    const entry = 'import { ClerkProvider } from "@clerk/react";\n';
+    await world.write({
+      "package.json": PACKAGE_JSON,
+      "tsconfig.json": "{}",
+      "src/main.tsx": entry,
+    });
+
+    const result = await run();
+
+    expect(result.error).toBeUndefined();
+    expect(await world.read("src/main.tsx")).toBe(entry);
+    expect(err()).toBe(
+      [...DETECTED, "No files to scaffold, but:", `  • ${ENV_STEP}`, ...MANUAL_KEY_STEPS].join(
+        "\n",
+      ),
+    );
+    expect(commandLines(result.spawned)).toEqual(["npm install --ignore-scripts @clerk/react"]);
+    expect(result.stage).toBe("done");
+  });
+
+  test("a project without an entry file is told to add ClerkProvider itself", async () => {
+    await world.write({ "package.json": PACKAGE_JSON });
+
+    const result = await run();
+
+    expect(result.error).toBeUndefined();
+    expect(err()).toBe(
+      [
+        ...DETECTED,
+        "No files to scaffold, but:",
+        "  • Wrap your app root with <ClerkProvider> from @clerk/react in your entry file (e.g., main.tsx). See: https://clerk.com/docs/react/getting-started/quickstart",
+        `  • ${ENV_STEP}`,
+        ...MANUAL_KEY_STEPS,
+      ].join("\n"),
+    );
+    expect(result.stage).toBe("done");
+  });
+
+  test("an entry file that can't be read fails at the scaffold stage", async () => {
+    await world.write({ "package.json": PACKAGE_JSON, "src/main.jsx": "" });
+    const entry = `${PROJECT}/src/main.jsx`;
+
+    const result = await run({}, { unreadable: [entry] });
+
+    expect(result.error).toEqual({
+      kind: "unexpected",
+      message: `PermissionDenied: FileSystem.readFileString (${entry})`,
+    });
+    expect(err()).toBe(DETECTED.slice(0, -1).join("\n"));
+    expect(result.stage).toBe("scaffold");
+  });
+
+  test.each([
+    [{ dryRun: true }, "--dry-run isn't supported for React yet."],
+    [{ json: true }, "--json isn't supported for React yet."],
+  ] satisfies [InitOptions, string][])(
+    "%o is a usage error before anything runs",
+    async (options, message) => {
+      await world.write({
+        "package.json": PACKAGE_JSON,
+        "tsconfig.json": "{}",
+        "src/main.tsx": STRICT_MODE_ENTRY,
+      });
+
+      const result = await run(options);
+
+      expect(result.error).toEqual({
+        kind: "cli",
+        message,
+        code: ERROR_CODE.USAGE_ERROR,
+        exitCode: EXIT_CODE.USAGE,
+      });
+      expect(captured.out).toBe("");
+      expect(captured.err).toBe("");
+      expect(await world.read("src/main.tsx")).toBe(STRICT_MODE_ENTRY);
+      expect(result.stage).toBe("detect");
+    },
   );
-
-  const plan = await reactVite.scaffold(makeCtx());
-
-  expect(plan.postInstructions.some((i) => i.includes("VITE_CLERK_PUBLISHABLE_KEY"))).toBe(true);
 });

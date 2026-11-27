@@ -7,9 +7,11 @@
  * statement differ, so both scaffolders delegate here.
  */
 import { join } from "node:path";
+import { Effect, FileSystem, Schema } from "effect";
+import type { ProjectFileError } from "../../../lib/errors.js";
 import { safeAddImport } from "./transformations.js";
 import { maskCommentsAndStrings } from "./source-scan.js";
-import { findFirstFile } from "./helpers.js";
+import { findFirstFile, readProjectFile } from "./helpers.js";
 import type { FileAction, ProjectContext, ScaffoldPlan } from "./types.js";
 
 export type ServerFrameworkConfig = {
@@ -53,27 +55,29 @@ function entryCandidates(): string[] {
 /** Directories that contain build output, never source to scaffold into. */
 const BUILD_DIRS = new Set(["dist", "build", "out", "lib"]);
 
-/** Read the package.json "main" field so custom entry points are found first. */
-async function readPackageMain(cwd: string): Promise<string | null> {
-  try {
-    const pkg = await Bun.file(join(cwd, "package.json")).json();
-    if (typeof pkg.main !== "string") return null;
+const PackageMain = Schema.fromJsonString(Schema.Struct({ main: Schema.String }));
 
-    const main = pkg.main.replace(/^\.\//, "");
-    // "main" often points at compiled output (e.g. dist/index.js) — skip it so
-    // we scaffold into source, not build artifacts.
-    if (BUILD_DIRS.has(main.split("/")[0]!)) return null;
-    return main;
-  } catch {
-    return null;
-  }
-}
+/**
+ * Read the package.json "main" field so custom entry points are found first.
+ * A missing, unreadable, or malformed package.json has no "main".
+ */
+const readPackageMain = (cwd: string) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFileString(join(cwd, "package.json"))).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(PackageMain)),
+    Effect.map((pkg) => {
+      const main = pkg.main.replace(/^\.\//, "");
+      // "main" often points at compiled output (e.g. dist/index.js) — skip it so
+      // we scaffold into source, not build artifacts.
+      return BUILD_DIRS.has(main.split("/")[0]!) ? null : main;
+    }),
+    Effect.orElseSucceed(() => null),
+  );
 
-async function findEntryFile(ctx: ProjectContext): Promise<string | null> {
-  const main = await readPackageMain(ctx.cwd);
+const findEntryFile = Effect.fn("nodeServer.findEntryFile")(function* (ctx: ProjectContext) {
+  const main = yield* readPackageMain(ctx.cwd);
   const candidates = main ? [main, ...entryCandidates()] : entryCandidates();
-  return findFirstFile(ctx.cwd, candidates);
-}
+  return yield* findFirstFile(ctx.cwd, candidates);
+});
 
 /**
  * Find the end of the statement starting at `startIdx` — the first `;` or
@@ -108,14 +112,14 @@ function isCommonJs(masked: string): boolean {
 }
 
 /** Scaffold the Clerk middleware/plugin into a Node server entry file. */
-async function scaffoldServerEntry(
+const scaffoldServerEntry = Effect.fn("nodeServer.scaffoldServerEntry")(function* (
   ctx: ProjectContext,
   config: ServerFrameworkConfig,
-): Promise<ServerEntry> {
-  const entryPath = await findEntryFile(ctx);
+): Effect.fn.Return<ServerEntry, ProjectFileError, FileSystem.FileSystem> {
+  const entryPath = yield* findEntryFile(ctx);
   if (!entryPath) return { action: null, wired: false, entryPath: null };
 
-  const content = await Bun.file(join(ctx.cwd, entryPath)).text();
+  const content = yield* readProjectFile(ctx.cwd, entryPath);
 
   // Only the framework's own SDK counts as already-configured — an unrelated
   // Clerk package (e.g. @clerk/backend for manual token checks) must not
@@ -168,17 +172,17 @@ async function scaffoldServerEntry(
     description: config.description,
   };
   return { action, wired: true, entryPath };
-}
+});
 
 /**
  * Build the full scaffold plan for a Node server framework: wire the entry
  * file and print the setup instructions that wiring can't cover.
  */
-export async function scaffoldServerFramework(
+export const scaffoldServerFramework = Effect.fn("nodeServer.scaffoldServerFramework")(function* (
   ctx: ProjectContext,
   config: ServerFrameworkConfig,
-): Promise<ScaffoldPlan> {
-  const { action, wired, entryPath } = await scaffoldServerEntry(ctx, config);
+) {
+  const { action, wired, entryPath } = yield* scaffoldServerEntry(ctx, config);
 
   return {
     actions: action ? [action] : [],
@@ -187,5 +191,5 @@ export async function scaffoldServerFramework(
       `Ensure ${ctx.framework.envVar} and CLERK_SECRET_KEY are set in your ${ctx.envFile} (pulled via \`clerk env pull\`), and load them before Clerk imports — e.g. \`node --env-file=${ctx.envFile} ${entryPath ?? "index.js"}\``,
       `Protect routes with \`getAuth()\` and \`clerkClient\`: ${config.docsUrl}`,
     ],
-  };
-}
+  } satisfies ScaffoldPlan;
+});

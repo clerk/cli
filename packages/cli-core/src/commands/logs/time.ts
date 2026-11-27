@@ -4,7 +4,7 @@
  * person types into that.
  */
 
-import { throwUsageError } from "../../lib/errors.ts";
+import { throwUsageError } from "../../startup/errors.ts";
 
 const DURATION_UNITS_MS = {
   s: 1_000,
@@ -101,21 +101,3 @@ export type TimeRangeOptions = {
   from?: number;
   to?: number;
 };
-
-/** The API's time bounds, or a usage error for a range that can't match anything. */
-export function resolveTimeRange(
-  options: TimeRangeOptions,
-  now: number = Date.now(),
-): { after?: number; before?: number } {
-  if (options.since !== undefined && options.from !== undefined) {
-    throwUsageError("Pass either --since or --from, not both.");
-  }
-
-  const after = options.since !== undefined ? now - options.since : options.from;
-  const before = options.to;
-  if (after !== undefined && before !== undefined && after > before) {
-    const start = options.since !== undefined ? "--since" : "--from";
-    throwUsageError(`${start} must start before --to.`);
-  }
-  return { after, before };
-}

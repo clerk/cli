@@ -1,7 +1,5 @@
 import type { Command, OptionValues } from "@commander-js/extra-typings";
 import type { Program } from "../../cli-program.ts";
-import { check } from "./mcp/check.ts";
-import { configure } from "./mcp/configure.ts";
 
 /** The target and output options every `clerk agents mcp` subcommand takes. */
 function withTargetOptions<Args extends unknown[], Opts extends OptionValues>(
@@ -50,7 +48,11 @@ export function registerAgents(program: Program): void {
         description: "Target an application directly and emit JSON",
       },
     ])
-    .action(configure);
+    .action(async (url: string, options) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { configure } = await import("./mcp/configure.ts");
+      await configure(url, options);
+    });
 
   withTargetOptions(
     mcp
@@ -73,5 +75,9 @@ export function registerAgents(program: Program): void {
         description: "Check production's only MCP server and emit JSON",
       },
     ])
-    .action(check);
+    .action(async (url: string | undefined, options) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { check } = await import("./mcp/check.ts");
+      await check(url, options);
+    });
 }

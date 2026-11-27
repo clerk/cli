@@ -24,7 +24,7 @@
  *   return;
  * }
  */
-import { CliError, ERROR_CODE, EXIT_CODE } from "../lib/errors.ts";
+import { CliError, ERROR_CODE, EXIT_CODE } from "./errors.ts";
 
 /**
  * Parse `CLERK_EXPERIMENTAL` into the set of experiments it turns on.

@@ -7,8 +7,8 @@ import {
   fetchLatestVersion,
 } from "./update-check.ts";
 import * as mode from "./mode.ts";
-import * as fetchMod from "../lib/fetch.ts";
-import { ERROR_CODE, EXIT_CODE } from "../lib/errors.ts";
+import * as fetchMod from "./fetch.ts";
+import { ERROR_CODE, EXIT_CODE } from "./errors.ts";
 
 // ── inferChannelFromVersion ───────────────────────────────────────────────────
 

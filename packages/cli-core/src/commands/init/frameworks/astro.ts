@@ -1,21 +1,26 @@
 import { join } from "node:path";
+import { Effect } from "effect";
 import { parseModule, builders } from "magicast";
 import {
   authComponentName,
   authFileSpecs,
-  findFirstFile,
   hasClerkImport,
   hasTailwindStyles,
   headerHtmlBlock,
   htmlAuthComponentMarkup,
   printModule,
+  scriptExt,
+  SIGN_ROUTE_ENV_VARS,
+} from "./templates.js";
+import {
+  fileExists,
+  findFirstFile,
+  readProjectFile,
   scaffoldAuthFiles,
   scaffoldConfigFile,
   scaffoldEnvVars,
-  scriptExt,
-  SIGN_ROUTE_ENV_VARS,
 } from "./helpers.js";
-import type { FileAction, FrameworkScaffold, ProjectContext, ScaffoldPlan } from "./types.js";
+import type { FrameworkScaffold, FileAction, ProjectContext, ScaffoldPlan } from "./types.js";
 
 function middlewareContent(): string {
   return `import { clerkMiddleware } from "@clerk/astro/server";
@@ -85,7 +90,7 @@ function addClerkIntegration(content: string, enableSsr = false): string {
   return result;
 }
 
-async function scaffoldConfig(ctx: ProjectContext): Promise<FileAction> {
+function scaffoldConfig(ctx: ProjectContext) {
   return scaffoldConfigFile(ctx.cwd, {
     candidates: ["astro.config.mjs", "astro.config.ts", "astro.config.js"],
     existsCheck: "@clerk/astro",
@@ -98,28 +103,27 @@ async function scaffoldConfig(ctx: ProjectContext): Promise<FileAction> {
       type: "skip",
       path: "astro.config.mjs",
       skipReason: "No Astro config file found — create one and add clerk() integration manually",
-    },
+    } satisfies FileAction,
   });
 }
 
-async function scaffoldMiddleware(ctx: ProjectContext): Promise<FileAction> {
+const scaffoldMiddleware = Effect.fn("astro.scaffoldMiddleware")(function* (ctx: ProjectContext) {
   const ext = scriptExt(ctx);
   const path = `src/middleware.${ext}`;
-  const file = Bun.file(join(ctx.cwd, path));
 
-  if (!(await file.exists())) {
+  if (!(yield* fileExists(join(ctx.cwd, path)))) {
     return {
       path,
       type: "create",
       content: middlewareContent(),
       description: "Create Clerk middleware with onRequest export",
-    };
+    } satisfies FileAction;
   }
 
-  const content = await file.text();
+  const content = yield* readProjectFile(ctx.cwd, path);
 
   if (hasClerkImport(content)) {
-    return { type: "skip", path, skipReason: "Already has Clerk middleware" };
+    return { type: "skip", path, skipReason: "Already has Clerk middleware" } satisfies FileAction;
   }
 
   // Existing non-Clerk middleware — skip to avoid overwriting user code
@@ -127,8 +131,8 @@ async function scaffoldMiddleware(ctx: ProjectContext): Promise<FileAction> {
     type: "skip",
     path,
     skipReason: "Existing middleware found — add clerkMiddleware() manually",
-  };
-}
+  } satisfies FileAction;
+});
 
 const ASTRO_HEADER_IMPORT = `import { Show, SignInButton, SignUpButton, UserButton } from "@clerk/astro/components";`;
 
@@ -148,13 +152,16 @@ function addAstroFrontmatterImport(content: string, importLine: string): string 
  * Inject an auth header into the Astro layout file during bootstrap.
  * Adds the necessary component import and inserts the header before `<slot />`.
  */
-async function scaffoldLayout(ctx: ProjectContext, tailwind: boolean): Promise<FileAction | null> {
+const scaffoldLayout = Effect.fn("astro.scaffoldLayout")(function* (
+  ctx: ProjectContext,
+  tailwind: boolean,
+) {
   if (!ctx.isBootstrap) return null;
 
-  const layoutPath = await findFirstFile(ctx.cwd, ["src/layouts/Layout.astro"]);
+  const layoutPath = yield* findFirstFile(ctx.cwd, ["src/layouts/Layout.astro"]);
   if (!layoutPath) return null;
 
-  let content = await Bun.file(join(ctx.cwd, layoutPath)).text();
+  let content = yield* readProjectFile(ctx.cwd, layoutPath);
 
   if (!content.includes("<slot")) return null;
 
@@ -168,23 +175,23 @@ async function scaffoldLayout(ctx: ProjectContext, tailwind: boolean): Promise<F
     type: "modify",
     content,
     description: "Add auth header with Clerk components to layout",
-  };
-}
+  } satisfies FileAction;
+});
 
 /** Check if the Astro config contains an i18n configuration. */
-async function hasAstroI18n(cwd: string): Promise<boolean> {
-  const configPath = await findFirstFile(cwd, [
+const hasAstroI18n = Effect.fn("astro.hasAstroI18n")(function* (cwd: string) {
+  const configPath = yield* findFirstFile(cwd, [
     "astro.config.mjs",
     "astro.config.ts",
     "astro.config.js",
   ]);
   if (!configPath) return false;
 
-  const content = await Bun.file(join(cwd, configPath)).text();
+  const content = yield* readProjectFile(cwd, configPath);
   // Strip comments before matching to avoid false positives on commented-out config
   const stripped = content.replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
   return /\bi18n\s*:/.test(stripped);
-}
+});
 
 export const astro: FrameworkScaffold = {
   name: "Astro",
@@ -193,24 +200,27 @@ export const astro: FrameworkScaffold = {
 
   matches: (ctx) => ctx.framework.dep === "astro",
 
-  async scaffold(ctx: ProjectContext): Promise<ScaffoldPlan> {
+  scaffold: Effect.fn("astro.scaffold")(function* (ctx: ProjectContext) {
     const tailwind = hasTailwindStyles(ctx);
     const [configAction, middlewareAction, layoutAction, authActions, envAction, i18n] =
-      await Promise.all([
-        scaffoldConfig(ctx),
-        scaffoldMiddleware(ctx),
-        scaffoldLayout(ctx, tailwind),
-        scaffoldAuthFiles(
-          ctx.cwd,
-          authFileSpecs({
-            path: (kind) => `src/pages/${kind}.astro`,
-            content: (kind) => authPageContent(kind, tailwind),
-            surface: "page",
-          }),
-        ),
-        scaffoldEnvVars(ctx, SIGN_ROUTE_ENV_VARS.astro),
-        hasAstroI18n(ctx.cwd),
-      ]);
+      yield* Effect.all(
+        [
+          scaffoldConfig(ctx),
+          scaffoldMiddleware(ctx),
+          scaffoldLayout(ctx, tailwind),
+          scaffoldAuthFiles(
+            ctx.cwd,
+            authFileSpecs({
+              path: (kind) => `src/pages/${kind}.astro`,
+              content: (kind) => authPageContent(kind, tailwind),
+              surface: "page",
+            }),
+          ),
+          scaffoldEnvVars(ctx, SIGN_ROUTE_ENV_VARS.astro),
+          hasAstroI18n(ctx.cwd),
+        ],
+        { concurrency: "unbounded" },
+      );
 
     const actions = [
       configAction,
@@ -233,6 +243,6 @@ export const astro: FrameworkScaffold = {
     return {
       actions,
       postInstructions,
-    };
-  },
+    } satisfies ScaffoldPlan;
+  }),
 };

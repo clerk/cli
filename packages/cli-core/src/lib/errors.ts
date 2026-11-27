@@ -1,617 +1,1270 @@
-import type { Example } from "../startup/help.ts";
-import { isAgent } from "../startup/mode.ts";
+/**
+ * Tagged errors for the Effect code path, and the single boundary that turns
+ * them into the {@link Failure} the global handler renders.
+ *
+ * Effect programs fail with these so each function's signature lists what it
+ * can produce. `runCliEffect` maps a program's failure through
+ * {@link toFailure} before rejecting, so the global handler in
+ * `cli-program.ts`, exit codes, and telemetry read plain data and never load
+ * Effect.
+ */
 
-/** Standard process exit codes used by the CLI. */
-export const EXIT_CODE = {
-  /** Clean exit, no error. */
-  SUCCESS: 0,
-  /** General runtime error. */
-  GENERAL: 1,
-  /** Invalid arguments or options. */
-  USAGE: 2,
-  /** Interrupted by Ctrl+C (128 + SIGINT signal 2). */
-  SIGINT: 130,
-} as const;
-
-type ExitCode = (typeof EXIT_CODE)[keyof typeof EXIT_CODE];
+import { Effect, Schema } from "effect";
+import type { HttpClientError } from "effect/http";
+import {
+  AUTH_ERROR_REASON,
+  type AuthErrorReason,
+  BILLING_ERROR_REASON,
+  docsUrlForMode,
+  ERROR_CODE,
+  type ErrorCode,
+  errorMessage,
+  EXIT_CODE,
+  parseApiBody,
+} from "../startup/errors.ts";
+import { ABORTED, apiFailure, type Failure, failureOfThrown } from "../startup/failure.ts";
 
 /**
- * Machine-readable error codes for programmatic consumption.
- *
- * Agents and CI scripts can branch on these codes instead of regex-matching
- * error messages. Every {@link CliError} should include a code from this list.
+ * A command example shown under an error.
  */
-export const ERROR_CODE = {
-  /** Not authenticated — run `clerk auth login` or set an API key. */
-  AUTH_REQUIRED: "auth_required",
-  /** No project linked to this directory. */
-  NOT_LINKED: "not_linked",
-  /** API key has wrong prefix (e.g. sk_ where ak_ expected). */
-  INVALID_KEY_FORMAT: "invalid_key_format",
-  /** Invalid command arguments or options. */
-  USAGE_ERROR: "usage_error",
-  /** Referenced instance not found. */
-  INSTANCE_NOT_FOUND: "instance_not_found",
-  /** Referenced application not found or has no matching resources. */
-  APP_NOT_FOUND: "app_not_found",
-  /** Secret key unavailable for the target instance. */
-  NO_SECRET_KEY: "no_secret_key",
-  /** File not found on disk. */
-  FILE_NOT_FOUND: "file_not_found",
-  /** A webhook signature failed local HMAC verification. */
-  INVALID_WEBHOOK_SIGNATURE: "invalid_webhook_signature",
-  /** Input is not valid JSON or not an object. */
-  INVALID_JSON: "invalid_json",
-  /** A `clerk api -d` body arrived visibly mangled by shell quoting — stripped or wrapped. */
-  INVALID_JSON_SHELL_QUOTING: "invalid_json_shell_quoting",
-  /** Failed to fetch or parse the OpenAPI catalog. */
-  CATALOG_ERROR: "catalog_error",
-  /** Doctor checks found issues. */
-  DOCTOR_FAILED: "doctor_failed",
-  /**
-   * A doctor check threw instead of returning a result, so nothing was learned
-   * about what it was meant to verify. Distinct from {@link DOCTOR_FAILED},
-   * which means every check ran and one of them found a real problem with the
-   * user's integration — a bug in the CLI and a broken project are different
-   * things to chase.
-   */
-  DOCTOR_CHECK_CRASHED: "doctor_check_crashed",
-  /** Frontend API request failed. */
-  FAPI_ERROR: "fapi_error",
-  /** Subscription plan does not cover the dev instance's enabled features. */
-  PLAN_INSUFFICIENT: "plan_insufficient",
-  /** Application already has a production instance; flow should re-derive state. */
-  PRODUCTION_INSTANCE_EXISTS: "production_instance_exists",
-  /** `home_url` is a provider domain (e.g. *.vercel.app) and not allowed. */
-  PROVIDER_DOMAIN_NOT_ALLOWED: "provider_domain_not_allowed",
-  /** `home_url` is already claimed by another instance. */
-  HOME_URL_TAKEN: "home_url_taken",
-  /** PLAPI rejected a request parameter as malformed. */
-  FORM_PARAM_INVALID: "form_param_invalid",
-  /** Impersonation isn't enabled on the app's subscription plan. */
-  IMPERSONATION_NOT_ENABLED: "impersonation_not_enabled",
-  /** Actor token creation rejected because the impersonation quota is exhausted. */
-  IMPERSONATION_LIMIT_EXCEEDED: "impersonation_limit_exceeded",
-  /** Actor token already accepted — revoking now requires `--user` to end the session. */
-  ACTOR_TOKEN_ALREADY_ACCEPTED: "actor_token_already_accepted",
-  /** No active impersonation session matched the operator's actor stamp. */
-  IMPERSONATION_SESSION_NOT_FOUND: "impersonation_session_not_found",
-  /** No MCP client detected on the system. */
-  MCP_NO_CLIENT_DETECTED: "mcp_no_client_detected",
-  /** Requested MCP client is not in the supported registry. */
-  MCP_CLIENT_NOT_SUPPORTED: "mcp_client_not_supported",
-  /** Existing MCP client config is malformed or has a conflicting entry. */
-  MCP_CLIENT_CONFIG_INVALID: "mcp_client_config_invalid",
-  /** The resolved MCP URL (`CLERK_MCP_URL` / env profile / hosted default) is malformed or uses a non-http(s) scheme. */
-  MCP_URL_REQUIRED: "mcp_url_required",
-  /** The target client's own CLI (e.g. `claude`, `code`) is not on PATH, so registration can't be delegated to it. */
-  MCP_CLIENT_CLI_NOT_FOUND: "mcp_client_cli_not_found",
-  /** The target client's own CLI exited non-zero or timed out while registering/removing the entry. */
-  MCP_CLIENT_CLI_FAILED: "mcp_client_cli_failed",
-  /** An editor launched the `clerk mcp run` bridge, removed in clerk 4.0; `clerk mcp install` replaces the entry. */
-  MCP_BRIDGE_REMOVED: "mcp_bridge_removed",
-  /** No supported framework could be detected in the target directory. */
-  FRAMEWORK_UNDETECTED: "framework_undetected",
-  /** The detected framework has no `clerk init` bootstrap generator. */
-  BOOTSTRAP_UNSUPPORTED: "bootstrap_unsupported",
-  /** A third-party generator (create-next-app et al) failed or produced nothing. */
-  GENERATOR_FAILED: "generator_failed",
-  /** The target project directory is already taken. */
-  PROJECT_DIR_EXISTS: "project_dir_exists",
-  /** Self-update failed for a reason the installer didn't attribute. */
-  UPDATE_FAILED: "update_failed",
-  /** Self-update needs elevated permissions. */
-  UPDATE_PERMISSION_DENIED: "update_permission_denied",
-  /** The installer that owns this binary isn't on PATH. */
-  INSTALLER_NOT_FOUND: "installer_not_found",
-  /** The npm registry was unreachable. */
-  REGISTRY_UNREACHABLE: "registry_unreachable",
-  /** The command is experimental and its `CLERK_EXPERIMENTAL` name isn't set. */
-  EXPERIMENT_DISABLED: "experiment_disabled",
-  /** Production instance was created but came back without a domain. */
-  DEPLOY_DOMAIN_MISSING: "deploy_domain_missing",
-  /**
-   * `clerk deploy --domain` found a production instance whose domain Clerk
-   * hasn't returned yet, so the requested domain couldn't be checked against it.
-   * Unlike `production_instance_exists`, the domain may be the right one: the
-   * next step is to wait for it, not to ask the user.
-   */
-  DEPLOY_DOMAIN_UNCHECKED: "deploy_domain_unchecked",
-  /**
-   * `clerk deploy` stopped with the deploy unfinished and something left for
-   * the user to do: they skipped an OAuth provider. (Skipping the DNS check is
-   * not a pause — the run carries on and ends as a success.) The three codes
-   * below are one situation each, rather than one code plus a modifier, so
-   * telling them apart never means joining `error_code` against `exit_code`.
-   */
-  DEPLOY_PAUSED: "deploy_paused",
-  /** The user interrupted a `clerk deploy` prompt after the production instance existed. */
-  DEPLOY_CANCELLED: "deploy_cancelled",
-  /** Every DNS component verified; Clerk had not finished provisioning yet. Nobody is waiting on the user. */
-  DEPLOY_FINALIZING: "deploy_finalizing",
-  /**
-   * The production instance exists, but `clerk deploy` could not resolve it, or
-   * Clerk could not return its domain's status yet (a 404 on the domain).
-   */
-  DEPLOY_INSTANCE_UNRESOLVED: "deploy_instance_unresolved",
-  /**
-   * Local publishable key and secret key address different applications (`clerk env pull`), or the
-   * folder's publishable key belongs to an app other than the one `clerk link` just claimed.
-   */
-  KEY_PAIR_MISMATCH: "key_pair_mismatch",
-  /** The URL is already an OAuth resource on the instance that isn't marked as an MCP server. */
-  OAUTH_RESOURCE_CONFLICT: "oauth_resource_conflict",
-  /** The application still uses the legacy OAuth provider, which can't host MCP servers. */
-  LEGACY_OAUTH_PROVIDER: "legacy_oauth_provider",
-  /** `clerk agents mcp check` was given a URL that isn't an MCP server on the instance. */
-  MCP_SERVER_NOT_REGISTERED: "mcp_server_not_registered",
-  /** `clerk agents mcp check` found a configuration check that failed. */
-  MCP_CHECK_FAILED: "mcp_check_failed",
-  /** `clerk logs get` found no log group with that ID in the targeted instance. */
-  LOG_GROUP_NOT_FOUND: "log_group_not_found",
-  /** The Backend API has no `GET /v1/logs/types` yet, so `clerk logs schema` can't list event types. */
-  LOG_TYPES_UNAVAILABLE: "log_types_unavailable",
-  /** BAPI returned a response the CLI could not use. */
-  BAPI_UNEXPECTED_RESPONSE: "bapi_unexpected_response",
-  /** The command needs a TTY that isn't available. */
-  NO_INTERACTIVE_TERMINAL: "no_interactive_terminal",
-  /** Named environment isn't configured. */
-  INVALID_ENVIRONMENT: "invalid_environment",
-
-  /** The browser sign-in wait expired before a callback arrived. */
-  AUTH_TIMEOUT: "auth_timeout",
-  /** The authorization server redirected back with an `error` parameter. */
-  OAUTH_PROVIDER_ERROR: "oauth_provider_error",
-  /** Callback `state` did not match what this process generated. */
-  OAUTH_STATE_MISMATCH: "oauth_state_mismatch",
-  /** Callback arrived without an authorization code. */
-  OAUTH_NO_CODE: "oauth_no_code",
-  /** The loopback callback server could not bind a local port. */
-  CALLBACK_BIND_FAILED: "callback_bind_failed",
-
-  /** The inspected iOS project has a known condition that prevents safe automatic setup. */
-  IOS_SETUP_BLOCKED: "ios_setup_blocked",
-  /** The iOS project or Clerk application changed after the approved setup was planned. */
-  IOS_SETUP_STALE: "ios_setup_stale",
-  /** An internally inconsistent or incomplete iOS setup plan reached the apply boundary. */
-  IOS_SETUP_PLAN_INVALID: "ios_setup_plan_invalid",
-  /** An approved Clerk native configuration change could not be applied or confirmed. */
-  IOS_REMOTE_APPLY_FAILED: "ios_remote_apply_failed",
-  /** Clerk native configuration was readable after apply but did not match the approved state. */
-  IOS_REMOTE_VERIFY_FAILED: "ios_remote_verify_failed",
-  /** The inspected Android project has a known condition that prevents safe automatic setup. */
-  ANDROID_SETUP_BLOCKED: "android_setup_blocked",
-  /** The Android project or Clerk application changed after the approved setup was planned. */
-  ANDROID_SETUP_STALE: "android_setup_stale",
-  /** Clerk's Android registration was readable after apply but did not match the approved state. */
-  ANDROID_REMOTE_VERIFY_FAILED: "android_remote_verify_failed",
-  /** Platform API returned a successful response with missing or contradictory data. */
-  PLAPI_UNEXPECTED_RESPONSE: "plapi_unexpected_response",
-} as const;
-
-export type ErrorCode = (typeof ERROR_CODE)[keyof typeof ERROR_CODE];
-export const AUTH_ERROR_REASON = {
-  NOT_LOGGED_IN: "not_logged_in",
-  SESSION_EXPIRED: "session_expired",
-} as const;
-
-export type AuthErrorReason = (typeof AUTH_ERROR_REASON)[keyof typeof AUTH_ERROR_REASON];
+const Example = Schema.Struct({ command: Schema.String, description: Schema.String });
 
 /**
- * Why a billing/usage guardrail rejected a request.
- *
- * - `plan_not_enabled` — the feature isn't included in the app's subscription
- *   plan (typically surfaced as HTTP 402).
- * - `quota_exceeded` — the usage quota for the current billing period is
- *   exhausted (typically surfaced as HTTP 422).
+ * A Platform API request came back with a non-ok status.
  */
-export const BILLING_ERROR_REASON = {
-  PLAN_NOT_ENABLED: "plan_not_enabled",
-  QUOTA_EXCEEDED: "quota_exceeded",
-} as const;
-
-export type BillingErrorReason = (typeof BILLING_ERROR_REASON)[keyof typeof BILLING_ERROR_REASON];
-
-interface CliErrorOptions {
-  /** Machine-readable error code for programmatic consumption. */
-  code?: ErrorCode;
-  /** Process exit code. Defaults to {@link EXIT_CODE.GENERAL}. */
-  exitCode?: ExitCode;
-  /** URL to relevant documentation, printed after the error message. */
-  docsUrl?: string;
+export class PlapiRequestError extends Schema.TaggedError<PlapiRequestError>()(
+  "PlapiRequestError",
+  {
+    status: Schema.Number,
+    body: Schema.String,
+    url: Schema.String,
+    /** The response headers (lower-case names), kept by passthrough requests. */
+    headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+    context: Schema.optional(Schema.String),
+  },
+) {
   /**
-   * Usage examples to print beneath the error, showing "the right way" to run
-   * the command. Rendered only in human mode (suppressed for agent/JSON output).
+   * The Clerk error code of the body's first error.
    */
-  examples?: Example[];
-}
+  get code(): string | null {
+    return parseApiBody(this.status, this.body).code;
+  }
 
-interface AuthErrorOptions extends Omit<CliErrorOptions, "code"> {
-  message?: string;
-  reason: AuthErrorReason;
-}
-
-interface BillingErrorOptions extends CliErrorOptions {
-  reason: BillingErrorReason;
-}
-
-/** In agent mode a Clerk docs link points at its raw markdown (`.md`) variant. */
-export function agentDocsUrl(url: string): string {
-  return isAgent() && url.startsWith("https://clerk.com/docs/") && !url.endsWith(".md")
-    ? `${url}.md`
-    : url;
-}
-
-/**
- * General-purpose CLI error for user-facing messages.
- *
- * Throw this when a command encounters a known failure (e.g. missing
- * configuration, invalid input, resource not found). The global error handler
- * in `cli.ts` prints the message in red and exits with `exitCode`. Any Clerk
- * URLs in `docsUrl` will automatically have ".md" appended in agent mode to
- * link to the raw markdown version.
- *
- * For usage/validation errors, **prefer {@link throwUsageError}** over constructing
- * a `CliError` with `EXIT_CODE.USAGE` directly.
- *
- * @example
- * ```ts
- * throw new CliError("No Clerk project linked.", {
- *   code: ERROR_CODE.NOT_LINKED,
- * });
- * ```
- */
-export class CliError extends Error {
-  public code?: ErrorCode;
-  public exitCode: ExitCode;
-  public docsUrl?: string;
-  public examples?: Example[];
-
-  constructor(message: string, options?: CliErrorOptions) {
-    super(message);
-    this.name = "CliError";
-    this.code = options?.code;
-    this.exitCode = options?.exitCode ?? EXIT_CODE.GENERAL;
-    this.examples = options?.examples;
-
-    if (options?.docsUrl) this.docsUrl = agentDocsUrl(options.docsUrl);
+  /**
+   * The `long_message` of the body's first error.
+   */
+  get longMessage(): string | null {
+    return parseApiBody(this.status, this.body).longMessage;
   }
 }
+
+/**
+ * A Platform API request succeeded but the body did not match the expected shape.
+ */
+export class PlapiResponseError extends Schema.TaggedError<PlapiResponseError>()(
+  "PlapiResponseError",
+  {
+    url: Schema.String,
+    detail: Schema.String,
+    context: Schema.optional(Schema.String),
+  },
+) {}
+
+/**
+ * A Platform API resource the CLI validates field by field (Native API
+ * settings, iOS registrations) came back in an unexpected shape.
+ */
+export class PlapiUnexpectedResponseError extends Schema.TaggedError<PlapiUnexpectedResponseError>()(
+  "PlapiUnexpectedResponseError",
+  {
+    resource: Schema.String,
+  },
+) {}
+
+/**
+ * No usable credentials: not logged in, or the stored session has expired.
+ */
+export class AuthRequiredError extends Schema.TaggedError<AuthRequiredError>()(
+  "AuthRequiredError",
+  {
+    reason: Schema.Literals([AUTH_ERROR_REASON.NOT_LOGGED_IN, AUTH_ERROR_REASON.SESSION_EXPIRED]),
+    // Always set, even to `undefined`: an omitted key reads as the `""` that
+    // errors inherit, which would hide the reason text.
+    message: Schema.UndefinedOr(Schema.String),
+    docsUrl: Schema.optional(Schema.String),
+    /** Commands that get the user past the error. */
+    examples: Schema.optional(Schema.Array(Example)),
+  },
+) {}
+
+/**
+ * A key was supplied with the wrong prefix (e.g. `sk_` where `ak_` was expected).
+ */
+export class InvalidKeyFormatError extends Schema.TaggedError<InvalidKeyFormatError>()(
+  "InvalidKeyFormatError",
+  {
+    message: Schema.String,
+  },
+) {}
+
+/**
+ * The credentials file could not be read. Keychain failures never surface;
+ * they read as no stored credentials.
+ */
+export class CredentialStoreError extends Schema.TaggedError<CredentialStoreError>()(
+  "CredentialStoreError",
+  {
+    path: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
+
+/**
+ * An OAuth endpoint answered with a non-2xx status.
+ */
+const Refused = Schema.TaggedStruct("Refused", { status: Schema.Number, body: Schema.String });
+
+/**
+ * The OAuth token endpoint did not hand back a usable session.
+ *
+ * `operation` is the grant that was redeemed: `refresh` for a stored refresh
+ * token, `exchange` for the authorization code `clerk auth login` received.
+ *
+ * - `Refused`: a non-2xx response, with its status and body.
+ * - `MissingRefreshToken`: a 2xx response without a refresh token to store.
+ * - `Failed`: the request could not be made, or its response not read.
+ *
+ * `context` replaces the operation's prefix on a `Refused` failure.
+ */
+export class TokenExchangeError extends Schema.TaggedError<TokenExchangeError>()(
+  "TokenExchangeError",
+  {
+    operation: Schema.Literals(["refresh", "exchange"]),
+    context: Schema.optional(Schema.String),
+    reason: Schema.Union([
+      Refused,
+      Schema.TaggedStruct("MissingRefreshToken", {}),
+      Schema.TaggedStruct("Failed", { cause: Schema.Defect() }),
+    ]),
+  },
+) {}
+
+/**
+ * The OAuth userinfo endpoint did not identify the signed-in user.
+ *
+ * - `Refused`: a non-2xx response, with its status and body.
+ * - `Failed`: the request could not be made, or its body not decoded.
+ */
+export class UserInfoError extends Schema.TaggedError<UserInfoError>()("UserInfoError", {
+  reason: Schema.Union([Refused, Schema.TaggedStruct("Failed", { cause: Schema.Defect() })]),
+}) {}
+
+/**
+ * The browser sign-in did not hand an authorization code back to the loopback
+ * callback server.
+ *
+ * - `Timeout`: no callback arrived in time.
+ * - `Denied`: the authorization server redirected back with an `error`.
+ * - `StateMismatch`: the callback's `state` was not the one this run sent.
+ * - `MissingCode`: the callback carried no authorization code.
+ * - `ListenFailed`: the server could not bind a loopback port.
+ */
+export class AuthCallbackError extends Schema.TaggedError<AuthCallbackError>()(
+  "AuthCallbackError",
+  {
+    reason: Schema.Union([
+      Schema.TaggedStruct("Timeout", {}),
+      Schema.TaggedStruct("Denied", { description: Schema.String }),
+      Schema.TaggedStruct("StateMismatch", {}),
+      Schema.TaggedStruct("MissingCode", {}),
+      Schema.TaggedStruct("ListenFailed", { cause: Schema.Defect() }),
+    ]),
+  },
+) {}
+
+/**
+ * The CLI config file could not be checked for. A missing or malformed file
+ * is not an error; it reads as the default config.
+ */
+export class ConfigError extends Schema.TaggedError<ConfigError>()("ConfigError", {
+  path: Schema.String,
+  cause: Schema.Defect(),
+}) {}
+
+/**
+ * A Backend API request came back with a non-ok status.
+ */
+export class BapiRequestError extends Schema.TaggedError<BapiRequestError>()("BapiRequestError", {
+  status: Schema.Number,
+  body: Schema.String,
+  url: Schema.String,
+  context: Schema.optional(Schema.String),
+  /** The response headers, keyed in lower case (`retry-after` on a 429). */
+  headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+}) {}
+
+/**
+ * A Backend API request succeeded but the body did not match the expected shape.
+ */
+export class BapiResponseError extends Schema.TaggedError<BapiResponseError>()(
+  "BapiResponseError",
+  {
+    message: Schema.String,
+  },
+) {}
+
+/**
+ * A Backend API request got no response within `seconds`.
+ */
+export class BapiTimeoutError extends Schema.TaggedError<BapiTimeoutError>()("BapiTimeoutError", {
+  url: Schema.String,
+  seconds: Schema.Number,
+}) {}
+
+/**
+ * A Frontend API request came back with a non-ok status. `headers` keeps the
+ * response headers (lower-case names), e.g. `retry-after` on a 429.
+ */
+export class FapiRequestError extends Schema.TaggedError<FapiRequestError>()("FapiRequestError", {
+  status: Schema.Number,
+  body: Schema.String,
+  url: Schema.String,
+  headers: Schema.Record(Schema.String, Schema.String),
+  context: Schema.optional(Schema.String),
+}) {}
+
+/**
+ * A Frontend API request succeeded but the body did not match the expected shape.
+ */
+export class FapiResponseError extends Schema.TaggedError<FapiResponseError>()(
+  "FapiResponseError",
+  {
+    message: Schema.String,
+  },
+) {}
+
+/**
+ * The directory has no linked profile and no `--app` was passed.
+ */
+export class NotLinkedError extends Schema.TaggedError<NotLinkedError>()("NotLinkedError", {
+  message: Schema.String,
+}) {}
+
+/**
+ * No secret key could be found for a Backend API command. `usage` marks the
+ * case where nothing named one at all, which exits like a usage error.
+ */
+export class NoSecretKeyError extends Schema.TaggedError<NoSecretKeyError>()("NoSecretKeyError", {
+  message: Schema.String,
+  docsUrl: Schema.optional(Schema.String),
+  usage: Schema.Boolean,
+}) {}
+
+/**
+ * The targeted instance doesn't exist in the profile or the application.
+ */
+export class InstanceNotFoundError extends Schema.TaggedError<InstanceNotFoundError>()(
+  "InstanceNotFoundError",
+  {
+    message: Schema.String,
+    docsUrl: Schema.optional(Schema.String),
+  },
+) {}
+
+/**
+ * A publishable and a secret key found locally belong to different applications.
+ */
+export class KeyPairMismatchError extends Schema.TaggedError<KeyPairMismatchError>()(
+  "KeyPairMismatchError",
+  {
+    message: Schema.String,
+  },
+) {}
+
+/**
+ * The command needs a claimed application, but the target is an unclaimed
+ * keyless one reached through its secret key.
+ */
+export class ClaimRequiredError extends Schema.TaggedError<ClaimRequiredError>()(
+  "ClaimRequiredError",
+  {
+    message: Schema.String,
+  },
+) {}
+
+/**
+ * A deploy PLAPI call failed in a way `commands/deploy/errors.ts` translates
+ * into a typed CLI error (plan too small, domain not allowed, application
+ * gone, …), carrying that error's message and code.
+ */
+export class DeployRequestError extends Schema.TaggedError<DeployRequestError>()(
+  "DeployRequestError",
+  {
+    message: Schema.String,
+    code: Schema.Literals([
+      ERROR_CODE.PLAN_INSUFFICIENT,
+      ERROR_CODE.PROVIDER_DOMAIN_NOT_ALLOWED,
+      ERROR_CODE.HOME_URL_TAKEN,
+      ERROR_CODE.PRODUCTION_INSTANCE_EXISTS,
+      ERROR_CODE.NOT_LINKED,
+      ERROR_CODE.FORM_PARAM_INVALID,
+      ERROR_CODE.DEPLOY_DOMAIN_MISSING,
+      ERROR_CODE.DEPLOY_DOMAIN_UNCHECKED,
+      ERROR_CODE.DEPLOY_INSTANCE_UNRESOLVED,
+    ]),
+    docsUrl: Schema.optional(Schema.String),
+  },
+) {}
+
+/**
+ * `clerk deploy` stopped with the deploy unfinished: the user skipped a step
+ * (`deploy_paused`), cancelled a prompt (`deploy_cancelled`, exit 130), or
+ * every DNS component verified while Clerk is still finalizing
+ * (`deploy_finalizing`).
+ */
+export class DeployPausedError extends Schema.TaggedError<DeployPausedError>()(
+  "DeployPausedError",
+  {
+    message: Schema.String,
+    code: Schema.Literals([
+      ERROR_CODE.DEPLOY_PAUSED,
+      ERROR_CODE.DEPLOY_CANCELLED,
+      ERROR_CODE.DEPLOY_FINALIZING,
+    ]),
+    exitCode: Schema.Literals([EXIT_CODE.GENERAL, EXIT_CODE.SIGINT]),
+  },
+) {}
+
+/**
+ * Invalid arguments or options, like `throwUsageError` in `errors.ts`.
+ */
+export class UsageError extends Schema.TaggedError<UsageError>()("UsageError", {
+  message: Schema.String,
+  /** The error code agents see; `usage_error` when unset. */
+  code: Schema.optional(Schema.Literals(Object.values(ERROR_CODE))),
+  docsUrl: Schema.optional(Schema.String),
+  /** Shown beneath the error, as `throwUsageError`'s `examples`. */
+  examples: Schema.optional(Schema.Array(Example)),
+}) {}
+
+/**
+ * The OpenAPI catalog behind `clerk api ls` and the interactive request
+ * builder could not be fetched, and there was no cached copy to fall back on.
+ */
+export class ApiCatalogError extends Schema.TaggedError<ApiCatalogError>()("ApiCatalogError", {
+  url: Schema.String,
+  detail: Schema.String,
+}) {}
+
+/**
+ * `clerk webhooks listen` could not open its first relay connection in time.
+ */
+export class RelayUnreachableError extends Schema.TaggedError<RelayUnreachableError>()(
+  "RelayUnreachableError",
+  {},
+) {}
+
+/**
+ * A project file (such as the env file being written) could not be read or written.
+ */
+export class ProjectFileError extends Schema.TaggedError<ProjectFileError>()("ProjectFileError", {
+  path: Schema.String,
+  cause: Schema.Defect(),
+}) {}
+
+/**
+ * A file the user named on the command line does not exist.
+ */
+export class MissingInputFileError extends Schema.TaggedError<MissingInputFileError>()(
+  "MissingInputFileError",
+  {
+    file: Schema.String,
+  },
+) {}
+
+/**
+ * A file the user named on the command line was read, but holds no usable
+ * data (malformed JSON, or not the shape the command expects).
+ */
+export class InvalidInputFileError extends Schema.TaggedError<InvalidInputFileError>()(
+  "InvalidInputFileError",
+  {
+    message: Schema.String,
+  },
+) {}
+
+/**
+ * A billing or usage guardrail rejected the request: the feature isn't on the
+ * plan, or its quota is used up.
+ */
+export class BillingError extends Schema.TaggedError<BillingError>()("BillingError", {
+  message: Schema.String,
+  reason: Schema.Literals(Object.values(BILLING_ERROR_REASON)),
+  code: Schema.Literals([
+    ERROR_CODE.IMPERSONATION_NOT_ENABLED,
+    ERROR_CODE.IMPERSONATION_LIMIT_EXCEEDED,
+  ]),
+  docsUrl: Schema.optional(Schema.String),
+}) {}
+
+/**
+ * `clerk impersonate revoke` found nothing it can revoke: the actor token was
+ * already accepted, or no impersonation session carries the operator's stamp.
+ */
+export class ImpersonationError extends Schema.TaggedError<ImpersonationError>()(
+  "ImpersonationError",
+  {
+    message: Schema.String,
+    code: Schema.Literals([
+      ERROR_CODE.ACTOR_TOKEN_ALREADY_ACCEPTED,
+      ERROR_CODE.IMPERSONATION_SESSION_NOT_FOUND,
+    ]),
+    /** Shown beneath the error, as `CliError`'s `examples`. */
+    examples: Schema.optional(
+      Schema.Array(Schema.Struct({ command: Schema.String, description: Schema.String })),
+    ),
+  },
+) {}
+
+/**
+ * An MCP client could not be driven: nothing to target, an invalid config, or
+ * a client CLI that is missing or failed.
+ */
+export class McpError extends Schema.TaggedError<McpError>()("McpError", {
+  message: Schema.String,
+  code: Schema.Literals([
+    ERROR_CODE.MCP_NO_CLIENT_DETECTED,
+    ERROR_CODE.MCP_CLIENT_CONFIG_INVALID,
+    ERROR_CODE.MCP_CLIENT_CLI_NOT_FOUND,
+    ERROR_CODE.MCP_CLIENT_CLI_FAILED,
+    ERROR_CODE.MCP_BRIDGE_REMOVED,
+  ]),
+  docsUrl: Schema.optional(Schema.String),
+}) {}
+
+/**
+ * `clerk agents mcp` could not configure or check an MCP server: the URL is
+ * held by another OAuth resource, the application is on the legacy OAuth
+ * provider, the URL is not a registered server, or a check failed. A
+ * registration that failed for another reason after instance settings were
+ * turned on carries that failure's code, or none.
+ */
+export class AgentsMcpError extends Schema.TaggedError<AgentsMcpError>()("AgentsMcpError", {
+  message: Schema.String,
+  /** The error code agents see; none when unset. */
+  code: Schema.optional(Schema.Literals(Object.values(ERROR_CODE))),
+}) {}
+
+/**
+ * An MCP client config file could not be written.
+ */
+export class McpConfigFileError extends Schema.TaggedError<McpConfigFileError>()(
+  "McpConfigFileError",
+  {
+    path: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
+
+/**
+ * A file the user named on the command line could not be read.
+ */
+export class InputFileError extends Schema.TaggedError<InputFileError>()("InputFileError", {
+  path: Schema.String,
+  cause: Schema.Defect(),
+}) {}
+
+/**
+ * A request was still answered 429 after every retry the backoff allows.
+ */
+export class RateLimitExceededError extends Schema.TaggedError<RateLimitExceededError>()(
+  "RateLimitExceededError",
+  {
+    attempts: Schema.Number,
+  },
+) {}
+
+/**
+ * No entry in a webhook's signature header matched the computed HMAC.
+ */
+export class WebhookSignatureError extends Schema.TaggedError<WebhookSignatureError>()(
+  "WebhookSignatureError",
+  {
+    message: Schema.String,
+  },
+) {}
+
+/**
+ * `clerk doctor` finished with at least one failing check. `crashed` marks a
+ * run where a check itself broke, which is a CLI bug rather than a finding
+ * about the user's project.
+ */
+export class DoctorFailedError extends Schema.TaggedError<DoctorFailedError>()(
+  "DoctorFailedError",
+  {
+    message: Schema.String,
+    crashed: Schema.Boolean,
+  },
+) {}
+
+/**
+ * `clerk init` could not set up the project: no framework it recognizes, a
+ * new project it could not create, or an accountless application Clerk sent
+ * back without its keys.
+ */
+export class InitError extends Schema.TaggedError<InitError>()("InitError", {
+  message: Schema.String,
+  code: Schema.Literals([
+    ERROR_CODE.FRAMEWORK_UNDETECTED,
+    ERROR_CODE.BOOTSTRAP_UNSUPPORTED,
+    ERROR_CODE.PROJECT_DIR_EXISTS,
+    ERROR_CODE.GENERATOR_FAILED,
+    ERROR_CODE.KEYLESS_APP_INCOMPLETE,
+  ]),
+}) {}
+
+/**
+ * A step of `clerk init` that runs as a plain function (a framework
+ * scaffolder, the issue scan, native Apple setup) threw. The global handler
+ * sees exactly what it threw.
+ */
+export class InitStepError extends Schema.TaggedError<InitStepError>()("InitStepError", {
+  cause: Schema.Defect(),
+}) {}
+
+/**
+ * Native Apple setup stopped on a condition the user can act on: the project
+ * or Clerk application blocks automatic setup, changed after its preview, or
+ * did not end up in the approved state.
+ */
+export class IOSSetupError extends Schema.TaggedError<IOSSetupError>()("IOSSetupError", {
+  message: Schema.String,
+  code: Schema.Literals([
+    ERROR_CODE.IOS_SETUP_BLOCKED,
+    ERROR_CODE.IOS_SETUP_STALE,
+    ERROR_CODE.IOS_SETUP_PLAN_INVALID,
+    ERROR_CODE.IOS_REMOTE_APPLY_FAILED,
+    ERROR_CODE.IOS_REMOTE_VERIFY_FAILED,
+    ERROR_CODE.PLAPI_UNEXPECTED_RESPONSE,
+  ]),
+}) {}
+
+/**
+ * Native Android setup stopped on a condition the user can act on: the project
+ * or Clerk application blocks automatic setup, changed after its preview, or
+ * did not end up in the approved state.
+ */
+export class AndroidSetupError extends Schema.TaggedError<AndroidSetupError>()(
+  "AndroidSetupError",
+  {
+    message: Schema.String,
+    code: Schema.Literals([
+      ERROR_CODE.ANDROID_SETUP_BLOCKED,
+      ERROR_CODE.ANDROID_SETUP_STALE,
+      ERROR_CODE.ANDROID_REMOTE_VERIFY_FAILED,
+      ERROR_CODE.PLAPI_UNEXPECTED_RESPONSE,
+    ]),
+  },
+) {}
+
+/**
+ * Native Android setup found a project layout it doesn't edit. `clerk init`
+ * falls back to the manual path on it (the key in the env file plus the
+ * quickstart steps), so it is its own error; `reason` says why.
+ */
+export class AndroidUnsupportedLayoutError extends Schema.TaggedError<AndroidUnsupportedLayoutError>()(
+  "AndroidUnsupportedLayoutError",
+  {
+    message: Schema.String,
+    reason: Schema.String,
+  },
+) {}
+
+/**
+ * Native Android setup found more than one application module and nobody chose
+ * one. `choices` lists what was found, for `--json`.
+ */
+export class AndroidSelectionRequiredError extends Schema.TaggedError<AndroidSelectionRequiredError>()(
+  "AndroidSelectionRequiredError",
+  {
+    message: Schema.String,
+    choices: Schema.Array(Schema.Struct({ module: Schema.String, buildPath: Schema.String })),
+  },
+) {}
+
+/**
+ * Native Android setup has no signing certificate fingerprint to register.
+ * `identity` is what it found, as `--json` reports it.
+ */
+export class AndroidIdentityRequiredError extends Schema.TaggedError<AndroidIdentityRequiredError>()(
+  "AndroidIdentityRequiredError",
+  {
+    message: Schema.String,
+    identity: Schema.Unknown,
+  },
+) {}
+
+/**
+ * Native Sign in with Google needs the Google Web client ID and secret, which
+ * only the user has. The plan, identity, Google Cloud steps, and Frontend API
+ * host are what `--json` reports alongside the question.
+ */
+export class AndroidGoogleCredentialsRequiredError extends Schema.TaggedError<AndroidGoogleCredentialsRequiredError>()(
+  "AndroidGoogleCredentialsRequiredError",
+  {
+    message: Schema.String,
+    plan: Schema.Unknown,
+    identity: Schema.Unknown,
+    steps: Schema.Array(Schema.String),
+    frontendHost: Schema.String,
+  },
+) {}
+
+/**
+ * A new native app (`clerk init --starter`) needs an answer only the user can
+ * give. With `--json`, init also reports it as an `input-required` status
+ * naming the flag to rerun with.
+ */
+export class NativeStarterInputError extends Schema.TaggedError<NativeStarterInputError>()(
+  "NativeStarterInputError",
+  {
+    message: Schema.String,
+    field: Schema.Literals(["name", "bundleId", "teamId", "androidPackage"]),
+    suggestion: Schema.optional(Schema.String),
+    choices: Schema.optional(
+      Schema.Array(
+        Schema.Struct({ id: Schema.String, name: Schema.String, personal: Schema.Boolean }),
+      ),
+    ),
+    code: Schema.Literals([ERROR_CODE.USAGE_ERROR, ERROR_CODE.PROJECT_DIR_EXISTS]),
+  },
+) {}
+
+/**
+ * `clerk logs` could not find what it was asked for: no log group with that
+ * ID (`log_group_not_found`), or a Backend API without the event type list
+ * (`log_types_unavailable`).
+ */
+export class LogsError extends Schema.TaggedError<LogsError>()("LogsError", {
+  message: Schema.String,
+  code: Schema.Literals([ERROR_CODE.LOG_GROUP_NOT_FOUND, ERROR_CODE.LOG_TYPES_UNAVAILABLE]),
+  examples: Schema.optional(
+    Schema.Array(Schema.Struct({ command: Schema.String, description: Schema.String })),
+  ),
+}) {}
+
+/**
+ * The instance's plan doesn't include a billing feature a config write needs
+ * (`clerk security fix` naming the gated checks), with a command that applies
+ * the rest when there is one.
+ */
+export class PlanInsufficientError extends Schema.TaggedError<PlanInsufficientError>()(
+  "PlanInsufficientError",
+  {
+    message: Schema.String,
+    docsUrl: Schema.optional(Schema.String),
+    /** Shown beneath the error, as `CliError`'s `examples`. */
+    examples: Schema.optional(Schema.Array(Example)),
+  },
+) {}
+
+/**
+ * A `clerk migrate` step stopped on something other than bad input: an
+ * export platform that refused or failed a request, a file that could not be
+ * written, a run in a state the command cannot act on. Exits 1, like the
+ * legacy `CliError` it replaces; bad input is a `UsageError` (exit 2).
+ */
+export class MigrateError extends Schema.TaggedError<MigrateError>()("MigrateError", {
+  message: Schema.String,
+  /** The error code agents see; none when unset. */
+  code: Schema.optional(Schema.Literals(Object.values(ERROR_CODE))),
+  docsUrl: Schema.optional(Schema.String),
+  /** Shown beneath the error, as `CliError`'s `examples`. */
+  examples: Schema.optional(Schema.Array(Example)),
+}) {}
+
+/**
+ * An `xcodebuild` run failed. `message` ends with the tail of Xcode's own
+ * explanation, kept in `stderr`.
+ */
+export class XcodeCommandError extends Schema.TaggedError<XcodeCommandError>()(
+  "XcodeCommandError",
+  {
+    message: Schema.String,
+    stderr: Schema.String,
+  },
+) {
+  /**
+   * `message`, followed by the last lines of `stderr`.
+   */
+  static fromOutput(message: string, stderr = ""): XcodeCommandError {
+    // Package URLs can embed credentials (https://user:token@host/...).
+    const tail = stderr
+      .trim()
+      .split("\n")
+      .slice(-12)
+      .join("\n")
+      .replace(/:\/\/[^\s/@]+@/g, "://***@");
+    return new XcodeCommandError({
+      message: tail ? `${message}\n\nXcode reported:\n${tail}` : message,
+      stderr,
+    });
+  }
+}
+
+/**
+ * Native Apple setup found more than one app (or none) and nobody chose one.
+ */
+export class IOSSelectionRequiredError extends Schema.TaggedError<IOSSelectionRequiredError>()(
+  "IOSSelectionRequiredError",
+  {
+    message: Schema.String,
+    choices: Schema.Array(
+      Schema.Struct({ project: Schema.String, targetId: Schema.String, targetName: Schema.String }),
+    ),
+  },
+) {}
+
+/**
+ * Native Apple setup can't settle the Bundle ID or App ID Prefix to register.
+ * `identity` is what it found, as `--json` reports it.
+ */
+export class IOSIdentityRequiredError extends Schema.TaggedError<IOSIdentityRequiredError>()(
+  "IOSIdentityRequiredError",
+  {
+    message: Schema.String,
+    identity: Schema.Unknown,
+  },
+) {}
+
+const KeyOwner = Schema.Struct({ appId: Schema.String, appName: Schema.optional(Schema.String) });
+
+/**
+ * An existing Apple app passes `Clerk.configure` a publishable key that belongs to another
+ * application than the link, so native setup stopped before changing anything. `keys` names each
+ * mismatched configuration; `relink` is set when relinking would fix every configuration, with
+ * the key's application when it's known. With `--json` it's reported as `input-required`.
+ */
+export class IOSPublishableKeyMismatchError extends Schema.TaggedError<IOSPublishableKeyMismatchError>()(
+  "IOSPublishableKeyMismatchError",
+  {
+    message: Schema.String,
+    keys: Schema.Array(
+      Schema.Struct({
+        configuration: Schema.String,
+        source: Schema.String,
+        frontendApiHost: Schema.String,
+        /** The key that keeps the linked application here, such as "Linked (app_123)'s production publishable key". */
+        replacement: Schema.String,
+        /** The key's application, when it's among the applications the CLI can list. */
+        application: Schema.optional(KeyOwner),
+      }),
+    ),
+    relink: Schema.optional(Schema.Struct({ application: Schema.optional(KeyOwner) })),
+    /** A configuration whose key belongs to the linked application. */
+    matching: Schema.optional(Schema.String),
+    /** Configurations whose key couldn't be read. */
+    unverified: Schema.Array(Schema.String),
+  },
+) {}
+
+/**
+ * The user declined or cancelled a prompt. Not a failure: the global handler
+ * exits cleanly with no error output, as for `throwUserAbort` in `errors.ts`.
+ */
+export class UserAbortError extends Schema.TaggedError<UserAbortError>()("UserAbortError", {}) {}
+
+/**
+ * The npm registry could not say which version is the latest.
+ *
+ * - `Unreachable`: the request failed, timed out, or its body was unreadable.
+ * - `Status`: a non-2xx response.
+ * - `Malformed`: a 2xx response without a usable version for the channel.
+ */
+export class UpdateCheckError extends Schema.TaggedError<UpdateCheckError>()("UpdateCheckError", {
+  reason: Schema.Union([
+    Schema.TaggedStruct("Unreachable", {}),
+    Schema.TaggedStruct("Status", { status: Schema.Number }),
+    Schema.TaggedStruct("Malformed", {}),
+  ]),
+}) {}
+
+/**
+ * A package manager's global install of a new CLI version did not succeed.
+ *
+ * - `PermissionDenied`: the install needs elevated rights; `hint` is the command to retry.
+ * - `InstallerNotFound`: the package manager is not on PATH.
+ * - `Failed`: the install failed for a reason the installer didn't attribute.
+ * - `StaleTap`: Homebrew installed an older version than the one requested.
+ */
+export class UpdateInstallError extends Schema.TaggedError<UpdateInstallError>()(
+  "UpdateInstallError",
+  {
+    reason: Schema.Union([
+      Schema.TaggedStruct("PermissionDenied", { hint: Schema.String }),
+      Schema.TaggedStruct("InstallerNotFound", { installer: Schema.String }),
+      Schema.TaggedStruct("Failed", { stderr: Schema.String }),
+      Schema.TaggedStruct("StaleTap", {
+        installed: Schema.String,
+        expected: Schema.String,
+        packageSpec: Schema.String,
+      }),
+    ]),
+  },
+) {}
+
+/**
+ * The requested CLI environment has no profile in this build.
+ */
+export class InvalidEnvironmentError extends Schema.TaggedError<InvalidEnvironmentError>()(
+  "InvalidEnvironmentError",
+  {
+    message: Schema.String,
+  },
+) {}
+
+/**
+ * A prompt was needed but nobody can answer it: the run is in agent mode, or
+ * the command needs a terminal on stdin.
+ */
+export class NoInteractiveTerminalError extends Schema.TaggedError<NoInteractiveTerminalError>()(
+  "NoInteractiveTerminalError",
+  {
+    message: Schema.String,
+  },
+) {}
+
+/**
+ * Attach a human-readable context to PLAPI failures. The global handler prints
+ * it as the error's prefix.
+ */
+export const withApiContext =
+  (context: string) =>
+  <A, E, R>(
+    effect: Effect.Effect<A, E | PlapiRequestError | PlapiResponseError, R>,
+  ): Effect.Effect<A, E | PlapiRequestError | PlapiResponseError, R> =>
+    Effect.mapError(effect, (error) => {
+      if (error instanceof PlapiRequestError) return new PlapiRequestError({ ...error, context });
+      if (error instanceof PlapiResponseError) return new PlapiResponseError({ ...error, context });
+      return error;
+    });
+
+/**
+ * Attach a human-readable context to BAPI failures, like {@link withApiContext}.
+ */
+export const withBapiContext =
+  (context: string) =>
+  <A, E, R>(
+    effect: Effect.Effect<A, E | BapiRequestError, R>,
+  ): Effect.Effect<A, E | BapiRequestError, R> =>
+    Effect.mapError(effect, (error) =>
+      error instanceof BapiRequestError ? new BapiRequestError({ ...error, context }) : error,
+    );
+
+/**
+ * Fail with a {@link ProjectFileError} for `path` in place of whatever
+ * reading, writing, or checking it failed with, which becomes its cause.
+ */
+export const asProjectFileError =
+  (path: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, ProjectFileError, R> =>
+    Effect.mapError(effect, (cause) => new ProjectFileError({ path, cause }));
+
+const EffectCliError = Schema.Union([
+  PlapiRequestError,
+  PlapiResponseError,
+  PlapiUnexpectedResponseError,
+  AuthRequiredError,
+  InvalidKeyFormatError,
+  CredentialStoreError,
+  TokenExchangeError,
+  UserInfoError,
+  AuthCallbackError,
+  ConfigError,
+  BapiRequestError,
+  BapiResponseError,
+  BapiTimeoutError,
+  FapiRequestError,
+  FapiResponseError,
+  NotLinkedError,
+  NoSecretKeyError,
+  InstanceNotFoundError,
+  KeyPairMismatchError,
+  ClaimRequiredError,
+  DeployRequestError,
+  DeployPausedError,
+  UsageError,
+  ProjectFileError,
+  BillingError,
+  ImpersonationError,
+  McpError,
+  McpConfigFileError,
+  AgentsMcpError,
+  UpdateCheckError,
+  UpdateInstallError,
+  InputFileError,
+  InvalidInputFileError,
+  MissingInputFileError,
+  WebhookSignatureError,
+  RateLimitExceededError,
+  RelayUnreachableError,
+  ApiCatalogError,
+  UserAbortError,
+  NoInteractiveTerminalError,
+  InvalidEnvironmentError,
+  DoctorFailedError,
+  InitError,
+  InitStepError,
+  IOSSetupError,
+  XcodeCommandError,
+  IOSSelectionRequiredError,
+  IOSIdentityRequiredError,
+  IOSPublishableKeyMismatchError,
+  AndroidSetupError,
+  AndroidUnsupportedLayoutError,
+  AndroidSelectionRequiredError,
+  AndroidIdentityRequiredError,
+  AndroidGoogleCredentialsRequiredError,
+  NativeStarterInputError,
+  LogsError,
+  MigrateError,
+  PlanInsufficientError,
+]);
+
+/**
+ * Every tagged failure the Effect code path can surface to the CLI boundary.
+ */
+export type EffectCliError = typeof EffectCliError.Type;
+
+/**
+ * Every failure a command program may surface to {@link toFailure}: the
+ * tagged errors, plus a request that never got a response.
+ */
+export type CliFailure = EffectCliError | HttpClientError.HttpClientError;
+
+const isEffectCliError = Schema.is(EffectCliError);
 
 const AUTH_ERROR_MESSAGE: Record<AuthErrorReason, string> = {
   [AUTH_ERROR_REASON.NOT_LOGGED_IN]: "Not logged in. Run `clerk auth login` to authenticate",
   [AUTH_ERROR_REASON.SESSION_EXPIRED]: "Session expired. Run `clerk auth login` to re-authenticate",
 };
 
-export class AuthError extends CliError {
-  declare code: typeof ERROR_CODE.AUTH_REQUIRED;
-  public reason: AuthErrorReason;
-
-  constructor(options: AuthErrorOptions) {
-    const { message, reason, ...rest } = options;
-    super(message ?? AUTH_ERROR_MESSAGE[reason], {
-      ...rest,
-      code: ERROR_CODE.AUTH_REQUIRED,
-    });
-    this.name = "AuthError";
-    this.code = ERROR_CODE.AUTH_REQUIRED;
-    this.reason = reason;
-  }
-}
-
 /**
- * A billing or usage guardrail rejected the request.
- *
- * Throw this for plan-gating (feature not on the plan) and quota-exhaustion
- * failures so every command surfaces them the same way. The `reason`
- * discriminates the two cases for programmatic consumers. Callers still supply
- * a feature-specific `code` (e.g. {@link ERROR_CODE.IMPERSONATION_LIMIT_EXCEEDED})
- * and a human-readable message, and typically a `docsUrl` pointing to the
- * relevant billing page.
- *
- * @example
- * ```ts
- * throw new BillingError("Impersonation is available as an add-on.", {
- *   reason: BILLING_ERROR_REASON.PLAN_NOT_ENABLED,
- *   code: ERROR_CODE.IMPERSONATION_NOT_ENABLED,
- * });
- * ```
+ * A known failure, as the handler renders it.
  */
-export class BillingError extends CliError {
-  public reason: BillingErrorReason;
-
-  constructor(message: string, options: BillingErrorOptions) {
-    const { reason, ...rest } = options;
-    super(message, rest);
-    this.name = "BillingError";
-    this.reason = reason;
-  }
-}
-
-/**
- * Signals that the user cancelled an interactive prompt or confirmation.
- *
- * The global error handler treats this as a clean exit (`EXIT_CODE.SUCCESS`)
- * with no error message.
- *
- * **Do not construct directly** — use {@link throwUserAbort} instead.
- */
-export class UserAbortError extends Error {
-  constructor() {
-    super("User aborted");
-    this.name = "UserAbortError";
-  }
-}
-
-interface ClerkErrorEntry {
-  code?: string;
-  message?: string;
-  long_message?: string;
-  meta?: Record<string, unknown>;
-}
-
-interface ClerkErrorEnvelope {
-  errors?: ClerkErrorEntry[];
-  clerk_trace_id?: string;
-}
-
-interface ParsedApiBody {
-  code: string | null;
-  message: string;
-  longMessage: string | null;
-  meta: Record<string, unknown> | null;
-  clerkTraceId: string | null;
-}
-
-const MAX_BODY_PREVIEW = 200;
-
-function truncateBody(body: string): string {
-  return body.length > MAX_BODY_PREVIEW ? body.slice(0, MAX_BODY_PREVIEW) + "..." : body;
-}
-
-function parseApiBody(status: number, body: string): ParsedApiBody {
-  const fallback = (msg: string): ParsedApiBody => ({
-    code: null,
-    message: msg,
-    longMessage: null,
-    meta: null,
-    clerkTraceId: null,
-  });
-
-  if (body.length === 0) {
-    return fallback(`API error (${status})`);
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return fallback(truncateBody(body));
-  }
-
-  if (parsed === null || typeof parsed !== "object") {
-    return fallback(truncateBody(body));
-  }
-
-  const envelope = parsed as ClerkErrorEnvelope;
-  const first = envelope.errors?.[0];
-  if (!first) {
-    return fallback(truncateBody(body));
-  }
-
-  return {
-    code: first.code ?? null,
-    message: first.message ?? `API error (${status})`,
-    longMessage: first.long_message ?? null,
-    meta: first.meta ?? null,
-    clerkTraceId: envelope.clerk_trace_id ?? null,
-  };
-}
-
-/**
- * Base class for HTTP API errors.
- *
- * Thrown when an API request returns a non-OK status. The global error handler
- * extracts the first error message from the JSON body (or truncates the raw
- * body) and prints it. Subclasses {@link BapiError} and {@link PlapiError}
- * add a labeled prefix so users know which API failed.
- *
- * @param status - HTTP status code
- * @param body - Raw response body text
- * @param headers - Response headers (optional)
- */
-export class ApiError extends Error {
-  public context?: string;
-  public code: string | null;
-  public longMessage: string | null;
-  public meta: Record<string, unknown> | null;
-  public clerkTraceId: string | null;
-
-  constructor(
-    public status: number,
-    public body: string,
-    public headers?: Headers,
-  ) {
-    const parsed = parseApiBody(status, body);
-    super(parsed.message);
-    this.name = "ApiError";
-    this.code = parsed.code;
-    this.longMessage = parsed.longMessage;
-    this.meta = parsed.meta;
-    this.clerkTraceId = parsed.clerkTraceId;
-  }
-}
-
-/**
- * Error from the Clerk Platform API (PLAPI).
- *
- * Thrown by `src/lib/plapi.ts` helpers when a Platform API request fails.
- * Displayed as "Platform API request failed" in the global error handler.
- *
- * @param status - HTTP status code
- * @param body - Raw response body text
- * @param url - The URL that was requested (shown in verbose mode)
- */
-export class PlapiError extends ApiError {
-  constructor(
-    status: number,
-    body: string,
-    public url?: string,
-  ) {
-    super(status, body);
-    this.name = "PlapiError";
-  }
-
-  static fromBody(status: number, body: string, url?: string): PlapiError {
-    return new PlapiError(status, body, url);
-  }
-
-  static async fromResponse(response: Response): Promise<PlapiError> {
-    const body = await response.text();
-    return new PlapiError(response.status, body, response.url || undefined);
-  }
-}
-
-/**
- * Error from the Clerk Frontend API (FAPI).
- *
- * Thrown by `src/lib/fapi.ts` helpers when a Frontend API request fails.
- * Displayed as "Frontend API request failed" in the global error handler when
- * wrapped with `withApiContext()`. Carries the request URL so verbose mode can
- * surface it for debugging.
- *
- * @param status - HTTP status code
- * @param body - Raw response body text
- * @param url - The request URL that failed
- */
-export class FapiError extends ApiError {
-  constructor(
-    status: number,
-    body: string,
-    public url?: string,
-  ) {
-    super(status, body);
-    this.name = "FapiError";
-  }
-
-  static fromBody(status: number, body: string, url?: string): FapiError {
-    return new FapiError(status, body, url);
-  }
-
-  static async fromResponse(response: Response): Promise<FapiError> {
-    const body = await response.text();
-    return new FapiError(response.status, body, response.url || undefined);
-  }
-}
-
-/**
- * Error from the Clerk Backend API (BAPI).
- *
- * Thrown by `src/lib/bapi.ts` when a Backend API request fails.
- * Displayed as "Backend API request failed" in the global error handler.
- * Unlike {@link PlapiError}, `headers` is always present (required).
- *
- * @param status - HTTP status code
- * @param body - Raw response body text
- * @param headers - Response headers (always present for BAPI responses)
- */
-export class BapiError extends ApiError {
-  declare headers: Headers;
-
-  constructor(status: number, body: string, headers: Headers) {
-    super(status, body, headers);
-    this.name = "BapiError";
-  }
-
-  static fromBody(status: number, body: string, headers: Headers): BapiError {
-    return new BapiError(status, body, headers);
-  }
-
-  static async fromResponse(response: Response): Promise<BapiError> {
-    const body = await response.text();
-    return new BapiError(response.status, body, response.headers);
-  }
-}
-
-export function isAuthError(error: unknown): error is AuthError | ApiError {
-  return (
-    (error instanceof CliError && error.code === ERROR_CODE.AUTH_REQUIRED) ||
-    (error instanceof ApiError && (error.status === 401 || error.status === 403))
-  );
-}
-
-/**
- * Throw a usage error indicating the user provided invalid arguments or options.
- *
- * Exits with `EXIT_CODE.USAGE` (2). Use this for validation failures in
- * command option parsing, missing required values, or malformed input. Any
- * Clerk URL's will automatically have ".md" appended in agent mode to link to
- * the raw markdown version.
- *
- * @param message - Error message describing the usage problem
- * @param docsUrl - Optional URL to relevant documentation
- * @param code - Optional machine-readable code (defaults to `USAGE_ERROR`)
- * @param examples - Optional usage examples printed beneath the error in human mode
- *
- * @example
- * ```ts
- * if (!secretKey) {
- *   usageError("No secret key found. Set CLERK_SECRET_KEY or use --secret-key.");
- * }
- * ```
- */
-export function throwUsageError(
+const cli = (
   message: string,
-  docsUrl?: string,
-  code?: ErrorCode,
-  examples?: Example[],
-): never {
-  throw new CliError(message, {
-    code: code ?? ERROR_CODE.USAGE_ERROR,
-    exitCode: EXIT_CODE.USAGE,
-    docsUrl,
-    examples,
-  });
+  options: {
+    code?: ErrorCode;
+    exitCode?: number;
+    docsUrl?: string;
+    examples?: ReadonlyArray<{ readonly command: string; readonly description: string }>;
+  } = {},
+): Failure => ({
+  kind: "cli",
+  message,
+  ...(options.code === undefined ? {} : { code: options.code }),
+  exitCode: options.exitCode ?? EXIT_CODE.GENERAL,
+  ...(options.docsUrl === undefined ? {} : { docsUrl: docsUrlForMode(options.docsUrl) }),
+  ...(options.examples === undefined
+    ? {}
+    : { examples: options.examples.map((example) => ({ ...example })) }),
+});
+
+/**
+ * A failure without an error code: agents get `unexpected_error`.
+ */
+const unexpected = (message: string): Failure => ({ kind: "unexpected", message });
+
+function fromTagged(error: EffectCliError): Failure {
+  switch (error._tag) {
+    case "PlapiRequestError":
+      return apiFailure(error.status, error.body, { context: error.context, url: error.url });
+    case "PlapiResponseError":
+      return unexpected(
+        `${error.context ?? "Request failed"}: unexpected response from the Platform API (${error.detail})`,
+      );
+    case "PlapiUnexpectedResponseError":
+      return cli(`Clerk returned an unexpected ${error.resource} response.`, {
+        code: ERROR_CODE.PLAPI_UNEXPECTED_RESPONSE,
+      });
+    case "AuthRequiredError":
+      return cli(error.message ?? AUTH_ERROR_MESSAGE[error.reason], {
+        code: ERROR_CODE.AUTH_REQUIRED,
+        docsUrl: error.docsUrl,
+        examples: error.examples,
+      });
+    case "InvalidKeyFormatError":
+      return cli(error.message, { code: ERROR_CODE.INVALID_KEY_FORMAT });
+    case "CredentialStoreError":
+    case "ConfigError":
+    case "ProjectFileError":
+    case "McpConfigFileError":
+      // Unwrapped so the user sees the system error itself.
+      return toFailure(error.cause);
+    case "TokenExchangeError":
+      return fromTokenExchange(error);
+    case "UserInfoError":
+      return fromUserInfo(error.reason);
+    case "AuthCallbackError":
+      return fromAuthCallback(error.reason);
+    case "BapiRequestError":
+      return apiFailure(error.status, error.body, { context: error.context });
+    case "BapiResponseError":
+      return cli(error.message, { code: ERROR_CODE.BAPI_UNEXPECTED_RESPONSE });
+    case "BapiTimeoutError":
+      return cli(`Could not reach ${error.url} within ${error.seconds}s.`);
+    case "FapiRequestError":
+      return apiFailure(error.status, error.body, { context: error.context, url: error.url });
+    case "FapiResponseError":
+      return cli(error.message, { code: ERROR_CODE.FAPI_ERROR });
+    case "NotLinkedError":
+      return cli(error.message, { code: ERROR_CODE.NOT_LINKED });
+    case "NoSecretKeyError":
+      return cli(error.message, {
+        code: ERROR_CODE.NO_SECRET_KEY,
+        docsUrl: error.docsUrl,
+        ...(error.usage ? { exitCode: EXIT_CODE.USAGE } : {}),
+      });
+    case "InstanceNotFoundError":
+      return cli(error.message, { code: ERROR_CODE.INSTANCE_NOT_FOUND, docsUrl: error.docsUrl });
+    case "KeyPairMismatchError":
+      return cli(error.message, { code: ERROR_CODE.KEY_PAIR_MISMATCH });
+    case "ClaimRequiredError":
+      return cli(error.message, { code: ERROR_CODE.AUTH_REQUIRED });
+    case "DeployRequestError":
+      return cli(error.message, { code: error.code, docsUrl: error.docsUrl });
+    case "DeployPausedError":
+      return cli(error.message, { code: error.code, exitCode: error.exitCode });
+    case "UsageError":
+      return cli(error.message, {
+        code: error.code ?? ERROR_CODE.USAGE_ERROR,
+        exitCode: EXIT_CODE.USAGE,
+        docsUrl: error.docsUrl,
+        examples: error.examples,
+      });
+    case "McpError":
+      return cli(error.message, { code: error.code, docsUrl: error.docsUrl });
+    case "AgentsMcpError":
+      return cli(error.message, { code: error.code });
+    case "BillingError":
+      return cli(error.message, { code: error.code, docsUrl: error.docsUrl });
+    case "ImpersonationError":
+      return cli(error.message, { code: error.code, examples: error.examples });
+    case "UpdateCheckError":
+      return fromUpdateCheck(error.reason);
+    case "UpdateInstallError":
+      return fromUpdateInstall(error.reason);
+    case "InputFileError":
+      // The system error's message, as a `Bun.file` read reports it.
+      return cli(`Could not read ${error.path}: ${failureMessage(error.cause)}`, {
+        code: ERROR_CODE.FILE_NOT_FOUND,
+      });
+    case "MissingInputFileError":
+      return cli(`File not found: ${error.file}`, { code: ERROR_CODE.FILE_NOT_FOUND });
+    case "InvalidInputFileError":
+      return cli(error.message, { code: ERROR_CODE.INVALID_JSON });
+    case "RateLimitExceededError":
+      return unexpected(`Rate limit exceeded after ${error.attempts} retries`);
+    case "WebhookSignatureError":
+      return cli(error.message, { code: ERROR_CODE.INVALID_WEBHOOK_SIGNATURE });
+    case "RelayUnreachableError":
+      return unexpected("Cannot reach the Svix relay — check your network and try again.");
+    case "ApiCatalogError":
+      return cli(
+        `Unable to fetch API catalog. Check your network connection.\n` +
+          `  URL: ${error.url}\n` +
+          `  ${error.detail}`,
+        { code: ERROR_CODE.CATALOG_ERROR },
+      );
+    case "UserAbortError":
+      return ABORTED;
+    case "NoInteractiveTerminalError":
+      return cli(error.message, { code: ERROR_CODE.NO_INTERACTIVE_TERMINAL });
+    case "InvalidEnvironmentError":
+      return cli(error.message, { code: ERROR_CODE.INVALID_ENVIRONMENT });
+    case "InitError":
+      return cli(error.message, { code: error.code });
+    case "InitStepError":
+      // Exactly what the step threw.
+      return error.cause instanceof Error
+        ? failureOfThrown(error.cause)
+        : unexpected(String(error.cause));
+    case "DoctorFailedError":
+      return cli(error.message, {
+        code: error.crashed ? ERROR_CODE.DOCTOR_CHECK_CRASHED : ERROR_CODE.DOCTOR_FAILED,
+      });
+    case "IOSSetupError":
+      return cli(error.message, { code: error.code });
+    case "XcodeCommandError":
+      return cli(error.message, { code: ERROR_CODE.IOS_SETUP_BLOCKED });
+    case "IOSSelectionRequiredError":
+    case "IOSIdentityRequiredError":
+    case "IOSPublishableKeyMismatchError":
+      return cli(error.message, { code: ERROR_CODE.USAGE_ERROR, exitCode: EXIT_CODE.USAGE });
+    case "AndroidSetupError":
+      return cli(error.message, { code: error.code });
+    case "AndroidUnsupportedLayoutError":
+      return cli(error.message, { code: ERROR_CODE.ANDROID_SETUP_BLOCKED });
+    case "AndroidSelectionRequiredError":
+    case "AndroidIdentityRequiredError":
+    case "AndroidGoogleCredentialsRequiredError":
+      return cli(error.message, { code: ERROR_CODE.USAGE_ERROR, exitCode: EXIT_CODE.USAGE });
+    case "NativeStarterInputError":
+      return error.code === ERROR_CODE.USAGE_ERROR
+        ? cli(error.message, { code: error.code, exitCode: EXIT_CODE.USAGE })
+        : cli(error.message, { code: error.code });
+    case "LogsError":
+      return cli(error.message, { code: error.code, examples: error.examples });
+    case "MigrateError":
+      return cli(error.message, {
+        code: error.code,
+        docsUrl: error.docsUrl,
+        examples: error.examples,
+      });
+    case "PlanInsufficientError":
+      return cli(error.message, {
+        code: ERROR_CODE.PLAN_INSUFFICIENT,
+        docsUrl: error.docsUrl,
+        examples: error.examples,
+      });
+  }
 }
 
 /**
- * Signal that the user cancelled an interactive prompt.
- *
- * Call this when the user declines a confirmation dialog or exits a picker.
- * The global error handler exits cleanly with no error output.
- *
- * @example
- * ```ts
- * const confirmed = await confirm({ message: "Proceed?" });
- * if (!confirmed) userAbort();
- * ```
+ * What `clerk update` reports when the registry check failed.
  */
-export function throwUserAbort(): never {
-  throw new UserAbortError();
+function fromUpdateCheck(reason: UpdateCheckError["reason"]): Failure {
+  switch (reason._tag) {
+    case "Unreachable":
+      return cli("Could not reach npm registry. Check your network connection.", {
+        code: ERROR_CODE.REGISTRY_UNREACHABLE,
+      });
+    case "Status":
+      return cli(`Registry returned HTTP ${reason.status}.`, { code: ERROR_CODE.UPDATE_FAILED });
+    case "Malformed":
+      return cli("Unexpected response shape from the npm registry.", {
+        code: ERROR_CODE.UPDATE_FAILED,
+      });
+  }
 }
 
 /**
- * Wrap a promise so that any {@link ApiError} it rejects with gets a
- * human-readable `context` string attached before re-throwing.
- *
- * @example
- * ```ts
- * const config = await withApiContext(
- *   fetchInstanceConfig(appId, instanceId),
- *   "Failed to fetch config",
- * );
- * ```
+ * What `clerk update` reports when a global install failed.
  */
-export async function withApiContext<T>(promise: Promise<T>, context: string): Promise<T> {
-  return promise.catch((error) => {
-    if (error instanceof ApiError) {
-      error.context = context;
-    }
-    throw error;
-  });
+function fromUpdateInstall(reason: UpdateInstallError["reason"]): Failure {
+  switch (reason._tag) {
+    case "PermissionDenied":
+      return cli(`Permission denied. Try: sudo ${reason.hint}`, {
+        code: ERROR_CODE.UPDATE_PERMISSION_DENIED,
+      });
+    case "InstallerNotFound":
+      return cli(`${reason.installer} not found on PATH.`, {
+        code: ERROR_CODE.INSTALLER_NOT_FOUND,
+      });
+    case "Failed":
+      return cli(`Update failed: ${reason.stderr || "unknown error"}`, {
+        code: ERROR_CODE.UPDATE_FAILED,
+      });
+    case "StaleTap":
+      return cli(
+        `Homebrew tap is stale: installed ${reason.installed}, expected ${reason.expected}. ` +
+          `Update via another installer (e.g. \`npm install -g ${reason.packageSpec}\`) ` +
+          `or wait for the tap to catch up.`,
+        { code: ERROR_CODE.UPDATE_FAILED },
+      );
+  }
 }
 
-/** Normalize an unknown thrown value to a string message. */
-export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+const TOKEN_EXCHANGE_CONTEXT: Record<TokenExchangeError["operation"], string> = {
+  refresh: "Token refresh failed",
+  exchange: "Token exchange failed",
+};
+
+/**
+ * What a refused OAuth token or user info request reports.
+ */
+function fromTokenExchange({ operation, reason, context }: TokenExchangeError): Failure {
+  switch (reason._tag) {
+    case "Refused":
+      return apiFailure(reason.status, reason.body, {
+        context: context ?? TOKEN_EXCHANGE_CONTEXT[operation],
+      });
+    case "MissingRefreshToken":
+      return cli(
+        "Authentication response did not include a refresh token. Run `clerk auth login` to re-authenticate",
+        { code: ERROR_CODE.AUTH_REQUIRED },
+      );
+    case "Failed":
+      return toFailure(reason.cause);
+  }
+}
+
+/**
+ * What a failed user info request reports.
+ */
+function fromUserInfo(reason: UserInfoError["reason"]): Failure {
+  switch (reason._tag) {
+    case "Refused":
+      return apiFailure(reason.status, reason.body, { context: "Failed to fetch user info" });
+    case "Failed":
+      return toFailure(reason.cause);
+  }
+}
+
+/**
+ * What a failed browser sign-in callback reports.
+ */
+function fromAuthCallback(reason: AuthCallbackError["reason"]): Failure {
+  switch (reason._tag) {
+    case "Timeout":
+      return cli(
+        "Authentication timed out. Run `clerk auth login` to try again — if your browser did not open, open the printed URL in any browser, and if that browser is on another device, paste the URL it lands on back into the terminal.",
+        { code: ERROR_CODE.AUTH_TIMEOUT },
+      );
+    case "Denied":
+      return cli(`OAuth error: ${reason.description}`, { code: ERROR_CODE.OAUTH_PROVIDER_ERROR });
+    case "StateMismatch":
+      return cli("Invalid state parameter. Possible CSRF attack.", {
+        code: ERROR_CODE.OAUTH_STATE_MISMATCH,
+      });
+    case "MissingCode":
+      return cli("No authorization code received.", { code: ERROR_CODE.OAUTH_NO_CODE });
+    case "ListenFailed":
+      return cli(
+        `Could not start the local sign-in callback server: ${errorMessage(reason.cause)}`,
+        { code: ERROR_CODE.CALLBACK_BIND_FAILED },
+      );
+  }
+}
+
+/**
+ * What a failure from the Effect code path reports to the global handler.
+ *
+ * Tagged errors map case by case. Anything else is a foreign error (e.g. an
+ * `HttpClientError` for a failed connection); when it wraps an `Error` cause,
+ * the cause is what the user sees, as a failed `fetch` rejection reads.
+ */
+export function toFailure(error: unknown): Failure {
+  if (!(error instanceof Error)) return unexpected(String(error));
+  if (isEffectCliError(error)) return fromTagged(error);
+  return failureOfThrown(error.cause instanceof Error ? error.cause : error);
+}
+
+/**
+ * The message the global handler would print for `error`, for code that quotes
+ * a failure in its own output.
+ */
+export const failureMessage = (error: unknown): string => toFailure(error).message;
+
+/**
+ * True when `error` means the credentials were missing or refused: an
+ * `auth_required` failure, or an API answering 401 or 403.
+ */
+export function isAuthFailure(error: unknown): boolean {
+  const failure = toFailure(error);
+  return (
+    (failure.kind === "cli" && failure.code === ERROR_CODE.AUTH_REQUIRED) ||
+    (failure.kind === "api" && (failure.status === 401 || failure.status === 403))
+  );
 }

@@ -1,15 +1,14 @@
-import type { AppleTeam } from "./teams.ts";
 import type { ScaffoldPlan } from "../frameworks/types.ts";
-import { unlink } from "node:fs/promises";
-import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { CliError, ERROR_CODE, errorMessage } from "../../../lib/errors.ts";
+import { Effect } from "effect";
+import { ERROR_CODE } from "../../../startup/errors.ts";
+import { IOSSetupError, failureMessage } from "../../../lib/errors.ts";
+import { Git } from "../../../lib/git.ts";
 import {
   assertAbsent,
   assertUnchanged,
   createFile,
-  gitStatus,
-  gitTracked,
+  removeBackup,
   removeEmptyBackupFolders,
   replaceProject,
   snapshotFile,
@@ -29,7 +28,7 @@ import {
   describeIdentity,
   discoverBundleIdentifier,
   discoverRemote,
-  IdentityRequired,
+  identityRequired,
   type IdentityDiscovery,
   type IdentityPrompt,
   type RemoteSelection,
@@ -38,25 +37,16 @@ import {
   auditIOSNativeAppleConnection,
   auditIOSNativeAppleHealth,
   applyIOSNativeAppleConnection,
-  type IOSNativeAppleAPI,
   type IOSNativeApplePlan,
 } from "./native-apple.ts";
 import { planAppleSetup } from "./plan.ts";
 import { sdkLinked } from "./sdk.ts";
-import { setupError } from "./types.ts";
-import {
-  applyRemote,
-  auditRemote,
-  nativeAPI,
-  revalidateRemote,
-  type NativeAPI,
-  type RemotePlan,
-} from "./remote.ts";
+import { parse, setupError } from "./types.ts";
+import { applyRemote, auditRemote, revalidateRemote, type RemotePlan } from "./remote.ts";
 import {
   inspectSelectedProject,
   resolvePackages,
   xcodeWasResolving,
-  type CommandRunner,
   type Inspection,
   type InspectOptions,
 } from "./xcode.ts";
@@ -76,16 +66,10 @@ export interface SetupOptions extends InspectOptions {
   checkAppleConnection?: boolean;
   /** The app is signed by a Personal Team: no Sign in with Apple, and on macOS no Associated Domains. */
   personalTeam?: boolean;
+  /** Asks for a Bundle ID or App ID Prefix that can't be discovered. */
+  promptIdentity?: IdentityPrompt;
   /** An inspection of the same project taken earlier (say, before prompting), to avoid a second xcodebuild pass. */
   inspection?: Inspection;
-}
-export interface Dependencies {
-  run?: CommandRunner;
-  api?: NativeAPI;
-  appleAPI?: IOSNativeAppleAPI;
-  promptIdentity?: IdentityPrompt;
-  /** Xcode's signed-in teams, instead of reading them from Xcode's settings. */
-  xcodeTeams?: AppleTeam[];
 }
 export interface SetupPreview {
   inspection: Inspection;
@@ -93,11 +77,11 @@ export interface SetupPreview {
   remote?: RemotePlan;
   discovery?: IdentityDiscovery;
   resolvePackages: boolean;
-  progress?: (message: string) => void;
+  progress?: (message: string) => Effect.Effect<void>;
   dirtyFiles: string[];
   /** Files git reported clean before setup, so it can restore them and their backups can go. */
   cleanGitFiles: string[];
-  capabilities?: Awaited<ReturnType<typeof planAllCapabilities>>;
+  capabilities?: Effect.Success<ReturnType<typeof planAllCapabilities>>;
   sdk: ScaffoldPlan["actions"][number];
   sdkCheck: ReturnType<typeof sdkHealth>;
   apple?: IOSNativeApplePlan;
@@ -108,58 +92,59 @@ export interface SetupPreview {
   /** Entitlements already in a file that its Personal Team can't sign, one note per file. */
   personalTeamConflicts: string[];
   signInUIRequested: boolean;
-  starter?: Awaited<ReturnType<typeof planStarter>>;
+  starter?: Effect.Success<ReturnType<typeof planStarter>>;
 }
 
-export async function prepareSetup(
-  options: SetupOptions,
-  dependencies: Dependencies = {},
-): Promise<SetupPreview> {
-  const inspection = options.inspection
+export const prepareSetup = Effect.fn("ios.prepareSetup")(function* (options: SetupOptions) {
+  const git = yield* Git;
+  const inspection: Inspection = options.inspection
     ? { ...options.inspection, input: { ...options.inspection.input, products: options.products } }
-    : await inspectSelectedProject(
-        { ...options, resolvePackages: options.inspectOnly ? false : options.resolvePackages },
-        dependencies.run,
-      );
-  const local = planAppleSetup(inspection.input);
-  for (const context of inspection.contexts.slice(1))
-    planAppleSetup({
-      ...inspection.input,
-      selection: context.selection,
-      settingsJSON: context.settingsJSON,
-    });
+    : yield* inspectSelectedProject({
+        ...options,
+        resolvePackages: options.inspectOnly ? false : options.resolvePackages,
+      });
+  const localPlan = yield* parse(() => {
+    const plan = planAppleSetup(inspection.input);
+    for (const context of inspection.contexts.slice(1))
+      planAppleSetup({
+        ...inspection.input,
+        selection: context.selection,
+        settingsJSON: context.settingsJSON,
+      });
+    return plan;
+  });
   const sdkCheck = sdkHealth(inspection.input);
   if (sdkCheck.status === "fail")
-    local.actions[0] = {
+    localPlan.actions[0] = {
       type: "skip",
       path: inspection.document.path,
       skipReason: sdkCheck.message,
     };
-  local.postInstructions[0] = `Xcode inspected ${inspection.contexts.map((context) => `${context.selection.configuration}/${context.selection.sdk}`).join(", ")} for ${inspection.input.selection.targetName}. Unchecked configurations: ${inspection.uncheckedConfigurations.join(", ") || "none"}. Other platforms, signing, and source integration remain unverified.`;
-  const api = dependencies.api ?? nativeAPI;
+  localPlan.postInstructions[0] = `Xcode inspected ${inspection.contexts.map((context) => `${context.selection.configuration}/${context.selection.sdk}`).join(", ")} for ${inspection.input.selection.targetName}. Unchecked configurations: ${inspection.uncheckedConfigurations.join(", ") || "none"}. Other platforms, signing, and source integration remain unverified.`;
   const discovery = options.remote
-    ? await discoverRemote(options.remote, inspection, api, dependencies.promptIdentity)
+    ? yield* discoverRemote(options.remote, inspection, options.promptIdentity)
     : undefined;
-  if (discovery && !discovery.context) throw new IdentityRequired(discovery);
-  const remote = discovery?.context ? await auditRemote(discovery.context, api) : undefined;
+  if (discovery && !discovery.context) return yield* identityRequired(discovery);
+  const remote = discovery?.context ? yield* auditRemote(discovery.context) : undefined;
   if (options.signInWithApple && !remote)
-    throw setupError(
+    return yield* setupError(
       "Native Apple sign-in requires an explicitly selected Clerk application and confirmed native identity.",
     );
-  const originalAction = local.actions[0]!;
+  const originalAction = localPlan.actions[0]!;
   const mac = inspection.input.selection.sdk === "macosx";
   let appleEnabled = options.signInWithApple === true;
   let appleWarning: string | undefined;
   if (options.checkAppleConnection && remote && !options.signInWithApple) {
-    try {
-      const health = await auditIOSNativeAppleHealth(
-        {
-          ...remote.context,
-          platform: inspection.input.selection.sdk === "macosx" ? "macos" : "ios",
-        },
-        dependencies.appleAPI,
-      );
-      const enabledInClerk = health.runtime.current?.enabled === true;
+    const health = yield* auditIOSNativeAppleHealth({
+      ...remote.context,
+      platform: inspection.input.selection.sdk === "macosx" ? "macos" : "ios",
+    }).pipe(Effect.option);
+    if (health._tag === "None")
+      appleWarning =
+        "Apple provider settings could not be checked. Review them in Clerk or rerun setup when account access is restored.";
+    else {
+      const { runtime } = health.value;
+      const enabledInClerk = runtime.current?.enabled === true;
       // Follow Clerk's setting only when the user wasn't asked; an explicit
       // "no" must not add the Sign in with Apple entitlement.
       if (options.signInWithApple === undefined) appleEnabled = enabledInClerk;
@@ -167,21 +152,14 @@ export async function prepareSetup(
       else if (enabledInClerk && options.signInWithApple === false)
         appleWarning =
           "Sign in with Apple is enabled for this Clerk instance, but its capability was not added. Apple sign-in fails on device until you add it, or rerun with --sign-in-with-apple.";
-      else if (
-        health.runtime.status === "blocked" ||
-        (appleEnabled && health.runtime.status !== "satisfied")
-      )
+      else if (runtime.status === "blocked" || (appleEnabled && runtime.status !== "satisfied"))
         appleWarning =
           "The enabled Apple connection needs review in Clerk; rerun with --sign-in-with-apple to review its setup.";
-    } catch {
-      options.signal?.throwIfAborted();
-      appleWarning =
-        "Apple provider settings could not be checked. Review them in Clerk or rerun setup when account access is restored.";
     }
   }
   const capabilities =
     options.capabilities || options.signInWithApple
-      ? await planAllCapabilities(
+      ? yield* planAllCapabilities(
           inspection,
           originalAction.type === "modify" ? originalAction.content : inspection.document.source,
           remote?.context.frontendHost,
@@ -199,15 +177,18 @@ export async function prepareSetup(
       const file = context.settings.CODE_SIGN_ENTITLEMENTS?.trim();
       if (!file || files.has(file)) continue;
       files.add(file);
-      let conflicts: string[];
-      try {
-        const source = await readEntitlements(context);
-        conflicts = source === undefined ? [] : personalTeamConflicts(source, mac);
-      } catch {
-        continue;
-      }
-      for (const conflict of conflicts) conflicting.add(conflict);
-      if (conflicts.length) conflictNotes.push(personalTeamConflictNote(file, conflicts));
+      const conflicts = yield* readEntitlements(context).pipe(
+        Effect.flatMap((source) =>
+          source === undefined
+            ? Effect.succeed([])
+            : parse(() => personalTeamConflicts(source, mac)),
+        ),
+        Effect.option,
+      );
+      if (conflicts._tag === "None") continue;
+      for (const conflict of conflicts.value) conflicting.add(conflict);
+      if (conflicts.value.length)
+        conflictNotes.push(personalTeamConflictNote(file, conflicts.value));
     }
     if (appleWarning === PERSONAL_TEAM_APPLE && conflicting.has("Sign in with Apple"))
       appleWarning = undefined;
@@ -217,7 +198,7 @@ export async function prepareSetup(
       capabilities.projectSource !==
       (originalAction.type === "modify" ? originalAction.content : inspection.document.source)
     )
-      local.actions[0] = {
+      localPlan.actions[0] = {
         type: "modify",
         path: inspection.document.path,
         content: capabilities.projectSource,
@@ -226,48 +207,47 @@ export async function prepareSetup(
             ? "Update capability settings"
             : "Update selected SDK linkage and capability settings",
       };
-    local.actions.push(...capabilities.actions);
+    localPlan.actions.push(...capabilities.actions);
   }
   const apple =
     options.signInWithApple && capabilities?.appleEntitlement && remote
-      ? await auditIOSNativeAppleConnection(
-          {
-            applicationId: remote.context.applicationId,
-            instanceId: remote.context.instanceId,
-            bundleIdentifier: remote.context.bundleIdentifier,
-            platform: inspection.input.selection.sdk === "macosx" ? "macos" : "ios",
-          },
-          dependencies.appleAPI,
-        )
+      ? yield* auditIOSNativeAppleConnection({
+          applicationId: remote.context.applicationId,
+          instanceId: remote.context.instanceId,
+          bundleIdentifier: remote.context.bundleIdentifier,
+          platform: inspection.input.selection.sdk === "macosx" ? "macos" : "ios",
+        })
       : undefined;
 
   if (apple?.status === "blocked")
-    throw setupError(
+    return yield* setupError(
       "The existing Apple connection needs review in Clerk before setup can proceed.",
     );
   if (options.signInUI && options.products !== "ui")
-    throw setupError("Sign-in UI requires ClerkKitUI; use --apple-sdk ui.");
+    return yield* setupError("Sign-in UI requires ClerkKitUI; use --apple-sdk ui.");
   const starter =
     options.starter !== false && sdkLinked(originalAction)
-      ? await planStarter(inspection, remote?.context.publishableKey, options.signInUI === true)
+      ? yield* planStarter(inspection, remote?.context.publishableKey, options.signInUI === true)
       : undefined;
-  if (starter) local.actions.push(...starter.actions);
+  if (starter) localPlan.actions.push(...starter.actions);
   const { root } = inspection.input.selection;
-  await assertUnchanged(root, inspection.document);
+  yield* assertUnchanged(root, inspection.document);
   for (const snapshot of [...(capabilities?.snapshots ?? []), ...(starter?.snapshots ?? [])])
-    await assertUnchanged(root, snapshot);
-  const gitStatuses = await Promise.all(
-    local.actions
-      .filter((action) => action.type !== "skip")
-      .map(async (action) => [action.path, await gitStatus(root, action.path)] as const),
+    yield* assertUnchanged(root, snapshot);
+  // A non-Git project can still be edited; a backup is always created.
+  const gitStatuses = yield* Effect.forEach(
+    localPlan.actions.filter((action) => action.type !== "skip"),
+    (action) =>
+      Effect.map(git.fileStatus(root, action.path), (status) => [action.path, status] as const),
+    { concurrency: "unbounded" },
   );
   const dirtyFiles = gitStatuses.filter(([, status]) => status === "dirty").map(([path]) => path);
   const cleanGitFiles = gitStatuses
     .filter(([, status]) => status === "clean")
     .map(([path]) => path);
-  const instructions = local.postInstructions;
+  const instructions = localPlan.postInstructions;
   if (remote) {
-    local.postInstructions = instructions.map((instruction) =>
+    localPlan.postInstructions = instructions.map((instruction) =>
       instruction.replace("<frontend-api-host>", remote.context.frontendHost),
     );
   } else
@@ -275,21 +255,20 @@ export async function prepareSetup(
       "Native registration was not selected. Enable Native API and register the final Bundle ID / App ID Prefix in the Dashboard.",
     );
   if (capabilities && capabilities.status !== "manual") {
-    local.postInstructions = local.postInstructions.filter(
+    localPlan.postInstructions = localPlan.postInstructions.filter(
       (instruction) =>
         !instruction.startsWith("In Signing & Capabilities,") &&
         !instruction.startsWith("Enable Outgoing Connections") &&
         !instruction.startsWith("Selected entitlement setting:") &&
         !(options.signInWithApple && instruction.startsWith("Review enabled sign-in methods")),
     );
-    local.postInstructions.push(
+    localPlan.postInstructions.push(
       `Capability scope: ${capabilities.scope}. Only the listed contexts were inspected.`,
     );
-  } else if (capabilities?.reason) local.postInstructions.push(capabilities.reason);
-  options.signal?.throwIfAborted();
-  return {
+  } else if (capabilities?.reason) localPlan.postInstructions.push(capabilities.reason);
+  const preview: SetupPreview = {
     inspection,
-    local,
+    local: localPlan,
     remote,
     discovery,
     resolvePackages: options.resolvePackages !== false,
@@ -310,7 +289,8 @@ export async function prepareSetup(
     dirtyFiles,
     cleanGitFiles,
   };
-}
+  return preview;
+});
 
 // This is the review surface. Raw build settings and keys are deliberately omitted.
 export function describePreview(preview: SetupPreview) {
@@ -398,43 +378,41 @@ export interface ApplyResult {
   };
 }
 
-export async function applySetup(
-  preview: SetupPreview,
-  dependencies: Dependencies = {},
-  signal?: AbortSignal,
-): Promise<ApplyResult> {
-  signal?.throwIfAborted();
+export const applySetup = Effect.fn("ios.applySetup")(function* (preview: SetupPreview) {
+  const git = yield* Git;
   const { root } = preview.inspection.input.selection;
   const document = preview.inspection.document;
-  await assertUnchanged(root, document);
-  const api = dependencies.api ?? nativeAPI;
-  if (preview.remote) await revalidateRemote(preview.remote, api);
+  yield* assertUnchanged(root, document);
+  if (preview.remote) yield* revalidateRemote(preview.remote);
   // A Bundle ID read from Xcode can come from an xcconfig the snapshots don't cover, so
   // read it again. Do it before the local edits add the Clerk package: until that
   // resolves, xcodebuild can't report settings, and registration shouldn't wait on it.
   let bundleIdentifierError: unknown;
   if (preview.remote && preview.discovery?.bundleSource === "xcode") {
-    try {
-      const { input, contexts } = preview.inspection;
-      const current = await inspectSelectedProject(
-        {
-          root,
-          project: input.selection.project,
-          target: input.selection.targetId,
-          configuration: contexts.length === 1 ? input.selection.configuration : undefined,
-          sdk: input.selection.sdk,
-          products: input.products,
-          minimumVersion: input.minimumVersion,
-          signal,
-        },
-        dependencies.run,
-      );
-      if ((await discoverBundleIdentifier(current)) !== preview.remote.context.bundleIdentifier)
-        throw setupError("The Bundle ID changed after the preview; rerun clerk init.", true);
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      bundleIdentifierError = error;
-    }
+    const { input, contexts } = preview.inspection;
+    const remote = preview.remote;
+    yield* Effect.gen(function* () {
+      const current = yield* inspectSelectedProject({
+        root,
+        project: input.selection.project,
+        target: input.selection.targetId,
+        configuration: contexts.length === 1 ? input.selection.configuration : undefined,
+        sdk: input.selection.sdk,
+        products: input.products,
+        minimumVersion: input.minimumVersion,
+      });
+      if ((yield* discoverBundleIdentifier(current)) !== remote.context.bundleIdentifier)
+        return yield* setupError(
+          "The Bundle ID changed after the preview; rerun clerk init.",
+          true,
+        );
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          bundleIdentifierError = error;
+        }),
+      ),
+    );
   }
   const snapshots = [
     document,
@@ -443,11 +421,11 @@ export async function applySetup(
   ];
   const actions = preview.local.actions.filter((action) => action.type !== "skip");
   for (const action of actions) {
-    if (action.type === "create") await assertAbsent(root, action.path);
+    if (action.type === "create") yield* assertAbsent(root, action.path);
     else {
       const snapshot = snapshots.find((item) => item.path === action.path);
-      if (!snapshot) throw setupError("Review a fresh setup plan.", true);
-      await assertUnchanged(root, snapshot);
+      if (!snapshot) return yield* setupError("Review a fresh setup plan.", true);
+      yield* assertUnchanged(root, snapshot);
     }
   }
   const result: ApplyResult = {
@@ -612,125 +590,143 @@ export async function applySetup(
   const applied: AppliedFile[] = [];
   const messages: string[] = [];
   const backups = new Map<string, string>();
-  try {
-    // Entitlement file first, project reference last. Each write is recoverable;
-    // this is deliberately not a durable transaction across several files.
-    for (const action of [
-      ...actions.filter((item) => item.path !== document.path),
-      ...actions.filter((item) => item.path === document.path),
-    ]) {
-      signal?.throwIfAborted();
-      if (action.type === "create") await createFile(root, action.path, action.content);
-      else {
-        const backup = await replaceProject(
-          root,
-          snapshots.find((item) => item.path === action.path)!,
-          action.content,
-        );
-        if (backup) backups.set(action.path, backup);
-      }
-      result.changedFiles.push(action.path);
-      result.local = "updated";
-      const after = await snapshotFile(root, action.path);
-      if (after.source !== action.content)
-        throw setupError("A written file changed during setup.", true);
-      applied.push({ before: snapshots.find((item) => item.path === action.path), after });
-    }
-  } catch (error) {
+  const rollback = Effect.gen(function* () {
     result.backups = [...backups.values()];
     result.local = "incomplete";
-    result.recovery = await rollbackFiles(root, applied);
+    result.recovery = yield* rollbackFiles(root, applied);
     result.changedFiles = result.changedFiles.filter(
       (path) => !result.recovery!.restored.includes(path),
     );
     result.recovery.needsReview = [
       ...new Set([...result.recovery.needsReview, ...result.changedFiles]),
     ];
-    if (signal?.aborted) throw error;
-    result.message = `Local setup stopped (${errorMessage(error)}). Earlier edits were restored where unchanged; review recovery.needsReview and backups for any files requiring attention. No remote changes were attempted.`;
-    return finish();
-  }
+  });
+  // Entitlement file first, project reference last. Each write is recoverable;
+  // this is deliberately not a durable transaction across several files. A
+  // Ctrl-C lands between writes, never inside one, and rolls back like a failure.
+  const written = yield* Effect.uninterruptibleMask((restore) =>
+    Effect.forEach(
+      [
+        ...actions.filter((item) => item.path !== document.path),
+        ...actions.filter((item) => item.path === document.path),
+      ],
+      (action) =>
+        Effect.andThen(
+          restore(Effect.yieldNow),
+          Effect.gen(function* () {
+            if (action.type === "create") yield* createFile(root, action.path, action.content);
+            else {
+              const backup = yield* replaceProject(
+                root,
+                snapshots.find((item) => item.path === action.path)!,
+                action.content,
+              );
+              if (backup) backups.set(action.path, backup);
+            }
+            result.changedFiles.push(action.path);
+            result.local = "updated";
+            const after = yield* snapshotFile(root, action.path);
+            if (after.source !== action.content)
+              return yield* setupError("A written file changed during setup.", true);
+            applied.push({ before: snapshots.find((item) => item.path === action.path), after });
+          }),
+        ),
+      { discard: true },
+    ).pipe(
+      Effect.as(true),
+      Effect.onInterrupt(() => Effect.ignore(rollback)),
+      Effect.catch((error) =>
+        Effect.map(rollback, () => {
+          result.message = `Local setup stopped (${failureMessage(error)}). Earlier edits were restored where unchanged; review recovery.needsReview and backups for any files requiring attention. No remote changes were attempted.`;
+          return false;
+        }),
+      ),
+    ),
+  );
+  if (!written) return finish();
   // Git restores tracked files that were clean before setup; keep backups for everything else
   // (uncommitted changes, untracked or ignored files, no Git, or a status that couldn't be read).
   for (const [path, backup] of backups) {
-    if (preview.cleanGitFiles.includes(path) && (await gitTracked(root, path)))
-      await unlink(join(root, backup));
+    if (preview.cleanGitFiles.includes(path) && (yield* git.tracks(root, path)))
+      yield* removeBackup(root, backup);
     else result.backups.push(backup);
   }
-  if (!result.backups.length) await removeEmptyBackupFolders(root);
+  if (!result.backups.length) yield* removeEmptyBackupFolders(root);
   if (preview.capabilities && preview.capabilities.status !== "manual")
     result.capabilities.status = "configured";
   if (preview.resolvePackages && sdkLinked(preview.sdk)) {
-    try {
-      await resolvePackages(
-        root,
-        preview.inspection.input.selection.project,
-        dependencies.run,
-        signal,
-        preview.progress,
-      );
+    yield* Effect.gen(function* () {
+      yield* resolvePackages(root, preview.inspection.input.selection.project, preview.progress);
       result.packages = "resolved";
-      sdkCheck = (await resolvedSDKHealth(preview.inspection.input)) ?? sdkCheck;
-    } catch (error) {
-      if (signal?.aborted) throw error;
+      sdkCheck = (yield* resolvedSDKHealth(preview.inspection.input)) ?? sdkCheck;
+    }).pipe(
       // Registration doesn't depend on packages, so carry on and report both.
-      result.packages = "incomplete";
-      xcodeStillResolving = xcodeWasResolving(error);
-      messages.push(errorMessage(error));
-    }
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          result.packages = "incomplete";
+          xcodeStillResolving = xcodeWasResolving(error);
+          messages.push(failureMessage(error));
+        }),
+      ),
+    );
   }
-  const revalidateLocal = async () => {
-    signal?.throwIfAborted();
+  const revalidateLocal = Effect.gen(function* () {
     for (const snapshot of snapshots) {
       const action = actions.find((item) => item.path === snapshot.path);
-      if (!action) await assertUnchanged(root, snapshot);
-      else if ((await snapshotFile(root, snapshot.path)).source !== action.content)
-        throw setupError("Local setup changed before remote registration.", true);
+      if (!action) yield* assertUnchanged(root, snapshot);
+      else if ((yield* snapshotFile(root, snapshot.path)).source !== action.content)
+        return yield* setupError("Local setup changed before remote registration.", true);
     }
     for (const action of actions.filter((item) => item.type === "create"))
-      if ((await snapshotFile(root, action.path)).source !== action.content)
-        throw setupError("New local files changed before remote registration.", true);
-  };
+      if ((yield* snapshotFile(root, action.path)).source !== action.content)
+        return yield* setupError("New local files changed before remote registration.", true);
+  });
   if (preview.remote) {
-    try {
-      await revalidateLocal();
-      if (bundleIdentifierError) throw bundleIdentifierError;
-      await applyRemote(preview.remote, api, signal);
+    const remote = preview.remote;
+    yield* Effect.gen(function* () {
+      yield* revalidateLocal;
+      if (bundleIdentifierError) return yield* Effect.fail(bundleIdentifierError);
+      yield* applyRemote(remote);
       result.remote = "verified";
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      result.remote = "incomplete";
-      messages.push(
-        `Clerk native registration is incomplete: ${errorMessage(error)} Local edits remain; rerun setup with the same application to reconcile.`,
-      );
-    }
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          result.remote = "incomplete";
+          messages.push(
+            `Clerk native registration is incomplete: ${failureMessage(error)} Local edits remain; rerun setup with the same application to reconcile.`,
+          );
+        }),
+      ),
+    );
   }
   if (preview.apple && result.remote === "verified") {
-    try {
+    const approved = preview.apple;
+    yield* Effect.gen(function* () {
       // Native registration may advance the config version, so re-audit and
       // apply only if the Apple connection is still what the user approved.
-      const apple = await auditIOSNativeAppleConnection(preview.apple, dependencies.appleAPI);
+      const apple = yield* auditIOSNativeAppleConnection(approved);
       if (
         apple.status !== "satisfied" &&
         (apple.status !== "ready" ||
-          preview.apple.status !== "ready" ||
-          !isDeepStrictEqual(apple.current, preview.apple.current) ||
-          apple.bundleIdentifierConfiguration !== preview.apple.bundleIdentifierConfiguration)
+          approved.status !== "ready" ||
+          !isDeepStrictEqual(apple.current, approved.current) ||
+          apple.bundleIdentifierConfiguration !== approved.bundleIdentifierConfiguration)
       )
-        throw new CliError("The Apple connection changed after the preview; rerun clerk init.", {
+        return yield* new IOSSetupError({
+          message: "The Apple connection changed after the preview; rerun clerk init.",
           code: ERROR_CODE.IOS_SETUP_STALE,
         });
-      await applyIOSNativeAppleConnection(apple, {
-        api: dependencies.appleAPI,
-        revalidateLocalPreconditions: revalidateLocal,
-      });
+      yield* applyIOSNativeAppleConnection(apple, revalidateLocal);
       result.apple = "verified";
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      result.apple = "incomplete";
-      messages.push(`Sign in with Apple was not configured: ${errorMessage(error)}`);
-    }
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          result.apple = "incomplete";
+          messages.push(`Sign in with Apple was not configured: ${failureMessage(error)}`);
+        }),
+      ),
+    );
   }
   if (messages.length) result.message = messages.join("\n");
   return finish();
-}
+});

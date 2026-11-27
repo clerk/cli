@@ -1,34 +1,34 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as prompts from "../../../lib/prompts.ts";
-import * as lists from "../../../startup/listage.ts";
-import * as spinner from "../../../lib/spinner.ts";
-import * as xcodeTools from "./xcode-tools.ts";
+import { Effect } from "effect";
+import * as spinner from "../../../startup/spinner.ts";
 import { useCaptureLog } from "../../../test/lib/stubs.ts";
+import type { SelectOptions, TextOptions } from "../../../lib/prompts.ts";
 import { capabilityFixture } from "./capability-test-helpers.ts";
+import {
+  runNative,
+  runNativeExit,
+  xcodeCommands,
+  XcodeFailure,
+  type NativeScenario,
+} from "./native-platform-test-helpers.ts";
 import { useStarterSources } from "./setup-test-helpers.ts";
-import { createIOSFixture, treeDigest } from "./test-helpers.ts";
-import * as coordinator from "./coordinator.ts";
-import { runAppleInit, type StarterProjectSummary } from "./coordinator.ts";
-import * as xcode from "./xcode.ts";
+import { createIOSFixture } from "./test-helpers.ts";
+import { appleInit, printSetupPreview, type StarterProjectSummary } from "./coordinator.ts";
+import { Xcode } from "./xcode.ts";
+import { prepareSetup } from "./workflow.ts";
 import { runIOSDoctorChecks } from "../../doctor/ios.ts";
-import type { DoctorContext } from "../../doctor/types.ts";
+import type { ResolvedProfile } from "../../../lib/config.ts";
 
 const captured = useCaptureLog();
-const roots: string[] = [];
 const spies: ReturnType<typeof spyOn>[] = [];
-afterEach(async () => {
+afterEach(() => {
   spies.splice(0).forEach((spy) => spy.mockRestore());
   process.exitCode = 0;
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 async function fixture(starter = false) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "clerk-public-init-")));
-  roots.push(root);
-  const f = await capabilityFixture(root);
-  if (starter) await useStarterSources(root);
+  const f = await capabilityFixture();
+  if (starter) await useStarterSources(f.root, f.project);
   f.state.apps.push({
     object: "ios_application",
     id: "ios_existing",
@@ -37,36 +37,57 @@ async function fixture(starter = false) {
   });
   return f;
 }
-function promptsFor(approve: boolean) {
-  const confirm = spyOn(prompts, "confirm").mockResolvedValue(approve);
-  const text = spyOn(prompts, "text").mockRejectedValue(new Error("No identity question expected"));
-  const select = spyOn(lists, "select").mockResolvedValue("ui");
-  spies.push(confirm, text, select);
-  return { confirm, text, select };
+
+/** A person at the terminal: every confirmation answered `approve`, every pick "ui". */
+function person(approve: boolean) {
+  const selects: SelectOptions<unknown>[] = [];
+  const texts: TextOptions[] = [];
+  const scenario: NativeScenario = {
+    mode: "human",
+    confirm: async () => approve,
+    select: async (options) => {
+      selects.push(options);
+      return "ui";
+    },
+    text: async (options) => {
+      texts.push(options);
+      throw new Error("No identity question expected");
+    },
+  };
+  return { scenario, selects, texts };
 }
+
+const muteOutro = () => {
+  const outro = spyOn(spinner, "outro").mockResolvedValue(undefined);
+  spies.push(outro);
+  return outro;
+};
 
 test("plain interactive starter setup discovers identity, downloads packages, configures capabilities and requested UI", async () => {
   const f = await fixture(true);
-  const p = promptsFor(true);
-  const outro = spyOn(spinner, "outro").mockResolvedValue(undefined);
-  spies.push(outro);
-  const run = spyOn(f.dependencies, "run");
-  spies.push(run);
-  await runAppleInit({ root: f.root, agent: false }, "app_test", f.dependencies);
-  expect(p.text).not.toHaveBeenCalled();
-  expect(p.select).not.toHaveBeenCalled();
-  expect(p.confirm.mock.calls.map((call) => call[0].message)).toEqual([
+  const p = person(true);
+  const outro = muteOutro();
+  const { exit, spawned, prompted } = await runNativeExit(
+    appleInit({ root: f.root, agent: false }, "app_test"),
+    f.dependencies,
+    p.scenario,
+  );
+  expect(exit._tag).toBe("Success");
+  expect(p.texts).toEqual([]);
+  expect(p.selects).toEqual([]);
+  expect(prompted).toEqual([
     "Add Clerk’s prebuilt sign-in screen?",
     "Enable native Sign in with Apple?",
     "Apply this setup?",
   ]);
-  expect(run.mock.calls.some((call) => call[0].includes("-resolvePackageDependencies"))).toBe(true);
+  const commands = xcodeCommands(spawned);
+  expect(commands.some((command) => command.includes("-resolvePackageDependencies"))).toBe(true);
   // Debug and Release are read once for planning (the coordinator's inspection is
   // reused), then once more to confirm the Bundle ID from Xcode before registering.
-  expect(run.mock.calls.filter((call) => call[0].includes("-showBuildSettings"))).toHaveLength(4);
-  expect(await readFile(join(f.root, "MyApp/MyAppApp.swift"), "utf8")).toContain("Clerk.configure");
-  expect(await readFile(join(f.root, "MyApp/ContentView.swift"), "utf8")).toContain("AuthView()");
-  expect(await readFile(join(f.root, "MyApp/MyApp.entitlements"), "utf8")).toContain(
+  expect(commands.filter((command) => command.includes("-showBuildSettings"))).toHaveLength(4);
+  expect(await f.project.read(join(f.root, "MyApp/MyAppApp.swift"))).toContain("Clerk.configure");
+  expect(await f.project.read(join(f.root, "MyApp/ContentView.swift"))).toContain("AuthView()");
+  expect(await f.project.read(join(f.root, "MyApp/MyApp.entitlements"))).toContain(
     "webcredentials:fixture.clerk.accounts.dev",
   );
   expect(f.state.events).toEqual(["enable-native", "apple-dry-run", "apple-apply"]);
@@ -87,23 +108,36 @@ test.each([
     const f = await fixture(true);
     f.state.apps.length = 0;
     const run = f.dependencies.run;
-    f.dependencies.run = async (command, root, signal) => {
-      const output = await run(command, root, signal);
+    f.dependencies.run = async (command, root) => {
+      const output = await run(command, root);
       if (!command.includes("-showBuildSettings")) return output;
       const rows = JSON.parse(output);
       rows[0].buildSettings.DEVELOPMENT_TEAM = "ABCDE12345";
       return JSON.stringify(rows);
     };
-    const p = promptsFor(true);
-    p.select.mockResolvedValue(accept);
-    p.text.mockResolvedValue("LEGACY1234");
-    spies.push(spyOn(spinner, "outro").mockResolvedValue(undefined));
-    await runAppleInit({ root: f.root, agent: false }, "app_test", f.dependencies);
-    expect(p.select.mock.calls[0]![0].choices).toEqual([
+    const selects: SelectOptions<unknown>[] = [];
+    const texts: string[] = [];
+    muteOutro();
+    await runNative(appleInit({ root: f.root, agent: false }, "app_test"), f.dependencies, {
+      mode: "human",
+      confirm: async () => true,
+      select: async (options) => {
+        selects.push(options);
+        return accept;
+      },
+      text: async ({ message, validate }) => {
+        texts.push(message);
+        expect(validate?.("legacy")).toBe(
+          "Enter the 10-character App ID Prefix from Apple Developer.",
+        );
+        return "LEGACY1234";
+      },
+    });
+    expect(selects[0]!.choices).toEqual([
       { name: "ABCDE12345 (signing team)", value: true },
       { name: "Enter a different App ID Prefix", value: false },
     ]);
-    expect(p.text).toHaveBeenCalledTimes(accept ? 0 : 1);
+    expect(texts).toHaveLength(accept ? 0 : 1);
     expect(f.state.apps.map((app) => app.app_id_prefix)).toEqual([prefix]);
   },
 );
@@ -112,16 +146,19 @@ test("an existing registration from another signing team is kept, with a warning
   const f = await fixture();
   // Registered as TEST123456 (say, while on a Personal Team); the app is now signed by ABCDE12345.
   const run = f.dependencies.run;
-  f.dependencies.run = async (command, root, signal) => {
-    const output = await run(command, root, signal);
+  f.dependencies.run = async (command, root) => {
+    const output = await run(command, root);
     if (!command.includes("-showBuildSettings")) return output;
     const rows = JSON.parse(output);
     for (const row of rows) row.buildSettings.DEVELOPMENT_TEAM = "ABCDE12345";
     return JSON.stringify(rows);
   };
-  const outro = spyOn(spinner, "outro").mockResolvedValue(undefined);
-  spies.push(outro);
-  await runAppleInit({ root: f.root, agent: false, yes: true }, "app_test", f.dependencies);
+  const outro = muteOutro();
+  await runNative(
+    appleInit({ root: f.root, agent: false, yes: true }, "app_test"),
+    f.dependencies,
+    { mode: "human" },
+  );
   const warning =
     "Clerk's native registration for com.example.MyApp uses App ID Prefix TEST123456, but the app is signed by team ABCDE12345.";
   expect(captured.err).toContain("Native identity: TEST123456.com.example.MyApp");
@@ -132,7 +169,7 @@ test("an existing registration from another signing team is kept, with a warning
   expect(f.state.apps.map((app) => app.app_id_prefix)).toEqual(["TEST123456"]);
 
   captured.clear();
-  await runAppleInit({ root: f.root, agent: true, json: true }, "app_test", f.dependencies);
+  await runNative(appleInit({ root: f.root, agent: true, json: true }, "app_test"), f.dependencies);
   const result = JSON.parse(captured.out);
   expect(result).toMatchObject({
     status: "manual-steps-required",
@@ -150,9 +187,9 @@ test("an existing registration from another signing team is kept, with a warning
 
 test("existing app receives capabilities and a precise JSON handoff without rewriting Swift; reruns are idempotent", async () => {
   const f = await fixture();
-  const before = await readFile(join(f.root, "MyApp/MyAppApp.swift"), "utf8");
+  const before = await f.project.read(join(f.root, "MyApp/MyAppApp.swift"));
   const options = { root: f.root, agent: true, json: true };
-  await runAppleInit(options, "app_test", f.dependencies);
+  await runNative(appleInit(options, "app_test"), f.dependencies);
   const result = JSON.parse(captured.out);
   expect(result).toMatchObject({
     status: "requires-source-integration",
@@ -181,20 +218,25 @@ test("existing app receives capabilities and a precise JSON handoff without rewr
     requiresUserIntent: true,
   });
   expect(captured.out).not.toContain("SYNTHETIC_PRESERVED_SECRET");
-  expect(await readFile(join(f.root, "MyApp/MyAppApp.swift"), "utf8")).toBe(before);
+  expect(await f.project.read(join(f.root, "MyApp/MyAppApp.swift"))).toBe(before);
   captured.clear();
-  await runAppleInit(options, "app_test", f.dependencies);
+  await runNative(appleInit(options, "app_test"), f.dependencies);
   expect(JSON.parse(captured.out).changedFiles).toEqual([]);
   expect(f.state.events).toEqual(["enable-native"]);
 });
 
 test("an enabled Apple provider automatically gets its local entitlement without provider writes", async () => {
   const f = await fixture();
-  const outro = spyOn(spinner, "outro").mockResolvedValue(undefined);
-  spies.push(outro);
+  const outro = muteOutro();
   Object.assign(f.state.apple, { enabled: true, bundle_id: "com.example.MyApp" });
-  await runAppleInit({ root: f.root, agent: false, yes: true }, "app_test", f.dependencies);
-  expect(await readFile(join(f.root, "MyApp/MyApp.entitlements"), "utf8")).toContain(
+  await runNative(
+    appleInit({ root: f.root, agent: false, yes: true }, "app_test"),
+    f.dependencies,
+    {
+      mode: "human",
+    },
+  );
+  expect(await f.project.read(join(f.root, "MyApp/MyApp.entitlements"))).toContain(
     "com.apple.developer.applesignin",
   );
   expect(f.state.events).toEqual(["enable-native"]);
@@ -206,45 +248,78 @@ test("an enabled Apple provider automatically gets its local entitlement without
 
 test("dry run reads no remote settings, resolves no packages, and edits nothing", async () => {
   const f = await fixture();
-  const before = await treeDigest(f.root);
-  const read = spyOn(f.dependencies.api, "fetchApplication");
-  spies.push(read);
-  const run = spyOn(f.dependencies, "run");
-  spies.push(run);
-  await runAppleInit(
-    { root: f.root, agent: true, dryRun: true, json: true, signInWithApple: true },
-    undefined,
+  const before = await f.project.digest();
+  const { requests, spawned } = await runNativeExit(
+    appleInit(
+      { root: f.root, agent: true, dryRun: true, json: true, signInWithApple: true },
+      undefined,
+    ),
     f.dependencies,
   );
   expect(JSON.parse(captured.out)).toMatchObject({
     mode: "read-only",
     apple: "Requested; planned once a Clerk application is chosen",
   });
-  expect(read).not.toHaveBeenCalled();
-  expect(run.mock.calls.some((call) => call[0].includes("-resolvePackageDependencies"))).toBe(
-    false,
+  expect(requests).toEqual([]);
+  expect(
+    xcodeCommands(spawned).some((command) => command.includes("-resolvePackageDependencies")),
+  ).toBe(false);
+  expect(await f.project.digest()).toEqual(before);
+});
+
+test("a human dry run prints the plan and closes the frame without applying it", async () => {
+  const f = await fixture();
+  const outro = muteOutro();
+  await runNative(
+    appleInit({ root: f.root, agent: false, dryRun: true }, undefined),
+    f.dependencies,
+    {
+      mode: "human",
+    },
   );
-  expect(await treeDigest(f.root)).toEqual(before);
+  expect(captured.err).toContain("Set up MyApp (Debug, Release)");
+  expect(captured.err).toContain(
+    "Run clerk init to choose a Clerk application and configure its capabilities.",
+  );
+  expect(outro).toHaveBeenCalledWith("Inspection complete; no setup applied");
 });
 
 test("the plan says when setup uses an Xcode other than the default", async () => {
   const f = await fixture();
   const note =
     "Using Xcode 27.2 (/Applications/Xcode-beta.app): the default Xcode 26.5 can't open project.xcproj projects.";
-  spies.push(spyOn(xcodeTools, "nonDefaultXcodeNote").mockReturnValue(note));
-  spies.push(spyOn(spinner, "outro").mockResolvedValue(undefined));
-  await runAppleInit({ root: f.root, agent: false, dryRun: true }, undefined, f.dependencies);
+  const preview = await runNative(
+    prepareSetup({ ...f.options, remote: undefined, signInWithApple: false }),
+    f.dependencies,
+  );
+  await runNative(
+    printSetupPreview(preview).pipe(
+      Effect.provideService(
+        Xcode,
+        Xcode.of({
+          run: () => Effect.die("unused"),
+          developerDirectory: () => Effect.die("unused"),
+          nonDefaultNote: Effect.succeed(note),
+          selectedFailure: Effect.die("unused"),
+          defaults: Effect.die("unused"),
+        }),
+      ),
+    ),
+  );
   expect(captured.err).toContain(note);
 });
 
 test("declining the final preview leaves local files and remote settings unchanged", async () => {
   const f = await fixture(true);
-  promptsFor(false);
-  const before = await treeDigest(f.root);
+  const before = await f.project.digest();
   await expect(
-    runAppleInit({ root: f.root, agent: false }, "app_test", f.dependencies),
+    runNative(
+      appleInit({ root: f.root, agent: false }, "app_test"),
+      f.dependencies,
+      person(false).scenario,
+    ),
   ).rejects.toThrow();
-  expect(await treeDigest(f.root)).toEqual(before);
+  expect(await f.project.digest()).toEqual(before);
   expect(f.state.events).toEqual([]);
 });
 
@@ -256,7 +331,7 @@ test("package failure returns an incomplete result but still completes native re
     return original(...args);
   };
   await expect(
-    runAppleInit({ root: f.root, agent: true, json: true }, "app_test", f.dependencies),
+    runNative(appleInit({ root: f.root, agent: true, json: true }, "app_test"), f.dependencies),
   ).rejects.toThrow("Swift package resolution failed");
   expect(JSON.parse(captured.out)).toMatchObject({
     status: "incomplete",
@@ -266,16 +341,54 @@ test("package failure returns an incomplete result but still completes native re
   expect(f.state.events).toEqual(["enable-native"]);
 });
 
+test("an agent asked to choose between apps gets the choices as JSON", async () => {
+  const f = await fixture();
+  await createIOSFixture(join(f.root, "Second"), { clerkSDK: false, includeKey: false }, f.project);
+  await f.project.mkdir(join(f.root, "App.xcworkspace"));
+  await f.project.write(
+    join(f.root, "App.xcworkspace/contents.xcworkspacedata"),
+    '<Workspace><FileRef location="group:MyApp.xcodeproj"/><FileRef location="group:Second/MyApp.xcodeproj"/></Workspace>',
+  );
+  const { error } = await runNativeExit(
+    appleInit({ root: f.root, agent: true, json: true }, "app_test"),
+    f.dependencies,
+  );
+  expect(error?.message).toStartWith("Choose an app with --xcode-project / --xcode-target");
+  expect(JSON.parse(captured.out)).toEqual({
+    status: "selection-required",
+    choices: [
+      expect.objectContaining({ project: "MyApp.xcodeproj", targetName: "MyApp" }),
+      expect.objectContaining({ project: "Second/MyApp.xcodeproj", targetName: "MyApp" }),
+    ],
+    appIntegrationComplete: false,
+  });
+});
+
+test("an agent whose identity can't be settled gets what was found as JSON", async () => {
+  const f = await fixture();
+  f.state.apps.length = 0;
+  const { error } = await runNativeExit(
+    appleInit({ root: f.root, agent: true, json: true }, "app_test"),
+    f.dependencies,
+  );
+  expect(error?.message).toContain("Supply the Apple App ID Prefix");
+  expect(JSON.parse(captured.out)).toMatchObject({
+    status: "input-required",
+    appIntegrationComplete: false,
+    identity: { bundleIdentifier: "com.example.MyApp", prefixSource: "missing" },
+  });
+});
+
 test("public doctor reads Native API before a prefix is known and never writes or resolves packages", async () => {
-  // Doctor gates on init's Xcode check; CI runs on Linux.
-  spies.push(spyOn(coordinator, "canSetUpXcode").mockReturnValue(true));
   const f = await fixture();
   f.state.apps = [];
-  const before = await treeDigest(f.root);
-  const run = spyOn(f.dependencies, "run");
-  spies.push(run);
-  const ctx = { getProfile: async () => ({ profile: { appId: "app_test" } }) } as DoctorContext;
-  const results = await runIOSDoctorChecks(ctx, { root: f.root }, f.dependencies);
+  const before = await f.project.digest();
+  const profile = { profile: { appId: "app_test" } } as ResolvedProfile;
+  const { exit, spawned } = await runNativeExit(
+    runIOSDoctorChecks(profile, { root: f.root }),
+    f.dependencies,
+  );
+  const results = exit._tag === "Success" ? exit.value : [];
   expect(results.find((item) => item.name === "Native API")).toMatchObject({
     status: "warn",
     message: "Native API is disabled.",
@@ -285,23 +398,22 @@ test("public doctor reads Native API before a prefix is known and never writes o
   );
   expect(results.every((item) => !item.fix)).toBe(true);
   expect(f.state.events).toEqual([]);
-  expect(run.mock.calls.some((call) => call[0].includes("-resolvePackageDependencies"))).toBe(
-    false,
-  );
-  expect(await treeDigest(f.root)).toEqual(before);
+  expect(
+    xcodeCommands(spawned).some((command) => command.includes("-resolvePackageDependencies")),
+  ).toBe(false);
+  expect(await f.project.digest()).toEqual(before);
   f.dependencies.api.fetchApplication = async () => {
     throw new Error("unavailable");
   };
-  const offline = await runIOSDoctorChecks(ctx, { root: f.root }, f.dependencies);
+  const offline = await runNative(runIOSDoctorChecks(profile, { root: f.root }), f.dependencies);
   expect(offline.some((item) => item.name === "SDK project linkage")).toBe(true);
   expect(offline.find((item) => item.name === "Clerk native settings")?.status).toBe("warn");
 });
 
 test("installed core products and a compatible resolved SDK are preserved without unnecessary questions", async () => {
   const f = await fixture();
-  await createIOSFixture(f.root, { clerkSDK: "core-only", includeKey: false });
+  await createIOSFixture(f.root, { clerkSDK: "core-only", includeKey: false }, f.project);
   const directory = join(f.root, "MyApp.xcodeproj/project.xcworkspace/xcshareddata/swiftpm");
-  await mkdir(directory, { recursive: true });
   const pin = (version: string) =>
     JSON.stringify({
       version: 2,
@@ -313,20 +425,21 @@ test("installed core products and a compatible resolved SDK are preserved withou
         },
       ],
     });
-  await writeFile(join(directory, "Package.resolved"), pin("1.5.8"));
-  const p = promptsFor(true);
-  await runAppleInit(
-    { root: f.root, agent: false, signInWithApple: false },
-    "app_test",
+  await f.project.write(join(directory, "Package.resolved"), pin("1.5.8"));
+  muteOutro();
+  const p = person(true);
+  await runNative(
+    appleInit({ root: f.root, agent: false, signInWithApple: false }, "app_test"),
     f.dependencies,
+    p.scenario,
   );
-  expect(p.select).not.toHaveBeenCalled();
+  expect(p.selects).toEqual([]);
   expect(process.exitCode).toBe(0);
   expect(captured.err).not.toContain("permits versions below");
-  expect(await readFile(f.path, "utf8")).not.toContain("ClerkKitUI");
+  expect(await f.project.read(f.path)).not.toContain("ClerkKitUI");
   captured.clear();
-  await writeFile(join(directory, "Package.resolved"), pin("1.0.0"));
-  await runAppleInit({ root: f.root, agent: true, json: true }, "app_test", f.dependencies);
+  await f.project.write(join(directory, "Package.resolved"), pin("1.0.0"));
+  await runNative(appleInit({ root: f.root, agent: true, json: true }, "app_test"), f.dependencies);
   expect(JSON.parse(captured.out)).toMatchObject({ status: "manual-steps-required" });
   expect(JSON.parse(captured.out).handoff.remaining).toContainEqual({
     id: "sdk-version",
@@ -335,25 +448,29 @@ test("installed core products and a compatible resolved SDK are preserved withou
   expect(process.exitCode).toBe(0);
 });
 
-// Signed by PERSONAL01; Xcode's account list marks it a Personal Team only where `personal` is set.
+// Signed by PERSONAL01; Xcode's account list marks it a Personal Team only while `team.personal` is set.
 async function signedFixture(platform: "ios" | "macos", starter: boolean, personal: boolean) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "clerk-public-init-")));
-  roots.push(root);
-  const f = await capabilityFixture(root, platform);
-  if (starter) await useStarterSources(root);
+  const f = await capabilityFixture(platform);
+  if (starter) await useStarterSources(f.root, f.project);
   // Apple is on in Clerk, so setup would add its entitlement unless the team rules it out.
   f.state.apple = { ...f.state.apple, enabled: true, bundle_id: "com.example.MyApp" };
+  const team = { id: "PERSONAL01", name: "Sean Perez", personal };
   const run = f.dependencies.run;
-  const dependencies = {
-    ...f.dependencies,
-    xcodeTeams: [{ id: "PERSONAL01", name: "Sean Perez", personal }],
-    run: async (...args: Parameters<typeof run>) => {
-      const rows = JSON.parse(await run(...args));
-      for (const row of rows) row.buildSettings.DEVELOPMENT_TEAM = "PERSONAL01";
-      return JSON.stringify(rows);
-    },
+  f.dependencies.run = async (command, root) => {
+    // Xcode's settings, as `defaults` exports them and `plutil` extracts the account list.
+    if (command[0] === "defaults") return "<plist/>";
+    if (command[0] === "plutil") {
+      if (command[2] !== "IDEProvisioningTeamByIdentifier")
+        throw new XcodeFailure("Could not extract value", 1);
+      return JSON.stringify({
+        account: [{ teamID: team.id, teamName: team.name, isFreeProvisioningTeam: team.personal }],
+      });
+    }
+    const rows = JSON.parse(await run(command, root));
+    for (const row of rows) row.buildSettings.DEVELOPMENT_TEAM = "PERSONAL01";
+    return JSON.stringify(rows);
   };
-  return { root, f, dependencies };
+  return { f, team };
 }
 
 test.each([
@@ -403,14 +520,13 @@ test.each([
 ] as const)(
   "$name: Associated Domain $domain, Sign in with Apple $apple",
   async ({ platform, starter, personal, domain, apple }) => {
-    const { root, dependencies } = await signedFixture(platform, starter, personal);
+    const { f } = await signedFixture(platform, starter, personal);
     // No starterProject: the agent's run after creating the starter reads the team from the project.
-    await runAppleInit(
-      { root, agent: true, json: true, appIdPrefix: "PERSONAL01" },
-      "app_test",
-      dependencies,
+    await runNative(
+      appleInit({ root: f.root, agent: true, json: true, appIdPrefix: "PERSONAL01" }, "app_test"),
+      f.dependencies,
     );
-    const entitlements = await readFile(join(root, "MyApp/MyApp.entitlements"), "utf8");
+    const entitlements = await f.project.read(join(f.root, "MyApp/MyApp.entitlements"));
     expect(entitlements.includes("webcredentials:")).toBe(domain);
     expect(entitlements.includes("com.apple.developer.applesignin")).toBe(apple);
     if (platform === "macos") expect(entitlements).toContain("com.apple.security.network.client");
@@ -428,28 +544,25 @@ test.each([
 );
 
 test("a second run on a macOS starter's Personal Team adds nothing it can't sign", async () => {
-  const { root, dependencies } = await signedFixture("macos", true, true);
-  const options = { root, agent: true, json: true, appIdPrefix: "PERSONAL01" };
-  await runAppleInit(options, "app_test", dependencies);
+  const { f } = await signedFixture("macos", true, true);
+  const options = { root: f.root, agent: true, json: true, appIdPrefix: "PERSONAL01" };
+  await runNative(appleInit(options, "app_test"), f.dependencies);
   captured.clear();
-  await runAppleInit(options, "app_test", dependencies);
-  const entitlements = await readFile(join(root, "MyApp/MyApp.entitlements"), "utf8");
+  await runNative(appleInit(options, "app_test"), f.dependencies);
+  const entitlements = await f.project.read(join(f.root, "MyApp/MyApp.entitlements"));
   expect(entitlements).not.toContain("webcredentials:");
   expect(entitlements).not.toContain("com.apple.developer.applesignin");
 });
 
+const profile = { profile: { appId: "app_test" } } as ResolvedProfile;
+
 test("doctor applies the Personal Team rule instead of pointing back at clerk init", async () => {
-  const { root, dependencies } = await signedFixture("macos", true, true);
-  await runAppleInit(
-    { root, agent: true, json: true, appIdPrefix: "PERSONAL01" },
-    "app_test",
-    dependencies,
+  const { f } = await signedFixture("macos", true, true);
+  await runNative(
+    appleInit({ root: f.root, agent: true, json: true, appIdPrefix: "PERSONAL01" }, "app_test"),
+    f.dependencies,
   );
-  spies.push(spyOn(coordinator, "canSetUpXcode").mockReturnValue(true));
-  const ctx = {
-    getProfile: async () => ({ profile: { appId: "app_test" } }),
-  } as unknown as DoctorContext;
-  const results = await runIOSDoctorChecks(ctx, { root }, dependencies);
+  const results = await runNative(runIOSDoctorChecks(profile, { root: f.root }), f.dependencies);
   const personal = results.find((result) => result.name === "Personal Team");
   expect(personal?.status).toBe("warn");
   // Doctor changes nothing, so it doesn't say anything was left out.
@@ -465,18 +578,11 @@ test("doctor applies the Personal Team rule instead of pointing back at clerk in
 
 test("names entitlements a Personal Team can't sign when an app moves to one", async () => {
   // Set up on a team Xcode doesn't mark personal, as 4.0.0 did, so both entitlements are added.
-  const { root, dependencies } = await signedFixture("macos", false, false);
-  const options = { root, agent: true, json: true, appIdPrefix: "PERSONAL01" };
-  await runAppleInit(options, "app_test", dependencies);
-  const personal = {
-    ...dependencies,
-    xcodeTeams: [{ id: "PERSONAL01", name: "Sean Perez", personal: true }],
-  };
-  spies.push(spyOn(coordinator, "canSetUpXcode").mockReturnValue(true));
-  const ctx = {
-    getProfile: async () => ({ profile: { appId: "app_test" } }),
-  } as unknown as DoctorContext;
-  const results = await runIOSDoctorChecks(ctx, { root }, personal);
+  const { f, team } = await signedFixture("macos", false, false);
+  const options = { root: f.root, agent: true, json: true, appIdPrefix: "PERSONAL01" };
+  await runNative(appleInit(options, "app_test"), f.dependencies);
+  team.personal = true;
+  const results = await runNative(runIOSDoctorChecks(profile, { root: f.root }), f.dependencies);
   const conflicts = results.filter((result) =>
     result.name.startsWith("Personal Team entitlements:"),
   );
@@ -486,7 +592,7 @@ test("names entitlements a Personal Team can't sign when an app moves to one", a
   );
 
   captured.clear();
-  await runAppleInit(options, "app_test", personal);
+  await runNative(appleInit(options, "app_test"), f.dependencies);
   const remaining: { id: string; detail: string }[] = JSON.parse(captured.out).handoff.remaining;
   // One note for the shared file, and nothing claims the entitlements were left out.
   expect(remaining.filter((item) => item.id === "personal-team-entitlements")).toHaveLength(1);
@@ -494,12 +600,20 @@ test("names entitlements a Personal Team can't sign when an app moves to one", a
 });
 
 test("rejects --sign-in-with-apple for a starter on a Personal Team", async () => {
-  const { root, dependencies } = await signedFixture("ios", true, true);
+  const { f } = await signedFixture("ios", true, true);
   await expect(
-    runAppleInit(
-      { root, agent: true, json: true, appIdPrefix: "PERSONAL01", signInWithApple: true },
-      "app_test",
-      dependencies,
+    runNative(
+      appleInit(
+        {
+          root: f.root,
+          agent: true,
+          json: true,
+          appIdPrefix: "PERSONAL01",
+          signInWithApple: true,
+        },
+        "app_test",
+      ),
+      f.dependencies,
     ),
   ).rejects.toThrow("Sign in with Apple needs a paid Apple Developer Program team");
 });
@@ -519,23 +633,26 @@ test.each([
   },
 ])("a new starter with --yes $name", async ({ options, authView }) => {
   const f = await fixture(true);
-  const p = promptsFor(true);
-  spies.push(spyOn(spinner, "outro").mockResolvedValue(undefined));
-  await runAppleInit(
-    {
-      root: f.root,
-      agent: false,
-      yes: true,
-      starterProject: { projectName: "MyApp", platform: "ios" },
-      ...options,
-    },
-    "app_test",
+  muteOutro();
+  const { exit, prompted } = await runNativeExit(
+    appleInit(
+      {
+        root: f.root,
+        agent: false,
+        yes: true,
+        starterProject: { projectName: "MyApp", platform: "ios" },
+        ...options,
+      },
+      "app_test",
+    ),
     f.dependencies,
+    { mode: "agent" in options ? "agent" : "human" },
   );
-  expect(p.confirm).not.toHaveBeenCalled();
-  expect(await readFile(join(f.root, "MyApp/MyAppApp.swift"), "utf8")).toContain("Clerk.configure");
+  expect(exit._tag).toBe("Success");
+  expect(prompted).toEqual([]);
+  expect(await f.project.read(join(f.root, "MyApp/MyAppApp.swift"))).toContain("Clerk.configure");
   expect(
-    (await readFile(join(f.root, "MyApp/ContentView.swift"), "utf8")).includes("AuthView()"),
+    (await f.project.read(join(f.root, "MyApp/ContentView.swift"))).includes("AuthView()"),
   ).toBe(authView);
 });
 
@@ -548,30 +665,34 @@ const NEW_APP: StarterProjectSummary = {
 
 test("a new starter's JSON result names the app and how to continue it", async () => {
   const f = await fixture(true);
-  await runAppleInit(
-    { root: f.root, agent: true, json: true, starterProject: NEW_APP },
-    "app_test",
+  await runNative(
+    appleInit({ root: f.root, agent: true, json: true, starterProject: NEW_APP }, "app_test"),
     f.dependencies,
   );
   expect(JSON.parse(captured.out)).toMatchObject({ starter: NEW_APP });
 });
 
+/** `f` with an `xcodebuild` that fails reading build settings. */
+function hung(f: Awaited<ReturnType<typeof fixture>>) {
+  const run = f.dependencies.run;
+  f.dependencies.run = async (command, root) => {
+    if (command.includes("-showBuildSettings")) throw new XcodeFailure("xcodebuild hung", 1);
+    return run(command, root);
+  };
+  return f;
+}
+
 test("an error with no status of its own reports the new starter as interrupted", async () => {
-  const f = await fixture(true);
-  spies.push(
-    spyOn(xcode, "inspectSelectedProject").mockRejectedValue(new Error("xcodebuild hung")),
+  const f = hung(await fixture(true));
+  const { error } = await runNativeExit(
+    appleInit({ root: f.root, agent: true, json: true, starterProject: NEW_APP }, "app_test"),
+    f.dependencies,
   );
-  await expect(
-    runAppleInit(
-      { root: f.root, agent: true, json: true, starterProject: NEW_APP },
-      "app_test",
-      f.dependencies,
-    ),
-  ).rejects.toThrow("xcodebuild hung");
+  expect(error?.message).toContain("xcodebuild hung");
   expect(JSON.parse(captured.out)).toEqual({
     status: "setup-interrupted",
     appIntegrationComplete: false,
-    error: "xcodebuild hung",
+    error: error?.message,
     starter: NEW_APP,
     next: [
       "Resolve the error, then run `cd MyApp && clerk init --app app_test --json --app-id-prefix TEST123456` to finish setting up the new app. Don't run --starter again.",
@@ -580,12 +701,11 @@ test("an error with no status of its own reports the new starter as interrupted"
 });
 
 test("an existing app's error prints no extra status", async () => {
-  const f = await fixture();
-  spies.push(
-    spyOn(xcode, "inspectSelectedProject").mockRejectedValue(new Error("xcodebuild hung")),
+  const f = hung(await fixture());
+  const { error } = await runNativeExit(
+    appleInit({ root: f.root, agent: true, json: true }, "app_test"),
+    f.dependencies,
   );
-  await expect(
-    runAppleInit({ root: f.root, agent: true, json: true }, "app_test", f.dependencies),
-  ).rejects.toThrow("xcodebuild hung");
+  expect(error?.message).toContain("xcodebuild hung");
   expect(captured.out).toBe("");
 });

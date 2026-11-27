@@ -1,22 +1,45 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { describe, expect, test } from "bun:test";
 import {
   debugKeystoreNote,
   debugKeystorePath,
-  debugKeystoreReader,
   discoverIdentity,
   keytoolCandidates,
   missingFingerprintsMessage,
   normalizeFingerprints,
+  readDebugKeystore,
 } from "./identity.ts";
-import { DEBUG_FINGERPRINT, RELEASE_FINGERPRINT, keystore } from "./test-helpers.ts";
+import {
+  DEBUG_FINGERPRINT,
+  DEBUG_KEYSTORE,
+  RELEASE_FINGERPRINT,
+  androidProject,
+  keystore,
+  keytoolRuns,
+  runAndroid,
+  runAndroidExit,
+} from "./test-helpers.ts";
 
-const roots: string[] = [];
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
+// macOS's /usr/bin/keytool stub: present, and unable to run without a system JDK.
+const STUB_JDK = "/stub";
+const STUB_KEYTOOL = "/stub/bin/keytool";
+// The JDK Android Studio bundles, where keytool works.
+const STUDIO_KEYTOOL = "/opt/android-studio/jbr/bin/keytool";
+
+/** A keystore whose stub keytool fails and whose Android Studio keytool reads it. */
+function keytools(studio: boolean) {
+  const project = androidProject();
+  project.files[STUB_KEYTOOL] = "#!/bin/sh\n";
+  if (studio) project.files[STUDIO_KEYTOOL] = "#!/bin/sh\n";
+  return project.root;
+}
+
+const scriptedKeytools = ({ command }: { command: string }) => {
+  if (command === STUB_KEYTOOL)
+    return { exitCode: 1, stderr: "Unable to locate a Java Runtime.\n" };
+  if (command === STUDIO_KEYTOOL)
+    return { stdout: `Certificate fingerprints:\n\t SHA256: ${DEBUG_FINGERPRINT}\n` };
+  return undefined;
+};
 
 describe("fingerprints", () => {
   test("normalizes to uppercase colon-separated SHA-256 and dedupes", () => {
@@ -31,7 +54,7 @@ describe("fingerprints", () => {
   });
 
   test("the debug keystore follows Android's user home variables", () => {
-    expect(debugKeystorePath({ HOME: "/h" })).toEndWith("/.android/debug.keystore");
+    expect(debugKeystorePath({})).toEndWith("/.android/debug.keystore");
     expect(debugKeystorePath({ ANDROID_USER_HOME: "/custom" })).toBe("/custom/debug.keystore");
     expect(debugKeystorePath({ ANDROID_SDK_HOME: "/legacy" })).toBe(
       "/legacy/.android/debug.keystore",
@@ -39,10 +62,13 @@ describe("fingerprints", () => {
   });
 
   test("combines the debug certificate with explicit fingerprints", async () => {
-    const identity = await discoverIdentity(
-      { applicationId: "com.example.app", applicationIdSource: "gradle" },
-      [RELEASE_FINGERPRINT],
-      keystore("found"),
+    const identity = await runAndroid(
+      discoverIdentity(
+        { applicationId: "com.example.app", applicationIdSource: "gradle" },
+        [RELEASE_FINGERPRINT],
+        true,
+      ),
+      { debugKeystore: keystore("found") },
     );
     expect(identity.fingerprints).toEqual([DEBUG_FINGERPRINT, RELEASE_FINGERPRINT]);
     expect(identity.explicit).toEqual([RELEASE_FINGERPRINT]);
@@ -53,11 +79,17 @@ describe("fingerprints", () => {
   test.each([...UNREADABLE])(
     "says what to do when the debug certificate can't be read (%s)",
     async (status) => {
-      const identity = await discoverIdentity(
-        { applicationId: "com.example.app", applicationIdSource: "gradle" },
-        undefined,
-        keystore(status),
+      const identity = await runAndroid(
+        discoverIdentity(
+          { applicationId: "com.example.app", applicationIdSource: "gradle" },
+          undefined,
+          true,
+        ),
+        { debugKeystore: keystore(status) },
+        // No keytool on PATH or in Android Studio's JDK either.
+        { env: { PATH: "/none" } },
       );
+      expect(identity.debug.status).toBe(status);
       expect(identity.fingerprints).toEqual([]);
       expect(identity.issues[0]).toContain("--android-fingerprint");
       expect(debugKeystoreNote(identity.debug)).toBe(identity.issues[0]);
@@ -65,10 +97,14 @@ describe("fingerprints", () => {
   );
 
   test("an explicit fingerprint makes an unread keystore no issue", async () => {
-    const identity = await discoverIdentity(
-      { applicationId: "com.example.app", applicationIdSource: "gradle" },
-      [RELEASE_FINGERPRINT],
-      keystore("no-keytool"),
+    const identity = await runAndroid(
+      discoverIdentity(
+        { applicationId: "com.example.app", applicationIdSource: "gradle" },
+        [RELEASE_FINGERPRINT],
+        true,
+      ),
+      { debugKeystore: keystore("no-keytool") },
+      { env: { PATH: "/none" } },
     );
     expect(identity.fingerprints).toEqual([RELEASE_FINGERPRINT]);
     expect(identity.debug.status).toBe("no-keytool");
@@ -76,24 +112,28 @@ describe("fingerprints", () => {
   });
 
   test("a debug build type with its own signing config leaves the keystore unread", async () => {
-    let read = false;
-    const identity = await discoverIdentity(
-      { applicationId: "com.example.app", applicationIdSource: "gradle", debugSigning: "custom" },
-      undefined,
-      async () => {
-        read = true;
-        return keystore("found")();
-      },
+    const custom = await runAndroidExit(
+      discoverIdentity(
+        { applicationId: "com.example.app", applicationIdSource: "gradle", debugSigning: "custom" },
+        undefined,
+        true,
+      ),
+      { debugKeystore: keystore("found") },
     );
-    expect(read).toBe(false);
+    expect(keytoolRuns(custom.spawned)).toEqual([]);
+    if (custom.exit._tag !== "Success") throw new Error("discoverIdentity failed");
+    const identity = custom.exit.value;
     expect(identity.debug.status).toBe("custom-signing");
     expect(identity.fingerprints).toEqual([]);
     expect(identity.issues[0]).toContain("signing config");
     expect(identity.issues[0]).toContain("--android-fingerprint");
-    const explicit = await discoverIdentity(
-      { applicationId: "com.example.app", applicationIdSource: "gradle", debugSigning: "custom" },
-      [RELEASE_FINGERPRINT],
-      keystore("found"),
+    const explicit = await runAndroid(
+      discoverIdentity(
+        { applicationId: "com.example.app", applicationIdSource: "gradle", debugSigning: "custom" },
+        [RELEASE_FINGERPRINT],
+        true,
+      ),
+      { debugKeystore: keystore("found") },
     );
     expect(explicit.fingerprints).toEqual([RELEASE_FINGERPRINT]);
     expect(explicit.issues).toEqual([]);
@@ -102,59 +142,42 @@ describe("fingerprints", () => {
   test.skipIf(process.platform === "win32")(
     "tries every keytool on disk until one reads the keystore",
     async () => {
-      const dir = await mkdtemp(join(tmpdir(), "clerk-keytool-"));
-      roots.push(dir);
-      const script = async (path: string, body: string) => {
-        await mkdir(join(path, ".."), { recursive: true });
-        await writeFile(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-      };
-      await mkdir(join(dir, "home"), { recursive: true });
-      await writeFile(join(dir, "home", "debug.keystore"), "");
-      // macOS's /usr/bin/keytool stub: present, first on PATH, and unable to run.
-      await script(
-        join(dir, "stub", "keytool"),
-        "echo 'Unable to locate a Java Runtime.' >&2\nexit 1",
+      const working = await runAndroidExit(
+        readDebugKeystore(),
+        { root: keytools(true), debugKeystore: keystore("found") },
+        { env: { PATH: "/none", JAVA_HOME: STUB_JDK }, spawn: scriptedKeytools },
       );
-      await script(
-        join(dir, "jdk", "bin", "keytool"),
-        `echo 'Certificate fingerprints:'\necho '\t SHA256: ${DEBUG_FINGERPRINT}'`,
-      );
-      const home = join(dir, "home");
-      const working = await debugKeystoreReader({
-        ANDROID_USER_HOME: home,
-        PATH: join(dir, "stub"),
-        JAVA_HOME: join(dir, "jdk"),
-      })();
-      expect(working).toMatchObject({
+      if (working.exit._tag !== "Success") throw new Error("readDebugKeystore failed");
+      expect(working.exit.value).toMatchObject({
         status: "found",
         fingerprint: DEBUG_FINGERPRINT,
-        keytool: join(dir, "jdk", "bin", "keytool"),
+        keystore: DEBUG_KEYSTORE,
+        keytool: STUDIO_KEYTOOL,
       });
-      const stubOnly = await debugKeystoreReader({
-        ANDROID_USER_HOME: home,
-        PATH: join(dir, "stub"),
-        JAVA_HOME: join(dir, "none"),
-        HOME: dir,
-      })();
+      expect(keytoolRuns(working.spawned).map(({ command }) => command)).toEqual([
+        STUB_KEYTOOL,
+        STUDIO_KEYTOOL,
+      ]);
+      const stubOnly = await runAndroid(
+        readDebugKeystore(),
+        { root: keytools(false), debugKeystore: keystore("found") },
+        { env: { PATH: "/none", JAVA_HOME: STUB_JDK }, spawn: scriptedKeytools },
+      );
       expect(stubOnly).toMatchObject({ status: "failed" });
       expect(stubOnly.detail).toContain("Java Runtime");
       expect(
-        await debugKeystoreReader({
-          ANDROID_USER_HOME: home,
-          PATH: join(dir, "none"),
-          HOME: dir,
-        })(),
-      ).toMatchObject({
-        status: process.platform === "darwin" ? expect.any(String) : "no-keytool",
-      });
+        await runAndroid(
+          readDebugKeystore(),
+          { debugKeystore: keystore("found") },
+          { env: { PATH: "/none", JAVA_HOME: "/none" } },
+        ),
+      ).toMatchObject({ status: "no-keytool" });
     },
   );
 
   test("reports no issue when the debug keystore isn't read", async () => {
-    const skipped = await discoverIdentity(
-      { applicationId: "a.b", applicationIdSource: "gradle" },
-      undefined,
-      false,
+    const skipped = await runAndroid(
+      discoverIdentity({ applicationId: "a.b", applicationIdSource: "gradle" }, undefined, false),
     );
     expect(skipped.issues).toEqual([]);
   });

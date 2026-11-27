@@ -32,9 +32,6 @@ beforeEach(async () => {
   delete process.env.DO_NOT_TRACK;
   originalCi = process.env.CI;
   delete process.env.CI;
-  // Keep the cap file out of the real cache directory.
-  const { _setFeedbackCacheDir } = await import("../../commands/feedback/rate-limit.ts");
-  _setFeedbackCacheDir(join(h.tempDir, "cache"));
 });
 afterEach(async () => {
   delete process.env.CLERK_TELEMETRY_URL;
@@ -42,8 +39,6 @@ afterEach(async () => {
   delete process.env.DO_NOT_TRACK;
   if (originalCi === undefined) delete process.env.CI;
   else process.env.CI = originalCi;
-  const { _setFeedbackCacheDir } = await import("../../commands/feedback/rate-limit.ts");
-  _setFeedbackCacheDir(undefined);
   // --mode agent sets the mocked mode module's state, which the harness does
   // not reset between tests in the same file.
   const { setMode } = await import("../../startup/mode.ts");
@@ -51,7 +46,7 @@ afterEach(async () => {
 });
 
 async function markNoticeAlreadyShown() {
-  const { markTelemetryNoticeShown } = await import("../../lib/config.ts");
+  const { markTelemetryNoticeShown } = await import("../../startup/config.ts");
   await markTelemetryNoticeShown();
 }
 
@@ -291,13 +286,20 @@ describe("human mode", () => {
 
   test("a capped run is told before any prompt", async () => {
     await readyToSend();
-    const { recordFeedbackSend } = await import("../../commands/feedback/rate-limit.ts");
-    const { FEEDBACK_DAILY_LIMIT } = await import("../../startup/constants.ts");
-    // Ascending timestamps: each record prunes what is dated after it.
-    const base = Date.now() - 10_000;
-    for (let i = 0; i < FEEDBACK_DAILY_LIMIT; i++) {
-      await recordFeedbackSend({ sentAt: base + i, command: null, errorCode: null });
-    }
+    const { FEEDBACK_DAILY_LIMIT, FEEDBACK_SENDS_FILE_NAME } =
+      await import("../../startup/constants.ts");
+    // The cap file lives under CLERK_CONFIG_DIR, the test's temp dir, and the
+    // platform's clock starts at 0.
+    await Bun.write(
+      join(h.tempDir, "cache", FEEDBACK_SENDS_FILE_NAME),
+      JSON.stringify({
+        sends: Array.from({ length: FEEDBACK_DAILY_LIMIT }, (_, i) => ({
+          sentAt: -10_000 + i,
+          command: null,
+          errorCode: null,
+        })),
+      }),
+    );
     const result = await clerk("feedback");
     expect(result.stderr).toContain("which is the limit");
     expect(result.stderr).toContain(ISSUES_URL);

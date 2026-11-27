@@ -1,45 +1,79 @@
-import { test, expect, beforeEach, afterEach } from "bun:test";
 import { join } from "node:path";
-import { mkdtemp, rm, mkdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { gatherContext } from "./context.ts";
-import { enrichProjectContext, scaffold } from "./scaffold.ts";
-import { parseMajorVersion } from "./frameworks/helpers.ts";
+import { test, expect, beforeEach } from "bun:test";
+import { type Effect, Exit, Option } from "effect";
+import { _resetMode } from "../../startup/mode.ts";
+import type { MainServices } from "../../lib/runtime.ts";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import { fakePlatform } from "../../test/lib/platform.ts";
+import { inProject, PROJECT } from "../../test/lib/scaffold-platform.ts";
+import { gatherContext as gatherContextEffect } from "./context.ts";
+import type { ProjectContext } from "./frameworks/types.ts";
+import {
+  enrichProjectContext as enrichProjectContextEffect,
+  scaffold as scaffoldEffect,
+} from "./scaffold.ts";
+import { parseMajorVersion } from "./frameworks/templates.ts";
 
-let tempDir: string;
+/** The project's files, relative to `PROJECT`. */
+let files: Record<string, string>;
 
-beforeEach(async () => {
-  tempDir = await mkdtemp(join(tmpdir(), "clerk-ctx-"));
-});
+const write = (path: string, contents: string) => {
+  files[path] = contents;
+};
 
-afterEach(async () => {
-  await rm(tempDir, { recursive: true, force: true });
+/** A folder, which the in-memory FileSystem has once something is in it. */
+const mkdir = (path: string) => {
+  files[`${path}/.keep`] = "";
+};
+
+/** Symbolic links in the project, from path to target, both relative to `PROJECT`. */
+let links: Record<string, string>;
+
+/** Run `program` over the in-memory project, failing with its cause. */
+async function inMemory<A, E>(program: Effect.Effect<A, E, MainServices>) {
+  const platform = fakePlatform({
+    files: inProject(files),
+    links: Object.fromEntries(
+      Object.entries(links).map(([path, target]) => [join(PROJECT, path), join(PROJECT, target)]),
+    ),
+  });
+  const exit = await runCommandEffect(program, platform.layer, "human");
+  _resetMode();
+  if (!Exit.isSuccess(exit)) throw new Error(String(exit.cause));
+  return exit.value;
+}
+
+/** The project, `null` when no framework is detected. */
+const gatherContext = async () => Option.getOrNull(await inMemory(gatherContextEffect(PROJECT)));
+
+const enrichProjectContext = async (ctx: ProjectContext) =>
+  inMemory(enrichProjectContextEffect(ctx));
+
+const scaffold = async (ctx: ProjectContext) => inMemory(scaffoldEffect(ctx));
+
+beforeEach(() => {
+  files = {};
+  links = {};
 });
 
 test("returns null when no package.json exists", async () => {
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
   expect(ctx).toBeNull();
 });
 
 test("returns null when no framework detected", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { lodash: "4.0.0" } }),
-  );
-  const ctx = await gatherContext(tempDir);
+  write("package.json", JSON.stringify({ dependencies: { lodash: "4.0.0" } }));
+  const ctx = await gatherContext();
   expect(ctx).toBeNull();
 });
 
 test("detects Next.js with app-router variant", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0", react: "19.0.0" } }),
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-  await Bun.write(join(tempDir, "tsconfig.json"), "{}");
+  write("package.json", JSON.stringify({ dependencies: { next: "15.0.0", react: "19.0.0" } }));
+  mkdir("app");
+  write("app/layout.tsx", "<html><body>{children}</body></html>");
+  write("tsconfig.json", "{}");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
   await enrichProjectContext(ctx!);
 
   expect(ctx).not.toBeNull();
@@ -53,15 +87,12 @@ test("detects Next.js with app-router variant", async () => {
 });
 
 test("detects Next.js with pages-router variant", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "12.0.0", react: "18.0.0" } }),
-  );
-  await mkdir(join(tempDir, "pages"), { recursive: true });
-  await Bun.write(join(tempDir, "pages/_app.tsx"), "export default function App() {}");
-  await Bun.write(join(tempDir, "tsconfig.json"), "{}");
+  write("package.json", JSON.stringify({ dependencies: { next: "12.0.0", react: "18.0.0" } }));
+  mkdir("pages");
+  write("pages/_app.tsx", "export default function App() {}");
+  write("tsconfig.json", "{}");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
   await enrichProjectContext(ctx!);
 
   expect(ctx).not.toBeNull();
@@ -70,15 +101,12 @@ test("detects Next.js with pages-router variant", async () => {
 });
 
 test("detects src/ directory convention", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0", react: "19.0.0" } }),
-  );
-  await mkdir(join(tempDir, "src/app"), { recursive: true });
-  await Bun.write(join(tempDir, "src/app/layout.tsx"), "<html><body>{children}</body></html>");
-  await Bun.write(join(tempDir, "tsconfig.json"), "{}");
+  write("package.json", JSON.stringify({ dependencies: { next: "15.0.0", react: "19.0.0" } }));
+  mkdir("src/app");
+  write("src/app/layout.tsx", "<html><body>{children}</body></html>");
+  write("tsconfig.json", "{}");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
   await enrichProjectContext(ctx!);
 
   expect(ctx).not.toBeNull();
@@ -87,27 +115,21 @@ test("detects src/ directory convention", async () => {
 });
 
 test("sets srcDir true for bare src/ directory (no src/app or src/pages)", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { react: "19.0.0", vite: "6.0.0" } }),
-  );
-  await mkdir(join(tempDir, "src"), { recursive: true });
+  write("package.json", JSON.stringify({ dependencies: { react: "19.0.0", vite: "6.0.0" } }));
+  mkdir("src");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
 
   expect(ctx).not.toBeNull();
   expect(ctx!.srcDir).toBe(true);
 });
 
 test("detects JavaScript projects (no tsconfig)", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0", react: "19.0.0" } }),
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.jsx"), "<html><body>{children}</body></html>");
+  write("package.json", JSON.stringify({ dependencies: { next: "15.0.0", react: "19.0.0" } }));
+  mkdir("app");
+  write("app/layout.jsx", "<html><body>{children}</body></html>");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
   await enrichProjectContext(ctx!);
 
   expect(ctx).not.toBeNull();
@@ -116,14 +138,11 @@ test("detects JavaScript projects (no tsconfig)", async () => {
 });
 
 test("detects TypeScript from .tsx sources (no tsconfig yet)", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "16.0.0", react: "19.0.0" } }),
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
+  write("package.json", JSON.stringify({ dependencies: { next: "16.0.0", react: "19.0.0" } }));
+  mkdir("app");
+  write("app/layout.tsx", "<html><body>{children}</body></html>");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
   await enrichProjectContext(ctx!);
 
   expect(ctx!.typescript).toBe(true);
@@ -131,41 +150,69 @@ test("detects TypeScript from .tsx sources (no tsconfig yet)", async () => {
 });
 
 test("ignores .d.ts files when detecting TypeScript", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0", react: "19.0.0" } }),
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.jsx"), "<html><body>{children}</body></html>");
-  await Bun.write(join(tempDir, "app/globals.d.ts"), "declare module '*.css';");
+  write("package.json", JSON.stringify({ dependencies: { next: "15.0.0", react: "19.0.0" } }));
+  mkdir("app");
+  write("app/layout.jsx", "<html><body>{children}</body></html>");
+  write("app/globals.d.ts", "declare module '*.css';");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
   await enrichProjectContext(ctx!);
 
   expect(ctx!.typescript).toBe(false);
   expect(ctx!.layoutPath).toBe("app/layout.jsx");
 });
 
-test("detects existing Clerk SDK in dependencies", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0", "@clerk/nextjs": "6.0.0" } }),
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
+test("ignores .ts files under node_modules when detecting TypeScript", async () => {
+  write("package.json", JSON.stringify({ dependencies: { next: "15.0.0", react: "19.0.0" } }));
+  mkdir("app");
+  write("app/layout.jsx", "<html><body>{children}</body></html>");
+  write("src/node_modules/pkg/index.ts", "export {};");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
+
+  expect(ctx!.typescript).toBe(false);
+});
+
+test.each([
+  ["a linked folder", { "src/shared": "ext" }],
+  ["a linked file", { "src/util.ts": "ext/util.ts" }],
+  ["a linked source folder", { app: "ext" }],
+  ["a link that loops back into the project", { "src/back": "." }],
+])("does not follow %s when detecting TypeScript", async (_, projectLinks) => {
+  write("package.json", JSON.stringify({ dependencies: { vite: "6.0.0" } }));
+  write("src/main.js", "export {};");
+  write("ext/util.ts", "export {};");
+  links = projectLinks;
+
+  const ctx = await gatherContext();
+
+  expect(ctx!.typescript).toBe(false);
+});
+
+test("detects existing Clerk SDK in dependencies", async () => {
+  write(
+    "package.json",
+    JSON.stringify({
+      dependencies: { next: "15.0.0", "@clerk/nextjs": "6.0.0" },
+    }),
+  );
+  mkdir("app");
+
+  const ctx = await gatherContext();
 
   expect(ctx).not.toBeNull();
   expect(ctx!.existingClerk).toBe(true);
 });
 
 test("existingClerk is false when a different @clerk package is installed", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { nuxt: "3.12.0", "@clerk/themes": "2.0.0" } }),
+  write(
+    "package.json",
+    JSON.stringify({
+      dependencies: { nuxt: "3.12.0", "@clerk/themes": "2.0.0" },
+    }),
   );
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
 
   expect(ctx).not.toBeNull();
   expect(ctx!.framework.sdk).toBe("@clerk/nuxt");
@@ -173,52 +220,40 @@ test("existingClerk is false when a different @clerk package is installed", asyn
 });
 
 test("detects package manager from bun.lockb", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0" } }),
-  );
-  await Bun.write(join(tempDir, "bun.lockb"), "");
-  await mkdir(join(tempDir, "app"), { recursive: true });
+  write("package.json", JSON.stringify({ dependencies: { next: "15.0.0" } }));
+  write("bun.lockb", "");
+  mkdir("app");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
 
   expect(ctx!.packageManager).toBe("bun");
 });
 
 test("detects package manager from bun.lock (text format)", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0" } }),
-  );
-  await Bun.write(join(tempDir, "bun.lock"), "");
-  await mkdir(join(tempDir, "app"), { recursive: true });
+  write("package.json", JSON.stringify({ dependencies: { next: "15.0.0" } }));
+  write("bun.lock", "");
+  mkdir("app");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
 
   expect(ctx!.packageManager).toBe("bun");
 });
 
 test("detects package manager from yarn.lock", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0" } }),
-  );
-  await Bun.write(join(tempDir, "yarn.lock"), "");
-  await mkdir(join(tempDir, "app"), { recursive: true });
+  write("package.json", JSON.stringify({ dependencies: { next: "15.0.0" } }));
+  write("yarn.lock", "");
+  mkdir("app");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
 
   expect(ctx!.packageManager).toBe("yarn");
 });
 
 test("defaults to npm when no lockfile found", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0" } }),
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
+  write("package.json", JSON.stringify({ dependencies: { next: "15.0.0" } }));
+  mkdir("app");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
 
   expect(ctx!.packageManager).toBe("npm");
 });
@@ -226,318 +261,94 @@ test("defaults to npm when no lockfile found", async () => {
 // ─── envFile detection ────────────────────────────────────────────────────────
 
 test("Next.js: uses .env when only .env exists", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0" } }),
-  );
-  await Bun.write(join(tempDir, ".env"), "EXISTING=1");
+  write("package.json", JSON.stringify({ dependencies: { next: "15.0.0" } }));
+  write(".env", "EXISTING=1");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
 
   expect(ctx!.envFile).toBe(".env");
 });
 
 test("Next.js: uses .env.local when neither .env nor .env.local exists", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0" } }),
-  );
+  write("package.json", JSON.stringify({ dependencies: { next: "15.0.0" } }));
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
 
   expect(ctx!.envFile).toBe(".env.local");
 });
 
 test("Next.js: uses .env.local when both .env and .env.local exist (keep existing setup)", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0" } }),
-  );
-  await Bun.write(join(tempDir, ".env"), "EXISTING=1");
-  await Bun.write(join(tempDir, ".env.local"), "LOCAL=1");
+  write("package.json", JSON.stringify({ dependencies: { next: "15.0.0" } }));
+  write(".env", "EXISTING=1");
+  write(".env.local", "LOCAL=1");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
 
   expect(ctx!.envFile).toBe(".env.local");
 });
 
 test("Next.js: falls back to .env.local when only .env.local exists", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0" } }),
-  );
-  await Bun.write(join(tempDir, ".env.local"), "LOCAL=1");
+  write("package.json", JSON.stringify({ dependencies: { next: "15.0.0" } }));
+  write(".env.local", "LOCAL=1");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
 
   expect(ctx!.envFile).toBe(".env.local");
 });
 
 test("React (Vite): uses .env.local when only .env.local exists", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { react: "19.0.0", vite: "6.0.0" } }),
-  );
-  await Bun.write(join(tempDir, ".env.local"), "LOCAL=1");
+  write("package.json", JSON.stringify({ dependencies: { react: "19.0.0", vite: "6.0.0" } }));
+  write(".env.local", "LOCAL=1");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
 
   expect(ctx!.envFile).toBe(".env.local");
 });
 
 test("React (Vite): uses .env.local when neither .env nor .env.local exists", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { react: "19.0.0", vite: "6.0.0" } }),
-  );
+  write("package.json", JSON.stringify({ dependencies: { react: "19.0.0", vite: "6.0.0" } }));
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
 
   expect(ctx!.envFile).toBe(".env.local");
 });
 
 test("React (Vite): falls back to existing .env when only .env exists", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { react: "19.0.0", vite: "6.0.0" } }),
-  );
-  await Bun.write(join(tempDir, ".env"), "EXISTING=1");
+  write("package.json", JSON.stringify({ dependencies: { react: "19.0.0", vite: "6.0.0" } }));
+  write(".env", "EXISTING=1");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
 
   expect(ctx!.envFile).toBe(".env");
 });
 
 test("uses .env.development.local when it exists (highest priority)", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0" } }),
-  );
-  await Bun.write(join(tempDir, ".env"), "EXISTING=1");
-  await Bun.write(join(tempDir, ".env.development.local"), "DEV_LOCAL=1");
+  write("package.json", JSON.stringify({ dependencies: { next: "15.0.0" } }));
+  write(".env", "EXISTING=1");
+  write(".env.development.local", "DEV_LOCAL=1");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
 
   expect(ctx!.envFile).toBe(".env.development.local");
 });
 
 test(".env.development.local beats .env.local", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0" } }),
-  );
-  await Bun.write(join(tempDir, ".env.local"), "LOCAL=1");
-  await Bun.write(join(tempDir, ".env.development.local"), "DEV_LOCAL=1");
+  write("package.json", JSON.stringify({ dependencies: { next: "15.0.0" } }));
+  write(".env.local", "LOCAL=1");
+  write(".env.development.local", "DEV_LOCAL=1");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
 
   expect(ctx!.envFile).toBe(".env.development.local");
 });
 
 test("uses .env.development when it exists and no higher-priority file present", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0" } }),
-  );
-  await Bun.write(join(tempDir, ".env.development"), "DEV=1");
+  write("package.json", JSON.stringify({ dependencies: { next: "15.0.0" } }));
+  write(".env.development", "DEV=1");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
 
   expect(ctx!.envFile).toBe(".env.development");
-});
-
-test("defaults to app-router when neither app/ nor pages/ exists", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0" } }),
-  );
-
-  const ctx = await gatherContext(tempDir);
-  await enrichProjectContext(ctx!);
-
-  expect(ctx!.variant).toBe("app-router");
-  expect(ctx!.layoutPath).toBeNull();
-});
-
-test("uses proxy.ts for Next.js 16+", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "16.0.0", react: "19.0.0" } }),
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-
-  const ctx = await gatherContext(tempDir);
-  await enrichProjectContext(ctx!);
-
-  expect(ctx!.middlewareBasename).toBe("proxy");
-});
-
-test("uses middleware.ts for Next.js 15", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.1.0", react: "19.0.0" } }),
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-
-  const ctx = await gatherContext(tempDir);
-  await enrichProjectContext(ctx!);
-
-  expect(ctx!.middlewareBasename).toBe("middleware");
-});
-
-test("uses middleware.ts for Next.js with caret range ≤15", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "^14.2.0" } }),
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-
-  const ctx = await gatherContext(tempDir);
-  await enrichProjectContext(ctx!);
-
-  expect(ctx!.middlewareBasename).toBe("middleware");
-});
-
-test("uses proxy.ts for Next.js with caret range ≥16", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "^16.0.0" } }),
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-
-  const ctx = await gatherContext(tempDir);
-  await enrichProjectContext(ctx!);
-
-  expect(ctx!.middlewareBasename).toBe("proxy");
-});
-
-test("prefers existing proxy.ts over version detection", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0" } }),
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "tsconfig.json"), "{}");
-  await Bun.write(join(tempDir, "proxy.ts"), "export default function() {}");
-
-  const ctx = await gatherContext(tempDir);
-  await enrichProjectContext(ctx!);
-
-  // Even though version is 15 (would normally pick middleware), proxy.ts exists
-  expect(ctx!.middlewareBasename).toBe("proxy");
-});
-
-test("prefers existing middleware.ts over version detection", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "16.0.0" } }),
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "tsconfig.json"), "{}");
-  await Bun.write(join(tempDir, "middleware.ts"), "export default function() {}");
-
-  const ctx = await gatherContext(tempDir);
-  await enrichProjectContext(ctx!);
-
-  // Even though version is 16 (would normally pick proxy), middleware.ts exists
-  expect(ctx!.middlewareBasename).toBe("middleware");
-});
-
-test("detects [locale] directory for i18n in App Router", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0", react: "19.0.0", "next-intl": "4.0.0" } }),
-  );
-  await mkdir(join(tempDir, "app/[locale]"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-  await Bun.write(join(tempDir, "app/[locale]/layout.tsx"), "<NextIntlClientProvider>");
-  await Bun.write(join(tempDir, "tsconfig.json"), "{}");
-
-  const ctx = await gatherContext(tempDir);
-  await enrichProjectContext(ctx!);
-
-  expect(ctx!.variant).toBe("app-router");
-  expect(ctx!.i18nLocaleDir).toBe("[locale]");
-});
-
-test("detects [lang] directory for i18n in App Router", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0", react: "19.0.0" } }),
-  );
-  await mkdir(join(tempDir, "app/[lang]"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-  await Bun.write(join(tempDir, "app/[lang]/layout.tsx"), "export default function() {}");
-  await Bun.write(join(tempDir, "tsconfig.json"), "{}");
-
-  const ctx = await gatherContext(tempDir);
-  await enrichProjectContext(ctx!);
-
-  expect(ctx!.i18nLocaleDir).toBe("[lang]");
-});
-
-test("does not set i18nLocaleDir when no locale directory exists", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0", react: "19.0.0" } }),
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-  await Bun.write(join(tempDir, "tsconfig.json"), "{}");
-
-  const ctx = await gatherContext(tempDir);
-  await enrichProjectContext(ctx!);
-
-  expect(ctx!.i18nLocaleDir).toBeUndefined();
-});
-
-test("does not set i18nLocaleDir for [locale] without layout", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0", react: "19.0.0" } }),
-  );
-  await mkdir(join(tempDir, "app/[locale]"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-  // No layout inside [locale] — could be a non-i18n dynamic route
-  await Bun.write(join(tempDir, "tsconfig.json"), "{}");
-
-  const ctx = await gatherContext(tempDir);
-  await enrichProjectContext(ctx!);
-
-  expect(ctx!.i18nLocaleDir).toBeUndefined();
-});
-
-test("detects i18n locale dir with src/ convention", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0", react: "19.0.0" } }),
-  );
-  await mkdir(join(tempDir, "src/app/[locale]"), { recursive: true });
-  await Bun.write(join(tempDir, "src/app/layout.tsx"), "<html><body>{children}</body></html>");
-  await Bun.write(join(tempDir, "src/app/[locale]/layout.tsx"), "<NextIntlClientProvider>");
-  await Bun.write(join(tempDir, "tsconfig.json"), "{}");
-
-  const ctx = await gatherContext(tempDir);
-  await enrichProjectContext(ctx!);
-
-  expect(ctx!.srcDir).toBe(true);
-  expect(ctx!.i18nLocaleDir).toBe("[locale]");
-});
-
-test("does not set i18nLocaleDir for Pages Router", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0", react: "19.0.0" } }),
-  );
-  await mkdir(join(tempDir, "pages"), { recursive: true });
-  await Bun.write(join(tempDir, "pages/_app.tsx"), "export default function App() {}");
-  await Bun.write(join(tempDir, "tsconfig.json"), "{}");
-
-  const ctx = await gatherContext(tempDir);
-  await enrichProjectContext(ctx!);
-
-  expect(ctx!.variant).toBe("pages-router");
-  expect(ctx!.i18nLocaleDir).toBeUndefined();
 });
 
 test("parseMajorVersion handles various formats", () => {
@@ -551,13 +362,10 @@ test("parseMajorVersion handles various formats", () => {
 });
 
 test("scaffold skips when framework version is below minimum", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "12.0.0", react: "18.0.0" } }),
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
+  write("package.json", JSON.stringify({ dependencies: { next: "12.0.0", react: "18.0.0" } }));
+  mkdir("app");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
   await enrichProjectContext(ctx!);
 
   const plan = await scaffold(ctx!);
@@ -567,15 +375,12 @@ test("scaffold skips when framework version is below minimum", async () => {
 });
 
 test("scaffold proceeds when framework version meets minimum", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "15.0.0", react: "19.0.0" } }),
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-  await Bun.write(join(tempDir, "tsconfig.json"), "{}");
+  write("package.json", JSON.stringify({ dependencies: { next: "15.0.0", react: "19.0.0" } }));
+  mkdir("app");
+  write("app/layout.tsx", "<html><body>{children}</body></html>");
+  write("tsconfig.json", "{}");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
   await enrichProjectContext(ctx!);
 
   const plan = await scaffold(ctx!);
@@ -584,15 +389,12 @@ test("scaffold proceeds when framework version meets minimum", async () => {
 });
 
 test("scaffold proceeds for Next.js 16 and uses proxy.ts", async () => {
-  await Bun.write(
-    join(tempDir, "package.json"),
-    JSON.stringify({ dependencies: { next: "16.0.0", react: "19.0.0" } }),
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-  await Bun.write(join(tempDir, "tsconfig.json"), "{}");
+  write("package.json", JSON.stringify({ dependencies: { next: "16.0.0", react: "19.0.0" } }));
+  mkdir("app");
+  write("app/layout.tsx", "<html><body>{children}</body></html>");
+  write("tsconfig.json", "{}");
 
-  const ctx = await gatherContext(tempDir);
+  const ctx = await gatherContext();
   await enrichProjectContext(ctx!);
 
   expect(ctx!.middlewareBasename).toBe("proxy");

@@ -1,34 +1,43 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { build, parse } from "@bacons/xcode/json";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createIOSFixture, IOS_FIXTURE_IDS as ids, treeDigest } from "./test-helpers.ts";
-import { writePlan } from "../heuristics.ts";
+import { createIOSFixture, IOS_FIXTURE_IDS as ids } from "./test-helpers.ts";
+import { nativeProject, type NativeProject } from "./native-project-test-helpers.ts";
+import type { ScaffoldPlan } from "../frameworks/types.ts";
 import { planAppleSetup, selectedSettings, settingsCommand, type SetupInput } from "./plan.ts";
 import { scaffoldSDK } from "./sdk.ts";
 import { sdkHealth } from "./sdk-health.ts";
 
-const roots: string[] = [];
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+let project: NativeProject;
+beforeEach(() => {
+  project = nativeProject();
 });
+
+/** Apply a plan's file changes, as `clerk init` writes them. */
+async function writePlan(root: string, plan: ScaffoldPlan): Promise<void> {
+  for (const action of plan.actions) {
+    if (action.type !== "skip") await project.write(join(root, action.path), action.content);
+  }
+}
 
 async function fixture(
   platform: "ios" | "macos" = "ios",
   products: "core" | "ui" = "ui",
 ): Promise<SetupInput> {
-  const root = await mkdtemp(join(tmpdir(), "clerk-apple-plan-"));
-  roots.push(root);
-  await createIOSFixture(root, {
-    platform,
-    clerkSDK: false,
-    secondTarget: true,
-    includeKey: false,
-    conflictingBundle: true,
-    xcconfig: true,
-    releasePlatform: "unresolved",
-  });
+  const { root } = project;
+  await createIOSFixture(
+    root,
+    {
+      platform,
+      clerkSDK: false,
+      secondTarget: true,
+      includeKey: false,
+      conflictingBundle: true,
+      xcconfig: true,
+      releasePlatform: "unresolved",
+    },
+    project,
+  );
   const selection = {
     root,
     project: "MyApp.xcodeproj",
@@ -43,7 +52,7 @@ async function fixture(
     projectFormat: "pbxproj",
     products,
     minimumVersion: "1.0.0",
-    projectSource: await readFile(join(root, selection.project, "project.pbxproj"), "utf8"),
+    projectSource: await project.read(join(root, selection.project, "project.pbxproj")),
     // Synthetic Xcode output for unit tests, not captured evidence of an Xcode invocation.
     settingsJSON: JSON.stringify([
       {
@@ -88,7 +97,7 @@ async function installed(input: SetupInput): Promise<SetupInput> {
   await writePlan(input.selection.root, planAppleSetup(input));
   return {
     ...input,
-    projectSource: await Bun.file(join(input.selection.root, sdkInput(input).path)).text(),
+    projectSource: await project.read(join(input.selection.root, sdkInput(input).path)),
   };
 }
 
@@ -99,9 +108,9 @@ describe("Apple setup plan", () => {
       async (products) => {
         const input = await fixture(platform, products);
         const before = parse(input.projectSource);
-        const beforeTree = await treeDigest(input.selection.root);
+        const beforeTree = await project.digest();
         const plan = planAppleSetup(input);
-        expect(await treeDigest(input.selection.root)).toEqual(beforeTree);
+        expect(await project.digest()).toEqual(beforeTree);
         expect(plan.actions[0]?.type).toBe("modify");
         expect(plan.actions).toHaveLength(1);
         const recipe = plan.postInstructions.join("\n");
@@ -140,14 +149,14 @@ describe("Apple setup plan", () => {
         );
         const unchangedFile = (line: string) =>
           line.startsWith("f:") && !changedPaths.has(line.split(":")[1]!);
-        expect((await treeDigest(input.selection.root)).filter(unchangedFile)).toEqual(
+        expect((await project.digest()).filter(unchangedFile)).toEqual(
           beforeTree.filter(unchangedFile),
         );
         const rerun = planAppleSetup(next);
         expect(rerun.actions.every((action) => action.type === "skip")).toBe(true);
-        const digest = await treeDigest(input.selection.root);
+        const digest = await project.digest();
         await writePlan(input.selection.root, rerun);
-        expect(await treeDigest(input.selection.root)).toEqual(digest);
+        expect(await project.digest()).toEqual(digest);
         expect(rerun.postInstructions.join("\n")).toContain(
           "Other configurations and platforms are not verified",
         );
@@ -213,12 +222,12 @@ describe("Apple setup plan", () => {
     ],
   ] as const)("hands off %s without a package edit", async (_label, edit) => {
     const input = await fixture();
-    await createIOSFixture(input.selection.root, {
-      clerkSDK: true,
-      secondTarget: true,
-      includeKey: false,
-    });
-    input.projectSource = await Bun.file(join(input.selection.root, sdkInput(input).path)).text();
+    await createIOSFixture(
+      input.selection.root,
+      { clerkSDK: true, secondTarget: true, includeKey: false },
+      project,
+    );
+    input.projectSource = await project.read(join(input.selection.root, sdkInput(input).path));
     mutateGraph(input, edit);
     const result = scaffoldSDK(sdkInput(input));
     expect(result.type).toBe("skip");

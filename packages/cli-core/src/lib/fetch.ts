@@ -1,113 +1,129 @@
 /**
- * fetch() wrapper that emits consistent debug logs for the request and,
- * on a non-ok response, the response body. The caller still owns error
- * construction and body parsing.
- *
- * All outbound HTTP calls in library code must go through this helper so
- * that `--verbose` surfaces the URL, method, and server response body for
- * every network error. See `.claude/rules/debug-logging.md`.
+ * Every outbound request on the Effect code path goes through a client from
+ * this service, which sets the CLI's User-Agent, emits the same
+ * `<tag>: METHOD url` line before the request and
+ * `<tag>: status METHOD url — body` on a non-ok response, and observes a
+ * failed connection for agent-mode sandbox hints. Ctrl-C
+ * needs no signal plumbing here: the action adapter interrupts the running
+ * effect, and the HttpClient aborts the in-flight fetch when interrupted.
  */
 
-import { log } from "./log.ts";
-import { interruptSignal } from "./signals.ts";
-import { withNetworkAccess } from "./host-execution.ts";
-import { buildUserAgent } from "./user-agent.ts";
-import { optOutEnvVar } from "./env-signals.ts";
-import { getTelemetryDisabled, getTelemetryNoticeShown } from "./config.ts";
-import { IS_DEV_BUILD } from "../startup/version.ts";
+import { Context, Effect, Layer } from "effect";
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { HostCapability } from "./host-execution.ts";
+import { Log } from "./log.ts";
+import { UserAgent } from "./user-agent.ts";
 
-let omitAnalyticsPromise: Promise<boolean> | undefined;
-let migrateRequests = false;
+/**
+ * Whether `response` has a 2xx status, like `Response.ok`.
+ */
+export const isOkStatus = (response: HttpClientResponse.HttpClientResponse): boolean =>
+  response.status >= 200 && response.status < 300;
 
-/** Test-only: recompute the User-Agent on the next request. */
-export function _resetUserAgentCache(): void {
-  omitAnalyticsPromise = undefined;
-  migrateRequests = false;
+/**
+ * A response a passthrough request (`clerk api`) hands back whole: `body` is
+ * the parsed JSON, or the text when it isn't JSON, and `headers` keeps the
+ * lower-case names.
+ */
+export interface PassthroughResponse {
+  readonly status: number;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: unknown;
+  readonly rawBody: string;
 }
 
 /**
- * Mark the rest of this process's Backend API requests as `clerk migrate`'s:
- * their User-Agent gains a `migrate` segment, under the same opt-outs as
- * `AIAgent`.
+ * `text` parsed as JSON, or `text` itself when it isn't JSON.
  */
-export function markMigrateRequests(): void {
-  migrateRequests = true;
-}
-
-async function resolveUserAgent(tag: string): Promise<string> {
-  // The AIAgent and migrate segments exist purely for analytics, so they
-  // honor the telemetry opt-outs (env vars and `clerk telemetry disable`)
-  // and, like the events, stay absent from dev builds (unless
-  // CLERK_TELEMETRY_URL lifts that, as in telemetryEnabled, which this module
-  // can't import) and until the disclosure notice has been shown — CI exempt,
-  // matching showTelemetryNoticeOnce.
-  omitAnalyticsPromise ??= (async () => {
-    const beforeDisclosure =
-      !process.env.CI && !(await getTelemetryNoticeShown().catch(() => false));
-    return (
-      optOutEnvVar(process.env) !== null ||
-      (IS_DEV_BUILD && !process.env.CLERK_TELEMETRY_URL) ||
-      beforeDisclosure ||
-      (await getTelemetryDisabled().catch(() => true))
-    );
-  })();
-  const omitAnalyticsSegments = await omitAnalyticsPromise;
-  return buildUserAgent(process.env, {
-    agentToken: !omitAnalyticsSegments,
-    // Only Clerk's Backend API logs count migrations, so no other host
-    // learns of one.
-    migrate: migrateRequests && tag === "bapi" && !omitAnalyticsSegments,
-  });
-}
-
-export type LoggedFetchInit = RequestInit & {
-  tag: string;
-  bestEffort?: boolean;
-  /**
-   * Survives Ctrl-C. Only for the shutdown telemetry flush, which runs *after*
-   * the interrupt has aborted everything and exists to report that very
-   * interrupt — without this it would cancel itself before it could send.
-   */
-  ignoreInterrupt?: boolean;
+export const parseJsonOrText = (text: string): unknown => {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return text;
+  }
 };
 
 /**
- * Normalized response shape returned by the higher-level API request wrappers
- * (`bapiRequest`, `fapiRequest`). `body` is the parsed JSON when the payload is
- * valid JSON, otherwise the raw string; `rawBody` is always the unparsed text.
+ * A passthrough request path with a leading slash and the `/v1` version
+ * prefix, so `users`, `/users`, and `/v1/users` address the same endpoint.
  */
-export interface ApiResponse {
-  status: number;
-  headers: Headers;
-  body: unknown;
-  rawBody: string;
+export function normalizeApiPath(path: string): string {
+  let normalized = path;
+  if (!normalized.startsWith("/")) normalized = `/${normalized}`;
+  if (!/^\/v1(?:\/|$)/.test(normalized)) normalized = `/v1${normalized}`;
+  return normalized;
 }
 
-/** Ctrl-C aborts the request, without discarding a caller's own timeout signal. */
-function interruptSignalFor(
-  own: RequestInit["signal"],
-  ignoreInterrupt: boolean | undefined,
-): RequestInit["signal"] {
-  if (ignoreInterrupt) return own;
-  return own ? AbortSignal.any([own, interruptSignal()]) : interruptSignal();
-}
-
-export async function loggedFetch(url: URL | string, options: LoggedFetchInit): Promise<Response> {
-  const { tag, bestEffort, ignoreInterrupt, ...init } = options;
-  const method = init.method ?? "GET";
-  const urlStr = url.toString();
-  const headers = new Headers(init.headers);
-  if (!headers.has("user-agent")) headers.set("User-Agent", await resolveUserAgent(tag));
-  log.debug(`${tag}: ${method} ${urlStr}`);
-  const signal = interruptSignalFor(init.signal, ignoreInterrupt);
-  const response = await withNetworkAccess(
-    { operation: "connect", target: urlStr, label: tag, bestEffort },
-    async () => fetch(url, { ...init, headers, signal }),
-  );
-  if (!response.ok) {
-    // Clone so the caller can still consume the body for error construction.
-    const body = await response.clone().text();
-    log.debug(`${tag}: ${response.status} ${method} ${urlStr} — ${body}`);
+/**
+ * Factory for tagged HTTP clients that log like `loggedFetch`.
+ */
+export class ClerkHttpClient extends Context.Service<
+  ClerkHttpClient,
+  {
+    /**
+     * A client whose debug lines are namespaced with `tag` (e.g. `"plapi"`).
+     * A `bestEffort` client's failed connections are not observed for
+     * agent-mode sandbox hints, as `loggedFetch`'s are not.
+     */
+    client(tag: string, options?: { readonly bestEffort?: boolean }): HttpClient.HttpClient;
   }
-  return response;
+>()("clerk-cli/lib/ClerkHttpClient") {
+  /**
+   * The service over whichever `HttpClient` the platform provides: `fetch`
+   * in production, a fake client in tests.
+   */
+  static readonly layer: Layer.Layer<
+    ClerkHttpClient,
+    never,
+    HttpClient.HttpClient | HostCapability | Log | UserAgent
+  > = Layer.effect(
+    ClerkHttpClient,
+    Effect.gen(function* () {
+      const base = yield* HttpClient.HttpClient;
+      const host = yield* HostCapability;
+      const log = yield* Log;
+      const userAgent = yield* UserAgent;
+
+      const client = (tag: string, options?: { readonly bestEffort?: boolean }) =>
+        base.pipe(
+          // Resolved before the request line so any config reads it
+          // triggers log first.
+          HttpClient.mapRequestEffect((request) =>
+            "user-agent" in request.headers
+              ? Effect.succeed(request)
+              : Effect.map(userAgent.forTag(tag), (value) =>
+                  HttpClientRequest.setHeader(request, "User-Agent", value),
+                ),
+          ),
+          HttpClient.tapRequest((request) => log.debug(`${tag}: ${request.method} ${request.url}`)),
+          // Wraps only the round trip, not the non-ok body read.
+          HttpClient.transform((response, request) =>
+            host.network(
+              {
+                operation: "connect",
+                target: request.url,
+                label: tag,
+                ...(options?.bestEffort ? { bestEffort: true } : {}),
+              },
+              response,
+            ),
+          ),
+          HttpClient.tap((response) =>
+            isOkStatus(response)
+              ? Effect.void
+              : Effect.flatMap(response.text, (body) =>
+                  log.debug(
+                    `${tag}: ${response.status} ${response.request.method} ${response.request.url} — ${body}`,
+                  ),
+                ),
+          ),
+          // The CLI sends no trace headers.
+          HttpClient.transformResponse(
+            Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+          ),
+        );
+
+      return ClerkHttpClient.of({ client });
+    }),
+  );
 }

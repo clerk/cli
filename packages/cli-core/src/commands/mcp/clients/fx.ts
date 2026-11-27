@@ -15,13 +15,14 @@
  * write — the same migration fx itself performs on its own writes.
  */
 
-import { makeJsonClient, urlField } from "./make-client.ts";
-import { pathExists, userPath } from "./paths.ts";
+import { urlField } from "./descriptors.ts";
+import { userPath } from "./paths.ts";
+import type { ConfigRecord, McpClient } from "./types.ts";
 
-function normalizeFxConfig(config: Record<string, unknown>): Record<string, unknown> {
+function normalizeFxConfig(config: ConfigRecord): ConfigRecord {
   // Presence decides, not shape — matching fx's own `mcp` orelse `mcpServers`
   // precedence. A present canonical key of any shape stays put so the
-  // factory's validation sees it, and a present-but-malformed alias migrates
+  // server-map validation sees it, and a present-but-malformed alias migrates
   // so validation rejects it instead of installing alongside a profile fx
   // itself refuses to load. (`mcp` present → fx ignores the alias entirely;
   // leave it alone rather than merging servers fx won't read.)
@@ -30,16 +31,20 @@ function normalizeFxConfig(config: Record<string, unknown>): Record<string, unkn
   return { ...rest, mcp: mcpServers };
 }
 
-export const fxClient = makeJsonClient({
+export const fxClient: McpClient = {
   id: "fx",
   displayName: "fx",
   scope: "user",
   activation: (name) =>
     `Run \`fx mcp auth ${name}\` to sign in to Clerk, then \`/mcp reload\` inside an fx session (or restart fx).`,
-  topKey: "mcp",
-  encode: (url) => ({ type: "http", url }),
-  extractUrl: urlField("url"),
-  normalizeConfig: normalizeFxConfig,
-  configPath: () => userPath(".fx", "mcp.json"),
-  detect: async () => pathExists(userPath(".fx")),
-});
+  config: {
+    format: "json",
+    path: (paths) => userPath(paths, ".fx", "mcp.json"),
+    topKey: ["mcp"],
+    encode: (url) => ({ type: "http", url }),
+    extractUrl: urlField("url"),
+    normalize: normalizeFxConfig,
+    writable: true,
+  },
+  detectDir: (paths) => userPath(paths, ".fx"),
+};

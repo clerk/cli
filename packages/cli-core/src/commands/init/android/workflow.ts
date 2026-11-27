@@ -1,14 +1,13 @@
 import type { FileAction } from "../frameworks/types.ts";
-import { unlink } from "node:fs/promises";
-import { join } from "node:path";
-import { CliError, ERROR_CODE, errorMessage } from "../../../lib/errors.ts";
 import { isDeepStrictEqual } from "node:util";
+import { Effect } from "effect";
+import { AndroidGoogleCredentialsRequiredError, failureMessage } from "../../../lib/errors.ts";
+import { Git } from "../../../lib/git.ts";
 import {
   assertAbsent,
   assertUnchanged,
   createFile,
-  gitStatus,
-  gitTracked,
+  removeBackup,
   removeEmptyBackupFolders,
   replaceProject,
   rollbackFiles,
@@ -20,9 +19,7 @@ import { integrationHandoff } from "./handoff.ts";
 import {
   describeIdentity,
   discoverIdentity,
-  IdentityRequired,
-  readDebugKeystore,
-  type DebugKeystoreReader,
+  identityRequired,
   type IdentityDiscovery,
 } from "./identity.ts";
 import {
@@ -30,7 +27,6 @@ import {
   auditGoogleConnection,
   auditGoogleHealth,
   googleCloudSteps,
-  type GoogleAPI,
   type GoogleCredentials,
   type GooglePlan,
 } from "./native-google.ts";
@@ -40,10 +36,8 @@ import { inspectAndroidProject, type Inspection, type InspectOptions } from "./p
 import {
   applyRemote,
   auditRemote,
-  nativeAPI,
   resolveInstance,
   revalidateRemote,
-  type NativeAPI,
   type RemotePlan,
 } from "./remote.ts";
 import {
@@ -53,7 +47,7 @@ import {
   sdkInstalled,
   type Check,
 } from "./sdk.ts";
-import { setupError } from "./types.ts";
+import { parse, setupError } from "./types.ts";
 
 export interface RemoteSelection {
   applicationId: string;
@@ -77,22 +71,16 @@ export interface SetupOptions extends InspectOptions {
   /** Read the Google connection when Sign in with Google wasn't asked for, to warn about it. */
   checkGoogleConnection?: boolean;
   inspectOnly?: boolean;
-  progress?: (message: string) => void;
+  progress?: (message: string) => Effect.Effect<void>;
   /** An inspection of the same project taken earlier (say, before prompting). */
   inspection?: Inspection;
-}
-export interface Dependencies {
-  api?: NativeAPI;
-  googleAPI?: GoogleAPI;
-  /** Reads the debug certificate, instead of running keytool. */
-  debugKeystore?: DebugKeystoreReader;
 }
 export interface SetupPreview {
   inspection: Inspection;
   local: AndroidPlan;
   remote?: RemotePlan;
   identity?: IdentityDiscovery;
-  progress?: (message: string) => void;
+  progress?: (message: string) => Effect.Effect<void>;
   dirtyFiles: string[];
   /** Files git reported clean before setup, so it can restore them and their backups can go. */
   cleanGitFiles: string[];
@@ -118,19 +106,29 @@ export function usesUiArtifact(inspection: Inspection): boolean {
 }
 
 /** Sign in with Google needs the Web client's ID and secret, which only the user has. */
-export class GoogleCredentialsRequired extends CliError {
-  constructor(
-    public plan: GooglePlan,
-    public identity: IdentityDiscovery,
-    public steps: string[],
-    public frontendHost: string,
-  ) {
-    super(
+export function googleCredentialsRequired(
+  plan: GooglePlan,
+  identity: IdentityDiscovery,
+  steps: string[],
+  frontendHost: string,
+): AndroidGoogleCredentialsRequiredError {
+  return new AndroidGoogleCredentialsRequiredError({
+    message:
       "Native Sign in with Google needs the Google Web client ID and secret: pass --google-client-id and --google-client-secret-file (a path, or - for standard input), or rerun clerk init at a terminal to be asked for them.",
-      { code: ERROR_CODE.USAGE_ERROR, exitCode: 2 },
-    );
-  }
+    plan,
+    identity,
+    steps,
+    frontendHost,
+  });
 }
+
+/** What an {@link AndroidGoogleCredentialsRequiredError} carries, as the workflow built it. */
+export const requiredGoogleCredentials = (error: AndroidGoogleCredentialsRequiredError) => ({
+  plan: error.plan as GooglePlan,
+  identity: error.identity as IdentityDiscovery,
+  steps: [...error.steps],
+  frontendHost: error.frontendHost,
+});
 
 /** The files a plan may rewrite, as inspected. */
 export function planSnapshots(inspection: Inspection): FileSnapshot[] {
@@ -143,47 +141,38 @@ export function planSnapshots(inspection: Inspection): FileSnapshot[] {
   ];
 }
 
-export async function prepareSetup(
-  options: SetupOptions,
-  dependencies: Dependencies = {},
-): Promise<SetupPreview> {
+export const prepareSetup = Effect.fn("android.prepareSetup")(function* (options: SetupOptions) {
+  const git = yield* Git;
   const inspection =
     options.inspection && options.inspection.sdk === options.sdk
       ? options.inspection
-      : await inspectAndroidProject(options);
-  const api = dependencies.api ?? nativeAPI;
+      : yield* inspectAndroidProject(options);
   const sdkCheck = sdkHealth(inspection.dependencies, inspection.minimumVersion);
   const kotlinCheck = kotlinHealth(inspection.kotlin, CLERK_ANDROID_KOTLIN_MINIMUM);
   if (kotlinCheck.status === "fail" && !options.inspectOnly)
-    throw setupError(`${kotlinCheck.message} ${kotlinCheck.remedy ?? ""}`.trim());
+    return yield* setupError(`${kotlinCheck.message} ${kotlinCheck.remedy ?? ""}`.trim());
   // The instance first: its key is part of the local plan, and a wrong link should stop early.
-  const instance = options.remote ? await resolveInstance(options.remote, api) : undefined;
+  const instance = options.remote ? yield* resolveInstance(options.remote) : undefined;
   const identity = options.remote
-    ? await discoverIdentity(
+    ? yield* discoverIdentity(
         inspection.selection,
         options.fingerprints,
-        options.readDebugKeystore === false
-          ? false
-          : (dependencies.debugKeystore ?? readDebugKeystore),
-        options.signal,
+        options.readDebugKeystore !== false,
       )
     : undefined;
   const remote =
     instance && identity
-      ? await auditRemote(
-          {
-            ...instance,
-            packageName: identity.applicationId,
-            fingerprints: identity.fingerprints,
-          },
-          api,
-        )
+      ? yield* auditRemote({
+          ...instance,
+          packageName: identity.applicationId,
+          fingerprints: identity.fingerprints,
+        })
       : undefined;
   // Registering needs a fingerprint: assetlinks.json, which passkeys need, is served from them.
   if (remote?.actions.includes("register-application") && !identity!.fingerprints.length)
-    throw new IdentityRequired(identity!);
+    return yield* identityRequired(identity!);
   if (options.signInWithGoogle && !remote)
-    throw setupError(
+    return yield* setupError(
       "Native Sign in with Google requires an explicitly selected Clerk application.",
     );
   const steps =
@@ -197,12 +186,12 @@ export async function prepareSetup(
   let google: GooglePlan | undefined;
   let googleWarning: string | undefined;
   if (options.signInWithGoogle && remote && identity) {
-    google = await auditGoogleConnection(
-      { applicationId: remote.context.applicationId, instanceId: remote.context.instanceId },
-      dependencies.googleAPI,
-    );
+    google = yield* auditGoogleConnection({
+      applicationId: remote.context.applicationId,
+      instanceId: remote.context.instanceId,
+    });
     if (google.status === "blocked")
-      throw setupError(
+      return yield* setupError(
         `The Google connection needs review in Clerk before setup can proceed: ${google.blockers.map((blocker) => blocker.message).join(" ")}`,
       );
     // An existing Web client is kept, never replaced, so a different one passed here would be
@@ -212,7 +201,7 @@ export async function prepareSetup(
       google.current?.clientId &&
       google.current.clientId !== options.googleCredentials.clientId
     )
-      throw setupError(
+      return yield* setupError(
         `Clerk's Google connection already uses the Web client ${google.current.clientId}, not the one passed (${options.googleCredentials.clientId}). clerk init keeps an existing Web client: replace it in the Clerk Dashboard, or rerun without the Google client options to keep it.`,
       );
     if (
@@ -220,53 +209,62 @@ export async function prepareSetup(
       google.credentials === "required" &&
       !options.googleCredentials
     )
-      throw new GoogleCredentialsRequired(google, identity, steps!, remote.context.frontendHost);
-  } else if (options.checkGoogleConnection && remote && !options.signInWithGoogle) {
-    try {
-      const healthCheck = await auditGoogleHealth(
-        { applicationId: remote.context.applicationId, instanceId: remote.context.instanceId },
-        dependencies.googleAPI,
+      return yield* googleCredentialsRequired(
+        google,
+        identity,
+        steps!,
+        remote.context.frontendHost,
       );
+  } else if (options.checkGoogleConnection && remote && !options.signInWithGoogle) {
+    const healthCheck = yield* auditGoogleHealth({
+      applicationId: remote.context.applicationId,
+      instanceId: remote.context.instanceId,
+    }).pipe(Effect.option);
+    if (healthCheck._tag === "None")
+      googleWarning =
+        "Google provider settings could not be checked. Review them in Clerk or rerun setup when account access is restored.";
+    else {
+      const health = healthCheck.value;
       // Google on without a Web client is the one state that fails silently on device: the SDK
       // needs the client ID Clerk serves as the One Tap client ID.
-      if (healthCheck.current?.enabled && healthCheck.credentials === "required")
+      if (health.current?.enabled && health.credentials === "required")
         googleWarning =
           options.signInWithGoogle === false
             ? "Google is enabled for this Clerk instance but has no Web client ID, and Sign in with Google was declined. Native Google sign-in fails on Android until a Web client is configured; rerun with --sign-in-with-google."
             : "Google is enabled for this Clerk instance but has no Web client ID. Native Google sign-in fails on Android until a Web client is configured; rerun with --sign-in-with-google.";
-      else if (healthCheck.status === "blocked")
+      else if (health.status === "blocked")
         googleWarning =
           "The enabled Google connection needs review in Clerk; rerun with --sign-in-with-google to review its setup.";
-    } catch {
-      options.signal?.throwIfAborted();
-      googleWarning =
-        "Google provider settings could not be checked. Review them in Clerk or rerun setup when account access is restored.";
     }
   }
   // An SDK below the baseline is reported, not replaced: the dependency lines and their catalog
   // entries stay out, while the rest of the build-script plan (the minSdk raise) still applies.
-  const local = planAndroidSetup(
-    inspection,
-    instance?.publishableKey,
-    sdkCheck.status === "fail" ? { skipDependencies: sdkCheck.message } : {},
+  const local = yield* parse(() =>
+    planAndroidSetup(
+      inspection,
+      instance?.publishableKey,
+      sdkCheck.status === "fail" ? { skipDependencies: sdkCheck.message } : {},
+    ),
   );
   if (options.signInUI && options.sdk !== "ui")
-    throw setupError(
+    return yield* setupError(
       "The prebuilt sign-in screen requires clerk-android-ui; use --android-sdk ui.",
     );
   const starter =
     options.starter !== false && !options.inspectOnly
-      ? await planStarter(inspection, options.signInUI === true)
+      ? yield* planStarter(inspection, options.signInUI === true)
       : undefined;
   if (starter) local.actions.push(...starter.actions);
   if (starter?.reason && options.signInUI) local.postInstructions.push(starter.reason);
   const { root } = inspection.selection;
   for (const snapshot of [...planSnapshots(inspection), ...(starter?.snapshots ?? [])])
-    await assertUnchanged(root, snapshot);
-  const gitStatuses = await Promise.all(
-    local.actions
-      .filter(writes)
-      .map(async (action) => [action.path, await gitStatus(root, action.path)] as const),
+    yield* assertUnchanged(root, snapshot);
+  // A non-Git project can still be edited; a backup is always created.
+  const gitStatuses = yield* Effect.forEach(
+    local.actions.filter(writes),
+    (action) =>
+      Effect.map(git.fileStatus(root, action.path), (status) => [action.path, status] as const),
+    { concurrency: "unbounded" },
   );
   const dirtyFiles = gitStatuses.filter(([, status]) => status === "dirty").map(([path]) => path);
   const cleanGitFiles = gitStatuses
@@ -280,7 +278,6 @@ export async function prepareSetup(
   if (identity?.debug.status !== "found" && identity?.issues.length)
     local.postInstructions.push(...identity.issues);
   if (kotlinCheck.status !== "pass") local.postInstructions.push(kotlinCheck.message);
-  options.signal?.throwIfAborted();
   return {
     inspection,
     local,
@@ -300,8 +297,8 @@ export async function prepareSetup(
     googleWarning,
     googleCredentials: options.googleCredentials,
     googleCloudSteps: options.signInWithGoogle ? steps : undefined,
-  };
-}
+  } satisfies SetupPreview as SetupPreview;
+});
 
 // This is the review surface. Keys are deliberately omitted.
 export function describePreview(preview: SetupPreview) {
@@ -383,24 +380,19 @@ export interface ApplyResult {
   identity?: ReturnType<typeof describeIdentity>;
 }
 
-export async function applySetup(
-  preview: SetupPreview,
-  dependencies: Dependencies = {},
-  signal?: AbortSignal,
-): Promise<ApplyResult> {
-  signal?.throwIfAborted();
+export const applySetup = Effect.fn("android.applySetup")(function* (preview: SetupPreview) {
+  const git = yield* Git;
   const { root } = preview.inspection.selection;
   const snapshots = [...planSnapshots(preview.inspection), ...(preview.starter?.snapshots ?? [])];
-  for (const snapshot of snapshots) await assertUnchanged(root, snapshot);
-  const api = dependencies.api ?? nativeAPI;
-  if (preview.remote) await revalidateRemote(preview.remote, api);
+  for (const snapshot of snapshots) yield* assertUnchanged(root, snapshot);
+  if (preview.remote) yield* revalidateRemote(preview.remote);
   const actions = preview.local.actions.filter(writes);
   for (const action of actions) {
-    if (action.type === "create") await assertAbsent(root, action.path);
+    if (action.type === "create") yield* assertAbsent(root, action.path);
     else {
       const snapshot = snapshots.find((item) => item.path === action.path);
-      if (!snapshot) throw setupError("Review a fresh setup plan.", true);
-      await assertUnchanged(root, snapshot);
+      if (!snapshot) return yield* setupError("Review a fresh setup plan.", true);
+      yield* assertUnchanged(root, snapshot);
     }
   }
   const result: ApplyResult = {
@@ -523,109 +515,126 @@ export async function applySetup(
   };
   const applied: AppliedFile[] = [];
   const backups = new Map<string, string>();
-  try {
-    // Each write is recoverable; this is deliberately not a durable transaction across files.
-    for (const action of actions) {
-      signal?.throwIfAborted();
-      if (action.type === "create") await createFile(root, action.path, action.content);
-      else {
-        const backup = await replaceProject(
-          root,
-          snapshots.find((item) => item.path === action.path)!,
-          action.content,
-        );
-        if (backup) backups.set(action.path, backup);
-      }
-      result.changedFiles.push(action.path);
-      result.local = "updated";
-      const after = await snapshotFile(root, action.path);
-      if (after.source !== action.content)
-        throw setupError("A written file changed during setup.", true);
-      applied.push({ before: snapshots.find((item) => item.path === action.path), after });
-    }
-  } catch (error) {
+  const rollback = Effect.gen(function* () {
     result.backups = [...backups.values()];
     result.local = "incomplete";
-    result.recovery = await rollbackFiles(root, applied);
+    result.recovery = yield* rollbackFiles(root, applied);
     result.changedFiles = result.changedFiles.filter(
       (path) => !result.recovery!.restored.includes(path),
     );
     result.recovery.needsReview = [
       ...new Set([...result.recovery.needsReview, ...result.changedFiles]),
     ];
-    if (signal?.aborted) throw error;
-    result.message = `Local setup stopped (${errorMessage(error)}). Earlier edits were restored where unchanged; review recovery.needsReview and backups for any files requiring attention. No remote changes were attempted.`;
-    return finish();
-  }
+  });
+  // Each write is recoverable; this is deliberately not a durable transaction across files. A
+  // Ctrl-C lands between writes, never inside one, and rolls back like a failure.
+  const written = yield* Effect.uninterruptibleMask((restore) =>
+    Effect.forEach(
+      actions,
+      (action) =>
+        Effect.andThen(
+          restore(Effect.yieldNow),
+          Effect.gen(function* () {
+            if (action.type === "create") yield* createFile(root, action.path, action.content);
+            else {
+              const backup = yield* replaceProject(
+                root,
+                snapshots.find((item) => item.path === action.path)!,
+                action.content,
+              );
+              if (backup) backups.set(action.path, backup);
+            }
+            result.changedFiles.push(action.path);
+            result.local = "updated";
+            const after = yield* snapshotFile(root, action.path);
+            if (after.source !== action.content)
+              return yield* setupError("A written file changed during setup.", true);
+            applied.push({ before: snapshots.find((item) => item.path === action.path), after });
+          }),
+        ),
+      { discard: true },
+    ).pipe(
+      Effect.as(true),
+      Effect.onInterrupt(() => Effect.ignore(rollback)),
+      Effect.catch((error) =>
+        Effect.map(rollback, () => {
+          result.message = `Local setup stopped (${failureMessage(error)}). Earlier edits were restored where unchanged; review recovery.needsReview and backups for any files requiring attention. No remote changes were attempted.`;
+          return false;
+        }),
+      ),
+    ),
+  );
+  if (!written) return finish();
   // Git restores tracked files that were clean before setup; keep backups for everything else
   // (uncommitted changes, untracked or ignored files, no Git, or a status that couldn't be read).
   for (const [path, backup] of backups) {
-    if (preview.cleanGitFiles.includes(path) && (await gitTracked(root, path)))
-      await unlink(join(root, backup));
+    if (preview.cleanGitFiles.includes(path) && (yield* git.tracks(root, path)))
+      yield* removeBackup(root, backup);
     else result.backups.push(backup);
   }
-  if (!result.backups.length) await removeEmptyBackupFolders(root);
-  if (preview.remote) {
-    try {
-      signal?.throwIfAborted();
+  if (!result.backups.length) yield* removeEmptyBackupFolders(root);
+  const revalidateLocal = (message: string) =>
+    Effect.gen(function* () {
       for (const snapshot of snapshots) {
         const action = actions.find((item) => item.path === snapshot.path);
-        if (!action) await assertUnchanged(root, snapshot);
-        else if ((await snapshotFile(root, snapshot.path)).source !== action.content)
-          throw setupError("Local setup changed before remote registration.", true);
+        if (!action) yield* assertUnchanged(root, snapshot);
+        else if ((yield* snapshotFile(root, snapshot.path)).source !== action.content)
+          return yield* setupError(message, true);
       }
-      result.remote = await applyRemote(preview.remote, api, signal);
-      if (result.remote === "manual") result.message = preview.remote.blocker;
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      result.remote = "incomplete";
-      result.message = `Clerk native registration is incomplete: ${errorMessage(error)} Local edits remain; rerun setup with the same application to reconcile.`;
-    }
+    });
+  if (preview.remote) {
+    const remote = preview.remote;
+    yield* Effect.gen(function* () {
+      yield* revalidateLocal("Local setup changed before remote registration.");
+      result.remote = yield* applyRemote(remote);
+      if (result.remote === "manual") result.message = remote.blocker;
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          result.remote = "incomplete";
+          result.message = `Clerk native registration is incomplete: ${failureMessage(error)} Local edits remain; rerun setup with the same application to reconcile.`;
+        }),
+      ),
+    );
   }
   // The Google connection is instance-level, so a registration this machine can't complete (a
   // fingerprint only the Dashboard can add) doesn't hold it back; a failed registration does.
   if (preview.google && result.remote !== "incomplete") {
-    try {
+    const approved = preview.google;
+    yield* Effect.gen(function* () {
       // Native registration may advance the config version, so re-audit and apply only if the
       // Google connection is still what the user approved.
-      const google = await auditGoogleConnection(preview.google, dependencies.googleAPI);
+      const google = yield* auditGoogleConnection(approved);
       if (
         google.status !== "satisfied" &&
         (google.status !== "ready" ||
-          preview.google.status !== "ready" ||
-          google.credentials !== preview.google.credentials ||
-          !isDeepStrictEqual(google.current, preview.google.current))
+          approved.status !== "ready" ||
+          google.credentials !== approved.credentials ||
+          !isDeepStrictEqual(google.current, approved.current))
       )
-        throw setupError(
+        return yield* setupError(
           "The Google connection changed after the preview; rerun clerk init.",
           true,
         );
-      await applyGoogleConnection(google, preview.googleCredentials, {
-        api: dependencies.googleAPI,
-        revalidateLocalPreconditions: async () => {
-          signal?.throwIfAborted();
-          for (const snapshot of snapshots) {
-            const action = actions.find((item) => item.path === snapshot.path);
-            if (!action) await assertUnchanged(root, snapshot);
-            else if ((await snapshotFile(root, snapshot.path)).source !== action.content)
-              throw setupError(
-                "Local setup changed before the Google connection was written.",
-                true,
-              );
-          }
-        },
-      });
+      yield* applyGoogleConnection(
+        google,
+        preview.googleCredentials,
+        revalidateLocal("Local setup changed before the Google connection was written."),
+      );
       result.google = "verified";
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      result.google = "incomplete";
-      result.message = [
-        result.message,
-        `Sign in with Google was not configured: ${errorMessage(error)}`,
-      ]
-        .filter(Boolean)
-        .join("\n");
-    }
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          result.google = "incomplete";
+          result.message = [
+            result.message,
+            `Sign in with Google was not configured: ${failureMessage(error)}`,
+          ]
+            .filter(Boolean)
+            .join("\n");
+        }),
+      ),
+    );
   }
   return finish();
-}
+});

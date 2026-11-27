@@ -1,5 +1,5 @@
 import { test, expect, describe } from "bun:test";
-import { hasConfigChanges } from "../config/push.ts";
+import { hasConfigChanges } from "../config/diff.ts";
 import { isKnownDashboardPath } from "../open/dashboard-paths.ts";
 import { CHECKS, CHECK_IDS, findCheck } from "./catalog.ts";
 import { evaluate } from "./evaluate.ts";

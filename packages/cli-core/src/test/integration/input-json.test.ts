@@ -241,33 +241,25 @@ test("--input-json is registered as a global option", async () => {
 });
 
 test("structured JSON error in agent mode for invalid JSON", async () => {
-  const result = await clerk.raw("--mode", "agent", "init", "--input-json", "{bad}");
+  // `--input-json` expands before `--mode` is parsed, so agent mode comes from the env.
+  process.env.CLERK_MODE = "agent";
+  const result = await clerk.raw("init", "--input-json", "{bad}");
   expect(result.exitCode).not.toBe(0);
   const parsed = JSON.parse(result.stderr);
   expect(parsed.error.code).toBe("invalid_json");
 });
 
 test("structured JSON error in agent mode for file not found", async () => {
-  const result = await clerk.raw(
-    "--mode",
-    "agent",
-    "init",
-    "--input-json",
-    "@/tmp/does-not-exist-clerk.json",
-  );
+  process.env.CLERK_MODE = "agent";
+  const result = await clerk.raw("init", "--input-json", "@/tmp/does-not-exist-clerk.json");
   expect(result.exitCode).not.toBe(0);
   const parsed = JSON.parse(result.stderr);
   expect(parsed.error.code).toBe("file_not_found");
 });
 
 test("structured JSON error in agent mode for nested objects", async () => {
-  const result = await clerk.raw(
-    "--mode",
-    "agent",
-    "init",
-    "--input-json",
-    '{"nested":{"key":"value"}}',
-  );
+  process.env.CLERK_MODE = "agent";
+  const result = await clerk.raw("init", "--input-json", '{"nested":{"key":"value"}}');
   expect(result.exitCode).not.toBe(0);
   const parsed = JSON.parse(result.stderr);
   expect(parsed.error.code).toBe("invalid_json");

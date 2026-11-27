@@ -1,8 +1,7 @@
 /**
  * Env vars that point an MCP client's config somewhere other than the
- * (test-redirected) homedir. Cleared by `src/test/preload.ts` before any test
- * loads, and per test by `useCleanMcpClientEnv`. Add any new
- * config-relocating var a client honors here.
+ * homedir. Cleared by `src/test/preload.ts` before any test loads. Add any
+ * new config-relocating var a client honors here.
  */
 export const MCP_CLIENT_ENV_VARS = [
   "CLAUDE_CONFIG_DIR",

@@ -1,67 +1,128 @@
 /**
  * Backend API (BAPI) client.
- * Thin HTTP wrapper for Clerk's Backend API endpoints. Sibling to lib/fapi.ts.
  */
 
-import { getBapiBaseUrl } from "./environment.ts";
-import { normalizeBapiPath } from "./bapi-command.ts";
-import { BapiError } from "./errors.ts";
-import { loggedFetch, type ApiResponse } from "./fetch.ts";
+import { Context, Effect, Layer } from "effect";
+import { type HttpMethod, HttpClientRequest } from "effect/http";
+import { Environment } from "./environment.ts";
+import { BapiRequestError } from "./errors.ts";
+import {
+  ClerkHttpClient,
+  isOkStatus,
+  normalizeApiPath,
+  parseJsonOrText,
+  type PassthroughResponse,
+} from "./fetch.ts";
 
-export async function bapiRequest(options: {
-  method: string;
-  path: string;
-  secretKey: string;
-  body?: string;
-  baseUrl?: string;
+/**
+ * Per-request options for {@link Bapi}'s `request` and `get`.
+ */
+export interface BapiRequestOptions {
   /** Pins the response shape with a `Clerk-API-Version` header. Omitted, BAPI uses its default. */
-  apiVersion?: string;
-  /** Aborts the request. Ctrl-C aborts it regardless; this is for a caller's own stop. */
-  signal?: AbortSignal;
-}): Promise<ApiResponse> {
-  const base = options.baseUrl ?? getBapiBaseUrl();
-  const path = normalizeBapiPath(options.path);
+  readonly apiVersion?: string;
+}
 
-  const url = `${base}${path}`;
+/**
+ * Backend API requests authenticated with an instance secret key.
+ */
+export class Bapi extends Context.Service<Bapi>()("clerk-cli/lib/Bapi", {
+  make: Effect.gen(function* () {
+    const client = (yield* ClerkHttpClient).client("bapi");
+    const { bapiBaseUrl } = yield* Environment;
 
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${options.secretKey}`,
-    Accept: "application/json",
-  };
+    // Debug logging lives in ClerkHttpClient; don't add it here.
+    const request = Effect.fn("Bapi.request")(function* (
+      method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
+      path: string,
+      secretKey: string,
+      body?: unknown,
+      options: BapiRequestOptions = {},
+    ) {
+      const url = `${bapiBaseUrl}${normalizeApiPath(path)}`;
+      const authed = HttpClientRequest.make(method)(url).pipe(
+        HttpClientRequest.bearerToken(secretKey),
+        HttpClientRequest.acceptJson,
+      );
+      const base = options.apiVersion
+        ? HttpClientRequest.setHeader(authed, "Clerk-API-Version", options.apiVersion)
+        : authed;
+      const response = yield* client.execute(
+        body === undefined ? base : HttpClientRequest.bodyJsonUnsafe(base, body),
+      );
+      const text = yield* response.text;
+      if (!isOkStatus(response)) {
+        return yield* new BapiRequestError({
+          status: response.status,
+          body: text,
+          url,
+          headers: response.headers,
+        });
+      }
+      try {
+        return JSON.parse(text) as unknown;
+      } catch {
+        return text;
+      }
+    });
 
-  if (options.body) {
-    headers["Content-Type"] = "application/json";
-  }
+    const get = (path: string, secretKey: string, options?: BapiRequestOptions) =>
+      request("GET", path, secretKey, undefined, options);
 
-  if (options.apiVersion) {
-    headers["Clerk-API-Version"] = options.apiVersion;
-  }
+    const passthrough = Effect.fn("Bapi.passthrough")(function* (
+      method: HttpMethod.HttpMethod,
+      path: string,
+      secretKey: string,
+      body?: string,
+      options: BapiRequestOptions = {},
+    ) {
+      const url = `${bapiBaseUrl}${normalizeApiPath(path)}`;
+      const authed = HttpClientRequest.make(method)(url).pipe(
+        HttpClientRequest.bearerToken(secretKey),
+        HttpClientRequest.acceptJson,
+      );
+      const base = options.apiVersion
+        ? HttpClientRequest.setHeader(authed, "Clerk-API-Version", options.apiVersion)
+        : authed;
+      const response = yield* client.execute(
+        body ? HttpClientRequest.bodyText(base, body, "application/json") : base,
+      );
+      const text = yield* response.text;
+      const headers = { ...response.headers };
+      if (!isOkStatus(response)) {
+        return yield* new BapiRequestError({ status: response.status, body: text, url, headers });
+      }
+      return {
+        status: response.status,
+        headers,
+        body: parseJsonOrText(text),
+        rawBody: text,
+      } satisfies PassthroughResponse;
+    });
 
-  const response = await loggedFetch(url, {
-    tag: "bapi",
-    method: options.method,
-    headers,
-    body: options.body,
-    signal: options.signal,
-  });
-
-  if (!response.ok) {
-    throw await BapiError.fromResponse(response);
-  }
-
-  const rawBody = await response.text();
-
-  let body: unknown;
-  try {
-    body = JSON.parse(rawBody);
-  } catch {
-    body = rawBody;
-  }
-
-  return {
-    status: response.status,
-    headers: response.headers,
-    body,
-    rawBody,
-  };
+    return {
+      /**
+       * `method` on `path` (normalized under `/v1`), with `body` sent as JSON
+       * when given. The response body is parsed as JSON, or kept as text when
+       * it isn't JSON (an empty 204 answers `""`). `options.apiVersion`
+       * pins the response shape with a `Clerk-API-Version` header.
+       */
+      request,
+      /**
+       * GET `path`; see {@link request}.
+       */
+      get,
+      /**
+       * `method` on `path` (normalized under `/v1`) with `body`, a JSON
+       * string, sent as is, answering the whole response, as `clerk api`
+       * prints it. A non-ok response fails with its headers kept.
+       * `options.apiVersion` pins the response shape, as for {@link request}.
+       */
+      passthrough,
+    } as const;
+  }),
+}) {
+  static readonly layer: Layer.Layer<Bapi, never, ClerkHttpClient | Environment> = Layer.effect(
+    this,
+    this.make,
+  );
 }

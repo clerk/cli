@@ -1,7 +1,7 @@
 import { bold, cyan, dim, green, yellow } from "../../startup/color.ts";
 import type { ApplicationDomain, CnameTarget } from "../../lib/plapi.ts";
 import type { NativeAppleReadinessIssue } from "./providers.ts";
-import { buildDashboardUrl } from "../../lib/environment.ts";
+import { buildDashboardUrl } from "../../startup/environment.ts";
 import { wrap } from "../../startup/wrap.ts";
 
 export type DeployPlanStep = {

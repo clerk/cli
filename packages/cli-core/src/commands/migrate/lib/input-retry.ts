@@ -15,9 +15,12 @@
  * full re-run for one line they could not see.
  */
 
-import { CliError, EXIT_CODE, throwUsageError } from "../../../lib/errors.ts";
-import { log } from "../../../lib/log.ts";
-import { isAgent, isHuman } from "../../../startup/mode.ts";
+import { Effect } from "effect";
+import { MigrateError, toFailure, UsageError } from "../../../lib/errors.ts";
+import { Log } from "../../../lib/log.ts";
+import { Mode } from "../../../lib/mode.ts";
+import { Prompts } from "../../../lib/prompts.ts";
+import { EXIT_CODE } from "../../../startup/errors.ts";
 import { isAssumeYes } from "./assume-yes.ts";
 import { terminal } from "./terminal.ts";
 
@@ -30,46 +33,54 @@ import { terminal } from "./terminal.ts";
  * accepted for, does not belong in here.
  *
  * `-y`, `--json`, agent mode, and a non-TTY get the failure unchanged: there is
- * nobody to ask, and a loop that cannot prompt is a loop that cannot end. A cancelled
- * prompt throws {@link UserAbortError}, which is not a `CliError` and so leaves
- * the loop — declining the question is an answer.
+ * nobody to ask, and a loop that cannot prompt is a loop that cannot end. A
+ * cancelled prompt fails with `UserAbortError`, which is not bad input and so
+ * leaves the loop — declining the question is an answer.
  *
  * @param input - What to try first: a flag, an environment value, or the
  *   answer to the prompt the caller has already put up.
- * @param reprompt - Asks for a replacement. Called once per failure.
+ * @param reprompt - Asks for a replacement. Run once per failure.
  * @param work - The step the input has to survive.
  * @param options - The command's options; `--json` never prompts.
  * @returns The result, and the input that produced it — which is not `input`
  *   when it took a retry, and later steps need the one that worked.
  */
-export async function withInputRetry<I, T>(
+export const withInputRetry = <I, A, E, R, E2, R2>(
   input: I,
-  reprompt: () => Promise<I>,
-  work: (input: I) => Promise<T>,
+  reprompt: Effect.Effect<I, E2, R2>,
+  work: (input: I) => Effect.Effect<A, E, R>,
   options: { json?: boolean } = {},
-): Promise<{ value: T; input: I }> {
-  let candidate = input;
+): Effect.Effect<{ value: A; input: I }, E | E2, R | R2 | Log | Mode | Prompts> =>
+  Effect.gen(function* () {
+    const mode = yield* Mode;
+    const log = yield* Log;
+    let candidate = input;
 
-  for (;;) {
-    try {
-      return { value: await work(candidate), input: candidate };
-    } catch (error) {
-      // Everything these steps raise for a bad credential is a usage error
+    for (;;) {
+      const attempt = yield* Effect.result(work(candidate));
+      if (attempt._tag === "Success") return { value: attempt.success, input: candidate };
+      const error = attempt.failure;
+      // Everything these steps fail with for a bad credential is a usage error
       // carrying its own explanation. An outage or a 429 is not fixed by
       // another credential, and anything else (an interrupt, a bug) is not ours
       // to retry. A database that cannot be reached is the exception: Bun
       // reports a mistyped host or port exactly as it does a server that is
       // down ("Connection closed"), and the string is the likelier culprit, so
       // it is asked for again and, unanswered, exits 2.
-      const badInput = error instanceof CliError && error.exitCode === EXIT_CODE.USAGE;
-      if (!badInput || options.json || !isHuman() || isAgent() || isAssumeYes()) throw error;
-      if (!terminal.available()) throw error;
+      const failure = toFailure(error);
+      const badInput = failure.kind === "cli" && failure.exitCode === EXIT_CODE.USAGE;
+      const cannotAsk =
+        !badInput ||
+        options.json ||
+        !mode.isHuman ||
+        isAssumeYes() ||
+        !terminal.available((yield* Prompts).stdinIsTerminal);
+      if (cannotAsk) return yield* Effect.fail(error);
 
-      log.error(error.message);
-      candidate = await reprompt();
+      yield* log.error(failure.message);
+      candidate = yield* reprompt;
     }
-  }
-}
+  });
 
 /** Statuses that mean the credential is wrong, rather than the service being down. */
 const CREDENTIAL_STATUSES = new Set([400, 401, 403]);
@@ -80,12 +91,16 @@ export function isCredentialStatus(status: number): boolean {
 }
 
 /**
- * Throws an API failure: a usage error (exit 2, and a fresh prompt under
+ * An API failure: a usage error (exit 2, and a fresh prompt under
  * {@link withInputRetry}) when the status blames the credential; a plain
  * error (exit 1) for a 429, a 5xx, or anything else another credential would
  * not fix.
  */
-export function throwApiFailure(status: number, message: string, docsUrl?: string): never {
-  if (isCredentialStatus(status)) throwUsageError(message, docsUrl);
-  throw new CliError(message, { docsUrl });
+export function apiFailure(
+  status: number,
+  message: string,
+  docsUrl?: string,
+): UsageError | MigrateError {
+  const fields = { message, ...(docsUrl ? { docsUrl } : {}) };
+  return isCredentialStatus(status) ? new UsageError(fields) : new MigrateError(fields);
 }

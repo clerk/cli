@@ -1,6 +1,4 @@
 import type { Program } from "../../cli-program.ts";
-import { orgsEnable, orgsDisable } from "../orgs/index.ts";
-import { billingEnable, billingDisable } from "../billing/index.ts";
 
 /**
  * Registers the `enable` and `disable` feature-toggle commands.
@@ -57,7 +55,11 @@ export function registerToggles(program: Program): void {
         description: "Preview the patch without applying it",
       },
     ])
-    .action(orgsEnable);
+    .action(async (options) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { orgsEnable } = await import("../orgs/orgs.ts");
+      await orgsEnable(options);
+    });
 
   enable
     .command("billing")
@@ -93,7 +95,11 @@ export function registerToggles(program: Program): void {
         description: "Enable without installing the agent skill",
       },
     ])
-    .action(billingEnable);
+    .action(async (options) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { billingEnable } = await import("../billing/billing.ts");
+      await billingEnable(options);
+    });
 
   const disable = program
     .command("disable")
@@ -125,7 +131,11 @@ export function registerToggles(program: Program): void {
         description: "Preview without applying",
       },
     ])
-    .action(orgsDisable);
+    .action(async (options) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { orgsDisable } = await import("../orgs/orgs.ts");
+      await orgsDisable(options);
+    });
 
   disable
     .command("billing")
@@ -154,5 +164,9 @@ export function registerToggles(program: Program): void {
         description: "Disable billing for users only",
       },
     ])
-    .action(billingDisable);
+    .action(async (options) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { billingDisable } = await import("../billing/billing.ts");
+      await billingDisable(options);
+    });
 }

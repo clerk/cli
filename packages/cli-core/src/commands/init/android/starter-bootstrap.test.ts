@@ -1,66 +1,77 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { ERROR_CODE } from "../../../lib/errors.ts";
-import * as prompts from "../../../lib/prompts.ts";
+import { Effect } from "effect";
+import { NativeStarterInputError, UsageError } from "../../../lib/errors.ts";
+import { ERROR_CODE } from "../../../startup/errors.ts";
+import type { FakePlatformOptions } from "../../../test/lib/platform.ts";
 import { useCaptureLog } from "../../../test/lib/stubs.ts";
-import { StarterInputRequired } from "../native/starter-input.ts";
+import { describeStarterInput } from "../native/starter-input.ts";
 import {
   defaultApplicationId,
   promptAndroidStarter,
   type AndroidStarterOptions,
 } from "./starter-bootstrap.ts";
+import {
+  androidProject,
+  readProjectFile,
+  runAndroid,
+  runAndroidExit,
+  writeProjectFile,
+  type AndroidScenario,
+} from "./test-helpers.ts";
 
 useCaptureLog();
-let tmp: string;
-const spies: { mockRestore(): void }[] = [];
-const run = (options: Partial<AndroidStarterOptions>) =>
-  promptAndroidStarter(tmp, { skipConfirm: true, ...options });
 
-beforeEach(() => {
-  tmp = mkdtempSync(join(tmpdir(), "clerk-android-starter-"));
-});
-afterEach(() => {
-  for (const spy of spies.splice(0)) spy.mockRestore();
-  rmSync(tmp, { recursive: true, force: true });
-});
+const run = (
+  root: string,
+  options: Partial<AndroidStarterOptions<UsageError>>,
+  scenario?: AndroidScenario,
+) => runAndroid(promptAndroidStarter(root, { skipConfirm: true, ...options }), { root }, scenario);
+const failure = async (root: string, options: Partial<AndroidStarterOptions>) =>
+  (await runAndroidExit(promptAndroidStarter(root, { skipConfirm: true, ...options }), { root }))
+    .failure;
 
 describe("promptAndroidStarter", () => {
   test("writes the project with the flags' answers", async () => {
-    const result = await run({ name: "MyApp", applicationId: "com.acme.myapp" });
+    const { root } = androidProject();
+    const result = await run(root, { name: "MyApp", applicationId: "com.acme.myapp" });
     expect(result).toEqual({
-      projectDir: join(tmp, "MyApp"),
+      projectDir: join(root, "MyApp"),
       projectName: "MyApp",
       android: { applicationId: "com.acme.myapp" },
     });
-    expect(await Bun.file(join(tmp, "MyApp/app/build.gradle.kts")).text()).toContain(
+    expect(readProjectFile(root, "MyApp/app/build.gradle.kts")).toContain(
       'applicationId = "com.acme.myapp"',
     );
   });
 
   test("defaults the name and Android Studio's applicationId when it isn't asked", async () => {
-    const result = await run({});
+    const { root } = androidProject();
+    const result = await run(root, {});
     expect(result.projectName).toBe("MyClerkApp");
     expect(result.android.applicationId).toBe("com.example.myclerkapp");
     expect(defaultApplicationId("My_App")).toBe("com.example.my_app");
   });
 
   test("skips a default name that's taken", async () => {
-    mkdirSync(join(tmp, "MyClerkApp"));
-    expect((await run({})).projectName).toBe("MyClerkApp2");
+    const { root } = androidProject();
+    writeProjectFile(root, "MyClerkApp/README.md", "mine");
+    expect((await run(root, {})).projectName).toBe("MyClerkApp2");
   });
 
   test("asks at a terminal, with the defaults offered", async () => {
-    const text = spyOn(prompts, "text")
-      .mockResolvedValueOnce("Demo")
-      .mockResolvedValueOnce("org.example.demo");
-    spies.push(text);
-    const result = await run({ skipConfirm: false });
-    expect(text.mock.calls.map((call) => call[0].default)).toEqual([
-      "MyClerkApp",
-      "com.example.demo",
-    ]);
+    const { root } = androidProject();
+    const answers = ["Demo", "org.example.demo"];
+    const offered: (string | undefined)[] = [];
+    const scenario: AndroidScenario & Pick<FakePlatformOptions, "text"> = {
+      mode: "human",
+      text: async (question) => {
+        offered.push(question.default);
+        return answers.shift()!;
+      },
+    };
+    const result = await run(root, { skipConfirm: false }, scenario);
+    expect(offered).toEqual(["MyClerkApp", "com.example.demo"]);
     expect(result).toMatchObject({
       projectName: "Demo",
       android: { applicationId: "org.example.demo" },
@@ -72,46 +83,162 @@ describe("promptAndroidStarter", () => {
     [{ name: "class" }, "name", "Kotlin keyword"],
     [{ name: "MyApp", applicationId: "myapp" }, "androidPackage", "reverse-DNS"],
     [{ name: "MyApp", applicationId: "com.example.object" }, "androidPackage", "Kotlin keyword"],
-  ])("refuses %j before writing anything", async (options, field, message) => {
-    const error = await run(options).catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(StarterInputRequired);
-    expect((error as StarterInputRequired).describe()).toMatchObject({
-      field,
-      issue: expect.stringContaining(message),
-    });
-    expect((error as StarterInputRequired).describe().flag).toBe(
-      field === "name" ? "--name" : "--android-package",
-    );
-    expect(await Bun.file(join(tmp, "MyApp/settings.gradle.kts")).exists()).toBe(false);
+  ] as const)("refuses %j before writing anything", async (options, field, message) => {
+    const { root } = androidProject();
+    const error = await failure(root, options);
+    expect(error).toBeInstanceOf(NativeStarterInputError);
+    const input = describeStarterInput(error as NativeStarterInputError);
+    expect(input).toMatchObject({ field, issue: expect.stringContaining(message) });
+    expect(input.flag).toBe(field === "name" ? "--name" : "--android-package");
+    expect(readProjectFile(root, "MyApp/settings.gradle.kts")).toBeUndefined();
   });
 
   test("with --json, a missing --name is asked for with a suggestion", async () => {
-    const error = await run({ requireName: true }).catch((e: unknown) => e);
-    expect((error as StarterInputRequired).describe()).toMatchObject({
+    const { root } = androidProject();
+    const error = await failure(root, { requireName: true });
+    expect(describeStarterInput(error as NativeStarterInputError)).toMatchObject({
       field: "name",
       suggestion: "MyClerkApp",
     });
   });
 
   test("refuses a name whose directory exists", async () => {
-    mkdirSync(join(tmp, "Taken"));
-    const error = await run({ name: "Taken" }).catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(StarterInputRequired);
-    expect((error as StarterInputRequired).code).toBe(ERROR_CODE.PROJECT_DIR_EXISTS);
+    const { root } = androidProject();
+    writeProjectFile(root, "Taken/README.md", "mine");
+    const error = await failure(root, { name: "Taken" });
+    expect(error).toBeInstanceOf(NativeStarterInputError);
+    expect((error as NativeStarterInputError).code).toBe(ERROR_CODE.PROJECT_DIR_EXISTS);
   });
 
-  test("runs beforeWrite once the answers are settled, and writes nothing when it throws", async () => {
+  test("runs beforeWrite once the answers are settled, and writes nothing when it fails", async () => {
+    const { root } = androidProject();
     const seen: string[] = [];
     await expect(
-      run({
+      run(root, {
         name: "MyApp",
-        beforeWrite: async (dir) => {
-          seen.push(dir);
-          throw new Error("linked elsewhere");
-        },
+        beforeWrite: (dir) =>
+          Effect.suspend(() => {
+            seen.push(dir);
+            return Effect.fail(new UsageError({ message: "linked elsewhere" }));
+          }),
       }),
     ).rejects.toThrow("linked elsewhere");
-    expect(seen).toEqual([join(tmp, "MyApp")]);
-    expect(await Bun.file(join(tmp, "MyApp/settings.gradle.kts")).exists()).toBe(false);
+    expect(seen).toEqual([join(root, "MyApp")]);
+    expect(readProjectFile(root, "MyApp/settings.gradle.kts")).toBeUndefined();
+  });
+});
+
+describe("the starter's flags answer its prompts", () => {
+  /** A run that isn't `-y`, whose prompts record their message and refuse to be answered. */
+  async function unanswered(options: Partial<AndroidStarterOptions>, mode: "human" | "agent") {
+    const { root } = androidProject();
+    const asked: string[] = [];
+    const scenario: AndroidScenario & Pick<FakePlatformOptions, "text"> = {
+      mode,
+      text: async ({ message }) => {
+        asked.push(message);
+        throw new Error("unexpected prompt");
+      },
+    };
+    const program = promptAndroidStarter(root, { skipConfirm: false, ...options });
+    const { failure: error } = await runAndroidExit(program, { root }, scenario);
+    return { root, asked, error };
+  }
+
+  test.each([
+    { flag: "--name", options: {}, message: "App name:" },
+    {
+      flag: "--android-package",
+      options: { name: "MyApp" },
+      message: "Application ID (package name):",
+    },
+  ])("in agent mode without $flag, names the flag", async ({ flag, options, message }) => {
+    const { root, asked, error } = await unanswered(options, "agent");
+
+    expect(error).toStrictEqual(
+      new UsageError({ message: `Cannot prompt in agent mode: "${message}". Pass ${flag}.` }),
+    );
+    expect(asked).toEqual([]);
+    expect(readProjectFile(root, "MyApp/settings.gradle.kts")).toBeUndefined();
+  });
+
+  test("valid flags answer every prompt without asking", async () => {
+    const { root } = androidProject();
+    const asked: string[] = [];
+    const result = await run(
+      root,
+      { skipConfirm: false, name: "MyApp", applicationId: "org.example.myapp" },
+      {
+        mode: "human",
+        text: async ({ message }) => {
+          asked.push(message);
+          throw new Error("unexpected prompt");
+        },
+      },
+    );
+
+    expect(asked).toEqual([]);
+    expect(result).toMatchObject({
+      projectName: "MyApp",
+      android: { applicationId: "org.example.myapp" },
+    });
+  });
+
+  test.each<{
+    flag: string;
+    options: Partial<AndroidStarterOptions>;
+    input: Record<string, unknown> & { issue: string };
+  }>([
+    {
+      flag: "--name",
+      options: { name: "2fast" },
+      input: {
+        field: "name",
+        question: "What would you like to name your app?",
+        issue:
+          'Invalid --name "2fast": App name must start with a letter and use only letters, numbers, and underscores, like MyApp.',
+      },
+    },
+    {
+      flag: "--android-package",
+      options: { name: "MyApp", applicationId: " com.example.myapp" },
+      input: {
+        field: "androidPackage",
+        question: "What applicationId (package name) should your Android app use?",
+        issue:
+          'Invalid --android-package " com.example.myapp": Enter a reverse-DNS applicationId with at least two segments, like com.example.myapp.',
+      },
+    },
+    {
+      flag: "--android-package",
+      options: { name: "MyApp", applicationId: "com.example.object" },
+      input: {
+        field: "androidPackage",
+        question: "What applicationId (package name) should your Android app use?",
+        issue:
+          "Invalid --android-package \"com.example.object\": An applicationId segment can't be a Kotlin keyword, since it's also the Kotlin package.",
+      },
+    },
+  ])(
+    "an invalid $flag is the starter's input error, at a terminal too",
+    async ({ flag, options, input }) => {
+      const { root, asked, error } = await unanswered(options, "human");
+
+      expect(error).toBeInstanceOf(NativeStarterInputError);
+      const described: object = describeStarterInput(error as NativeStarterInputError);
+      expect(described).toEqual({ ...input, flag });
+      expect(asked).toEqual([]);
+      expect(readProjectFile(root, "MyApp/settings.gradle.kts")).toBeUndefined();
+    },
+  );
+
+  test("a taken --name keeps project_dir_exists at a terminal", async () => {
+    const { root } = androidProject();
+    writeProjectFile(root, "Taken/README.md", "mine");
+    const program = promptAndroidStarter(root, { skipConfirm: false, name: "Taken" });
+    const { failure: error } = await runAndroidExit(program, { root }, { mode: "human" });
+
+    expect(error).toBeInstanceOf(NativeStarterInputError);
+    expect((error as NativeStarterInputError).code).toBe(ERROR_CODE.PROJECT_DIR_EXISTS);
   });
 });

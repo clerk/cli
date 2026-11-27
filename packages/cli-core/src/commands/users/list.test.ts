@@ -1,315 +1,196 @@
-import { test, expect, describe, beforeEach, afterEach, mock, spyOn } from "bun:test";
-import { CliError, ERROR_CODE } from "../../lib/errors.ts";
-import { popPrefix, pushPrefix } from "../../lib/log.ts";
-import { useCaptureLog } from "../../test/lib/stubs.ts";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Exit } from "effect";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import { failureOf, jsonResponse } from "../../test/lib/platform.ts";
+import { captureUi, useCaptureLog } from "../../test/lib/stubs.ts";
+import {
+  DEV_INSTANCE,
+  isRequest,
+  LINKED_PROFILE,
+  USERS_CONFIG_DIR,
+  USERS_CWD,
+  usersPlatform,
+  type UsersPlatformOptions,
+} from "../../test/lib/users.ts";
+import { _resetMode } from "../../startup/mode.ts";
+import { _setConfigDir } from "../../startup/config.ts";
+import { NoSecretKeyError } from "../../lib/errors.ts";
+import { usersListProgram, type UsersListOptions } from "./list.ts";
 
-const mockBapiRequest = mock();
-mock.module("../../lib/bapi.ts", () => ({
-  bapiRequest: (...args: unknown[]) => mockBapiRequest(...args),
-}));
+const ALICE = {
+  id: "user_123",
+  first_name: "Alice",
+  last_name: "Example",
+  primary_email_address_id: "idn_1",
+  email_addresses: [{ id: "idn_1", email_address: "alice@example.com" }],
+};
+const BOB = { id: "user_456", username: "bob" };
 
-const mockResolveBapiSecretKey = mock();
-mock.module("../../lib/bapi-command.ts", () => ({
-  resolveBapiSecretKey: (...args: unknown[]) => mockResolveBapiSecretKey(...args),
-}));
+const linked: UsersPlatformOptions = {
+  profiles: { [USERS_CWD]: LINKED_PROFILE },
+  apps: { app_linked: [DEV_INSTANCE] },
+};
 
-const mockResolveUsersInstanceContext = mock();
-mock.module("./interactive/instance-context.ts", () => ({
-  resolveUsersInstanceContext: (...args: unknown[]) => mockResolveUsersInstanceContext(...args),
-}));
-
-const mockWithSpinner = mock((_msg: string, fn: () => Promise<unknown>) => fn());
-mock.module("../../lib/spinner.ts", () => ({
-  intro: () => {},
-  outro: () => {},
-  pausedOutro: () => {},
-  bar: () => {},
-  withSpinner: (...args: Parameters<typeof mockWithSpinner>) => mockWithSpinner(...args),
-}));
-
-const mockIsAgent = mock();
-mock.module("../../startup/mode.ts", () => ({
-  isAgent: (...args: unknown[]) => mockIsAgent(...args),
-  isHuman: (...args: unknown[]) => !mockIsAgent(...args),
-  setMode: () => {},
-  getMode: () => "human",
-}));
-
-const { list } = await import("./list.ts");
-
-const mockUsers = [
-  {
-    id: "user_123",
-    first_name: "Alice",
-    last_name: "Example",
-    username: "alice",
-    primary_email_address_id: "idn_1",
-    email_addresses: [
-      {
-        id: "idn_1",
-        email_address: "alice@example.com",
-      },
-    ],
-  },
-  {
-    id: "user_456",
-    username: "bob",
-    phone_numbers: [
-      {
-        id: "phn_1",
-        phone_number: "+15551234567",
-      },
-    ],
-  },
-];
+function setup(platformOptions: UsersPlatformOptions = {}) {
+  const platform = usersPlatform({
+    ...linked,
+    users: () => jsonResponse([ALICE, BOB]),
+    ...platformOptions,
+  });
+  const run = (options: UsersListOptions = {}, mode: "human" | "agent" = "human") =>
+    runCommandEffect(usersListProgram({ cwd: USERS_CWD, ...options }), platform.layer, mode);
+  const usersRequests = () => platform.requests.filter(isRequest("GET", "/v1/users"));
+  return { run, platform, usersRequests };
+}
 
 describe("users list", () => {
-  let logSpy: ReturnType<typeof spyOn>;
-  let errorSpy: ReturnType<typeof spyOn>;
   const captured = useCaptureLog();
+  let ui: ReturnType<typeof captureUi>;
 
   beforeEach(() => {
-    mockIsAgent.mockReturnValue(false);
-    mockResolveBapiSecretKey.mockResolvedValue("sk_test_123");
-    mockBapiRequest.mockResolvedValue({
-      status: 200,
-      headers: new Headers(),
-      body: mockUsers,
-      rawBody: JSON.stringify(mockUsers),
-    });
-    logSpy = spyOn(console, "log").mockImplementation(() => {});
-    errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    _setConfigDir(USERS_CONFIG_DIR);
+    ui = captureUi();
+    ui.install();
   });
 
   afterEach(() => {
-    mockBapiRequest.mockReset();
-    mockResolveBapiSecretKey.mockReset();
-    mockResolveUsersInstanceContext.mockReset();
-    mockWithSpinner.mockReset();
-    mockWithSpinner.mockImplementation((_msg: string, fn: () => Promise<unknown>) => fn());
-    mockIsAgent.mockReset();
-    logSpy.mockRestore();
-    errorSpy.mockRestore();
+    ui.teardown();
+    _setConfigDir(undefined);
+    _resetMode();
   });
 
-  function runList(options: Parameters<typeof list>[0] = {}) {
-    return list(options);
-  }
+  test("lists the linked instance's users as a table in a frame", async () => {
+    const { run, usersRequests } = setup();
 
-  test("forwards targeting options when resolving the secret key", async () => {
-    await runList({ json: true, secretKey: "sk_test_override", app: "app_123", instance: "prod" });
+    const exit = await run();
 
-    expect(mockResolveBapiSecretKey).toHaveBeenCalledWith({
-      secretKey: "sk_test_override",
-      app: "app_123",
-      instance: "prod",
-    });
-    // Default page size 100; request limit is +1 to detect hasMore.
-    expect(mockBapiRequest).toHaveBeenCalledWith({
-      method: "GET",
-      path: "/users?limit=101",
-      secretKey: "sk_test_123",
-    });
-  });
-
-  test("wraps the network read in the standard users list spinner", async () => {
-    await runList();
-
-    expect(mockWithSpinner).toHaveBeenCalledWith("Fetching users...", expect.any(Function));
-  });
-
-  test("serializes common filters and pagination into query params", async () => {
-    await runList({
-      query: "alice",
-      emailAddress: ["alice@example.com", "admin@example.com"],
-      phoneNumber: ["+15551234567"],
-      username: ["alice-user"],
-      userId: ["user_123", "user_456"],
-      externalId: ["ext_123"],
-      orderBy: "-last_sign_in_at",
-      limit: 25,
-      offset: 50,
-    });
-
-    const request = mockBapiRequest.mock.calls[0]?.[0] as { path: string } | undefined;
-    expect(request).toBeDefined();
-
-    const url = new URL(request!.path, "https://api.clerk.test");
-    expect(url.pathname).toBe("/users");
-    expect(url.searchParams.get("query")).toBe("alice");
-    expect(url.searchParams.getAll("email_address")).toEqual([
-      "alice@example.com",
-      "admin@example.com",
-    ]);
-    expect(url.searchParams.getAll("phone_number")).toEqual(["+15551234567"]);
-    expect(url.searchParams.getAll("username")).toEqual(["alice-user"]);
-    expect(url.searchParams.getAll("user_id")).toEqual(["user_123", "user_456"]);
-    expect(url.searchParams.getAll("external_id")).toEqual(["ext_123"]);
-    expect(url.searchParams.get("order_by")).toBe("-last_sign_in_at");
-    expect(url.searchParams.get("limit")).toBe("26");
-    expect(url.searchParams.get("offset")).toBe("50");
-  });
-
-  test("prints a concise human-readable table by default", async () => {
-    await runList();
-
-    expect(captured.err).toContain("Alice Example");
-    expect(captured.err).toContain("alice@example.com");
-    expect(captured.err).toContain("user_123");
-    expect(captured.err).toContain("bob");
-    expect(captured.err).toContain("+15551234567");
-    expect(captured.err).toContain("2 users returned");
-  });
-
-  test("prints a helpful message when no users are returned", async () => {
-    mockBapiRequest.mockResolvedValue({
-      status: 200,
-      headers: new Headers(),
-      body: [],
-      rawBody: "[]",
-    });
-
-    await runList();
-
+    expect(exit).toEqual(Exit.succeed(undefined));
+    expect(usersRequests()[0]!.headers.authorization).toBe("Bearer sk_test_dev");
     expect(captured.out).toBe("");
-    expect(captured.err).toContain("No users found");
-  });
-
-  test("outputs JSON when requested", async () => {
-    await runList({ json: true });
-
-    expect(JSON.parse(captured.out)).toEqual({ data: mockUsers, hasMore: false });
-    expect(captured.err).toBe("");
-  });
-
-  test("outputs JSON in agent mode", async () => {
-    mockIsAgent.mockReturnValue(true);
-
-    await runList();
-
-    expect(JSON.parse(captured.out)).toEqual({ data: mockUsers, hasMore: false });
-  });
-
-  test("flags hasMore=true when BAPI returns one more row than the page size", async () => {
-    const overflowUsers = Array.from({ length: 4 }, (_, i) => ({ id: `user_${i}` }));
-    mockBapiRequest.mockResolvedValue({
-      status: 200,
-      headers: new Headers(),
-      body: overflowUsers,
-      rawBody: JSON.stringify(overflowUsers),
-    });
-
-    await runList({ json: true, limit: 3 });
-
-    const parsed = JSON.parse(captured.out) as { data: unknown[]; hasMore: boolean };
-    expect(parsed.hasMore).toBe(true);
-    expect(parsed.data).toHaveLength(3);
-    expect((parsed.data[0] as { id: string }).id).toBe("user_0");
-  });
-
-  test("flags hasMore=false when BAPI returns fewer than limit+1 rows", async () => {
-    const underflowUsers = [{ id: "user_0" }, { id: "user_1" }];
-    mockBapiRequest.mockResolvedValue({
-      status: 200,
-      headers: new Headers(),
-      body: underflowUsers,
-      rawBody: JSON.stringify(underflowUsers),
-    });
-
-    await runList({ json: true, limit: 3 });
-
-    const parsed = JSON.parse(captured.out) as { data: unknown[]; hasMore: boolean };
-    expect(parsed.hasMore).toBe(false);
-    expect(parsed.data).toHaveLength(2);
-  });
-
-  test("table footer hints at the next --offset when more results are available", async () => {
-    const overflowUsers = Array.from({ length: 4 }, (_, i) => ({
-      id: `user_${i}`,
-      first_name: `User${i}`,
-    }));
-    mockBapiRequest.mockResolvedValue({
-      status: 200,
-      headers: new Headers(),
-      body: overflowUsers,
-      rawBody: JSON.stringify(overflowUsers),
-    });
-
-    await runList({ limit: 3 });
-
-    expect(captured.err).toContain("3 users returned");
-    expect(captured.err).toContain("more available");
-    expect(captured.err).toContain("--offset 3");
-  });
-
-  test("offsets the next-page hint by the supplied --offset", async () => {
-    const overflowUsers = Array.from({ length: 4 }, (_, i) => ({
-      id: `user_${i}`,
-      first_name: `User${i}`,
-    }));
-    mockBapiRequest.mockResolvedValue({
-      status: 200,
-      headers: new Headers(),
-      body: overflowUsers,
-      rawBody: JSON.stringify(overflowUsers),
-    });
-
-    await runList({ limit: 3, offset: 9 });
-
-    expect(captured.err).toContain("--offset 12");
-  });
-
-  test("falls back to the shared picker-aware resolver in human mode when no credentials resolve", async () => {
-    mockResolveBapiSecretKey.mockRejectedValue(
-      new CliError("No secret key found.", { code: ERROR_CODE.NO_SECRET_KEY }),
-    );
-    mockResolveUsersInstanceContext.mockResolvedValue({ secretKey: "sk_test_picked" });
-
-    await runList();
-
-    expect(mockResolveUsersInstanceContext).toHaveBeenCalledWith({});
-    expect(mockBapiRequest).toHaveBeenCalledWith({
-      method: "GET",
-      path: "/users?limit=101",
-      secretKey: "sk_test_picked",
-    });
-  });
-
-  test("routes the table to stderr (gutter rail) when invoked inside an intro/outro block", async () => {
-    pushPrefix();
-    try {
-      await runList();
-    } finally {
-      popPrefix();
-    }
-
     expect(captured.err).toContain("Alice Example");
     expect(captured.err).toContain("user_123");
     expect(captured.err).toContain("alice@example.com");
+    expect(captured.err).toContain("bob");
     expect(captured.err).toContain("2 users returned");
+    expect(ui.out).toContain("Listing users");
   });
 
-  test("re-throws the original NO_SECRET_KEY error in agent mode without invoking the picker", async () => {
-    mockIsAgent.mockReturnValue(true);
-    const original = new CliError("No secret key found.", { code: ERROR_CODE.NO_SECRET_KEY });
-    mockResolveBapiSecretKey.mockRejectedValue(original);
+  test("serializes filters and pagination into the query, asking for one extra row", async () => {
+    const { run, usersRequests } = setup();
 
-    await expect(runList()).rejects.toBe(original);
-    expect(mockResolveUsersInstanceContext).not.toHaveBeenCalled();
+    await run({
+      limit: 20,
+      offset: 40,
+      query: " alice ",
+      orderBy: "-created_at",
+      emailAddress: ["a@example.com,b@example.com"],
+      phoneNumber: ["+15551234567"],
+      username: ["alice"],
+      userId: ["user_1", "user_2"],
+      externalId: ["crm_1"],
+    });
+
+    const params = new URL(usersRequests()[0]!.url).searchParams;
+    expect(params.get("limit")).toBe("21");
+    expect(params.get("offset")).toBe("40");
+    expect(params.get("query")).toBe("alice");
+    expect(params.get("order_by")).toBe("-created_at");
+    expect(params.getAll("email_address")).toEqual(["a@example.com", "b@example.com"]);
+    expect(params.getAll("phone_number")).toEqual(["+15551234567"]);
+    expect(params.getAll("username")).toEqual(["alice"]);
+    expect(params.getAll("user_id")).toEqual(["user_1", "user_2"]);
+    expect(params.getAll("external_id")).toEqual(["crm_1"]);
+  });
+
+  test("defaults to a page of 100", async () => {
+    const { run, usersRequests } = setup();
+
+    await run();
+
+    expect(new URL(usersRequests()[0]!.url).searchParams.get("limit")).toBe("101");
+  });
+
+  test("warns when no users come back", async () => {
+    const { run } = setup({ users: () => jsonResponse([]) });
+
+    await run();
+
+    expect(captured.err).toContain("No users found.");
   });
 
   test.each([
-    { label: "--app", options: { app: "app_123" } },
-    { label: "--instance", options: { instance: "prod" } },
-    { label: "--secret-key", options: { secretKey: "sk_test_explicit" } },
-  ])(
-    "re-throws NO_SECRET_KEY without invoking the picker when $label is set",
-    async ({ options }) => {
-      const original = new CliError("No secret key found.", { code: ERROR_CODE.NO_SECRET_KEY });
-      mockResolveBapiSecretKey.mockRejectedValue(original);
+    { label: "--json", options: { json: true }, mode: "human" as const },
+    { label: "agent mode", options: {}, mode: "agent" as const },
+  ])("prints JSON to stdout with $label", async ({ options, mode }) => {
+    const { run } = setup();
 
-      await expect(runList(options)).rejects.toBe(original);
-      expect(mockResolveUsersInstanceContext).not.toHaveBeenCalled();
-    },
-  );
+    await run(options, mode);
+
+    expect(JSON.parse(captured.out)).toEqual({ data: [ALICE, BOB], hasMore: false });
+    expect(ui.out).not.toContain("Listing users");
+  });
+
+  test("flags hasMore and drops the extra row when BAPI returns limit + 1", async () => {
+    const { run } = setup({ users: () => jsonResponse([ALICE, BOB, { id: "user_789" }]) });
+
+    await run({ limit: 2, json: true });
+
+    expect(JSON.parse(captured.out)).toEqual({ data: [ALICE, BOB], hasMore: true });
+  });
+
+  test("hints at the next --offset when more results are available", async () => {
+    const { run } = setup({ users: () => jsonResponse([ALICE, BOB, { id: "user_789" }]) });
+
+    await run({ limit: 2, offset: 10 });
+
+    expect(Bun.stripANSI(captured.err)).toContain("(more available, re-run with `--offset 12`)");
+  });
+
+  test("falls back to the app picker in human mode when no secret key resolves", async () => {
+    const { run, usersRequests, platform } = setup({
+      profiles: {},
+      apps: { app_picked: [DEV_INSTANCE] },
+      selects: ["app_picked"],
+    });
+
+    const exit = await run();
+
+    expect(exit).toEqual(Exit.succeed(undefined));
+    expect(platform.prompted).toEqual(["Select a Clerk application to use:"]);
+    expect(usersRequests()[0]!.headers.authorization).toBe("Bearer sk_test_dev");
+  });
+
+  test("keeps the no-secret-key error in agent mode without picking", async () => {
+    const { run, platform } = setup({ profiles: {} });
+
+    const exit = await run({}, "agent");
+
+    const error = failureOf(exit);
+    expect(error).toBeInstanceOf(NoSecretKeyError);
+    expect((error as NoSecretKeyError).usage).toBe(true);
+    expect(platform.prompted).toEqual([]);
+  });
+
+  test.each([
+    { label: "--app", options: { app: "app_missing" } },
+    { label: "--instance", options: { instance: "prod" } },
+  ])("keeps the original error without picking when $label is set", async ({ options }) => {
+    const { run, platform } = setup({ profiles: {} });
+
+    const exit = await run(options);
+
+    expect(Exit.isFailure(exit)).toBe(true);
+    expect(platform.prompted).toEqual([]);
+  });
+
+  test("an exported CLERK_SECRET_KEY counts as an explicit target", async () => {
+    const { run, usersRequests } = setup({
+      profiles: {},
+      env: { CLERK_SECRET_KEY: "sk_test_env" },
+    });
+
+    await run();
+
+    expect(usersRequests()[0]!.headers.authorization).toBe("Bearer sk_test_env");
+  });
 });

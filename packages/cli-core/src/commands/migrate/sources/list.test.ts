@@ -2,10 +2,14 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CliError, EXIT_CODE } from "../../../lib/errors.ts";
+import { Exit } from "effect";
+import { toFailure } from "../../../lib/errors.ts";
+import { EXIT_CODE } from "../../../startup/errors.ts";
+import { failureOf, fakePlatform } from "../../../test/lib/platform.ts";
 import { useCaptureLog } from "../../../test/lib/stubs.ts";
-import { list, wrapText } from "./list.ts";
-import { ACCOUNT_LINKING_URL, sources } from "./registry.ts";
+import { driveEffect, realFileSystem } from "../test-helpers.ts";
+import { sourcesProgram, wrapText, type SourcesOptions } from "./list.ts";
+import { __resetCustomSourcesForTesting, ACCOUNT_LINKING_URL, sources } from "./registry.ts";
 
 const captured = useCaptureLog();
 
@@ -13,12 +17,25 @@ const captured = useCaptureLog();
 const plain = () => Bun.stripANSI(captured.err).replace(/\s+/g, " ");
 
 let workDir: string;
-let originalCwd: string;
+let mode: "human" | "agent" = "agent";
+
+/**
+ * `clerk migrate sources` on the real disk (a source you wrote is imported
+ * from it), with paths resolved in the work dir. Rejects with the failure the
+ * global handler would report.
+ */
+async function list(key: string | undefined, options: SourcesOptions = {}) {
+  const exit = await driveEffect(
+    sourcesProgram(key, { ...options, cwd: workDir }),
+    fakePlatform({ fileSystem: realFileSystem() }).layer,
+    { mode },
+  );
+  __resetCustomSourcesForTesting();
+  if (Exit.isFailure(exit)) throw toFailure(failureOf(exit));
+}
 
 beforeAll(() => {
-  originalCwd = process.cwd();
   workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "clerk-migrate-sources-")));
-  process.chdir(workDir);
   fs.writeFileSync(
     path.join(workDir, "custom.ts"),
     `export default {
@@ -36,7 +53,6 @@ beforeAll(() => {
 });
 
 afterAll(() => {
-  process.chdir(originalCwd);
   fs.rmSync(workDir, { recursive: true, force: true });
 });
 
@@ -130,24 +146,24 @@ describe("sources <source>", () => {
   });
 
   test("an unknown source is a usage error naming the valid ones", async () => {
-    const error = (await list("okta").catch((caught: unknown) => caught)) as CliError;
-    expect(error).toBeInstanceOf(CliError);
+    const error = (await list("okta").catch((caught: unknown) => caught)) as {
+      kind: string;
+      exitCode: number;
+      message: string;
+    };
+    expect(error.kind).toBe("cli");
     expect(error.exitCode).toBe(EXIT_CODE.USAGE);
     expect(error.message).toContain("Valid sources: clerk, auth0");
   });
 });
 
 describe("human-mode frame", () => {
-  let originalMode: string | undefined;
-
   beforeAll(() => {
-    originalMode = process.env.CLERK_MODE;
-    process.env.CLERK_MODE = "human";
+    mode = "human";
   });
 
   afterAll(() => {
-    if (originalMode === undefined) delete process.env.CLERK_MODE;
-    else process.env.CLERK_MODE = originalMode;
+    mode = "agent";
   });
 
   // Reading a static registry is not a run: there is no progress to bracket,

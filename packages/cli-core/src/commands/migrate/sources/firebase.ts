@@ -1,5 +1,5 @@
-import { CliError, ERROR_CODE, throwUsageError } from "../../../lib/errors.ts";
-import { readJsonFile } from "../lib/export-file.ts";
+import { CliError, ERROR_CODE, throwUsageError } from "../../../startup/errors.ts";
+import { parseJsonFile, readJsonFile } from "../lib/export-file.ts";
 import type { PreTransformResult, SourceEntry } from "../types.ts";
 import { isVerified, routeByVerification, splitName, toIsoDate } from "./shared.ts";
 
@@ -35,13 +35,13 @@ const firebaseSource = {
   description:
     "Works with `firebase auth:export` (CSV or JSON). Requires the project's four password hash parameters to migrate passwords.",
 
-  preTransform: (filePath: string, fileType: string): PreTransformResult => {
+  preTransform: (filePath: string, fileType: string, text?: string): PreTransformResult => {
     // The CSV has no header row; name the columns rather than writing a copy
     // with one, which would leave the hashes and salts in a temp file.
     if (fileType === "text/csv") return { filePath, csvHeaders: FIREBASE_CSV_HEADERS.split(",") };
 
     if (fileType === "application/json") {
-      const parsed = readJsonFile(filePath);
+      const parsed = text === undefined ? readJsonFile(filePath) : parseJsonFile(filePath, text);
       if (Array.isArray(parsed)) return { filePath, data: parsed as Record<string, unknown>[] };
 
       const users = (parsed as { users?: unknown })?.users;

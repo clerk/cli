@@ -17,27 +17,39 @@
  *
  * What the SDK actually does here is two REST calls and an RS256 JWT, and Bun's
  * Web Crypto signs RS256 with no dependency at all (verified compiled). So this
- * adds **zero** packages, and its HTTP goes through `loggedFetch`, so a
+ * adds **zero** packages, and its HTTP goes through `ClerkHttpClient`, so a
  * `--verbose` run shows the requests — which an SDK doing its own fetch would
  * not.
  */
 
-import fs from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { CliError, ERROR_CODE, throwUsageError } from "../../../lib/errors.ts";
+import { Effect, FileSystem, Option } from "effect";
+import { HttpClientRequest } from "effect/http";
+import { optionalEnv } from "../../../lib/environment.ts";
+import { MigrateError, UsageError } from "../../../lib/errors.ts";
+import { Log } from "../../../lib/log.ts";
+import { Mode } from "../../../lib/mode.ts";
+import { Prompts } from "../../../lib/prompts.ts";
+import { Output } from "../../../lib/ui.ts";
 import { bold, dim } from "../../../startup/color.ts";
-import { loggedFetch } from "../../../lib/fetch.ts";
-import { log } from "../../../lib/log.ts";
-import { password as passwordPrompt } from "../../../lib/prompts.ts";
-import { isHuman } from "../../../startup/mode.ts";
+import { ERROR_CODE } from "../../../startup/errors.ts";
 import { isAssumeYes } from "../lib/assume-yes.ts";
 import { firebaseHashConfigProblem } from "../lib/firebase-hash.ts";
-import { withGutter, withSpinner, type SpinnerControls } from "../../../lib/spinner.ts";
+import { apiFailure, isCredentialStatus, withInputRetry } from "../lib/input-retry.ts";
 import type { UserLine } from "../lib/run-store.ts";
 import { printTarget } from "../lib/target.ts";
 import type { FirebaseHashConfig } from "../types.ts";
-import { isCredentialStatus, throwApiFailure, withInputRetry } from "../lib/input-retry.ts";
-import { finishExport, startExportRun } from "./shared.ts";
+import {
+  type ExportCommonOptions,
+  exportCwd,
+  finishExport,
+  platformJsonRequest,
+  platformRequest,
+  PlatformRequestError,
+  runExport,
+  startExportRun,
+} from "./shared.ts";
 
 /** Identity Toolkit's maximum for `accounts:batchGet`. */
 const PAGE_SIZE = 1000;
@@ -50,13 +62,11 @@ const SCOPES = [
 
 const DOCS_URL = "https://clerk.com/docs/guides/development/migrating/firebase";
 
-export type ExportFirebaseOptions = {
+/** Firebase's own variable for its local Auth emulator. */
+const EMULATOR_ENV = "FIREBASE_AUTH_EMULATOR_HOST";
+
+export type FirebaseExportOptions = ExportCommonOptions & {
   serviceAccount?: string;
-  output?: string;
-  /** Where runs are kept; overrides `CLERK_MIGRATE_DIR`. */
-  runsDir?: string;
-  /** Print the result as JSON on stdout; never prompts. */
-  json?: boolean;
 };
 
 export type ServiceAccount = {
@@ -64,6 +74,9 @@ export type ServiceAccount = {
   client_email: string;
   private_key: string;
 };
+
+/** Why a key could not be loaded: a usage error, or a missing or unparseable file. */
+type LoadFailure = UsageError | MigrateError;
 
 /**
  * Validates already-parsed JSON as a service-account key.
@@ -74,56 +87,130 @@ export type ServiceAccount = {
  *
  * @param label how to refer to the source in an error — a file name, or
  *   "the pasted key" when it came from the prompt.
+ * @returns The key, or the usage error explaining why it is not one.
  */
-function validateServiceAccount(parsed: unknown, label: string): ServiceAccount {
-  const invalid = (problem: string): never => {
-    throwUsageError(`${label} is not a usable service account key: ${problem}`, DOCS_URL);
-  };
+function validateServiceAccount(parsed: unknown, label: string): ServiceAccount | UsageError {
+  const invalid = (problem: string) =>
+    new UsageError({
+      message: `${label} is not a usable service account key: ${problem}`,
+      docsUrl: DOCS_URL,
+    });
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    invalid("it is not a JSON object");
+    return invalid("it is not a JSON object");
   }
   const account = parsed as Partial<ServiceAccount> & { type?: string };
 
   if (account.type && account.type !== "service_account") {
-    invalid(
+    return invalid(
       `its "type" is "${account.type}", not "service_account". Download a private key from ` +
         "Project settings → Service accounts → Generate new private key.",
     );
   }
   for (const field of ["project_id", "client_email", "private_key"] as const) {
     if (typeof account[field] !== "string" || account[field].length === 0) {
-      invalid(`"${field}" is missing`);
+      return invalid(`"${field}" is missing`);
     }
   }
   if (!account.private_key?.includes("PRIVATE KEY")) {
-    invalid('"private_key" does not look like a PEM key — check its newlines survived copying');
+    return invalid(
+      '"private_key" does not look like a PEM key — check its newlines survived copying',
+    );
   }
 
   return account as ServiceAccount;
 }
 
-/** Reads and validates a service-account key file. */
-export function readServiceAccount(file: string): ServiceAccount {
-  const resolved = path.resolve(process.cwd(), file);
-
-  if (!fs.existsSync(resolved)) {
-    throw new CliError(`No service account file at ${resolved}.`, {
-      code: ERROR_CODE.FILE_NOT_FOUND,
-      docsUrl: DOCS_URL,
-    });
-  }
-
+/** Parses and validates a key's JSON text, naming the source as `label` in any error. */
+function parseServiceAccount(
+  text: string,
+  label: string,
+  invalidJson: string,
+): ServiceAccount | LoadFailure {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(fs.readFileSync(resolved, "utf-8"));
+    parsed = JSON.parse(text);
   } catch (error) {
-    throw new CliError(`${file} is not valid JSON: ${(error as Error).message}`, {
+    return new MigrateError({
+      message: `${invalidJson} is not valid JSON: ${(error as Error).message}`,
       code: ERROR_CODE.INVALID_JSON,
       docsUrl: DOCS_URL,
     });
   }
+  return validateServiceAccount(parsed, label);
+}
 
-  return validateServiceAccount(parsed, file);
+/** The pasted key, parsed and validated; never touches the disk. */
+function parsePastedServiceAccount(trimmed: string): ServiceAccount | LoadFailure {
+  return parseServiceAccount(trimmed, "The pasted key", "The pasted key");
+}
+
+const isLoadFailure = (value: ServiceAccount | LoadFailure): value is LoadFailure =>
+  value instanceof UsageError || value instanceof MigrateError;
+
+/** Reads and validates a service-account key file, resolved against `cwd`. */
+export const readServiceAccount = Effect.fn("migrate.export.firebase.readServiceAccount")(
+  function* (file: string, cwd: string = process.cwd()) {
+    const fs = yield* FileSystem.FileSystem;
+    const resolved = path.resolve(cwd, file);
+
+    if (!(yield* fs.exists(resolved).pipe(Effect.orElseSucceed(() => false)))) {
+      return yield* new MigrateError({
+        message: `No service account file at ${resolved}.`,
+        code: ERROR_CODE.FILE_NOT_FOUND,
+        docsUrl: DOCS_URL,
+      });
+    }
+
+    const text = yield* fs.readFileString(resolved).pipe(
+      Effect.mapError(
+        (error) =>
+          new MigrateError({
+            message: `${file} is not valid JSON: ${readFailure(error)}`,
+            code: ERROR_CODE.INVALID_JSON,
+            docsUrl: DOCS_URL,
+          }),
+      ),
+    );
+
+    const loaded = parseServiceAccount(text, file, file);
+    if (isLoadFailure(loaded)) return yield* loaded;
+    return loaded;
+  },
+);
+
+/**
+ * {@link loadServiceAccount} for the prompt's validator, which runs as the user
+ * answers and so leaves no room for an effect: a path is read straight from the
+ * disk, so a missing or unusable file is caught before the answer is taken.
+ */
+function loadServiceAccountNow(source: string, cwd: string): ServiceAccount | LoadFailure {
+  const trimmed = source.trim();
+  if (trimmed.startsWith("{")) return parsePastedServiceAccount(trimmed);
+
+  const resolved = path.resolve(cwd, trimmed);
+  if (!existsSync(resolved)) {
+    return new MigrateError({
+      message: `No service account file at ${resolved}.`,
+      code: ERROR_CODE.FILE_NOT_FOUND,
+      docsUrl: DOCS_URL,
+    });
+  }
+  let text: string;
+  try {
+    text = readFileSync(resolved, "utf-8");
+  } catch (error) {
+    return new MigrateError({
+      message: `${trimmed} is not valid JSON: ${(error as Error).message}`,
+      code: ERROR_CODE.INVALID_JSON,
+      docsUrl: DOCS_URL,
+    });
+  }
+  return parseServiceAccount(text, trimmed, trimmed);
+}
+
+/** A failed read's own message, as `fs` words it. */
+function readFailure(error: { message: string; cause?: unknown }): string {
+  return error.cause instanceof Error ? error.cause.message : error.message;
 }
 
 /**
@@ -131,78 +218,75 @@ export function readServiceAccount(file: string): ServiceAccount {
  * key's JSON pasted in whole. Console downloads land as a file, but a key
  * pasted at the prompt from a password manager never touches disk.
  */
-export function loadServiceAccount(source: string): ServiceAccount {
-  const trimmed = source.trim();
-  if (!trimmed.startsWith("{")) return readServiceAccount(trimmed);
+export const loadServiceAccount = Effect.fn("migrate.export.firebase.loadServiceAccount")(
+  function* (source: string, cwd: string = process.cwd()) {
+    const trimmed = source.trim();
+    if (!trimmed.startsWith("{")) return yield* readServiceAccount(trimmed, cwd);
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch (error) {
-    throw new CliError(`The pasted key is not valid JSON: ${(error as Error).message}`, {
-      code: ERROR_CODE.INVALID_JSON,
-      docsUrl: DOCS_URL,
-    });
-  }
-
-  return validateServiceAccount(parsed, "The pasted key");
-}
+    const loaded = parsePastedServiceAccount(trimmed);
+    if (isLoadFailure(loaded)) return yield* loaded;
+    return loaded;
+  },
+);
 
 /**
  * Resolves the key: the flag, then a prompt — the shape `export supabase` uses
  * for its connection string. Prompted as a password: the JSON carries a private
  * key, and a path typed blind is short enough to survive being masked.
  */
-async function resolveServiceAccount(options: ExportFirebaseOptions): Promise<ServiceAccount> {
-  if (options.serviceAccount) return loadServiceAccount(options.serviceAccount);
+const resolveServiceAccount = Effect.fn("migrate.export.firebase.resolveServiceAccount")(function* (
+  options: FirebaseExportOptions,
+) {
+  const cwd = exportCwd(options);
+  if (options.serviceAccount) return yield* loadServiceAccount(options.serviceAccount, cwd);
 
   // `-y` is "do not prompt", as for the other exports.
-  if (options.json || isAssumeYes() || !isHuman()) {
-    throwUsageError(
-      "`clerk migrate export firebase` needs a service account key and cannot prompt here. " +
+  if (options.json || isAssumeYes() || !(yield* Mode).isHuman) {
+    return yield* new UsageError({
+      message:
+        "`clerk migrate export firebase` needs a service account key and cannot prompt here. " +
         "Pass --service-account with the path to the key file.",
-      DOCS_URL,
-      undefined,
-      [
+      docsUrl: DOCS_URL,
+      examples: [
         {
           command: "clerk migrate export firebase --service-account ./service-account.json",
           description: "Export using a downloaded service account key",
         },
       ],
-    );
+    });
   }
 
-  log.info(
+  yield* (yield* Log).info(
     dim("Firebase console → Project settings → Service accounts → Generate new private key."),
   );
 
-  return promptServiceAccount();
-}
+  return yield* promptServiceAccount(cwd);
+});
 
 /**
  * Asks for the key, masked.
  *
  * Masked because the JSON carries a private key, and a path typed blind is
- * short enough to survive it. What the file cannot tell us — whether Google
- * still accepts the key — is left to the token exchange, which is why this is
- * separate from {@link resolveServiceAccount}: a revoked key has to be asked
- * for again after that call fails, not before it is made.
+ * short enough to survive it. The answer is loaded as it is typed, so a file
+ * that is missing or not a key is reported before the answer is taken. What the
+ * file cannot tell us — whether Google still accepts the key — is left to the
+ * token exchange, which is why this is separate from
+ * {@link resolveServiceAccount}: a revoked key has to be asked for again after
+ * that call fails, not before it is made.
  */
-async function promptServiceAccount(): Promise<ServiceAccount> {
-  const answer = await passwordPrompt({
+const promptServiceAccount = Effect.fn("migrate.export.firebase.promptServiceAccount")(function* (
+  cwd: string,
+) {
+  const answer = yield* (yield* Prompts).password({
     message: "Path to the service account key file, or paste the key JSON",
     validate: (value) => {
-      try {
-        loadServiceAccount(value ?? "");
-        return undefined;
-      } catch (error) {
-        return error instanceof CliError ? error.message : String(error);
-      }
+      const loaded = loadServiceAccountNow(value ?? "", cwd);
+      return isLoadFailure(loaded) ? loaded.message : undefined;
     },
   });
 
-  return loadServiceAccount(answer);
-}
+  return yield* loadServiceAccount(answer, cwd);
+});
 
 function base64Url(input: string | Uint8Array): string {
   const binary =
@@ -211,57 +295,75 @@ function base64Url(input: string | Uint8Array): string {
 }
 
 /** Imports the PEM private key for RS256 signing. */
-async function importPrivateKey(pem: string): Promise<CryptoKey> {
+const importPrivateKey = Effect.fn("migrate.export.firebase.importPrivateKey")(function* (
+  pem: string,
+) {
   const body = pem.replace(/-----[^-]+-----/g, "").replace(/\s+/g, "");
-  let der: Uint8Array<ArrayBuffer>;
-  try {
-    der = Uint8Array.from(atob(body), (character) => character.charCodeAt(0));
-  } catch {
-    throwUsageError("The service account's private_key is not valid base64.", DOCS_URL);
-  }
+  const der = yield* Effect.try({
+    try: () => Uint8Array.from(atob(body), (character) => character.charCodeAt(0)),
+    catch: () =>
+      new UsageError({
+        message: "The service account's private_key is not valid base64.",
+        docsUrl: DOCS_URL,
+      }),
+  });
 
-  try {
-    return await crypto.subtle.importKey(
-      "pkcs8",
-      der,
-      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
-      false,
-      ["sign"],
-    );
-  } catch (error) {
-    throwUsageError(
-      `The service account's private_key could not be read: ${(error as Error).message}`,
-      DOCS_URL,
-    );
-  }
-}
+  return yield* Effect.tryPromise({
+    try: async () =>
+      crypto.subtle.importKey("pkcs8", der, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, [
+        "sign",
+      ]),
+    catch: (error) =>
+      new UsageError({
+        message: `The service account's private_key could not be read: ${(error as Error).message}`,
+        docsUrl: DOCS_URL,
+      }),
+  });
+});
 
 /**
  * Signs the assertion Google exchanges for an access token.
  *
  * @param now - Seconds since the epoch; injectable so tests are not clock-bound.
  */
-export async function signServiceAccountJwt(
-  account: ServiceAccount,
-  now: number = Math.floor(Date.now() / 1000),
-): Promise<string> {
-  const key = await importPrivateKey(account.private_key);
-  const claims = {
-    iss: account.client_email,
-    scope: SCOPES,
-    aud: TOKEN_URL,
-    iat: now,
-    exp: now + 3600,
-  };
-  const body = `${base64Url(JSON.stringify({ alg: "RS256", typ: "JWT" }))}.${base64Url(JSON.stringify(claims))}`;
+export const signServiceAccountJwt = Effect.fn("migrate.export.firebase.signServiceAccountJwt")(
+  function* (account: ServiceAccount, now: number = Math.floor(Date.now() / 1000)) {
+    const key = yield* importPrivateKey(account.private_key);
+    const claims = {
+      iss: account.client_email,
+      scope: SCOPES,
+      aud: TOKEN_URL,
+      iat: now,
+      exp: now + 3600,
+    };
+    const body = `${base64Url(JSON.stringify({ alg: "RS256", typ: "JWT" }))}.${base64Url(JSON.stringify(claims))}`;
 
-  const signature = await crypto.subtle.sign(
-    "RSASSA-PKCS1-v1_5",
-    key,
-    new TextEncoder().encode(body),
-  );
+    const signature = yield* Effect.promise(async () =>
+      crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(body)),
+    );
 
-  return `${body}.${base64Url(new Uint8Array(signature))}`;
+    return `${body}.${base64Url(new Uint8Array(signature))}`;
+  },
+);
+
+/** The emulator's host, when `FIREBASE_AUTH_EMULATOR_HOST` names one. */
+const emulatorHost = optionalEnv(EMULATOR_ENV).pipe(
+  Effect.map((value) => Option.getOrUndefined(Option.filter(value, (host) => host !== ""))),
+);
+
+type TokenBody = { access_token?: string; error_description?: string; error?: string };
+
+/** A token endpoint's body as JSON, or `{}` when it is not. */
+function tokenBody(body: unknown): TokenBody {
+  if (typeof body === "string") {
+    try {
+      const parsed: unknown = JSON.parse(body);
+      return typeof parsed === "object" && parsed !== null ? (parsed as TokenBody) : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof body === "object" && body !== null ? (body as TokenBody) : {};
 }
 
 /**
@@ -271,45 +373,49 @@ export async function signServiceAccountJwt(
  * endpoint is not part of it — so the run uses the `owner` bearer the emulator
  * accepts, matching what `firebase-admin` does.
  */
-export async function fetchAccessToken(account: ServiceAccount): Promise<string> {
-  if (process.env.FIREBASE_AUTH_EMULATOR_HOST) return "owner";
+export const fetchAccessToken = Effect.fn("migrate.export.firebase.fetchAccessToken")(function* (
+  account: ServiceAccount,
+) {
+  if (yield* emulatorHost) return "owner";
 
-  const assertion = await signServiceAccountJwt(account);
+  const assertion = yield* signServiceAccountJwt(account);
 
-  const response = await loggedFetch(new URL(TOKEN_URL), {
-    tag: "firebase",
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-      assertion,
-    }).toString(),
-  });
+  const answer = yield* platformRequest(
+    "firebase",
+    HttpClientRequest.post(TOKEN_URL).pipe(
+      HttpClientRequest.bodyUrlParams({
+        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        assertion,
+      }),
+    ),
+  ).pipe(
+    Effect.map((body) => ({ status: 200, ok: true, body: tokenBody(body) })),
+    Effect.catchIf(
+      (error): error is PlatformRequestError => error instanceof PlatformRequestError,
+      (error) => Effect.succeed({ status: error.status, ok: false, body: tokenBody(error.body) }),
+    ),
+  );
 
-  const body = (await response.json().catch(() => ({}))) as {
-    access_token?: string;
-    error_description?: string;
-    error?: string;
-  };
-
+  const { status, body } = answer;
   const detail = body.error_description ?? body.error ?? "no access token returned";
-  if (!response.ok && !isCredentialStatus(response.status)) {
-    throwApiFailure(
-      response.status,
-      `Google did not issue a token (${response.status}): ${detail}. Try again shortly.`,
+  if (!answer.ok && !isCredentialStatus(status)) {
+    return yield* apiFailure(
+      status,
+      `Google did not issue a token (${status}): ${detail}. Try again shortly.`,
       DOCS_URL,
     );
   }
-  if (!body.access_token) {
-    throwUsageError(
-      `Google rejected the service account (${response.status}): ${detail}\n` +
+  if (!answer.ok || !body.access_token) {
+    return yield* new UsageError({
+      message:
+        `Google rejected the service account (${status}): ${detail}\n` +
         "Check the key has not been revoked or deleted, in the Google Cloud console under IAM → Service accounts.",
-      DOCS_URL,
-    );
+      docsUrl: DOCS_URL,
+    });
   }
 
   return body.access_token;
-}
+});
 
 /**
  * Base URL for Identity Toolkit.
@@ -317,53 +423,62 @@ export async function fetchAccessToken(account: ServiceAccount): Promise<string>
  * Honours `FIREBASE_AUTH_EMULATOR_HOST`, the variable Firebase's own tooling
  * uses, so this works against the local emulator as well as production.
  */
-function identityToolkitBase(): string {
-  const emulator = process.env.FIREBASE_AUTH_EMULATOR_HOST;
-  return emulator
-    ? `http://${emulator}/identitytoolkit.googleapis.com`
-    : "https://identitytoolkit.googleapis.com";
-}
+const identityToolkitBase = emulatorHost.pipe(
+  Effect.map((emulator) =>
+    emulator
+      ? `http://${emulator}/identitytoolkit.googleapis.com`
+      : "https://identitytoolkit.googleapis.com",
+  ),
+);
 
 export type FirebaseUser = Record<string, unknown> & { localId?: string };
 
 /** Pages through every user in the project. */
-export async function fetchAllFirebaseUsers(options: {
-  account: ServiceAccount;
-  token: string;
-  spinner?: SpinnerControls;
-}): Promise<FirebaseUser[]> {
-  const all: FirebaseUser[] = [];
-  let pageToken: string | undefined;
+export const fetchAllFirebaseUsers = Effect.fn("migrate.export.firebase.fetchAllFirebaseUsers")(
+  function* (options: {
+    account: ServiceAccount;
+    token: string;
+    /** Replaces the spinner's message as pages arrive. */
+    update?: (message: string) => Effect.Effect<void>;
+  }) {
+    const base = yield* identityToolkitBase;
+    const all: FirebaseUser[] = [];
+    let pageToken: string | undefined;
 
-  do {
-    const url = new URL(
-      `${identityToolkitBase()}/v1/projects/${options.account.project_id}/accounts:batchGet`,
-    );
-    url.searchParams.set("maxResults", String(PAGE_SIZE));
-    if (pageToken) url.searchParams.set("nextPageToken", pageToken);
+    do {
+      const url = new URL(`${base}/v1/projects/${options.account.project_id}/accounts:batchGet`);
+      url.searchParams.set("maxResults", String(PAGE_SIZE));
+      if (pageToken) url.searchParams.set("nextPageToken", pageToken);
 
-    const response = await loggedFetch(url, {
-      tag: "firebase",
-      method: "GET",
-      headers: { Authorization: `Bearer ${options.token}`, Accept: "application/json" },
-    });
+      const body = (yield* platformJsonRequest(
+        "firebase",
+        HttpClientRequest.get(url.toString()).pipe(
+          HttpClientRequest.bearerToken(options.token),
+          HttpClientRequest.acceptJson,
+        ),
+      ).pipe(
+        Effect.catchIf(
+          (error): error is PlatformRequestError => error instanceof PlatformRequestError,
+          (error) =>
+            Effect.fail(
+              apiFailure(
+                error.status,
+                `Firebase returned ${error.status} listing users: ${error.body}`,
+                DOCS_URL,
+              ),
+            ),
+        ),
+      )) as { users?: FirebaseUser[]; nextPageToken?: string };
 
-    if (!response.ok) {
-      throwApiFailure(
-        response.status,
-        `Firebase returned ${response.status} listing users: ${await response.text()}`,
-        DOCS_URL,
-      );
-    }
+      all.push(...(body.users ?? []));
+      if (options.update)
+        yield* options.update(`Fetching users from Firebase: ${all.length} so far...`);
+      pageToken = body.nextPageToken;
+    } while (pageToken);
 
-    const body = (await response.json()) as { users?: FirebaseUser[]; nextPageToken?: string };
-    all.push(...(body.users ?? []));
-    options.spinner?.update(`Fetching users from Firebase: ${all.length} so far...`);
-    pageToken = body.nextPageToken;
-  } while (pageToken);
-
-  return all;
-}
+    return all;
+  },
+);
 
 export type HashConfig = {
   signerKey: string;
@@ -382,67 +497,68 @@ export type HashConfig = {
  *
  * @returns `null` when the config could not be read.
  */
-export async function fetchHashConfig(
+export const fetchHashConfig = Effect.fn("migrate.export.firebase.fetchHashConfig")(function* (
   account: ServiceAccount,
   token: string,
-): Promise<HashConfig | null> {
-  try {
-    const url = new URL(`${identityToolkitBase()}/admin/v2/projects/${account.project_id}/config`);
-    const response = await loggedFetch(url, {
-      tag: "firebase",
-      method: "GET",
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-    });
-    if (!response.ok) {
-      if (response.status === 403) {
-        log.warn(
+) {
+  const log = yield* Log;
+  const base = yield* identityToolkitBase;
+  const url = `${base}/admin/v2/projects/${account.project_id}/config`;
+
+  const read = yield* Effect.result(
+    platformRequest(
+      "firebase",
+      HttpClientRequest.get(url).pipe(
+        HttpClientRequest.bearerToken(token),
+        HttpClientRequest.acceptJson,
+      ),
+    ),
+  );
+  if (read._tag === "Failure") {
+    const error = read.failure;
+    if (error instanceof PlatformRequestError) {
+      if (error.status === 403) {
+        yield* log.warn(
           "The service account cannot read the project's password hash parameters: it needs the " +
             "`firebaseauth.configs.getHashConfig` permission. Grant it and export again, or pass the " +
             "parameters to the import with --firebase-*.",
         );
       } else {
-        log.debug(`firebase: ${response.status} reading the project config`);
+        yield* log.debug(`firebase: ${error.status} reading the project config`);
       }
-      return null;
+    } else {
+      yield* log.debug(`firebase: could not read the project config: ${String(error)}`);
     }
-
-    const body = (await response.json()) as {
-      signIn?: { hashConfig?: Partial<HashConfig> & { algorithm?: string } };
-    };
-    const config = body.signIn?.hashConfig;
-    if (!config?.signerKey) return null;
-
-    const hashConfig = {
-      signerKey: config.signerKey,
-      // Firebase omits an empty separator.
-      saltSeparator: config.saltSeparator ?? "",
-      // No default for a missing cost: a guess that is wrong for this project
-      // imports every password, then fails each one at sign-in.
-      rounds: Number(config.rounds),
-      memoryCost: Number(config.memoryCost),
-    };
-    // Every digest the import builds carries these, so a set Clerk would
-    // refuse is left out rather than written: the import then asks for them.
-    const problem = firebaseHashConfigProblem({
-      base64_signer_key: hashConfig.signerKey,
-      base64_salt_separator: hashConfig.saltSeparator,
-      rounds: hashConfig.rounds,
-      mem_cost: hashConfig.memoryCost,
-    });
-    if (problem) {
-      log.warn(
-        `The project's password hash parameters won't work in Clerk (${problem}), so the export carries none. ` +
-          "Pass the right ones to the import with --firebase-*.",
-      );
-      return null;
-    }
-    return hashConfig;
-  } catch (error) {
-    log.debug(`firebase: could not read the project config: ${String(error)}`);
     return null;
   }
-}
 
+  const body = read.success as {
+    signIn?: { hashConfig?: Partial<HashConfig> & { algorithm?: string } };
+  } | null;
+  const config = typeof body === "object" ? body?.signIn?.hashConfig : undefined;
+  if (!config?.signerKey) return null;
+
+  const hashConfig: HashConfig = {
+    signerKey: config.signerKey,
+    // Firebase omits an empty separator.
+    saltSeparator: config.saltSeparator ?? "",
+    // No default for a missing cost: a guess that is wrong for this project
+    // imports every password, then fails each one at sign-in.
+    rounds: Number(config.rounds),
+    memoryCost: Number(config.memoryCost),
+  };
+  // Every digest the import builds carries these, so a set Clerk would
+  // refuse is left out rather than written: the import then asks for them.
+  const problem = firebaseHashConfigProblem(toFirebaseHashConfig(hashConfig));
+  if (problem) {
+    yield* log.warn(
+      `The project's password hash parameters won't work in Clerk (${problem}), so the export carries none. ` +
+        "Pass the right ones to the import with --firebase-*.",
+    );
+    return null;
+  }
+  return hashConfig;
+});
 /**
  * Keeps the fields the `firebase` transformer maps from.
  *
@@ -573,76 +689,97 @@ export function toFirebaseHashConfig(config: HashConfig): FirebaseHashConfig {
   };
 }
 
-export async function exportFirebase(options: ExportFirebaseOptions): Promise<void> {
+export const exportFirebaseProgram = Effect.fn("migrate.export.firebase")(function* (
+  options: FirebaseExportOptions,
+) {
+  const log = yield* Log;
+  const output = yield* Output;
   // Read and validate before anything reaches the network, so a wrong file
   // fails in a second rather than after an auth round-trip.
-  const resolved = await resolveServiceAccount(options);
+  const resolved = yield* resolveServiceAccount(options);
 
-  await withGutter("Exporting users from Firebase", async () => {
-    // The emulator variable is Firebase's own, so it is honoured, but named:
-    // an export from it is not the production project's users.
-    const emulator = process.env.FIREBASE_AUTH_EMULATOR_HOST;
-    if (!options.json) {
-      printTarget({ platform: emulator ? `firebase (emulator at ${emulator})` : "firebase" });
-    }
-    // Only Google can say whether a well-formed key is still a valid one, so a
-    // revoked or deleted key fails here and is asked for again.
-    const { value: token, input: account } = await withInputRetry(
-      resolved,
-      promptServiceAccount,
-      async (candidate) => {
-        log.info(`Exporting from the ${candidate.project_id} project.`);
-        return withSpinner("Authenticating with Google...", async () =>
-          fetchAccessToken(candidate),
+  return yield* output.withGutter(
+    "Exporting users from Firebase",
+    Effect.gen(function* () {
+      // The emulator variable is Firebase's own, so it is honoured, but named:
+      // an export from it is not the production project's users.
+      const emulator = yield* emulatorHost;
+      if (!options.json) {
+        yield* printTarget({
+          platform: emulator ? `firebase (emulator at ${emulator})` : "firebase",
+        });
+      }
+      // Only Google can say whether a well-formed key is still a valid one, so a
+      // revoked or deleted key fails here and is asked for again.
+      const { value: token, input: account } = yield* withInputRetry(
+        resolved,
+        promptServiceAccount(exportCwd(options)),
+        (candidate) =>
+          Effect.gen(function* () {
+            yield* log.info(`Exporting from the ${candidate.project_id} project.`);
+            return yield* output.withSpinner(
+              "Authenticating with Google...",
+              fetchAccessToken(candidate),
+            );
+          }),
+        options,
+      );
+
+      const users = yield* output.withUpdatingSpinner("Fetching users from Firebase...", (update) =>
+        fetchAllFirebaseUsers({ account, token, update }),
+      );
+
+      const run = yield* startExportRun(options, { platform: "firebase" });
+      const lines: UserLine[] = [];
+      const {
+        users: exported,
+        coverage,
+        unreadablePasswords,
+        redactedPasswords,
+      } = buildFirebaseExport(users, (line) => lines.push(line));
+      for (const line of lines) yield* run.append(line);
+
+      // Read before the file is written, so the envelope carries them and the
+      // import needs no --firebase-* flags.
+      const passwordCount = coverage.find((entry) => entry.label.includes("password"))?.count ?? 0;
+      const hashConfig = passwordCount > 0 ? yield* fetchHashConfig(account, token) : null;
+
+      const finished = yield* finishExport({
+        run,
+        options,
+        users: exported,
+        coverage,
+        ...(hashConfig ? { firebase: toFirebaseHashConfig(hashConfig) } : {}),
+      });
+
+      if (!options.json) {
+        yield* log.blank;
+        for (const line of formatHashConfigGuidance(hashConfig, passwordCount)) {
+          yield* log.info(line);
+        }
+      }
+
+      if (redactedPasswords > 0) {
+        yield* log.warn(
+          `${redactedPasswords} user${redactedPasswords === 1 ? "'s" : "s'"} password hash came back redacted: ` +
+            "the service account can't read hashes. Grant it `firebaseauth.configs.getHashConfig` and export again, " +
+            "or those users are imported without a password and need to reset it.",
         );
-      },
-      options,
-    );
+      }
 
-    const users = await withSpinner("Fetching users from Firebase...", async (spinner) =>
-      fetchAllFirebaseUsers({ account, token, spinner }),
-    );
+      if (unreadablePasswords > 0) {
+        yield* log.warn(
+          `${unreadablePasswords} user${unreadablePasswords === 1 ? " has" : "s have"} a password Firebase did not return. ` +
+            "Firebase only returns hashes it made itself; users imported into Firebase with bcrypt, HMAC or another hasher come back without one. " +
+            "They will be imported without a password and need to reset it.",
+        );
+      }
 
-    const run = await startExportRun(options, { platform: "firebase" });
-    const {
-      users: exported,
-      coverage,
-      unreadablePasswords,
-      redactedPasswords,
-    } = buildFirebaseExport(users, run.append);
+      return finished;
+    }),
+  );
+});
 
-    // Read before the file is written, so the envelope carries them and the
-    // import needs no --firebase-* flags.
-    const passwordCount = coverage.find((entry) => entry.label.includes("password"))?.count ?? 0;
-    const hashConfig = passwordCount > 0 ? await fetchHashConfig(account, token) : null;
-
-    finishExport({
-      run,
-      options,
-      users: exported,
-      coverage,
-      ...(hashConfig ? { firebase: toFirebaseHashConfig(hashConfig) } : {}),
-    });
-
-    if (!options.json) {
-      log.blank();
-      for (const line of formatHashConfigGuidance(hashConfig, passwordCount)) log.info(line);
-    }
-
-    if (redactedPasswords > 0) {
-      log.warn(
-        `${redactedPasswords} user${redactedPasswords === 1 ? "'s" : "s'"} password hash came back redacted: ` +
-          "the service account can't read hashes. Grant it `firebaseauth.configs.getHashConfig` and export again, " +
-          "or those users are imported without a password and need to reset it.",
-      );
-    }
-
-    if (unreadablePasswords > 0) {
-      log.warn(
-        `${unreadablePasswords} user${unreadablePasswords === 1 ? " has" : "s have"} a password Firebase did not return. ` +
-          "Firebase only returns hashes it made itself; users imported into Firebase with bcrypt, HMAC or another hasher come back without one. " +
-          "They will be imported without a password and need to reset it.",
-      );
-    }
-  });
+export async function exportFirebase(options: FirebaseExportOptions): Promise<void> {
+  await runExport(exportFirebaseProgram(options));
 }

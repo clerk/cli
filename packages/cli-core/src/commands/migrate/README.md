@@ -194,10 +194,11 @@ can both take it; Clerk still refuses the second create of any email, phone, or
 username, so the cost is failed lines, not duplicate users. The refusal names the file, which is safe to
 delete when no `clerk migrate import` is running.
 
-`users.ndjson` writes are synchronous appends, so a run interrupted with Ctrl-C
-still leaves a complete record of everything already processed. A line that
-cannot be written stops that user's create from going out. An export's file
-lands in its run folder as `export.json` unless `--output` says otherwise.
+`users.ndjson` appends cannot be interrupted part-way, so a run stopped with
+Ctrl-C still leaves a complete record of everything already processed. A line
+that cannot be written stops that user's create from going out, and the import
+with it. An export's file lands in its run folder as `export.json` unless
+`--output` says otherwise.
 
 ### Why `users.ndjson` is NDJSON
 

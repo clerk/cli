@@ -1,6 +1,8 @@
 import { join } from "node:path";
+import { Effect } from "effect";
+import { fileExists } from "./helpers.js";
 import { scaffoldServerFramework, type ServerFrameworkConfig } from "./node-server.js";
-import type { FileAction, FrameworkScaffold, ProjectContext, ScaffoldPlan } from "./types.js";
+import type { FrameworkScaffold, FileAction, ProjectContext } from "./types.js";
 
 const EXPRESS_CONFIG: ServerFrameworkConfig = {
   clerkPackage: "@clerk/express",
@@ -20,15 +22,17 @@ const TYPES_REFERENCE_PATH = "types/globals.d.ts";
 const TYPES_REFERENCE_CONTENT = `/// <reference types="@clerk/express/env" />\n`;
 
 /** Register the Express request type augmentation (from the official quickstart). */
-async function scaffoldTypesReference(ctx: ProjectContext): Promise<FileAction | null> {
+const scaffoldTypesReference = Effect.fn("express.scaffoldTypesReference")(function* (
+  ctx: ProjectContext,
+) {
   if (!ctx.typescript) return null;
 
-  if (await Bun.file(join(ctx.cwd, TYPES_REFERENCE_PATH)).exists()) {
+  if (yield* fileExists(join(ctx.cwd, TYPES_REFERENCE_PATH))) {
     return {
       type: "skip",
       path: TYPES_REFERENCE_PATH,
       skipReason: "Type reference file already exists",
-    };
+    } satisfies FileAction;
   }
 
   return {
@@ -36,8 +40,8 @@ async function scaffoldTypesReference(ctx: ProjectContext): Promise<FileAction |
     path: TYPES_REFERENCE_PATH,
     content: TYPES_REFERENCE_CONTENT,
     description: "Add @clerk/express request type augmentation",
-  };
-}
+  } satisfies FileAction;
+});
 
 export const express: FrameworkScaffold = {
   name: "Express",
@@ -45,11 +49,11 @@ export const express: FrameworkScaffold = {
 
   matches: (ctx) => ctx.framework.dep === "express",
 
-  async scaffold(ctx: ProjectContext): Promise<ScaffoldPlan> {
-    const [plan, typesAction] = await Promise.all([
-      scaffoldServerFramework(ctx, EXPRESS_CONFIG),
-      scaffoldTypesReference(ctx),
-    ]);
+  scaffold: Effect.fn("express.scaffold")(function* (ctx: ProjectContext) {
+    const [plan, typesAction] = yield* Effect.all(
+      [scaffoldServerFramework(ctx, EXPRESS_CONFIG), scaffoldTypesReference(ctx)],
+      { concurrency: "unbounded" },
+    );
 
     if (typesAction) {
       plan.actions.push(typesAction);
@@ -62,5 +66,5 @@ export const express: FrameworkScaffold = {
     }
 
     return plan;
-  },
+  }),
 };

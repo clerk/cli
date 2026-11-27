@@ -1,23 +1,23 @@
-import { test, expect, describe, beforeEach, afterEach, mock, spyOn } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { credentialStoreStubs, gitStubs, stubFetch, useCaptureLog } from "../test/lib/stubs.ts";
+import { afterEach, describe, expect, test } from "bun:test";
+import { Effect, Exit, Option } from "effect";
+import { _resetMode } from "../startup/mode.ts";
+import { runCommandEffect } from "../test/lib/command.ts";
+import {
+  fakePlatform,
+  type FakePlatformOptions,
+  jsonResponse,
+  notARepo,
+  type SpawnedCommand,
+} from "../test/lib/platform.ts";
+import { useCaptureLog } from "../test/lib/stubs.ts";
+import { AutoLink, matchKeyToApp } from "./autolink.ts";
+import type { Application } from "./plapi.ts";
 
-mock.module("./credential-store.ts", () => credentialStoreStubs);
+const CWD = "/project";
+const CONFIG_DIR = "/clerk";
+const CONFIG_PATH = `${CONFIG_DIR}/config.json`;
 
-const mockGetGitRepoIdentifier = mock();
-const mockGetGitNormalizedRemote = mock();
-mock.module("./git.ts", () => ({
-  ...gitStubs,
-  getGitRepoIdentifier: (...args: unknown[]) => mockGetGitRepoIdentifier(...args),
-  getGitNormalizedRemote: (...args: unknown[]) => mockGetGitNormalizedRemote(...args),
-}));
-
-const { findClerkKeys, matchKeyToApp, autolink } = await import("./autolink.ts");
-const { _setConfigDir, readConfig } = await import("./config.ts");
-
-const mockApps = [
+const APPS: Application[] = [
   {
     application_id: "app_123",
     name: "My App",
@@ -26,11 +26,13 @@ const mockApps = [
         instance_id: "ins_dev",
         environment_type: "development",
         publishable_key: "pk_test_abc",
+        secret_key: "sk_test_abc",
       },
       {
         instance_id: "ins_prod",
         environment_type: "production",
         publishable_key: "pk_live_abc",
+        secret_key: "sk_live_abc",
       },
     ],
   },
@@ -42,351 +44,232 @@ const mockApps = [
         instance_id: "ins_dev_2",
         environment_type: "development",
         publishable_key: "pk_test_def",
+        secret_key: "sk_test_def",
       },
     ],
   },
 ];
 
-async function writePackageJson(dir: string, dep: string) {
-  await Bun.write(join(dir, "package.json"), JSON.stringify({ dependencies: { [dep]: "latest" } }));
+const NEXT_PACKAGE_JSON = JSON.stringify({ dependencies: { next: "latest" } });
+
+const inRepo =
+  (remote: string | undefined) =>
+  ({ command, args }: SpawnedCommand) => {
+    if (command !== "git") return undefined;
+    if (args[0] === "rev-parse") return { stdout: `${CWD}\n${CWD}/.git\n` };
+    return remote ? { stdout: `${remote}\n` } : { exitCode: 2 };
+  };
+
+function setup(options: FakePlatformOptions = {}) {
+  return fakePlatform({
+    spawn: notARepo,
+    ...options,
+    env: { CLERK_CONFIG_DIR: CONFIG_DIR, CLERK_PLATFORM_API_KEY: "ak_test", ...options.env },
+    files: { [CONFIG_PATH]: JSON.stringify({ profiles: {} }), ...options.files },
+  });
 }
 
-describe("findClerkKeys", () => {
-  const originalEnv = { ...process.env };
-  let tempDir: string;
+const run = <A, E>(
+  platform: ReturnType<typeof fakePlatform>,
+  program: Effect.Effect<A, E, AutoLink>,
+) => runCommandEffect(program, platform.layer, "human");
 
-  beforeEach(async () => {
-    tempDir = await mkdtemp(join(tmpdir(), "clerk-autolink-test-"));
-    process.env = { ...originalEnv };
-    delete process.env.CLERK_PUBLISHABLE_KEY;
-    delete process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
-    delete process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY;
-    delete process.env.NUXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
-    delete process.env.VITE_CLERK_PUBLISHABLE_KEY;
-    delete process.env.PUBLIC_CLERK_PUBLISHABLE_KEY;
+const profiles = (platform: ReturnType<typeof fakePlatform>) =>
+  (JSON.parse(platform.files[CONFIG_PATH]!) as { profiles: Record<string, unknown> }).profiles;
+
+afterEach(() => {
+  _resetMode();
+});
+
+describe("AutoLink.findClerkKeys", () => {
+  const find = AutoLink.use((autoLink) => autoLink.findClerkKeys(CWD));
+
+  test("finds nothing when no key is set anywhere", async () => {
+    expect(await run(setup(), find)).toStrictEqual(Exit.succeed([]));
   });
 
-  afterEach(async () => {
-    process.env = { ...originalEnv };
-    await rm(tempDir, { recursive: true, force: true });
-  });
+  test("finds CLERK_PUBLISHABLE_KEY in the environment", async () => {
+    const platform = setup({ env: { CLERK_PUBLISHABLE_KEY: "pk_test_abc" } });
 
-  test("returns empty when no keys found", async () => {
-    const keys = await findClerkKeys(tempDir);
-    expect(keys).toEqual([]);
-  });
-
-  test("detects CLERK_PUBLISHABLE_KEY from env var", async () => {
-    process.env.CLERK_PUBLISHABLE_KEY = "pk_test_abc";
-    const keys = await findClerkKeys(tempDir);
-    expect(keys).toEqual([{ key: "pk_test_abc", source: "CLERK_PUBLISHABLE_KEY env var" }]);
-  });
-
-  test("detects NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY from env var", async () => {
-    await writePackageJson(tempDir, "next");
-    process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY = "pk_test_next";
-    const keys = await findClerkKeys(tempDir);
-    expect(keys).toEqual([
-      { key: "pk_test_next", source: "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY env var" },
-    ]);
-  });
-
-  test("detects keys from .env.local file", async () => {
-    await Bun.write(join(tempDir, ".env.local"), "CLERK_PUBLISHABLE_KEY=pk_test_file\n");
-    const keys = await findClerkKeys(tempDir);
-    expect(keys).toEqual([{ key: "pk_test_file", source: ".env.local" }]);
-  });
-
-  test("detects keys from .env file", async () => {
-    await Bun.write(join(tempDir, ".env"), "CLERK_PUBLISHABLE_KEY=pk_test_dotenv\n");
-    const keys = await findClerkKeys(tempDir);
-    expect(keys).toEqual([{ key: "pk_test_dotenv", source: ".env" }]);
-  });
-
-  test("prioritizes env vars over .env files", async () => {
-    process.env.CLERK_PUBLISHABLE_KEY = "pk_from_env";
-    await Bun.write(join(tempDir, ".env.local"), "CLERK_PUBLISHABLE_KEY=pk_from_file\n");
-    const keys = await findClerkKeys(tempDir);
-    expect(keys).toHaveLength(2);
-    expect(keys[0]).toEqual({ key: "pk_from_env", source: "CLERK_PUBLISHABLE_KEY env var" });
-    expect(keys[1]).toEqual({ key: "pk_from_file", source: ".env.local" });
-  });
-
-  test("deduplicates identical keys across sources (last wins)", async () => {
-    process.env.CLERK_PUBLISHABLE_KEY = "pk_test_same";
-    await Bun.write(join(tempDir, ".env.local"), "CLERK_PUBLISHABLE_KEY=pk_test_same\n");
-    const keys = await findClerkKeys(tempDir);
-    expect(keys).toHaveLength(1);
-    expect(keys[0]!.source).toBe(".env.local");
-  });
-
-  test(".env.local overrides .env for the same key (last wins)", async () => {
-    await Bun.write(join(tempDir, ".env"), "CLERK_PUBLISHABLE_KEY=pk_dotenv\n");
-    await Bun.write(join(tempDir, ".env.local"), "CLERK_PUBLISHABLE_KEY=pk_local\n");
-    const keys = await findClerkKeys(tempDir);
-    expect(keys).toHaveLength(2);
-    expect(keys[0]!.key).toBe("pk_dotenv");
-    expect(keys[1]!.key).toBe("pk_local");
-  });
-
-  test("detects framework-specific publishable keys from .env files", async () => {
-    await writePackageJson(tempDir, "next");
-    await Bun.write(
-      join(tempDir, ".env.local"),
-      "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_next\n",
+    expect(await run(platform, find)).toStrictEqual(
+      Exit.succeed([{ key: "pk_test_abc", source: "CLERK_PUBLISHABLE_KEY env var" }]),
     );
-    const keys = await findClerkKeys(tempDir);
-    expect(keys).toEqual([{ key: "pk_test_next", source: ".env.local" }]);
   });
 
-  test("handles quoted values in .env files", async () => {
-    await Bun.write(join(tempDir, ".env"), 'CLERK_PUBLISHABLE_KEY="pk_test_quoted"\n');
-    const keys = await findClerkKeys(tempDir);
-    expect(keys).toEqual([{ key: "pk_test_quoted", source: ".env" }]);
+  test("reads the framework's publishable key variable", async () => {
+    const platform = setup({
+      env: { NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_test_next", CLERK_PUBLISHABLE_KEY: "pk_other" },
+      files: {
+        [`${CWD}/package.json`]: NEXT_PACKAGE_JSON,
+        [`${CWD}/.env.local`]: "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_file\n",
+      },
+    });
+
+    expect(await run(platform, find)).toStrictEqual(
+      Exit.succeed([
+        { key: "pk_test_next", source: "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY env var" },
+        { key: "pk_test_file", source: ".env.local" },
+      ]),
+    );
+  });
+
+  test.each([
+    [".env", "CLERK_PUBLISHABLE_KEY=pk_test_dotenv\n", "pk_test_dotenv"],
+    [".env.local", "CLERK_PUBLISHABLE_KEY=pk_test_local\n", "pk_test_local"],
+    [".env", 'CLERK_PUBLISHABLE_KEY="pk_test_quoted"\n', "pk_test_quoted"],
+  ])("finds the key in %s (%j)", async (file, contents, key) => {
+    const platform = setup({ files: { [`${CWD}/${file}`]: contents } });
+
+    expect(await run(platform, find)).toStrictEqual(Exit.succeed([{ key, source: file }]));
+  });
+
+  test("lists the environment first, then .env, then .env.local", async () => {
+    const platform = setup({
+      env: { CLERK_PUBLISHABLE_KEY: "pk_env" },
+      files: {
+        [`${CWD}/.env`]: "CLERK_PUBLISHABLE_KEY=pk_dotenv\n",
+        [`${CWD}/.env.local`]: "CLERK_PUBLISHABLE_KEY=pk_local\n",
+      },
+    });
+
+    expect(await run(platform, find)).toStrictEqual(
+      Exit.succeed([
+        { key: "pk_env", source: "CLERK_PUBLISHABLE_KEY env var" },
+        { key: "pk_dotenv", source: ".env" },
+        { key: "pk_local", source: ".env.local" },
+      ]),
+    );
+  });
+
+  test("a key found twice keeps the last source", async () => {
+    const platform = setup({
+      env: { CLERK_PUBLISHABLE_KEY: "pk_same" },
+      files: { [`${CWD}/.env.local`]: "CLERK_PUBLISHABLE_KEY=pk_same\n" },
+    });
+
+    expect(await run(platform, find)).toStrictEqual(
+      Exit.succeed([{ key: "pk_same", source: ".env.local" }]),
+    );
   });
 
   test("skips empty values", async () => {
-    await Bun.write(join(tempDir, ".env"), "CLERK_PUBLISHABLE_KEY=\n");
-    const keys = await findClerkKeys(tempDir);
-    expect(keys).toEqual([]);
+    const platform = setup({
+      env: { CLERK_PUBLISHABLE_KEY: "" },
+      files: { [`${CWD}/.env`]: "CLERK_PUBLISHABLE_KEY=\n" },
+    });
+
+    expect(await run(platform, find)).toStrictEqual(Exit.succeed([]));
   });
 });
 
 describe("matchKeyToApp", () => {
-  test("matches by publishable key", () => {
-    const keys = [{ key: "pk_test_abc", source: ".env.local" }];
-    const result = matchKeyToApp(keys, mockApps);
-    expect(result).toBeDefined();
-    expect(result!.app.application_id).toBe("app_123");
-    expect(result!.instance.instance_id).toBe("ins_dev");
+  test("matches a development or production publishable key", () => {
+    expect(matchKeyToApp([{ key: "pk_live_abc", source: ".env" }], APPS)).toStrictEqual({
+      app: APPS[0]!,
+      instance: APPS[0]!.instances[1]!,
+      source: ".env",
+    });
   });
 
-  test("matches production instance", () => {
-    const keys = [{ key: "pk_live_abc", source: "env" }];
-    const result = matchKeyToApp(keys, mockApps);
-    expect(result).toBeDefined();
-    expect(result!.app.application_id).toBe("app_123");
-    expect(result!.instance.instance_id).toBe("ins_prod");
-  });
-
-  test("returns undefined when no match", () => {
-    const keys = [{ key: "pk_test_unknown", source: "env" }];
-    const result = matchKeyToApp(keys, mockApps);
-    expect(result).toBeUndefined();
-  });
-
-  test("returns undefined for empty keys", () => {
-    const result = matchKeyToApp([], mockApps);
-    expect(result).toBeUndefined();
-  });
-
-  test("returns undefined for empty apps", () => {
-    const keys = [{ key: "pk_test_abc", source: "env" }];
-    const result = matchKeyToApp(keys, []);
-    expect(result).toBeUndefined();
-  });
-
-  test("returns first match when multiple keys match", () => {
+  test("the first key with a match wins", () => {
     const keys = [
-      { key: "pk_test_def", source: "env" },
-      { key: "pk_test_abc", source: ".env" },
+      { key: "pk_unknown", source: "CLERK_PUBLISHABLE_KEY env var" },
+      { key: "pk_test_def", source: ".env" },
+      { key: "pk_test_abc", source: ".env.local" },
     ];
-    const result = matchKeyToApp(keys, mockApps);
-    expect(result!.app.application_id).toBe("app_456");
-    expect(result!.source).toBe("env");
+
+    expect(matchKeyToApp(keys, APPS)?.app.application_id).toBe("app_456");
   });
 
-  test("does not match by secret key", () => {
-    const appsWithSecrets = [
-      {
-        application_id: "app_999",
-        name: "Secret App",
-        instances: [
-          {
-            instance_id: "ins_secret",
-            environment_type: "development",
-            secret_key: "sk_test_secret",
-            publishable_key: "pk_test_secret",
-          },
-        ],
-      },
-    ];
-    const keys = [{ key: "sk_test_secret", source: "env" }];
-    const result = matchKeyToApp(keys, appsWithSecrets);
-    expect(result).toBeUndefined();
+  test.each([
+    ["no key matches", [{ key: "pk_unknown", source: ".env" }], APPS],
+    ["a secret key never matches", [{ key: "sk_test_abc", source: ".env" }], APPS],
+    ["there are no keys", [], APPS],
+    ["there are no apps", [{ key: "pk_test_abc", source: ".env" }], []],
+  ])("is undefined when %s", (_, keys, apps) => {
+    expect(matchKeyToApp(keys, apps)).toBeUndefined();
   });
 });
 
-describe("autolink", () => {
-  const originalEnv = { ...process.env };
-  const originalFetch = globalThis.fetch;
-  let tempDir: string;
-  let errorSpy: ReturnType<typeof spyOn>;
-  let debugSpy: ReturnType<typeof spyOn>;
+describe("AutoLink.autolink", () => {
   const captured = useCaptureLog();
-
-  beforeEach(async () => {
-    tempDir = await mkdtemp(join(tmpdir(), "clerk-autolink-test-"));
-    _setConfigDir(tempDir);
-    process.env = { ...originalEnv };
-    delete process.env.CLERK_PUBLISHABLE_KEY;
-    process.env.CLERK_PLATFORM_API_KEY = "ak_test_platform_key";
-    process.env.CLERK_PLATFORM_API_URL = "https://test-api.clerk.com";
-    mockGetGitRepoIdentifier.mockReset();
-    mockGetGitRepoIdentifier.mockResolvedValue(undefined);
-    mockGetGitNormalizedRemote.mockReset();
-    mockGetGitNormalizedRemote.mockResolvedValue(undefined);
-    errorSpy = spyOn(console, "error").mockImplementation(() => {});
-    debugSpy = spyOn(console, "debug").mockImplementation(() => {});
-    stubFetch(async () => new Response(JSON.stringify(mockApps), { status: 200 }));
+  const autolink = AutoLink.use((autoLink) => autoLink.autolink(CWD));
+  const KEY_IN_ENV = { env: { CLERK_PUBLISHABLE_KEY: "pk_test_abc" } };
+  const listing = (body: unknown = APPS, status = 200) => ({
+    respond: () => jsonResponse(body, status),
   });
 
-  afterEach(async () => {
-    _setConfigDir(undefined);
-    process.env = { ...originalEnv };
-    globalThis.fetch = originalFetch;
-    errorSpy.mockRestore();
-    debugSpy.mockRestore();
-    await rm(tempDir, { recursive: true, force: true });
+  test("does nothing without a detected key, never listing applications", async () => {
+    const platform = setup(listing());
+
+    expect(await run(platform, autolink)).toStrictEqual(Exit.succeed(Option.none()));
+    expect(platform.requests).toStrictEqual([]);
   });
 
-  function runAutolink(cwd: string) {
-    return autolink(cwd);
-  }
+  test("links the app whose key matches, under the normalized remote", async () => {
+    const platform = setup({
+      ...KEY_IN_ENV,
+      ...listing(),
+      spawn: inRepo("git@github.com:acme/web.git"),
+    });
 
-  test("returns undefined when no keys detected", async () => {
-    const result = await runAutolink(tempDir);
-    expect(result).toBeUndefined();
-  });
-
-  test("returns undefined when not authenticated", async () => {
-    process.env.CLERK_PUBLISHABLE_KEY = "pk_test_abc";
-    delete process.env.CLERK_PLATFORM_API_KEY;
-
-    const result = await runAutolink(tempDir);
-    expect(result).toBeUndefined();
-  });
-
-  test("returns undefined when API returns error", async () => {
-    process.env.CLERK_PUBLISHABLE_KEY = "pk_test_abc";
-    stubFetch(async () => new Response("Unauthorized", { status: 401 }));
-
-    const result = await runAutolink(tempDir);
-    expect(result).toBeUndefined();
-  });
-
-  test("returns undefined when key doesn't match any app", async () => {
-    process.env.CLERK_PUBLISHABLE_KEY = "pk_test_unknown";
-
-    const result = await runAutolink(tempDir);
-    expect(result).toBeUndefined();
-  });
-
-  test("auto-links when publishable key matches via env var", async () => {
-    process.env.CLERK_PUBLISHABLE_KEY = "pk_test_abc";
-
-    const result = await runAutolink(tempDir);
-
-    expect(result).toBeDefined();
-    expect(result!.profile.appId).toBe("app_123");
-    expect(result!.profile.instances.development).toBe("ins_dev");
-    expect(result!.profile.instances.production).toBe("ins_prod");
-
-    // Verify profile was persisted
-    const config = await readConfig();
-    expect(config.profiles[tempDir]).toBeDefined();
-    expect(config.profiles[tempDir]!.appId).toBe("app_123");
-  });
-
-  test("auto-links when publishable key matches via .env file", async () => {
-    await Bun.write(join(tempDir, ".env.local"), "CLERK_PUBLISHABLE_KEY=pk_test_def\n");
-
-    const result = await runAutolink(tempDir);
-
-    expect(result).toBeDefined();
-    expect(result!.profile.appId).toBe("app_456");
-    expect(result!.profile.instances.development).toBe("ins_dev_2");
-  });
-
-  test("uses normalized remote as profile key when available", async () => {
-    process.env.CLERK_PUBLISHABLE_KEY = "pk_test_abc";
-    mockGetGitNormalizedRemote.mockResolvedValue("github.com/org/repo");
-
-    const result = await runAutolink(tempDir);
-
-    expect(result!.path).toBe("github.com/org/repo");
-    const config = await readConfig();
-    expect(config.profiles["github.com/org/repo"]).toBeDefined();
-  });
-
-  test("uses git repo identifier when no remote", async () => {
-    process.env.CLERK_PUBLISHABLE_KEY = "pk_test_abc";
-    mockGetGitNormalizedRemote.mockResolvedValue(undefined);
-    mockGetGitRepoIdentifier.mockResolvedValue("/repo/.git");
-
-    const result = await runAutolink(tempDir);
-
-    expect(result!.path).toBe("/repo/.git");
-    const config = await readConfig();
-    expect(config.profiles["/repo/.git"]).toBeDefined();
-  });
-
-  test("falls back to cwd when not in a git repo", async () => {
-    process.env.CLERK_PUBLISHABLE_KEY = "pk_test_abc";
-
-    const result = await runAutolink(tempDir);
-
-    expect(result!.path).toBe(tempDir);
-  });
-
-  test("prints auto-link message to stderr", async () => {
-    process.env.CLERK_PUBLISHABLE_KEY = "pk_test_abc";
-
-    await runAutolink(tempDir);
-
-    expect(captured.err).toContain("Auto-linked to");
-    expect(captured.err).toContain("My App");
-    expect(captured.err).toContain("CLERK_PUBLISHABLE_KEY env var");
-  });
-
-  test("returns undefined when matched app has no development instance", async () => {
-    process.env.CLERK_PUBLISHABLE_KEY = "pk_live_only";
-    stubFetch(
-      async () =>
-        new Response(
-          JSON.stringify([
-            {
-              application_id: "app_no_dev",
-              instances: [
-                {
-                  instance_id: "ins_prod",
-                  environment_type: "production",
-                  publishable_key: "pk_live_only",
-                },
-              ],
-            },
-          ]),
-          { status: 200 },
-        ),
+    const profile = {
+      workspaceId: "",
+      appId: "app_123",
+      appName: "My App",
+      instances: { development: "ins_dev", production: "ins_prod" },
+    };
+    expect(await run(platform, autolink)).toStrictEqual(
+      Exit.succeed(Option.some({ path: "github.com/acme/web", profile })),
     );
-
-    const result = await runAutolink(tempDir);
-    expect(result).toBeUndefined();
+    expect(profiles(platform)).toStrictEqual({ "github.com/acme/web": profile });
+    expect(Bun.stripANSI(captured.err)).toContain(
+      "Auto-linked to My App (detected key in CLERK_PUBLISHABLE_KEY env var)",
+    );
   });
 
-  test("handles non-array response from listApplications", async () => {
-    process.env.CLERK_PUBLISHABLE_KEY = "pk_test_abc";
-    stubFetch(async () => new Response(JSON.stringify({ error: "not an array" }), { status: 200 }));
+  test.each([
+    ["the repository identifier without a remote", inRepo(undefined), `${CWD}/.git`],
+    ["the directory outside a repository", notARepo, CWD],
+  ])("falls back to %s", async (_, spawn, path) => {
+    const platform = setup({
+      files: { [`${CWD}/.env`]: "CLERK_PUBLISHABLE_KEY=pk_test_def\n" },
+      ...listing(),
+      spawn,
+    });
 
-    const result = await runAutolink(tempDir);
-    expect(result).toBeUndefined();
+    await run(platform, autolink);
+
+    expect(profiles(platform)).toStrictEqual({
+      [path]: {
+        workspaceId: "",
+        appId: "app_456",
+        appName: "Other App",
+        instances: { development: "ins_dev_2" },
+      },
+    });
   });
 
-  test("omits production instance when not present", async () => {
-    process.env.CLERK_PUBLISHABLE_KEY = "pk_test_def";
+  test.each<[string, FakePlatformOptions]>([
+    ["listing fails", listing({ errors: [] }, 500)],
+    ["not signed in", { respond: () => jsonResponse(APPS), env: { CLERK_PLATFORM_API_KEY: "" } }],
+    ["no app matches the key", listing([APPS[1]])],
+  ])("does nothing when %s", async (_, options) => {
+    const platform = setup({ ...options, env: { ...KEY_IN_ENV.env, ...options.env } });
 
-    const result = await runAutolink(tempDir);
+    expect(await run(platform, autolink)).toStrictEqual(Exit.succeed(Option.none()));
+    expect(profiles(platform)).toStrictEqual({});
+  });
 
-    expect(result!.profile.instances.production).toBeUndefined();
+  test("does nothing when the matched app has no development instance", async () => {
+    const productionOnly = { ...APPS[0]!, instances: [APPS[0]!.instances[1]!] };
+    const platform = setup({
+      env: { CLERK_PUBLISHABLE_KEY: "pk_live_abc" },
+      ...listing([productionOnly]),
+    });
+
+    expect(await run(platform, autolink)).toStrictEqual(Exit.succeed(Option.none()));
+    expect(profiles(platform)).toStrictEqual({});
+    expect(captured.err).not.toContain("Auto-linked");
   });
 });

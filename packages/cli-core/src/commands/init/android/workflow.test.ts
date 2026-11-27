@@ -1,13 +1,15 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { describe, expect, test } from "bun:test";
+import {
+  AndroidGoogleCredentialsRequiredError,
+  AndroidIdentityRequiredError,
+} from "../../../lib/errors.ts";
+import type { SpawnedCommand } from "../../../test/lib/platform.ts";
 import { CLERK_ANDROID_MINIMUM_VERSION } from "./sdk.ts";
-import { IdentityRequired } from "./identity.ts";
 import {
   applySetup,
   describePreview,
-  GoogleCredentialsRequired,
   prepareSetup,
+  requiredGoogleCredentials,
   type SetupOptions,
 } from "./workflow.ts";
 import {
@@ -21,18 +23,21 @@ import {
   fakeGoogleAPI,
   fakeNativeAPI,
   keystore,
+  keytoolRuns,
+  projectAt,
+  projectEntries,
+  readProjectFile,
+  runAndroid,
+  runAndroidExit,
+  writeProjectFile,
 } from "./test-helpers.ts";
 
-const roots: string[] = [];
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
+/** A fixture project, committed to its fake Git repository. */
 async function fixture(options: Parameters<typeof createAndroidFixture>[0] = {}) {
   const root = await createAndroidFixture(options);
-  roots.push(root);
-  await Bun.$`git -c commit.gpgsign=false init -q && git add -A && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm init`
-    .cwd(root)
-    .quiet();
+  const project = projectAt(root);
+  project.gitInit();
+  project.gitCommit();
   return root;
 }
 const setup = (root: string, extra: Partial<SetupOptions> = {}): SetupOptions => ({
@@ -42,14 +47,18 @@ const setup = (root: string, extra: Partial<SetupOptions> = {}): SetupOptions =>
   remote: { applicationId: "app_test" },
   ...extra,
 });
-const read = (root: string, path: string) => readFile(join(root, path), "utf8");
+const read = (root: string, path: string) => readProjectFile(root, path);
+const editFile = (root: string, path: string, change: (source: string) => string) =>
+  writeProjectFile(root, path, change(read(root, path)!));
+const isGit = (spawned: SpawnedCommand, subcommand: string) =>
+  spawned.command === "git" && spawned.args.includes(subcommand);
 
 describe("Android setup workflow", () => {
   test("sets up a plain project: local edits, registration, Native API, handoff", async () => {
     const root = await fixture({ minSdk: 23 });
     const { api, state } = fakeNativeAPI();
-    const deps = { api, debugKeystore: keystore() };
-    const preview = await prepareSetup(setup(root), deps);
+    const deps = { root, api, debugKeystore: keystore() };
+    const preview = await runAndroid(prepareSetup(setup(root)), deps);
     expect(preview.remote?.actions).toEqual(["register-application", "enable-native-api"]);
     expect(preview.identity?.fingerprints).toEqual([DEBUG_FINGERPRINT]);
     const described = describePreview(preview);
@@ -58,7 +67,7 @@ describe("Android setup workflow", () => {
       packageName: "com.example.myapp",
       fingerprints: [DEBUG_FINGERPRINT],
     });
-    const result = await applySetup(preview, deps);
+    const result = await runAndroid(applySetup(preview), deps);
     expect(result).toMatchObject({
       status: "requires-build-and-verification",
       local: "updated",
@@ -72,8 +81,8 @@ describe("Android setup workflow", () => {
       "app/src/main/AndroidManifest.xml",
       "app/src/main/res/values/clerk.xml",
     ]);
-    expect(await read(root, "app/src/main/res/values/clerk.xml")).toContain(FIXTURE_KEY);
-    expect(await read(root, "app/build.gradle.kts")).toContain("minSdk = 24");
+    expect(read(root, "app/src/main/res/values/clerk.xml")).toContain(FIXTURE_KEY);
+    expect(read(root, "app/build.gradle.kts")).toContain("minSdk = 24");
     expect(state.enabled).toBe(true);
     expect(state.registrations).toHaveLength(1);
     expect(result.handoff).toMatchObject({
@@ -87,9 +96,12 @@ describe("Android setup workflow", () => {
     );
     expect(result.handoff.tasks.some((task) => task.id === "optional-sign-in-ui")).toBe(false);
     // Clean tracked files were backed up and the backups removed once git could restore them.
-    expect(await readdir(root)).not.toContain(".clerk");
+    expect(projectEntries(root)).not.toContain(".clerk");
     // A rerun changes nothing and reports the same status.
-    const again = await applySetup(await prepareSetup(setup(root), deps), deps);
+    const again = await runAndroid(
+      applySetup(await runAndroid(prepareSetup(setup(root)), deps)),
+      deps,
+    );
     expect(again).toMatchObject({
       status: "requires-build-and-verification",
       local: "unchanged",
@@ -109,14 +121,14 @@ describe("Android setup workflow", () => {
       package_name: "com.example.myapp",
       fingerprints: [RELEASE_FINGERPRINT],
     });
-    const deps = { api, debugKeystore: keystore() };
-    const preview = await prepareSetup(setup(root), deps);
+    const deps = { root, api, debugKeystore: keystore() };
+    const preview = await runAndroid(prepareSetup(setup(root)), deps);
     expect(preview.remote?.blocker).toContain(DEBUG_FINGERPRINT);
     expect(preview.remote?.actions).toEqual(["enable-native-api"]);
     expect(describePreview(preview).remote).toMatchObject({
       blocker: expect.stringContaining("Native Applications page"),
     });
-    const result = await applySetup(preview, deps);
+    const result = await runAndroid(applySetup(preview), deps);
     expect(result).toMatchObject({
       status: "manual-steps-required",
       local: "updated",
@@ -128,21 +140,23 @@ describe("Android setup workflow", () => {
     expect(
       result.handoff.remaining.find((item) => item.id === "native-registration")?.detail,
     ).toContain(DEBUG_FINGERPRINT);
-    expect(await read(root, "app/src/main/res/values/clerk.xml")).toContain(FIXTURE_KEY);
+    expect(read(root, "app/src/main/res/values/clerk.xml")).toContain(FIXTURE_KEY);
   });
 
   test("the build task in the handoff follows settings.gradle", async () => {
     const root = await fixture();
-    await writeFile(
-      join(root, "settings.gradle.kts"),
+    writeProjectFile(
+      root,
+      "settings.gradle.kts",
       'include(":phone")\nproject(":phone").projectDir = file("app")\n',
     );
-    await Bun.$`git add -A && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm settings`
-      .cwd(root)
-      .quiet();
+    projectAt(root).gitCommit();
     const { api } = fakeNativeAPI();
-    const deps = { api, debugKeystore: keystore() };
-    const result = await applySetup(await prepareSetup(setup(root), deps), deps);
+    const deps = { root, api, debugKeystore: keystore() };
+    const result = await runAndroid(
+      applySetup(await runAndroid(prepareSetup(setup(root)), deps)),
+      deps,
+    );
     expect(result.handoff.tasks.find((task) => task.id === "build-module")?.instructions).toContain(
       "./gradlew :phone:assembleDebug",
     );
@@ -159,28 +173,31 @@ describe("Android setup workflow", () => {
       package_name: "com.example.myapp",
       fingerprints: [RELEASE_FINGERPRINT],
     });
-    const deps = { api, debugKeystore: keystore() };
-    const preview = await prepareSetup(setup(root), deps);
+    const deps = { root, api, debugKeystore: keystore() };
+    const preview = await runAndroid(prepareSetup(setup(root)), deps);
     // The Dashboard added the fingerprint between preview and apply: registration is verified.
     state.registrations[0]!.fingerprints.push(DEBUG_FINGERPRINT);
-    expect((await applySetup(preview, deps)).remote).toBe("verified");
+    expect((await runAndroid(applySetup(preview), deps)).remote).toBe("verified");
   });
 
   test("asks for a fingerprint when none is known and nothing is registered", async () => {
     const root = await fixture();
     const { api } = fakeNativeAPI();
-    await expect(
-      prepareSetup(setup(root), { api, debugKeystore: keystore("no-keytool") }),
-    ).rejects.toBeInstanceOf(IdentityRequired);
+    const deps = { root, api, debugKeystore: keystore("no-keytool") };
+    await expect(runAndroid(prepareSetup(setup(root)), deps)).rejects.toBeInstanceOf(
+      AndroidIdentityRequiredError,
+    );
     // An explicit fingerprint is enough, and the unread keystore isn't a step to take.
-    const deps = { api, debugKeystore: keystore("no-keytool") };
-    const preview = await prepareSetup(setup(root, { fingerprints: ["ab".repeat(32)] }), deps);
+    const preview = await runAndroid(
+      prepareSetup(setup(root, { fingerprints: ["ab".repeat(32)] })),
+      deps,
+    );
     expect(preview.identity?.fingerprints).toEqual([DEBUG_FINGERPRINT]);
     expect(preview.identity?.issues).toEqual([]);
     expect(
       preview.local.postInstructions.some((line) => line.includes("keytool was not found")),
     ).toBe(false);
-    const result = await applySetup(preview, deps);
+    const result = await runAndroid(applySetup(preview), deps);
     expect(result.status).toBe("requires-build-and-verification");
     expect(result.handoff.remaining.map((item) => item.id)).not.toContain("debug-fingerprint");
     expect(result.identity?.fingerprintSources.debugKeystore).toBe("no-keytool");
@@ -188,25 +205,22 @@ describe("Android setup workflow", () => {
 
   test("a debug build type with its own signing config needs --android-fingerprint", async () => {
     const root = await fixture();
-    const path = join(root, "app/build.gradle.kts");
-    await writeFile(
-      path,
-      (await readFile(path, "utf8")).replace(
+    editFile(root, "app/build.gradle.kts", (source) =>
+      source.replace(
         "android {",
         'android {\n    signingConfigs {\n        getByName("debug") {\n            storeFile = file("../keystores/debug.keystore")\n        }\n    }',
       ),
     );
-    await Bun.$`git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qam signing`
-      .cwd(root)
-      .quiet();
+    projectAt(root).gitCommit();
     const { api } = fakeNativeAPI();
-    await expect(
-      prepareSetup(setup(root), { api, debugKeystore: keystore() }),
-    ).rejects.toMatchObject({ identity: { debug: { status: "custom-signing" } } });
-    const preview = await prepareSetup(setup(root, { fingerprints: [RELEASE_FINGERPRINT] }), {
-      api,
-      debugKeystore: keystore(),
+    const deps = { root, api, debugKeystore: keystore() };
+    await expect(runAndroid(prepareSetup(setup(root)), deps)).rejects.toMatchObject({
+      identity: { debug: { status: "custom-signing" } },
     });
+    const preview = await runAndroid(
+      prepareSetup(setup(root, { fingerprints: [RELEASE_FINGERPRINT] })),
+      deps,
+    );
     expect(preview.identity?.fingerprints).toEqual([RELEASE_FINGERPRINT]);
   });
 
@@ -221,21 +235,26 @@ describe("Android setup workflow", () => {
       package_name: "com.example.myapp",
       fingerprints: [RELEASE_FINGERPRINT],
     });
-    const preview = await prepareSetup(setup(root), {
+    const preview = await runAndroid(prepareSetup(setup(root)), {
+      root,
       api,
       debugKeystore: keystore("no-keystore"),
     });
     expect(preview.remote?.actions).toEqual([]);
-    const result = await applySetup(preview, { api });
+    const result = await runAndroid(applySetup(preview), { root, api });
     expect(result.status).toBe("manual-steps-required");
     expect(result.handoff.remaining.map((item) => item.id)).toContain("debug-fingerprint");
   });
 
   test("an Application initialized with another instance's key leaves the key as a remaining step", async () => {
-    const matching = await fixture({ application: "custom-initialized" });
     const { api } = fakeNativeAPI();
-    const deps = { api, debugKeystore: keystore() };
-    const ok = await applySetup(await prepareSetup(setup(matching), deps), deps);
+    const run = async (root: string) => {
+      const deps = { root, api, debugKeystore: keystore() };
+      return runAndroid(applySetup(await runAndroid(prepareSetup(setup(root)), deps)), deps);
+    };
+    const source = "app/src/main/java/com/example/myapp/CustomApp.kt";
+    const matching = await fixture({ application: "custom-initialized" });
+    const ok = await run(matching);
     expect(ok.handoff.remaining.map((item) => item.id)).not.toContain("publishable-key");
     expect(ok.handoff.completed).toContainEqual({
       id: "initialize-clerk",
@@ -243,32 +262,19 @@ describe("Android setup workflow", () => {
     });
 
     const other = await fixture({ application: "custom-initialized" });
-    const source = join(other, "app/src/main/java/com/example/myapp/CustomApp.kt");
-    await writeFile(
-      source,
-      (await readFile(source, "utf8")).replace(FIXTURE_KEY, "pk_test_b3RoZXIk"),
-    );
-    await Bun.$`git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qam other`
-      .cwd(other)
-      .quiet();
-    const result = await applySetup(await prepareSetup(setup(other), deps), deps);
+    editFile(other, source, (text) => text.replace(FIXTURE_KEY, "pk_test_b3RoZXIk"));
+    projectAt(other).gitCommit();
+    const result = await run(other);
     expect(result.status).toBe("manual-steps-required");
     expect(result.handoff.remaining.map((item) => item.id)).toContain("publishable-key");
 
     // A key clerk init can't read is left to be confirmed, not reported ready.
     const computed = await fixture({ application: "custom-initialized" });
-    const computedSource = join(computed, "app/src/main/java/com/example/myapp/CustomApp.kt");
-    await writeFile(
-      computedSource,
-      (await readFile(computedSource, "utf8")).replace(
-        `"${FIXTURE_KEY}"`,
-        "BuildConfig.CLERK_PUBLISHABLE_KEY",
-      ),
+    editFile(computed, source, (text) =>
+      text.replace(`"${FIXTURE_KEY}"`, "BuildConfig.CLERK_PUBLISHABLE_KEY"),
     );
-    await Bun.$`git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qam computed`
-      .cwd(computed)
-      .quiet();
-    const unknown = await applySetup(await prepareSetup(setup(computed), deps), deps);
+    projectAt(computed).gitCommit();
+    const unknown = await run(computed);
     expect(unknown.status).toBe("manual-steps-required");
     expect(unknown.handoff.remaining).toContainEqual({
       id: "publishable-key",
@@ -278,16 +284,23 @@ describe("Android setup workflow", () => {
 
   test("a dry run never touches the API or keytool", async () => {
     const root = await fixture();
-    const preview = await prepareSetup(setup(root, { remote: undefined, inspectOnly: true }), {
-      api: {
-        fetchApplication: async () => {
-          throw new Error("no");
+    const run = await runAndroidExit(
+      prepareSetup(setup(root, { remote: undefined, inspectOnly: true })),
+      {
+        root,
+        api: {
+          fetchApplication: async () => {
+            throw new Error("no");
+          },
         },
-      } as never,
-      debugKeystore: async () => {
-        throw new Error("no keytool");
+        debugKeystore: keystore(),
       },
-    });
+    );
+    expect(run.exit._tag).toBe("Success");
+    if (run.exit._tag !== "Success") return;
+    const preview = run.exit.value;
+    expect(run.requests).toEqual([]);
+    expect(keytoolRuns(run.spawned)).toEqual([]);
     expect(preview.remote).toBeUndefined();
     expect(preview.identity).toBeUndefined();
     expect(describePreview(preview).remote).toBe("Manual Dashboard setup");
@@ -296,155 +309,159 @@ describe("Android setup workflow", () => {
   test("refuses a stale project before writing", async () => {
     const root = await fixture();
     const { api } = fakeNativeAPI();
-    const deps = { api, debugKeystore: keystore() };
-    const preview = await prepareSetup(setup(root), deps);
-    await writeFile(join(root, "app/build.gradle.kts"), "// changed\n");
-    await expect(applySetup(preview, deps)).rejects.toThrow("changed after its preview");
-    expect(await Bun.file(join(root, "app/src/main/res/values/clerk.xml")).exists()).toBe(false);
+    const deps = { root, api, debugKeystore: keystore() };
+    const preview = await runAndroid(prepareSetup(setup(root)), deps);
+    writeProjectFile(root, "app/build.gradle.kts", "// changed\n");
+    await expect(runAndroid(applySetup(preview), deps)).rejects.toThrow(
+      "changed after its preview",
+    );
+    expect(read(root, "app/src/main/res/values/clerk.xml")).toBeUndefined();
   });
 
   test("rolls back earlier edits when a later write fails, and attempts no remote change", async () => {
     const root = await fixture();
+    const project = projectAt(root);
     const { api, state } = fakeNativeAPI();
-    const deps = { api, debugKeystore: keystore() };
-    const preview = await prepareSetup(setup(root), deps);
-    const manifest = await read(root, "app/src/main/AndroidManifest.xml");
-    const build = await read(root, "app/build.gradle.kts");
+    const deps = { root, api, debugKeystore: keystore() };
+    const preview = await runAndroid(prepareSetup(setup(root)), deps);
+    const manifest = read(root, "app/src/main/AndroidManifest.xml");
+    const build = read(root, "app/build.gradle.kts");
     // The key resource's folder can't be written to, so the last create fails.
-    await mkdir(join(root, "app/src/main/res/values"), { recursive: true });
-    await chmod(join(root, "app/src/main/res/values"), 0o555);
-    let result: Awaited<ReturnType<typeof applySetup>>;
-    try {
-      result = await applySetup(preview, deps);
-    } finally {
-      await chmod(join(root, "app/src/main/res/values"), 0o755);
-    }
+    project.failure = (call) =>
+      call.method === "writeExclusive" && call.path.includes("/res/values/clerk.xml")
+        ? "EACCES"
+        : undefined;
+    const result = await runAndroid(applySetup(preview), deps);
+    project.failure = undefined;
     expect(result.status).toBe("incomplete");
     expect(result.local).toBe("incomplete");
     expect(result.message).toContain("No remote changes were attempted");
-    expect(await read(root, "app/build.gradle.kts")).toBe(build);
-    expect(await read(root, "app/src/main/AndroidManifest.xml")).toBe(manifest);
-    expect(
-      await Bun.file(
-        join(root, "app/src/main/java/com/example/myapp/ClerkApplication.kt"),
-      ).exists(),
-    ).toBe(false);
+    expect(read(root, "app/build.gradle.kts")).toBe(build);
+    expect(read(root, "app/src/main/AndroidManifest.xml")).toBe(manifest);
+    expect(read(root, "app/src/main/java/com/example/myapp/ClerkApplication.kt")).toBeUndefined();
     expect(state.events).toEqual([]);
   });
 
   test("keeps backups for files git can't restore", async () => {
     const root = await fixture();
-    await writeFile(
-      join(root, "app/build.gradle.kts"),
-      `${await read(root, "app/build.gradle.kts")}// local edit\n`,
-    );
+    editFile(root, "app/build.gradle.kts", (source) => `${source}// local edit\n`);
     const { api } = fakeNativeAPI();
-    const deps = { api, debugKeystore: keystore() };
-    const preview = await prepareSetup(setup(root), deps);
+    const deps = { root, api, debugKeystore: keystore() };
+    const preview = await runAndroid(prepareSetup(setup(root)), deps);
     expect(preview.dirtyFiles).toEqual(["app/build.gradle.kts"]);
-    const result = await applySetup(preview, deps);
+    const result = await runAndroid(applySetup(preview), deps);
     expect(result.backups).toHaveLength(1);
     expect(result.backups[0]).toStartWith(".clerk/backups/app--build.gradle.kts.clerk-backup-");
-    expect(await read(root, result.backups[0]!)).toContain("// local edit");
+    expect(read(root, result.backups[0]!)).toContain("// local edit");
   });
 
   test("keeps the backup of an assume-unchanged file, whose edits git status hides", async () => {
     const root = await fixture();
-    await writeFile(
-      join(root, "app/build.gradle.kts"),
-      `${await read(root, "app/build.gradle.kts")}// local edit\n`,
-    );
-    await Bun.$`git update-index --assume-unchanged app/build.gradle.kts`.cwd(root).quiet();
+    editFile(root, "app/build.gradle.kts", (source) => `${source}// local edit\n`);
+    const hidden = (spawned: SpawnedCommand) => spawned.args.at(-1) === "app/build.gradle.kts";
+    // git status reports nothing for the file, and git ls-files -v marks it "h", not "H".
+    const scenario = {
+      spawn: (spawned: SpawnedCommand) =>
+        isGit(spawned, "status") && hidden(spawned)
+          ? { stdout: "" }
+          : isGit(spawned, "ls-files") && hidden(spawned)
+            ? { stdout: "h app/build.gradle.kts\n" }
+            : undefined,
+    };
     const { api } = fakeNativeAPI();
-    const deps = { api, debugKeystore: keystore() };
-    const preview = await prepareSetup(setup(root), deps);
+    const deps = { root, api, debugKeystore: keystore() };
+    const preview = await runAndroid(prepareSetup(setup(root)), deps, scenario);
     expect(preview.dirtyFiles).toEqual([]);
-    const result = await applySetup(preview, deps);
+    const result = await runAndroid(applySetup(preview), deps, scenario);
     const backup = result.backups.find((path) => path.includes("build.gradle.kts"));
     expect(backup).toBeDefined();
-    expect(await read(root, backup!)).toContain("// local edit");
+    expect(read(root, backup!)).toContain("// local edit");
   });
 
   test("keeps backups when the Git status can't be read", async () => {
     const root = await fixture();
-    await writeFile(
-      join(root, "app/build.gradle.kts"),
-      `${await read(root, "app/build.gradle.kts")}// local edit\n`,
-    );
+    editFile(root, "app/build.gradle.kts", (source) => `${source}// local edit\n`);
     // A config git status rejects but git ls-files ignores: the file is tracked, yet whether it
     // was clean is unknown, so its backup must survive.
-    await Bun.$`git config status.showUntrackedFiles bogus`.cwd(root).quiet();
+    const scenario = {
+      spawn: (spawned: SpawnedCommand) =>
+        isGit(spawned, "status")
+          ? { exitCode: 128, stderr: "fatal: bad config variable 'status.showuntrackedfiles'\n" }
+          : undefined,
+    };
     const { api } = fakeNativeAPI();
-    const deps = { api, debugKeystore: keystore() };
-    const preview = await prepareSetup(setup(root), deps);
+    const deps = { root, api, debugKeystore: keystore() };
+    const preview = await runAndroid(prepareSetup(setup(root)), deps, scenario);
     expect(preview.dirtyFiles).toEqual([]);
     expect(preview.cleanGitFiles).toEqual([]);
-    const result = await applySetup(preview, deps);
+    const result = await runAndroid(applySetup(preview), deps, scenario);
     const backup = result.backups.find((path) => path.includes("build.gradle.kts"));
     expect(backup).toBeDefined();
-    expect(await read(root, backup!)).toContain("// local edit");
+    expect(read(root, backup!)).toContain("// local edit");
   });
 
   test("keeps backups when there is no git executable", async () => {
     const root = await fixture();
     const { api } = fakeNativeAPI();
-    const deps = { api, debugKeystore: keystore() };
-    // A PATH with no git on it: Bun.spawn throws, which must read as "not a Git project".
-    const path = process.env.PATH;
-    process.env.PATH = root;
-    try {
-      const preview = await prepareSetup(setup(root), deps);
-      expect(preview.dirtyFiles).toEqual([]);
-      const result = await applySetup(preview, deps);
-      expect(result.local).toBe("updated");
-      expect(result.backups).toHaveLength(2);
-      for (const backup of result.backups) expect(backup).toStartWith(".clerk/backups/");
-    } finally {
-      process.env.PATH = path;
-    }
+    const deps = { root, api, debugKeystore: keystore() };
+    // No git on PATH: the spawn fails, which must read as "not a Git project".
+    const scenario = {
+      spawn: (spawned: SpawnedCommand) =>
+        spawned.command === "git" ? { notFound: true } : undefined,
+    };
+    const preview = await runAndroid(prepareSetup(setup(root)), deps, scenario);
+    expect(preview.dirtyFiles).toEqual([]);
+    const result = await runAndroid(applySetup(preview), deps, scenario);
+    expect(result.local).toBe("updated");
+    expect(result.backups).toHaveLength(2);
+    expect(result.backups.filter((backup) => !backup.startsWith(".clerk/backups/"))).toEqual([]);
   });
 
   test("keeps local edits and reports an incomplete registration when Clerk fails", async () => {
     const root = await fixture();
     const { api, state } = fakeNativeAPI();
     state.failEnable = true;
-    const deps = { api, debugKeystore: keystore() };
-    const result = await applySetup(await prepareSetup(setup(root), deps), deps);
+    const deps = { root, api, debugKeystore: keystore() };
+    const result = await runAndroid(
+      applySetup(await runAndroid(prepareSetup(setup(root)), deps)),
+      deps,
+    );
     expect(result).toMatchObject({ status: "incomplete", local: "updated", remote: "incomplete" });
     expect(result.message).toContain("rerun setup with the same application");
-    expect(await Bun.file(join(root, "app/src/main/res/values/clerk.xml")).exists()).toBe(true);
+    expect(read(root, "app/src/main/res/values/clerk.xml")).toBeDefined();
     // The rerun reconciles: the registration exists, only Native API is left.
     state.failEnable = false;
-    const again = await prepareSetup(setup(root), deps);
+    const again = await runAndroid(prepareSetup(setup(root)), deps);
     expect(again.remote?.actions).toEqual(["enable-native-api"]);
-    expect((await applySetup(again, deps)).remote).toBe("verified");
+    expect((await runAndroid(applySetup(again), deps)).remote).toBe("verified");
   });
 
   test("refuses a Kotlin compiler the SDK can't be consumed by", async () => {
     const root = await fixture({ kotlin: "2.2.21" });
     const { api } = fakeNativeAPI();
-    await expect(prepareSetup(setup(root), { api, debugKeystore: keystore() })).rejects.toThrow(
-      "Kotlin 2.2.21",
+    await expect(
+      runAndroid(prepareSetup(setup(root)), { root, api, debugKeystore: keystore() }),
+    ).rejects.toThrow("Kotlin 2.2.21");
+    const preview = await runAndroid(
+      prepareSetup(setup(root, { remote: undefined, inspectOnly: true })),
+      { root, api },
     );
-    const preview = await prepareSetup(setup(root, { remote: undefined, inspectOnly: true }), {
-      api,
-    });
     expect(preview.kotlinCheck.status).toBe("fail");
   });
 
   test("an SDK below the baseline is reported, not replaced", async () => {
     const root = await fixture({ clerk: { product: "core", version: "1.1.7" } });
     const { api } = fakeNativeAPI();
-    const deps = { api, debugKeystore: keystore() };
-    const preview = await prepareSetup(setup(root), deps);
+    const deps = { root, api, debugKeystore: keystore() };
+    const preview = await runAndroid(prepareSetup(setup(root)), deps);
     expect(preview.sdk).toMatchObject({
       type: "skip",
       skipReason: expect.stringContaining("below the 1.3.0 baseline"),
     });
-    const result = await applySetup(preview, deps);
+    const result = await runAndroid(applySetup(preview), deps);
     expect(result.status).toBe("manual-steps-required");
     expect(result.handoff.remaining.map((item) => item.id)).toContain("sdk-version");
-    expect(await read(root, "app/build.gradle.kts")).toContain("clerk-android-api:1.1.7");
+    expect(read(root, "app/build.gradle.kts")).toContain("clerk-android-api:1.1.7");
   });
 
   test("an SDK below the baseline still gets its minSdk raised, and no orphan catalog entries", async () => {
@@ -453,30 +470,31 @@ describe("Android setup workflow", () => {
       minSdk: 21,
       clerk: { product: "core", version: "1.1.7" },
     });
-    const catalog = await read(root, "gradle/libs.versions.toml");
+    const catalog = read(root, "gradle/libs.versions.toml");
     const { api } = fakeNativeAPI();
-    const deps = { api, debugKeystore: keystore() };
-    const preview = await prepareSetup(setup(root), deps);
+    const deps = { root, api, debugKeystore: keystore() };
+    const preview = await runAndroid(prepareSetup(setup(root)), deps);
     expect(preview.sdk).toMatchObject({
       type: "modify",
       description: "Raise minSdk from 21 to 24",
     });
-    const result = await applySetup(preview, deps);
+    const result = await runAndroid(applySetup(preview), deps);
     expect(result.changedFiles).not.toContain("gradle/libs.versions.toml");
-    expect(await read(root, "gradle/libs.versions.toml")).toBe(catalog);
-    expect(await read(root, "app/build.gradle.kts")).toContain("minSdk = 24");
+    expect(read(root, "gradle/libs.versions.toml")).toBe(catalog);
+    expect(read(root, "app/build.gradle.kts")).toContain("minSdk = 24");
     expect(result.handoff.remaining.map((item) => item.id)).toContain("sdk-version");
   });
 
   test("the UI artifact adds the sign-in UI task behind user intent", async () => {
     const root = await fixture({ catalog: true });
     const { api } = fakeNativeAPI();
-    const deps = { api, debugKeystore: keystore() };
-    const result = await applySetup(await prepareSetup(setup(root, { sdk: "ui" }), deps), deps);
-    expect(result.changedFiles[0]).toBe("gradle/libs.versions.toml");
-    expect(await read(root, "app/build.gradle.kts")).toContain(
-      "implementation(libs.clerk.android.ui)",
+    const deps = { root, api, debugKeystore: keystore() };
+    const result = await runAndroid(
+      applySetup(await runAndroid(prepareSetup(setup(root, { sdk: "ui" })), deps)),
+      deps,
     );
+    expect(result.changedFiles[0]).toBe("gradle/libs.versions.toml");
+    expect(read(root, "app/build.gradle.kts")).toContain("implementation(libs.clerk.android.ui)");
     expect(result.handoff.tasks.find((task) => task.id === "optional-sign-in-ui")).toMatchObject({
       status: "requires-user-intent",
       requiresUserIntent: true,
@@ -494,9 +512,9 @@ describe("native Sign in with Google", () => {
     const root = await fixture();
     const { api, state } = fakeNativeAPI();
     const google = fakeGoogleAPI({ enabled: false });
-    const deps = { api, googleAPI: google.api, debugKeystore: keystore() };
-    const preview = await prepareSetup(
-      setup(root, { signInWithGoogle: true, googleCredentials }),
+    const deps = { root, api, googleAPI: google.api, debugKeystore: keystore() };
+    const preview = await runAndroid(
+      prepareSetup(setup(root, { signInWithGoogle: true, googleCredentials })),
       deps,
     );
     expect(preview.google).toMatchObject({ status: "ready", credentials: "required" });
@@ -504,7 +522,7 @@ describe("native Sign in with Google", () => {
     const described = JSON.stringify(describePreview(preview));
     expect(described).not.toContain(FAKE_GOOGLE_CLIENT_SECRET);
     expect(described).toContain("googleCloudSteps");
-    const result = await applySetup(preview, deps);
+    const result = await runAndroid(applySetup(preview), deps);
     expect(result).toMatchObject({
       status: "requires-build-and-verification",
       remote: "verified",
@@ -535,13 +553,13 @@ describe("native Sign in with Google", () => {
       fingerprints: [RELEASE_FINGERPRINT],
     });
     const google = fakeGoogleAPI({ enabled: false });
-    const deps = { api, googleAPI: google.api, debugKeystore: keystore() };
-    const preview = await prepareSetup(
-      setup(root, { signInWithGoogle: true, googleCredentials }),
+    const deps = { root, api, googleAPI: google.api, debugKeystore: keystore() };
+    const preview = await runAndroid(
+      prepareSetup(setup(root, { signInWithGoogle: true, googleCredentials })),
       deps,
     );
     expect(preview.remote?.blocker).toContain(DEBUG_FINGERPRINT);
-    const result = await applySetup(preview, deps);
+    const result = await runAndroid(applySetup(preview), deps);
     expect(result).toMatchObject({
       status: "manual-steps-required",
       remote: "manual",
@@ -556,13 +574,15 @@ describe("native Sign in with Google", () => {
     const root = await fixture();
     const { api } = fakeNativeAPI();
     const google = fakeGoogleAPI({ enabled: true, client_id: "" });
-    const deps = { api, googleAPI: google.api, debugKeystore: keystore() };
-    const error = await prepareSetup(setup(root, { signInWithGoogle: true }), deps).catch(
-      (e: unknown) => e,
-    );
-    expect(error).toBeInstanceOf(GoogleCredentialsRequired);
-    expect((error as GoogleCredentialsRequired).steps.join(" ")).toContain("com.example.myapp");
-    expect((error as GoogleCredentialsRequired).frontendHost).toBe("fixture.clerk.accounts.dev");
+    const deps = { root, api, googleAPI: google.api, debugKeystore: keystore() };
+    const error = await runAndroid(
+      prepareSetup(setup(root, { signInWithGoogle: true })),
+      deps,
+    ).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AndroidGoogleCredentialsRequiredError);
+    const required = requiredGoogleCredentials(error as AndroidGoogleCredentialsRequiredError);
+    expect(required.steps.join(" ")).toContain("com.example.myapp");
+    expect(required.frontendHost).toBe("fixture.clerk.accounts.dev");
   });
 
   test("keeps an existing Web client and only enables the connection", async () => {
@@ -573,10 +593,10 @@ describe("native Sign in with Google", () => {
       client_id: FAKE_GOOGLE_CLIENT_ID,
       client_secret: "KEEP",
     });
-    const deps = { api, googleAPI: google.api, debugKeystore: keystore() };
-    const preview = await prepareSetup(setup(root, { signInWithGoogle: true }), deps);
+    const deps = { root, api, googleAPI: google.api, debugKeystore: keystore() };
+    const preview = await runAndroid(prepareSetup(setup(root, { signInWithGoogle: true })), deps);
     expect(preview.google?.credentials).toBe("satisfied");
-    expect((await applySetup(preview, deps)).google).toBe("verified");
+    expect((await runAndroid(applySetup(preview), deps)).google).toBe("verified");
     expect(google.state.patches).toEqual([{ enabled: true, authenticatable: true }]);
   });
 
@@ -593,9 +613,9 @@ describe("native Sign in with Google", () => {
         client_id: "999999999999-existing.apps.googleusercontent.com",
         client_secret: "KEEP",
       });
-      const deps = { api, googleAPI: google.api, debugKeystore: keystore() };
-      const error = await prepareSetup(
-        setup(root, { signInWithGoogle: true, googleCredentials }),
+      const deps = { root, api, googleAPI: google.api, debugKeystore: keystore() };
+      const error = await runAndroid(
+        prepareSetup(setup(root, { signInWithGoogle: true, googleCredentials })),
         deps,
       ).catch((caught: unknown) => caught);
       expect((error as Error).message).toContain("999999999999-existing");
@@ -609,9 +629,14 @@ describe("native Sign in with Google", () => {
     const root = await fixture();
     const { api } = fakeNativeAPI();
     const google = fakeGoogleAPI({ enabled: true, client_id: FAKE_GOOGLE_CLIENT_ID });
-    const deps = { api, googleAPI: google.api, debugKeystore: keystore() };
-    const result = await applySetup(
-      await prepareSetup(setup(root, { signInWithGoogle: true, googleCredentials }), deps),
+    const deps = { root, api, googleAPI: google.api, debugKeystore: keystore() };
+    const result = await runAndroid(
+      applySetup(
+        await runAndroid(
+          prepareSetup(setup(root, { signInWithGoogle: true, googleCredentials })),
+          deps,
+        ),
+      ),
       deps,
     );
     expect(result.google).toBe("verified");
@@ -622,9 +647,9 @@ describe("native Sign in with Google", () => {
     const root = await fixture();
     const { api } = fakeNativeAPI();
     const google = fakeGoogleAPI({ enabled: true, client_id: FAKE_GOOGLE_CLIENT_ID });
-    const deps = { api, googleAPI: google.api, debugKeystore: keystore() };
-    const result = await applySetup(
-      await prepareSetup(setup(root, { signInWithGoogle: true }), deps),
+    const deps = { root, api, googleAPI: google.api, debugKeystore: keystore() };
+    const result = await runAndroid(
+      applySetup(await runAndroid(prepareSetup(setup(root, { signInWithGoogle: true })), deps)),
       deps,
     );
     expect(result.google).toBe("verified");
@@ -635,28 +660,30 @@ describe("native Sign in with Google", () => {
     const root = await fixture();
     const { api } = fakeNativeAPI();
     const google = fakeGoogleAPI({ enabled: true });
-    const deps = { api, googleAPI: google.api, debugKeystore: keystore() };
-    const preview = await prepareSetup(
-      setup(root, { checkGoogleConnection: true, signInWithGoogle: false }),
+    const deps = { root, api, googleAPI: google.api, debugKeystore: keystore() };
+    const preview = await runAndroid(
+      prepareSetup(setup(root, { checkGoogleConnection: true, signInWithGoogle: false })),
       deps,
     );
     expect(preview.google).toBeUndefined();
     expect(preview.googleWarning).toContain("declined");
     // An app on the core artifact may never use Google: the warning is printed, not a step.
-    const result = await applySetup(preview, deps);
+    const result = await runAndroid(applySetup(preview), deps);
     expect(result.status).toBe("requires-build-and-verification");
     expect(result.handoff.remaining.map((item) => item.id)).not.toContain("google-provider-review");
     expect(google.state.events).toEqual([]);
     // The UI artifact renders a Google button, so there it is a remaining step.
     const ui = await fixture();
-    const uiPreview = await prepareSetup(
-      setup(ui, { sdk: "ui", checkGoogleConnection: true, signInWithGoogle: false }),
-      deps,
+    const uiDeps = { ...deps, root: ui };
+    const uiPreview = await runAndroid(
+      prepareSetup(setup(ui, { sdk: "ui", checkGoogleConnection: true, signInWithGoogle: false })),
+      uiDeps,
     );
-    const uiResult = await applySetup(uiPreview, deps);
+    const uiResult = await runAndroid(applySetup(uiPreview), uiDeps);
     expect(uiResult.status).toBe("manual-steps-required");
     expect(uiResult.handoff.remaining.map((item) => item.id)).toContain("google-provider-review");
-    const silent = await prepareSetup(setup(root, { checkGoogleConnection: true }), {
+    const silent = await runAndroid(prepareSetup(setup(root, { checkGoogleConnection: true })), {
+      root,
       api,
       googleAPI: fakeGoogleAPI({ enabled: false }).api,
       debugKeystore: keystore(),
@@ -669,14 +696,15 @@ describe("native Sign in with Google", () => {
     const { api, state } = fakeNativeAPI();
     const google = fakeGoogleAPI({ enabled: true, authenticatable: false });
     await expect(
-      prepareSetup(setup(root, { signInWithGoogle: true, googleCredentials }), {
+      runAndroid(prepareSetup(setup(root, { signInWithGoogle: true, googleCredentials })), {
+        root,
         api,
         googleAPI: google.api,
         debugKeystore: keystore(),
       }),
     ).rejects.toThrow("needs review in Clerk");
     expect(state.events).toEqual([]);
-    expect(await Bun.file(join(root, "app/src/main/res/values/clerk.xml")).exists()).toBe(false);
+    expect(read(root, "app/src/main/res/values/clerk.xml")).toBeUndefined();
   });
 
   test("a failed Google write leaves registration verified and reports the Google step", async () => {
@@ -684,9 +712,14 @@ describe("native Sign in with Google", () => {
     const { api } = fakeNativeAPI();
     const google = fakeGoogleAPI({ enabled: false });
     google.state.failPatch = true;
-    const deps = { api, googleAPI: google.api, debugKeystore: keystore() };
-    const result = await applySetup(
-      await prepareSetup(setup(root, { signInWithGoogle: true, googleCredentials }), deps),
+    const deps = { root, api, googleAPI: google.api, debugKeystore: keystore() };
+    const result = await runAndroid(
+      applySetup(
+        await runAndroid(
+          prepareSetup(setup(root, { signInWithGoogle: true, googleCredentials })),
+          deps,
+        ),
+      ),
       deps,
     );
     expect(result).toMatchObject({
@@ -704,13 +737,13 @@ describe("native Sign in with Google", () => {
     const root = await fixture();
     const { api } = fakeNativeAPI();
     const google = fakeGoogleAPI({ enabled: false });
-    const deps = { api, googleAPI: google.api, debugKeystore: keystore() };
-    const preview = await prepareSetup(
-      setup(root, { signInWithGoogle: true, googleCredentials }),
+    const deps = { root, api, googleAPI: google.api, debugKeystore: keystore() };
+    const preview = await runAndroid(
+      prepareSetup(setup(root, { signInWithGoogle: true, googleCredentials })),
       deps,
     );
     google.state.connection = { enabled: false, authenticatable: false };
-    const result = await applySetup(preview, deps);
+    const result = await runAndroid(applySetup(preview), deps);
     expect(result.google).toBe("incomplete");
     expect(result.message).toContain("changed after the preview");
     expect(google.state.events).toEqual([]);
@@ -719,7 +752,9 @@ describe("native Sign in with Google", () => {
   test("Sign in with Google needs a chosen application", async () => {
     const root = await fixture();
     await expect(
-      prepareSetup(setup(root, { remote: undefined, signInWithGoogle: true }), {}),
+      runAndroid(prepareSetup(setup(root, { remote: undefined, signInWithGoogle: true })), {
+        root,
+      }),
     ).rejects.toThrow("explicitly selected Clerk application");
   });
 });

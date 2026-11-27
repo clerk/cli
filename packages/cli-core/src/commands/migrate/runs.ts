@@ -7,11 +7,14 @@
  */
 
 import path from "node:path";
-import { bold, dim, green, red, yellow } from "../../startup/color.ts";
-import { throwUsageError } from "../../lib/errors.ts";
-import { recordMigrateSource, recordMigrateTarget } from "./telemetry.ts";
+import { Effect } from "effect";
+import { UsageError } from "../../lib/errors.ts";
 import { quoteArg } from "../../lib/json-body.ts";
-import { log } from "../../lib/log.ts";
+import { Log } from "../../lib/log.ts";
+import { MainLayer, runCliEffect } from "../../lib/runtime.ts";
+import { bold, dim, green, red, yellow } from "../../startup/color.ts";
+import { Telemetry } from "../../lib/telemetry.ts";
+import { recordMigrateSource } from "./telemetry.ts";
 import { tallyError, WITHOUT_IDENTIFIER_WARNING, WITHOUT_PHONE_WARNING } from "./lib/failures.ts";
 import {
   hasRetryableUsers,
@@ -40,6 +43,8 @@ import { describeTarget, isStandInInstanceId, laterCarry } from "./lib/target.ts
 export type RunsOptions = {
   json?: boolean;
   runsDir?: string;
+  /** Where relative paths resolve from; the process's cwd unless given. */
+  cwd?: string;
 };
 
 /** How many users of each list `runs <id>` prints before pointing at the file. */
@@ -80,9 +85,9 @@ function formatCounts(record: RunRecord): string {
   return parts.join(", ");
 }
 
-function fileLabel(record: RunRecord): string {
+function fileLabel(record: RunRecord, cwd: string): string {
   if (!record.file) return "";
-  const relative = path.relative(process.cwd(), record.file.path);
+  const relative = path.relative(cwd, record.file.path);
   return relative.startsWith("..") ? record.file.path : relative;
 }
 
@@ -156,10 +161,13 @@ function continueCommand(record: RunRecord, carry: string[]): string | undefined
  * unchanged, and no undo of it exists. An unfinished undo makes an import
  * refuse; a finished one that never marked the run makes it start a new one.
  */
-function continuesThisRun(runsDir: string, record: RunRecord): boolean {
+const continuesThisRun = Effect.fn("migrate.runs.continuesThisRun")(function* (
+  runsDir: string,
+  record: RunRecord,
+) {
   const file = record.file;
   if (!file) return false;
-  const runs = listRuns(runsDir);
+  const runs = yield* listRuns(runsDir);
   // An import also takes a run recorded under its key's stand-in ID. Without
   // the key, a stand-in on either side may be the same instance: offering the
   // continue then could send the user to a newer run instead.
@@ -172,30 +180,36 @@ function continuesThisRun(runsDir: string, record: RunRecord): boolean {
   );
   if (newest?.id !== record.id) return false;
   if (undosOf(runs, record.id).length > 0) return false;
-  try {
-    return sha256File(file.path) === file.sha256;
-  } catch (error) {
-    log.debug(`migrate: could not read ${file.path} to check it is unchanged: ${String(error)}`);
-    return false;
-  }
-}
+  return yield* sha256File(file.path).pipe(
+    Effect.map((sha256) => sha256 === file.sha256),
+    Effect.catchTag("ProjectFileError", (error) =>
+      Log.use((log) =>
+        log.debug(
+          `migrate: could not read ${file.path} to check it is unchanged: ${String(error.cause)}`,
+        ),
+      ).pipe(Effect.as(false)),
+    ),
+  );
+});
 
 /**
  * What to run after reading about this run. `carry` is the runs folder this
  * listing read, and the target flags the record says the import used.
  */
-function nextCommands(
+const nextCommands = Effect.fn("migrate.runs.nextCommands")(function* (
   runsDir: string,
   record: RunRecord,
   state: RunState,
   carry: string[],
   latest: UserLine[],
-): string[] {
+) {
   if (state === "running") return [];
   if (record.kind === "import" && state !== "undone") {
     const undo = `Run \`${undoCommand(record.id, carry)}\` to delete the users it created`;
     const again = continueCommand(record, carry);
-    if (!again || state === "complete" || !continuesThisRun(runsDir, record)) return [undo];
+    if (!again || state === "complete" || !(yield* continuesThisRun(runsDir, record))) {
+      return [undo];
+    }
     if (state === "partial" && !hasRetryableUsers(record, latest)) return [undo];
     // Continuing is what a stopped run is for: the same file, source, and
     // target pick it up where it left off.
@@ -210,21 +224,25 @@ function nextCommands(
     return [`Run \`${undoCommand(record.undoes, carry)}\` to retry the users that failed`];
   }
   return [];
-}
+});
 
-function listJson(runsDir: string, records: RunRecord[]) {
-  return {
-    runsDir,
-    runs: records.map((record) => ({ ...record, state: runState(runsDir, record) })),
-  };
-}
+/** Each record with how it stands now. */
+const withStates = (runsDir: string, records: RunRecord[]) =>
+  Effect.forEach(records, (record) =>
+    Effect.map(runState(runsDir, record), (state) => ({ ...record, state })),
+  );
 
-function printList(runsDir: string, records: RunRecord[]): void {
-  log.info(`Runs folder: ${runsDir}`);
-  log.blank();
+const printList = Effect.fn("migrate.runs.printList")(function* (
+  runsDir: string,
+  records: (RunRecord & { state: RunState })[],
+  cwd: string,
+) {
+  const log = yield* Log;
+  yield* log.info(`Runs folder: ${runsDir}`);
+  yield* log.blank;
 
   if (records.length === 0) {
-    log.info("No migration runs yet.");
+    yield* log.info("No migration runs yet.");
     return;
   }
 
@@ -234,30 +252,34 @@ function printList(runsDir: string, records: RunRecord[]): void {
       record.id,
       formatDate(record.startedAt),
       record.kind,
-      colorState(runState(runsDir, record)),
+      colorState(record.state),
       describeTarget(record.target),
-      fileLabel(record),
+      fileLabel(record, cwd),
       formatCounts(record),
     ]),
   ];
-  for (const line of pad(rows)) log.info(line);
-  log.blank();
-  log.info(dim(plural(records.length, "run")));
-}
+  for (const line of pad(rows)) yield* log.info(line);
+  yield* log.blank;
+  yield* log.info(dim(plural(records.length, "run")));
+});
 
 /**
  * The users an undo of this import deleted. Undo writes its `deleted` lines to
  * its own run: such a user is gone, whatever the import's last line says.
  */
-function deletedByUndo(runsDir: string, records: RunRecord[], importId: string): Set<string> {
-  return new Set(
-    undosOf(records, importId).flatMap((undo) =>
-      [...latestUserLines(runsDir, undo.id).values()]
-        .filter((line) => line.status === "deleted")
-        .map((line) => line.sourceId),
-    ),
-  );
-}
+const deletedByUndo = Effect.fn("migrate.runs.deletedByUndo")(function* (
+  runsDir: string,
+  records: RunRecord[],
+  importId: string,
+) {
+  const deleted = new Set<string>();
+  for (const undo of undosOf(records, importId)) {
+    for (const line of (yield* latestUserLines(runsDir, undo.id)).values()) {
+      if (line.status === "deleted") deleted.add(line.sourceId);
+    }
+  }
+  return deleted;
+});
 
 /**
  * The run with the counts `runs` shows, which follow its lists: a user an undo
@@ -265,12 +287,16 @@ function deletedByUndo(runsDir: string, records: RunRecord[], importId: string):
  * is undone in full, both are zero. An unconfirmed user an undo deleted was
  * found by the run's marker, so the import did create it: it counts as created.
  */
-function shownRun(runsDir: string, record: RunRecord, records: RunRecord[]): RunRecord {
-  const live = withLiveCounts(runsDir, record);
-  const deleted = deletedByUndo(runsDir, records, record.id);
-  const inFull = undoneInFull(runsDir, record, records);
+const shownRun = Effect.fn("migrate.runs.shownRun")(function* (
+  runsDir: string,
+  record: RunRecord,
+  records: RunRecord[],
+) {
+  const live = yield* withLiveCounts(runsDir, record);
+  const deleted = yield* deletedByUndo(runsDir, records, record.id);
+  const inFull = yield* undoneInFull(runsDir, record, records);
   if (deleted.size === 0 && !inFull) return live;
-  const lines = [...latestUserLines(runsDir, record.id).values()];
+  const lines = [...(yield* latestUserLines(runsDir, record.id)).values()];
   const kept = inFull ? [] : lines.filter((line) => !deleted.has(line.sourceId));
   const creating = kept.filter((line) => line.status === "creating").length;
   const pending = kept.filter(
@@ -288,19 +314,24 @@ function shownRun(runsDir: string, record: RunRecord, records: RunRecord[]): Run
       ...(creating > 0 ? { creating } : {}),
       ...(pending > 0 ? { pending } : {}),
     },
-  };
-}
+  } satisfies RunRecord;
+});
 
 /** One run in full: `--json` prints it, and `printRun` renders it. */
-function showJson(runsDir: string, record: RunRecord, carry: string[]) {
-  const lines = [...latestUserLines(runsDir, record.id).values()];
-  const state = runState(runsDir, record);
+const showJson = Effect.fn("migrate.runs.showJson")(function* (
+  runsDir: string,
+  record: RunRecord,
+  carry: string[],
+  records: RunRecord[],
+) {
+  const lines = [...(yield* latestUserLines(runsDir, record.id)).values()];
+  const state = yield* runState(runsDir, record);
   // The undo's `deleted` lines are its own run's: these users are gone, so
   // nothing they were imported without is worth a warning. Once the run is
   // undone in full, no user with the marker is left: undo looked up each
   // in-flight one by the run's marker and deleted what it found.
-  const inFull = undoneInFull(runsDir, record);
-  const deleted = deletedByUndo(runsDir, listRuns(runsDir), record.id);
+  const inFull = yield* undoneInFull(runsDir, record, records);
+  const deleted = yield* deletedByUndo(runsDir, records, record.id);
   const left = (status: UserLine["status"]) =>
     inFull ? [] : lines.filter((line) => line.status === status && !deleted.has(line.sourceId));
   const created = left("created");
@@ -309,7 +340,7 @@ function showJson(runsDir: string, record: RunRecord, carry: string[]) {
   return {
     runsDir,
     run: { ...record, state },
-    next: nextCommands(runsDir, record, state, carry, lines),
+    next: yield* nextCommands(runsDir, record, state, carry, lines),
     // Only the unconfirmed users still listed: for the rest, "a re-run checks" no longer holds.
     errors: errorBreakdown([...failed, ...unconfirmed]),
     warnings: warningBreakdown(created),
@@ -321,27 +352,38 @@ function showJson(runsDir: string, record: RunRecord, carry: string[]) {
     skipped: lines.filter((line) => line.status === "skipped"),
     unconfirmed,
   };
-}
+});
 
-function printUsers(title: string, lines: UserLine[], usersFile: string): void {
+const printUsers = Effect.fn("migrate.runs.printUsers")(function* (
+  title: string,
+  lines: UserLine[],
+  usersFile: string,
+) {
   if (lines.length === 0) return;
-  log.blank();
-  log.info(bold(`${title} (${lines.length})`));
+  const log = yield* Log;
+  yield* log.blank;
+  yield* log.info(bold(`${title} (${lines.length})`));
   for (const line of lines.slice(0, USER_LIST_LIMIT)) {
     const why = line.reason ?? line.error ?? "";
-    log.info(`  ${line.sourceId}${why ? dim(`  ${why}`) : ""}`);
+    yield* log.info(`  ${line.sourceId}${why ? dim(`  ${why}`) : ""}`);
   }
   if (lines.length > USER_LIST_LIMIT) {
-    log.info(dim(`  …and ${lines.length - USER_LIST_LIMIT} more in ${usersFile}`));
+    yield* log.info(dim(`  …and ${lines.length - USER_LIST_LIMIT} more in ${usersFile}`));
   }
-}
+});
 
-function printRun(runsDir: string, record: RunRecord, carry: string[]): void {
-  const view = showJson(runsDir, record, carry);
+const printRun = Effect.fn("migrate.runs.printRun")(function* (
+  runsDir: string,
+  record: RunRecord,
+  carry: string[],
+  records: RunRecord[],
+) {
+  const log = yield* Log;
+  const view = yield* showJson(runsDir, record, carry, records);
   const usersFile = path.join(runDir(runsDir, record.id), USERS_FILE);
 
-  log.info(`Runs folder: ${runsDir}`);
-  log.blank();
+  yield* log.info(`Runs folder: ${runsDir}`);
+  yield* log.blank;
   const header: [string, string | undefined][] = [
     ["Run", record.id],
     ["Kind", record.kind],
@@ -359,61 +401,94 @@ function printRun(runsDir: string, record: RunRecord, carry: string[]): void {
   ];
   const shown = header.filter((entry): entry is [string, string] => Boolean(entry[1]));
   const width = Math.max(...shown.map(([label]) => label.length)) + 2;
-  for (const [label, value] of shown) log.info(`${bold(label.padEnd(width))}${value}`);
+  for (const [label, value] of shown) yield* log.info(`${bold(label.padEnd(width))}${value}`);
 
   if (view.errors.length > 0) {
-    log.blank();
-    log.info(bold("Error breakdown"));
+    yield* log.blank;
+    yield* log.info(bold("Error breakdown"));
     for (const { error, count } of view.errors) {
-      log.info(`  ${red(String(count))} ${count === 1 ? "user" : "users"}: ${error}`);
+      yield* log.info(`  ${red(String(count))} ${count === 1 ? "user" : "users"}: ${error}`);
     }
   }
 
   if (view.warnings.length > 0) {
-    log.blank();
-    log.info(bold("Warnings"));
+    yield* log.blank;
+    yield* log.info(bold("Warnings"));
     for (const { warning, count } of view.warnings) {
-      log.info(`  ${yellow(String(count))} ${count === 1 ? "user" : "users"}: ${warning}`);
+      yield* log.info(`  ${yellow(String(count))} ${count === 1 ? "user" : "users"}: ${warning}`);
     }
   }
 
-  printUsers("Failed", view.failed, usersFile);
-  printUsers("Imported without an email or phone Clerk refused", view.importedWithout, usersFile);
-  printUsers("Identifiers left to attach", view.leftToAttach, usersFile);
+  yield* printUsers("Failed", view.failed, usersFile);
+  yield* printUsers(
+    "Imported without an email or phone Clerk refused",
+    view.importedWithout,
+    usersFile,
+  );
+  yield* printUsers("Identifiers left to attach", view.leftToAttach, usersFile);
   // A run with an undo is not continued: undoing again looks them up.
-  const checks = undosOf(listRuns(runsDir), record.id).length > 0 ? "the undo" : "a continue";
-  printUsers(
+  const checks = undosOf(records, record.id).length > 0 ? "the undo" : "a continue";
+  yield* printUsers(
     `Not confirmed (Clerk may have created them; ${checks} checks)`,
     view.unconfirmed,
     usersFile,
   );
-  printUsers("Skipped", view.skipped, usersFile);
+  yield* printUsers("Skipped", view.skipped, usersFile);
 
-  log.blank();
-  log.info(dim(`Every outcome: ${usersFile}`));
-  for (const step of view.next) log.info(`  → ${step}`);
-}
+  yield* log.blank;
+  yield* log.info(dim(`Every outcome: ${usersFile}`));
+  for (const step of view.next) yield* log.info(`  → ${step}`);
+});
 
-export async function runs(id: string | undefined, options: RunsOptions = {}): Promise<void> {
-  const runsDir = await resolveRunsDir(options.runsDir);
+/** `clerk migrate runs [run-id]` as an Effect program. */
+export const runsProgram = Effect.fn("migrate.runs")(function* (
+  id: string | undefined,
+  options: RunsOptions,
+) {
+  const log = yield* Log;
+  const cwd = options.cwd ?? process.cwd();
+  const runsDir = yield* resolveRunsDir(options.runsDir, { cwd });
 
-  const all = listRuns(runsDir);
+  const all = yield* listRuns(runsDir);
   if (id === undefined) {
-    const records = all.map((record) => shownRun(runsDir, record, all));
-    if (options.json) log.data(JSON.stringify(listJson(runsDir, records), null, 2));
-    else printList(runsDir, records);
+    const records = yield* withStates(
+      runsDir,
+      yield* Effect.forEach(all, (record) => shownRun(runsDir, record, all)),
+    );
+    if (options.json) {
+      yield* log.data(JSON.stringify({ runsDir, runs: records }, null, 2));
+    } else {
+      yield* printList(runsDir, records, cwd);
+    }
     return;
   }
 
-  const stored = readRun(runsDir, id);
-  if (!stored) throwUsageError(noRunMessage(runsDir, id, carryFlags({ runsDir: options.runsDir })));
-  const record = shownRun(runsDir, stored, all);
-  recordMigrateSource(record.source, { custom: Boolean(record.sourceHash) });
-  recordMigrateTarget(record.target);
+  const stored = yield* readRun(runsDir, id);
+  if (!stored) {
+    return yield* new UsageError({
+      message: noRunMessage(runsDir, id, carryFlags({ runsDir: options.runsDir })),
+    });
+  }
+  const record = yield* shownRun(runsDir, stored, all);
+  yield* recordMigrateSource(record.source, { custom: Boolean(record.sourceHash) });
+  yield* (yield* Telemetry).setTarget({
+    appId: record.target.appId,
+    instanceId: record.target.instanceId,
+  });
 
   // The record says where the import's key came from, and so which flags
   // reach that instance again.
   const carry = laterCarry(options.runsDir, record.target);
-  if (options.json) log.data(JSON.stringify(showJson(runsDir, record, carry), null, 2));
-  else printRun(runsDir, record, carry);
+  if (options.json) {
+    yield* log.data(JSON.stringify(yield* showJson(runsDir, record, carry, all), null, 2));
+  } else {
+    yield* printRun(runsDir, record, carry, all);
+  }
+});
+
+/**
+ * Commander action for `clerk migrate runs [run-id]`.
+ */
+export async function runs(id: string | undefined, options: RunsOptions = {}): Promise<void> {
+  await runCliEffect(runsProgram(id, options), MainLayer);
 }

@@ -1,15 +1,75 @@
-import { test, expect, beforeEach, afterEach } from "bun:test";
-import { join } from "node:path";
-import { mkdtemp, rm, mkdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { _resetMode } from "../../../startup/mode.ts";
+import {
+  commandLines,
+  type InitWorld,
+  makeInitWorld,
+  requestLines,
+  runInit,
+} from "../../../test/lib/init-platform.ts";
+import { failureOf } from "../../../test/lib/platform.ts";
+import {
+  findAction,
+  PROJECT,
+  planInProject,
+  runInProject,
+} from "../../../test/lib/scaffold-platform.ts";
+import { useCaptureLog } from "../../../test/lib/stubs.ts";
 import { nextjsApp } from "./nextjs-app.ts";
-import type { FileAction, ProjectContext } from "./types.ts";
+import type { ProjectContext } from "./types.ts";
 
-let tempDir: string;
+const LAYOUT = `export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en">
+      <body>{children}</body>
+    </html>
+  );
+}
+`;
+
+const MIDDLEWARE = [
+  'import { clerkMiddleware } from "@clerk/nextjs/server";',
+  "",
+  "export default clerkMiddleware();",
+  "",
+  "export const config = {",
+  "  matcher: [",
+  '    "/((?!_next|[^?]*\\\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)",',
+  '    "/(api|trpc)(.*)",',
+  "  ],",
+  "};",
+  "",
+].join("\n");
+
+const ROUTE_ENV = [
+  "NEXT_PUBLIC_CLERK_SIGN_IN_URL=/sign-in",
+  "NEXT_PUBLIC_CLERK_SIGN_UP_URL=/sign-up",
+  "NEXT_PUBLIC_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL=/",
+  "NEXT_PUBLIC_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL=/",
+  "",
+].join("\n");
+
+/** A created auth page rendering `component` in Suspense, without Tailwind. */
+const authPage = (component: "SignIn" | "SignUp") =>
+  [
+    `import { ${component} } from "@clerk/nextjs";`,
+    'import { Suspense } from "react";',
+    "",
+    `export default function ${component}Page() {`,
+    "  return (",
+    '    <div style={{ display: "flex", minHeight: "100vh", alignItems: "center", justifyContent: "center" }}>',
+    "      <Suspense>",
+    `        <${component} />`,
+    "      </Suspense>",
+    "    </div>",
+    "  );",
+    "}",
+    "",
+  ].join("\n");
 
 function makeCtx(overrides?: Partial<ProjectContext>): ProjectContext {
   return {
-    cwd: tempDir,
+    cwd: PROJECT,
     framework: {
       dep: "next",
       name: "Next.js",
@@ -30,29 +90,13 @@ function makeCtx(overrides?: Partial<ProjectContext>): ProjectContext {
   };
 }
 
-/** Find a scaffold action by its exact path. Throws with a clear message if not found. */
-function findAction(actions: FileAction[], path: string): FileAction {
-  const action = actions.find((a) => a.path === path);
-  if (!action) {
-    const paths = actions.map((a) => a.path).join(", ");
-    throw new Error(`No action found for path "${path}". Available: ${paths}`);
-  }
-  return action;
-}
-
-beforeEach(async () => {
-  tempDir = await mkdtemp(join(tmpdir(), "clerk-nextjs-app-"));
-});
-
-afterEach(async () => {
-  await rm(tempDir, { recursive: true, force: true });
-});
+/** The plan for `ctx` over a project holding `files`. */
+const scaffold = async (ctx: ProjectContext, files: Record<string, string> = {}) =>
+  planInProject(nextjsApp.scaffold(ctx), files);
 
 test("scaffolds all 5 actions for a fresh Next.js App Router project", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/layout.tsx"),
-    `export default function RootLayout({ children }: { children: React.ReactNode }) {
+  const plan = await scaffold(makeCtx(), {
+    "app/layout.tsx": `export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
       <body>{children}</body>
@@ -60,9 +104,7 @@ test("scaffolds all 5 actions for a fresh Next.js App Router project", async () 
   );
 }
 `,
-  );
-
-  const plan = await nextjsApp.scaffold(makeCtx());
+  });
 
   expect(plan.actions).toHaveLength(5);
 
@@ -94,15 +136,65 @@ test("scaffolds all 5 actions for a fresh Next.js App Router project", async () 
   expect(env.type).toBe("modify");
 });
 
-test("skips middleware when already has Clerk", async () => {
-  await Bun.write(
-    join(tempDir, "middleware.ts"),
-    `import { clerkMiddleware } from "@clerk/nextjs/server";\nexport default clerkMiddleware();`,
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
+test("plans exactly the middleware, wrapped layout, auth pages, and route vars", async () => {
+  expect(await scaffold(makeCtx(), { "app/layout.tsx": LAYOUT })).toEqual({
+    actions: [
+      {
+        path: "middleware.ts",
+        type: "create",
+        content: MIDDLEWARE,
+        description: "Create Clerk middleware",
+      },
+      {
+        path: "app/layout.tsx",
+        type: "modify",
+        content: [
+          'import { ClerkProvider } from "@clerk/nextjs";',
+          "export default function RootLayout({ children }: { children: React.ReactNode }) {",
+          "  return (",
+          '    <html lang="en">',
+          "      <body>",
+          "        <ClerkProvider>",
+          "          {children}",
+          "        </ClerkProvider>",
+          "      </body>",
+          "    </html>",
+          "  );",
+          "}",
+          "",
+        ].join("\n"),
+        description: "Add ClerkProvider import and wrap body contents",
+      },
+      {
+        path: "app/sign-in/[[...sign-in]]/page.tsx",
+        type: "create",
+        content: authPage("SignIn"),
+        description: "Create sign-in page with <SignIn /> component",
+      },
+      {
+        path: "app/sign-up/[[...sign-up]]/page.tsx",
+        type: "create",
+        content: authPage("SignUp"),
+        description: "Create sign-up page with <SignUp /> component",
+      },
+      {
+        path: ".env.local",
+        type: "modify",
+        content: ROUTE_ENV,
+        description: "Add sign-in/sign-up route env vars",
+      },
+    ],
+    postInstructions: [
+      "Routes are public by default — protect pages, Route Handlers, and Server Actions individually with `await auth.protect()`. See: https://clerk.com/docs/reference/nextjs/auth",
+    ],
+  });
+});
 
-  const plan = await nextjsApp.scaffold(makeCtx());
+test("skips middleware when already has Clerk", async () => {
+  const plan = await scaffold(makeCtx(), {
+    "middleware.ts": `import { clerkMiddleware } from "@clerk/nextjs/server";\nexport default clerkMiddleware();`,
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+  });
 
   expect(findAction(plan.actions, "middleware.ts")).toMatchObject({
     type: "skip",
@@ -111,13 +203,9 @@ test("skips middleware when already has Clerk", async () => {
 });
 
 test("skips layout when already has ClerkProvider", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/layout.tsx"),
-    `import { ClerkProvider } from "@clerk/nextjs";\nexport default function L({ children }) { return <ClerkProvider>{children}</ClerkProvider>; }`,
-  );
-
-  const plan = await nextjsApp.scaffold(makeCtx());
+  const plan = await scaffold(makeCtx(), {
+    "app/layout.tsx": `import { ClerkProvider } from "@clerk/nextjs";\nexport default function L({ children }) { return <ClerkProvider>{children}</ClerkProvider>; }`,
+  });
 
   expect(findAction(plan.actions, "app/layout.tsx")).toMatchObject({
     type: "skip",
@@ -126,15 +214,10 @@ test("skips layout when already has ClerkProvider", async () => {
 });
 
 test("skips sign-in page when it already exists", async () => {
-  await mkdir(join(tempDir, "app/sign-in/[[...sign-in]]"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/sign-in/[[...sign-in]]/page.tsx"),
-    "export default function() {}",
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(makeCtx());
+  const plan = await scaffold(makeCtx(), {
+    "app/sign-in/[[...sign-in]]/page.tsx": "export default function() {}",
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+  });
 
   expect(findAction(plan.actions, "app/sign-in/[[...sign-in]]/page.tsx")).toMatchObject({
     type: "skip",
@@ -143,29 +226,20 @@ test("skips sign-in page when it already exists", async () => {
 });
 
 test("creates both auth pages when none exist", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(makeCtx());
+  const plan = await scaffold(makeCtx(), {
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+  });
 
   expect(findAction(plan.actions, "app/sign-in/[[...sign-in]]/page.tsx").type).toBe("create");
   expect(findAction(plan.actions, "app/sign-up/[[...sign-up]]/page.tsx").type).toBe("create");
 });
 
 test("skips auth pages that already exist inside a route group", async () => {
-  await mkdir(join(tempDir, "app/(marketing)/sign-in/[[...sign-in]]"), { recursive: true });
-  await mkdir(join(tempDir, "app/(marketing)/sign-up/[[...sign-up]]"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/(marketing)/sign-in/[[...sign-in]]/page.tsx"),
-    "export default function() {}",
-  );
-  await Bun.write(
-    join(tempDir, "app/(marketing)/sign-up/[[...sign-up]]/page.tsx"),
-    "export default function() {}",
-  );
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(makeCtx());
+  const plan = await scaffold(makeCtx(), {
+    "app/(marketing)/sign-in/[[...sign-in]]/page.tsx": "export default function() {}",
+    "app/(marketing)/sign-up/[[...sign-up]]/page.tsx": "export default function() {}",
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+  });
 
   expect(findAction(plan.actions, "app/sign-in/[[...sign-in]]/page.tsx")).toMatchObject({
     type: "skip",
@@ -178,16 +252,10 @@ test("skips auth pages that already exist inside a route group", async () => {
 });
 
 test("skips auth pages inside nested route groups", async () => {
-  await mkdir(join(tempDir, "src/app/(site)/(auth)/sign-in/[[...sign-in]]"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/app/(site)/(auth)/sign-in/[[...sign-in]]/page.jsx"),
-    "export default function() {}",
-  );
-  await Bun.write(join(tempDir, "src/app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(
-    makeCtx({ srcDir: true, layoutPath: "src/app/layout.tsx" }),
-  );
+  const plan = await scaffold(makeCtx({ srcDir: true, layoutPath: "src/app/layout.tsx" }), {
+    "src/app/(site)/(auth)/sign-in/[[...sign-in]]/page.jsx": "export default function() {}",
+    "src/app/layout.tsx": "<html><body>{children}</body></html>",
+  });
 
   expect(findAction(plan.actions, "src/app/sign-in/[[...sign-in]]/page.tsx")).toMatchObject({
     type: "skip",
@@ -198,14 +266,10 @@ test("skips auth pages inside nested route groups", async () => {
 });
 
 test("skips auth pages whose catch-all uses a different parameter name", async () => {
-  await mkdir(join(tempDir, "app/(auth)/sign-in/[[...rest]]"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/(auth)/sign-in/[[...rest]]/page.tsx"),
-    "export default function() {}",
-  );
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(makeCtx());
+  const plan = await scaffold(makeCtx(), {
+    "app/(auth)/sign-in/[[...rest]]/page.tsx": "export default function() {}",
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+  });
 
   expect(findAction(plan.actions, "app/sign-in/[[...sign-in]]/page.tsx")).toMatchObject({
     type: "skip",
@@ -214,14 +278,10 @@ test("skips auth pages whose catch-all uses a different parameter name", async (
 });
 
 test("skips auth pages with a route group between the auth segment and its catch-all", async () => {
-  await mkdir(join(tempDir, "app/sign-in/(auth)/[[...sign-in]]"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/sign-in/(auth)/[[...sign-in]]/page.tsx"),
-    "export default function() {}",
-  );
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(makeCtx());
+  const plan = await scaffold(makeCtx(), {
+    "app/sign-in/(auth)/[[...sign-in]]/page.tsx": "export default function() {}",
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+  });
 
   expect(findAction(plan.actions, "app/sign-in/[[...sign-in]]/page.tsx")).toMatchObject({
     type: "skip",
@@ -230,23 +290,18 @@ test("skips auth pages with a route group between the auth segment and its catch
 });
 
 test("ignores auth pages under a non-group segment", async () => {
-  await mkdir(join(tempDir, "app/docs/sign-in/[[...sign-in]]"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/docs/sign-in/[[...sign-in]]/page.tsx"),
-    "export default function() {}",
-  );
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(makeCtx());
+  const plan = await scaffold(makeCtx(), {
+    "app/docs/sign-in/[[...sign-in]]/page.tsx": "export default function() {}",
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+  });
 
   expect(findAction(plan.actions, "app/sign-in/[[...sign-in]]/page.tsx").type).toBe("create");
 });
 
 test("wraps auth page components in Suspense", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(makeCtx({ deps: { tailwindcss: "^4.0.0" } }));
+  const plan = await scaffold(makeCtx({ deps: { tailwindcss: "^4.0.0" } }), {
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+  });
 
   expect(findAction(plan.actions, "app/sign-in/[[...sign-in]]/page.tsx")).toMatchObject({
     type: "create",
@@ -271,12 +326,9 @@ export default function SignInPage() {
 });
 
 test("uses src/ paths when srcDir is true", async () => {
-  await mkdir(join(tempDir, "src/app"), { recursive: true });
-  await Bun.write(join(tempDir, "src/app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(
-    makeCtx({ srcDir: true, layoutPath: "src/app/layout.tsx" }),
-  );
+  const plan = await scaffold(makeCtx({ srcDir: true, layoutPath: "src/app/layout.tsx" }), {
+    "src/app/layout.tsx": "<html><body>{children}</body></html>",
+  });
 
   findAction(plan.actions, "src/middleware.ts");
   findAction(plan.actions, "src/app/sign-in/[[...sign-in]]/page.tsx");
@@ -284,22 +336,18 @@ test("uses src/ paths when srcDir is true", async () => {
 });
 
 test("uses .jsx extension when typescript is false", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.jsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(
-    makeCtx({ typescript: false, layoutPath: "app/layout.jsx" }),
-  );
+  const plan = await scaffold(makeCtx({ typescript: false, layoutPath: "app/layout.jsx" }), {
+    "app/layout.jsx": "<html><body>{children}</body></html>",
+  });
 
   findAction(plan.actions, "middleware.js");
   findAction(plan.actions, "app/sign-in/[[...sign-in]]/page.jsx");
 });
 
 test("writes sign-in/sign-up route env vars to env file", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(makeCtx());
+  const plan = await scaffold(makeCtx(), {
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+  });
 
   const envAction = findAction(plan.actions, ".env.local");
   expect(envAction.type).toBe("modify");
@@ -314,7 +362,7 @@ test("writes sign-in/sign-up route env vars to env file", async () => {
 });
 
 test("returns skip action when no layout found", async () => {
-  const plan = await nextjsApp.scaffold(makeCtx({ layoutPath: null }));
+  const plan = await scaffold(makeCtx({ layoutPath: null }));
 
   // When layoutPath is null, the expected path is derived from the default convention
   const layoutAction = findAction(plan.actions, "app/layout.tsx");
@@ -325,10 +373,8 @@ test("returns skip action when no layout found", async () => {
 });
 
 test("properly indents ClerkProvider wrapping in layout", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/layout.tsx"),
-    `export default function RootLayout({ children }: { children: React.ReactNode }) {
+  const plan = await scaffold(makeCtx(), {
+    "app/layout.tsx": `export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
       <body className="min-h-full flex flex-col">
@@ -338,9 +384,7 @@ test("properly indents ClerkProvider wrapping in layout", async () => {
   );
 }
 `,
-  );
-
-  const plan = await nextjsApp.scaffold(makeCtx());
+  });
   const layout = findAction(plan.actions, "app/layout.tsx");
 
   expect(layout.type).toBe("modify");
@@ -363,35 +407,43 @@ test("properly indents ClerkProvider wrapping in layout", async () => {
   }
 });
 
+test.each(["app/layout.tsx", "middleware.ts"])(
+  "a %s that can't be read fails the plan with the file's error",
+  async (path) => {
+    const exit = await runInProject(
+      nextjsApp.scaffold(makeCtx()),
+      { "app/layout.tsx": LAYOUT, [path]: "" },
+      { unreadable: [path] },
+    );
+
+    expect(failureOf(exit)).toMatchObject({
+      _tag: "ProjectFileError",
+      path: `${PROJECT}/${path}`,
+    });
+  },
+);
+
 test("composes with existing non-Clerk middleware", async () => {
-  await Bun.write(
-    join(tempDir, "middleware.ts"),
-    `import { NextResponse } from "next/server";
+  const plan = await scaffold(makeCtx(), {
+    "middleware.ts": `import { NextResponse } from "next/server";
 export default function middleware(request) {
   return NextResponse.next();
 }
 `,
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(makeCtx());
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+  });
 
   const mw = findAction(plan.actions, "middleware.ts");
   expect(mw.type).toBe("modify");
 });
 
 test("composes with expression export middleware (variable default export)", async () => {
-  await Bun.write(
-    join(tempDir, "middleware.ts"),
-    `const middleware = createMiddleware();
+  const plan = await scaffold(makeCtx(), {
+    "middleware.ts": `const middleware = createMiddleware();
 export default middleware;
 `,
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(makeCtx());
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+  });
 
   const mw = findAction(plan.actions, "middleware.ts");
   expect(mw.type).toBe("modify");
@@ -405,9 +457,8 @@ export default middleware;
 });
 
 test("skips middleware composition when config export already exists", async () => {
-  await Bun.write(
-    join(tempDir, "middleware.ts"),
-    `export default function middleware() {
+  const plan = await scaffold(makeCtx(), {
+    "middleware.ts": `export default function middleware() {
   return Response.redirect("https://example.com");
 }
 
@@ -415,11 +466,8 @@ export const config = {
   matcher: ["/foo"],
 };
 `,
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(makeCtx());
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+  });
 
   expect(findAction(plan.actions, "middleware.ts")).toMatchObject({
     type: "skip",
@@ -428,17 +476,13 @@ export const config = {
 });
 
 test("adds Clerk middleware once when existing middleware has no default export", async () => {
-  await Bun.write(
-    join(tempDir, "middleware.ts"),
-    `export function trace() {
+  const plan = await scaffold(makeCtx(), {
+    "middleware.ts": `export function trace() {
   return "ok";
 }
 `,
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(makeCtx());
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+  });
   const mw = findAction(plan.actions, "middleware.ts");
 
   expect(mw.type).toBe("modify");
@@ -452,54 +496,49 @@ test("adds Clerk middleware once when existing middleware has no default export"
 });
 
 test("uses proxy.ts when middlewareBasename is proxy", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(makeCtx({ middlewareBasename: "proxy" }));
+  const plan = await scaffold(makeCtx({ middlewareBasename: "proxy" }), {
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+  });
 
   findAction(plan.actions, "proxy.ts");
 });
 
 test("uses src/proxy.ts when srcDir and middlewareBasename is proxy", async () => {
-  await mkdir(join(tempDir, "src/app"), { recursive: true });
-  await Bun.write(join(tempDir, "src/app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(
+  const plan = await scaffold(
     makeCtx({ srcDir: true, layoutPath: "src/app/layout.tsx", middlewareBasename: "proxy" }),
+    { "src/app/layout.tsx": "<html><body>{children}</body></html>" },
   );
 
   findAction(plan.actions, "src/proxy.ts");
 });
 
 test("places auth pages inside [locale] when i18n locale dir is set", async () => {
-  await mkdir(join(tempDir, "app/[locale]"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-  await Bun.write(join(tempDir, "app/[locale]/layout.tsx"), "<NextIntlClientProvider>");
-
-  const plan = await nextjsApp.scaffold(makeCtx({ i18nLocaleDir: "[locale]" }));
+  const plan = await scaffold(makeCtx({ i18nLocaleDir: "[locale]" }), {
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+    "app/[locale]/layout.tsx": "<NextIntlClientProvider>",
+  });
 
   findAction(plan.actions, "app/[locale]/sign-in/[[...sign-in]]/page.tsx");
   findAction(plan.actions, "app/[locale]/sign-up/[[...sign-up]]/page.tsx");
 });
 
 test("places auth pages inside [lang] when i18n locale dir uses [lang]", async () => {
-  await mkdir(join(tempDir, "app/[lang]"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-  await Bun.write(join(tempDir, "app/[lang]/layout.tsx"), "export default function() {}");
-
-  const plan = await nextjsApp.scaffold(makeCtx({ i18nLocaleDir: "[lang]" }));
+  const plan = await scaffold(makeCtx({ i18nLocaleDir: "[lang]" }), {
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+    "app/[lang]/layout.tsx": "export default function() {}",
+  });
 
   findAction(plan.actions, "app/[lang]/sign-in/[[...sign-in]]/page.tsx");
   findAction(plan.actions, "app/[lang]/sign-up/[[...sign-up]]/page.tsx");
 });
 
 test("places auth pages inside src/app/[locale] when srcDir and i18n", async () => {
-  await mkdir(join(tempDir, "src/app/[locale]"), { recursive: true });
-  await Bun.write(join(tempDir, "src/app/layout.tsx"), "<html><body>{children}</body></html>");
-  await Bun.write(join(tempDir, "src/app/[locale]/layout.tsx"), "export default function() {}");
-
-  const plan = await nextjsApp.scaffold(
+  const plan = await scaffold(
     makeCtx({ srcDir: true, layoutPath: "src/app/layout.tsx", i18nLocaleDir: "[locale]" }),
+    {
+      "src/app/layout.tsx": "<html><body>{children}</body></html>",
+      "src/app/[locale]/layout.tsx": "export default function() {}",
+    },
   );
 
   findAction(plan.actions, "src/app/[locale]/sign-in/[[...sign-in]]/page.tsx");
@@ -507,15 +546,10 @@ test("places auth pages inside src/app/[locale] when srcDir and i18n", async () 
 });
 
 test("skips i18n auth page when it already exists inside [locale]", async () => {
-  await mkdir(join(tempDir, "app/[locale]/sign-in/[[...sign-in]]"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/[locale]/sign-in/[[...sign-in]]/page.tsx"),
-    "export default function() {}",
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(makeCtx({ i18nLocaleDir: "[locale]" }));
+  const plan = await scaffold(makeCtx({ i18nLocaleDir: "[locale]" }), {
+    "app/[locale]/sign-in/[[...sign-in]]/page.tsx": "export default function() {}",
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+  });
 
   expect(findAction(plan.actions, "app/[locale]/sign-in/[[...sign-in]]/page.tsx")).toMatchObject({
     type: "skip",
@@ -524,20 +558,12 @@ test("skips i18n auth page when it already exists inside [locale]", async () => 
 });
 
 test("skips i18n auth page inside a route group under [locale]", async () => {
-  await mkdir(join(tempDir, "app/[locale]/(auth)/sign-in/[[...sign-in]]"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/[locale]/(auth)/sign-in/[[...sign-in]]/page.tsx"),
-    "export default function() {}",
-  );
-  await mkdir(join(tempDir, "app/(main)/sign-up/[[...sign-up]]"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/(main)/sign-up/[[...sign-up]]/page.tsx"),
-    "export default function() {}",
-  );
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-  await Bun.write(join(tempDir, "app/[locale]/layout.tsx"), "export default function() {}");
-
-  const plan = await nextjsApp.scaffold(makeCtx({ i18nLocaleDir: "[locale]" }));
+  const plan = await scaffold(makeCtx({ i18nLocaleDir: "[locale]" }), {
+    "app/[locale]/(auth)/sign-in/[[...sign-in]]/page.tsx": "export default function() {}",
+    "app/(main)/sign-up/[[...sign-up]]/page.tsx": "export default function() {}",
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+    "app/[locale]/layout.tsx": "export default function() {}",
+  });
 
   expect(findAction(plan.actions, "app/[locale]/sign-in/[[...sign-in]]/page.tsx")).toMatchObject({
     type: "skip",
@@ -551,10 +577,9 @@ test("skips i18n auth page inside a route group under [locale]", async () => {
 });
 
 test("creates composed Clerk + next-intl middleware when next-intl is a dep", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(makeCtx({ deps: { "next-intl": "4.0.0" } }));
+  const plan = await scaffold(makeCtx({ deps: { "next-intl": "4.0.0" } }), {
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+  });
   const mw = findAction(plan.actions, "middleware.ts");
 
   expect(mw.type).toBe("create");
@@ -567,12 +592,10 @@ test("creates composed Clerk + next-intl middleware when next-intl is a dep", as
 });
 
 test("imports routing config in composed middleware when next-intl routing file exists", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await mkdir(join(tempDir, "i18n"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-  await Bun.write(join(tempDir, "i18n/routing.ts"), "export const routing = {};");
-
-  const plan = await nextjsApp.scaffold(makeCtx({ deps: { "next-intl": "4.0.0" } }));
+  const plan = await scaffold(makeCtx({ deps: { "next-intl": "4.0.0" } }), {
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+    "i18n/routing.ts": "export const routing = {};",
+  });
   const mw = findAction(plan.actions, "middleware.ts");
 
   expect(mw.type).toBe("create");
@@ -582,9 +605,8 @@ test("imports routing config in composed middleware when next-intl routing file 
 });
 
 test("composes Clerk with existing next-intl expression middleware", async () => {
-  await Bun.write(
-    join(tempDir, "middleware.ts"),
-    `import createMiddleware from "next-intl/middleware";
+  const plan = await scaffold(makeCtx(), {
+    "middleware.ts": `import createMiddleware from "next-intl/middleware";
 import { routing } from "./i18n/routing";
 
 export default createMiddleware(routing);
@@ -593,11 +615,8 @@ export const config = {
   matcher: ["/((?!api|_next).*)"],
 };
 `,
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(makeCtx());
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+  });
   const mw = findAction(plan.actions, "middleware.ts");
 
   expect(mw.type).toBe("modify");
@@ -613,9 +632,9 @@ export const config = {
 test("composes Clerk with existing i18n middleware that has a function export", async () => {
   // This is the thayto.com pattern: user already composed their own middleware function
   // that creates intlMiddleware internally and has a custom default export function.
-  await Bun.write(
-    join(tempDir, "middleware.ts"),
-    `import createMiddleware from "next-intl/middleware";
+
+  const plan = await scaffold(makeCtx(), {
+    "middleware.ts": `import createMiddleware from "next-intl/middleware";
 import { routing } from "./i18n/routing";
 import { NextRequest, NextResponse } from "next/server";
 
@@ -630,11 +649,8 @@ export const config = {
   matcher: ['/((?!api|_next|_vercel|socket\\.io|.*\\..*).*)'],
 };
 `,
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(makeCtx());
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+  });
   const mw = findAction(plan.actions, "middleware.ts");
 
   expect(mw.type).toBe("modify");
@@ -654,20 +670,17 @@ export const config = {
 
 test("falls back to general composer when i18n middleware already defines the varName", async () => {
   // Edge case: export default is an expression but the varName is already taken
-  await Bun.write(
-    join(tempDir, "middleware.ts"),
-    `import createMiddleware from "next-intl/middleware";
+
+  const plan = await scaffold(makeCtx(), {
+    "middleware.ts": `import createMiddleware from "next-intl/middleware";
 
 const intlMiddleware = createMiddleware({ locales: ["en"], defaultLocale: "en" });
 const wrapped = (req) => intlMiddleware(req);
 
 export default wrapped;
 `,
-  );
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(makeCtx());
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+  });
   const mw = findAction(plan.actions, "middleware.ts");
 
   expect(mw.type).toBe("modify");
@@ -679,10 +692,8 @@ export default wrapped;
 });
 
 test("adds auth header in layout during bootstrap with Tailwind", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/layout.tsx"),
-    `export default function RootLayout({ children }: { children: React.ReactNode }) {
+  const plan = await scaffold(makeCtx({ isBootstrap: true, deps: { tailwindcss: "4.0.0" } }), {
+    "app/layout.tsx": `export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
       <body>{children}</body>
@@ -690,11 +701,7 @@ test("adds auth header in layout during bootstrap with Tailwind", async () => {
   );
 }
 `,
-  );
-
-  const plan = await nextjsApp.scaffold(
-    makeCtx({ isBootstrap: true, deps: { tailwindcss: "4.0.0" } }),
-  );
+  });
   const layout = findAction(plan.actions, "app/layout.tsx");
 
   expect(layout.type).toBe("modify");
@@ -724,10 +731,8 @@ test("adds auth header in layout during bootstrap with Tailwind", async () => {
 });
 
 test("does not add auth header for non-bootstrap init", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/layout.tsx"),
-    `export default function RootLayout({ children }: { children: React.ReactNode }) {
+  const plan = await scaffold(makeCtx(), {
+    "app/layout.tsx": `export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
       <body>{children}</body>
@@ -735,9 +740,7 @@ test("does not add auth header for non-bootstrap init", async () => {
   );
 }
 `,
-  );
-
-  const plan = await nextjsApp.scaffold(makeCtx());
+  });
   const layout = findAction(plan.actions, "app/layout.tsx");
 
   expect(layout.type).toBe("modify");
@@ -751,10 +754,8 @@ test("does not add auth header for non-bootstrap init", async () => {
 });
 
 test("wraps the bootstrap header's Show blocks in Suspense", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/layout.tsx"),
-    `import type { Metadata } from "next";
+  const plan = await scaffold(makeCtx({ isBootstrap: true, deps: { tailwindcss: "4.0.0" } }), {
+    "app/layout.tsx": `import type { Metadata } from "next";
 import { Geist } from "next/font/google";
 import "./globals.css";
 
@@ -766,11 +767,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   );
 }
 `,
-  );
-
-  const plan = await nextjsApp.scaffold(
-    makeCtx({ isBootstrap: true, deps: { tailwindcss: "4.0.0" } }),
-  );
+  });
 
   expect(findAction(plan.actions, "app/layout.tsx")).toMatchObject({
     type: "modify",
@@ -807,10 +804,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 });
 
 test("does not import Suspense for non-bootstrap init", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/layout.tsx"), "<html><body>{children}</body></html>");
-
-  const plan = await nextjsApp.scaffold(makeCtx());
+  const plan = await scaffold(makeCtx(), {
+    "app/layout.tsx": "<html><body>{children}</body></html>",
+  });
   const layout = findAction(plan.actions, "app/layout.tsx");
 
   if (layout.type !== "modify") throw new Error("Expected modify action");
@@ -818,10 +814,8 @@ test("does not import Suspense for non-bootstrap init", async () => {
 });
 
 test("uses plain styles for auth header when no Tailwind", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/layout.tsx"),
-    `export default function RootLayout({ children }: { children: React.ReactNode }) {
+  const plan = await scaffold(makeCtx({ isBootstrap: true, deps: {} }), {
+    "app/layout.tsx": `export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
       <body>{children}</body>
@@ -829,9 +823,7 @@ test("uses plain styles for auth header when no Tailwind", async () => {
   );
 }
 `,
-  );
-
-  const plan = await nextjsApp.scaffold(makeCtx({ isBootstrap: true, deps: {} }));
+  });
   const layout = findAction(plan.actions, "app/layout.tsx");
 
   expect(layout.type).toBe("modify");
@@ -842,4 +834,88 @@ test("uses plain styles for auth header when no Tailwind", async () => {
   expect(layout.content).toContain("justifyContent");
   expect(layout.content).toContain("borderBottom");
   expect(layout.content).not.toContain('className="flex');
+});
+
+// `clerk init` in a Next.js project held in memory, over the real service graph.
+describe("clerk init in an in-memory Next.js App Router project", () => {
+  const captured = useCaptureLog();
+  let world: InitWorld;
+
+  beforeEach(() => {
+    world = makeInitWorld();
+  });
+
+  afterEach(() => {
+    _resetMode();
+  });
+
+  const PACKAGE_JSON = JSON.stringify({
+    name: "web",
+    dependencies: { next: "15.0.0", react: "19.0.0" },
+  });
+  const DETECTED = [
+    "",
+    "Detected Next.js (app-router)",
+    "",
+    "Installing @clerk/nextjs for Next.js...",
+    "",
+  ];
+
+  const run = async () => runInit(world, {}, { mode: "agent", onPath: ["npm"] });
+  const err = () => Bun.stripANSI(captured.err);
+
+  test("an agent's run writes middleware, the wrapped layout, auth pages, and keys", async () => {
+    await world.write({
+      "package.json": PACKAGE_JSON,
+      "tsconfig.json": "{}",
+      "app/layout.tsx": LAYOUT,
+    });
+
+    const result = await run();
+
+    expect(result.error).toBeUndefined();
+    expect(await world.read("middleware.ts")).toBe(MIDDLEWARE);
+    expect(await world.read("app/layout.tsx")).toContain("        <ClerkProvider>\n");
+    expect(await world.read("app/sign-in/[[...sign-in]]/page.tsx")).toBe(authPage("SignIn"));
+    expect(await world.read("app/sign-up/[[...sign-up]]/page.tsx")).toBe(authPage("SignUp"));
+    expect(await world.read(".env.local")).toBe(
+      `${ROUTE_ENV}\n# Clerk\nNEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_accountless\nCLERK_SECRET_KEY=sk_test_accountless\n`,
+    );
+    expect(commandLines(result.spawned)).toEqual(["npm install --ignore-scripts @clerk/nextjs"]);
+    expect(requestLines(result.requests)).toEqual(["POST /v1/accountless_applications"]);
+    expect(result.stage).toBe("done");
+  });
+
+  test("Next.js 16 gets proxy.ts instead of middleware.ts", async () => {
+    await world.write({
+      "package.json": JSON.stringify({ dependencies: { next: "16.0.0" } }),
+      "tsconfig.json": "{}",
+      "app/layout.tsx": LAYOUT,
+    });
+
+    const result = await run();
+
+    expect(result.error).toBeUndefined();
+    expect(await world.read("proxy.ts")).toBe(MIDDLEWARE);
+    expect(await world.read("middleware.ts")).toBeUndefined();
+  });
+
+  test("a layout that can't be read fails at the scaffold stage", async () => {
+    await world.write({ "package.json": PACKAGE_JSON, "app/layout.jsx": "" });
+    const layout = `${PROJECT}/app/layout.jsx`;
+
+    const result = await runInit(
+      world,
+      {},
+      { mode: "agent", onPath: ["npm"], unreadable: [layout] },
+    );
+
+    expect(result.error).toEqual({
+      kind: "unexpected",
+      message: `PermissionDenied: FileSystem.readFileString (${layout})`,
+    });
+    expect(err()).toBe(DETECTED.slice(0, -1).join("\n"));
+    expect(await world.read("middleware.js")).toBeUndefined();
+    expect(result.stage).toBe("scaffold");
+  });
 });

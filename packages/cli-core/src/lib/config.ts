@@ -1,469 +1,314 @@
 /**
- * Config file management for the Clerk CLI config file.
- * Stores auth identity (per environment) and path-keyed project profiles.
+ * Effect counterpart to the config file helpers in `config.ts`. It reads and
+ * writes the same format, so either path reads what the other wrote.
  */
 
-import { dirname, join } from "node:path";
-import { mkdir } from "node:fs/promises";
-import { CONFIG_FILE } from "../startup/constants.ts";
-import { getCurrentEnvName } from "./environment.ts";
-import { getGitRepoIdentifier, getGitNormalizedRemote } from "./git.ts";
-import { CliError, ERROR_CODE } from "./errors.ts";
-import { withHomeFsAccess } from "./host-execution.ts";
-import { log } from "./log.ts";
-import type { Application, ApplicationInstance } from "./plapi.ts";
-
-let overrideConfigFile: string | undefined;
-
-/** Test-only: override the config file path. Pass undefined to reset. */
-export function _setConfigDir(dir: string | undefined): void {
-  overrideConfigFile = dir ? join(dir, "config.json") : undefined;
-}
-
-export function getConfigFile(): string {
-  return (
-    overrideConfigFile ??
-    (process.env.CLERK_CONFIG_DIR ? join(process.env.CLERK_CONFIG_DIR, "config.json") : CONFIG_FILE)
-  );
-}
-
-interface Auth {
-  userId: string;
-}
-
-interface Profile {
-  workspaceId: string;
-  appId: string;
-  appName?: string;
-  instances: {
-    development: string;
-    production?: string;
-  };
-}
-
-export function profileLabel(profile: { appId: string; appName?: string }): string {
-  return profile.appName ? `${profile.appName} (${profile.appId})` : profile.appId;
-}
-
-/** Persisted Svix relay state for `clerk webhooks listen`. */
-interface RelayEntry {
-  token: string;
-}
-
-interface ClerkConfig {
-  environment?: string;
-  auth?: Record<string, Auth>;
-  profiles: Record<string, Profile>;
-  relay?: Record<string, RelayEntry>;
-  machineUuid?: string;
-  telemetryNoticeShown?: boolean;
-  telemetryDisabled?: boolean;
-}
-
-function defaultConfig(): ClerkConfig {
-  return { profiles: {} };
-}
+import { dirname, join, resolve } from "node:path";
+import { Context, Effect, FileSystem, Layer, Option, PlatformError, Schema } from "effect";
+import {
+  type Auth,
+  type ClerkConfig,
+  configTempPath,
+  getConfigFile,
+  MAX_LINK_HOPS,
+  migrateRawConfig,
+  type Profile,
+  type RelayEntry,
+} from "../startup/config.ts";
+import { Environment } from "./environment.ts";
+import { ConfigError } from "./errors.ts";
+import { Git } from "./git.ts";
+import { HostCapability } from "./host-execution.ts";
+import { Log } from "./log.ts";
 
 /**
- * Migrate legacy config format where `auth` was a bare `{ userId }` object
- * into the new per-environment format `{ [envName]: { userId } }`.
+ * A profile linked to a directory, and which key it was found under.
  */
-function migrateRawConfig(raw: Record<string, unknown>): ClerkConfig {
-  const config: ClerkConfig = {
-    environment: raw.environment as string | undefined,
-    profiles: (raw.profiles as Record<string, Profile>) ?? {},
-  };
-
-  if (typeof raw.machineUuid === "string") config.machineUuid = raw.machineUuid;
-  if (raw.telemetryNoticeShown === true) config.telemetryNoticeShown = true;
-  if (raw.telemetryDisabled === true) config.telemetryDisabled = true;
-
-  if (raw.relay && typeof raw.relay === "object" && !Array.isArray(raw.relay)) {
-    const relay: Record<string, RelayEntry> = {};
-    for (const [key, val] of Object.entries(raw.relay as Record<string, unknown>)) {
-      if (
-        val &&
-        typeof val === "object" &&
-        !Array.isArray(val) &&
-        typeof (val as Record<string, unknown>).token === "string"
-      ) {
-        relay[key] = val as RelayEntry;
-      }
-    }
-    config.relay = relay;
-  }
-
-  if (raw.auth && typeof raw.auth === "object") {
-    const auth = raw.auth as Record<string, unknown>;
-    if (typeof auth.userId === "string") {
-      // Old format: bare Auth object → assign to production
-      config.auth = { production: { userId: auth.userId } };
-    } else {
-      config.auth = auth as Record<string, Auth>;
-    }
-  }
-
-  return config;
+export interface ResolvedProfile {
+  readonly path: string;
+  readonly profile: Profile;
+  readonly resolvedVia: "remote" | "git-common-dir" | "directory";
+  /**
+   * The normalized remote, when the profile matched by another key.
+   */
+  readonly availableRemote: string | undefined;
 }
 
-export async function readConfig(): Promise<ClerkConfig> {
-  const path = getConfigFile();
-  log.debug(`config: reading ${path}`);
-  return withHomeFsAccess(
-    { operation: "read", target: path, label: "CLI config directory" },
-    async () => {
-      const file = Bun.file(path);
-      if (!(await file.exists())) return defaultConfig();
-      try {
-        const raw = (await file.json()) as Record<string, unknown>;
-        return migrateRawConfig(raw);
-      } catch {
-        return defaultConfig();
-      }
-    },
-  );
-}
+const RawConfig = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown));
 
-export async function writeConfig(config: ClerkConfig): Promise<void> {
-  const path = getConfigFile();
-  log.debug(`config: writing ${path}`);
-  await withHomeFsAccess(
-    { operation: "write", target: path, label: "CLI config directory" },
-    async () => {
-      await mkdir(dirname(path), { recursive: true });
-      await Bun.write(path, JSON.stringify(config, null, 2) + "\n");
-    },
-  );
-}
+/**
+ * The CLI config file. A missing or malformed file reads as the default
+ * config; only failing to check for, read, or write the file is a
+ * {@link ConfigError}.
+ */
+export class CliConfig extends Context.Service<CliConfig>()("clerk-cli/lib/CliConfig", {
+  make: Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const git = yield* Git;
+    const host = yield* HostCapability;
+    const { envName, configDir } = yield* Environment;
+    const log = yield* Log;
 
-export async function getAuth(): Promise<Auth | undefined> {
-  const config = await readConfig();
-  const envName = getCurrentEnvName();
-  return config.auth?.[envName];
-}
-
-export async function setAuth(auth: Auth): Promise<void> {
-  const config = await readConfig();
-  if (!config.auth) config.auth = {};
-  config.auth[getCurrentEnvName()] = auth;
-  await writeConfig(config);
-}
-
-export async function clearAuth(): Promise<void> {
-  const config = await readConfig();
-  if (config.auth) {
-    delete config.auth[getCurrentEnvName()];
-    if (Object.keys(config.auth).length === 0) {
-      delete config.auth;
-    }
-  }
-  await writeConfig(config);
-}
-
-export async function getEnvironment(): Promise<string | undefined> {
-  const config = await readConfig();
-  return config.environment;
-}
-
-export async function setEnvironment(envName: string): Promise<void> {
-  const config = await readConfig();
-  config.environment = envName;
-  await writeConfig(config);
-}
-
-export async function getProfile(path: string): Promise<Profile | undefined> {
-  const config = await readConfig();
-  return config.profiles[path];
-}
-
-export async function setProfile(path: string, profile: Profile): Promise<void> {
-  const config = await readConfig();
-  config.profiles[path] = profile;
-  await writeConfig(config);
-}
-
-export async function removeProfile(path: string): Promise<void> {
-  const config = await readConfig();
-  delete config.profiles[path];
-  await writeConfig(config);
-}
-
-export async function moveProfile(oldKey: string, newKey: string): Promise<void> {
-  const config = await readConfig();
-  const profile = config.profiles[oldKey];
-  if (!profile) return;
-  config.profiles[newKey] = profile;
-  delete config.profiles[oldKey];
-  await writeConfig(config);
-}
-
-export async function listProfiles(): Promise<Record<string, Profile>> {
-  const config = await readConfig();
-  return config.profiles;
-}
-
-export async function getRelayEntry(key: string): Promise<RelayEntry | undefined> {
-  const config = await readConfig();
-  return config.relay?.[key];
-}
-
-export async function setRelayEntry(key: string, entry: RelayEntry): Promise<void> {
-  const config = await readConfig();
-  if (!config.relay) config.relay = {};
-  config.relay[key] = entry;
-  await writeConfig(config);
-}
-
-/** Persistent random machine id for telemetry. Generated on first use. */
-export async function ensureMachineUuid(): Promise<string> {
-  const config = await readConfig();
-  if (config.machineUuid) return config.machineUuid;
-  config.machineUuid = crypto.randomUUID();
-  await writeConfig(config);
-  return config.machineUuid;
-}
-
-/** The machine id if this machine has one; never creates it (a preview on an opted-out machine must not). */
-export async function peekMachineUuid(): Promise<string | null> {
-  const config = await readConfig();
-  return config.machineUuid ?? null;
-}
-
-/** Read-only peek at the notice flag (the User-Agent gating needs it). */
-export async function getTelemetryNoticeShown(): Promise<boolean> {
-  const config = await readConfig();
-  return config.telemetryNoticeShown === true;
-}
-
-/** Flip the one-time telemetry notice flag. Returns true only on the transition. */
-export async function markTelemetryNoticeShown(): Promise<boolean> {
-  const config = await readConfig();
-  if (config.telemetryNoticeShown) return false;
-  config.telemetryNoticeShown = true;
-  await writeConfig(config);
-  return true;
-}
-
-/** Persisted telemetry opt-out, set via `clerk telemetry disable`. */
-export async function getTelemetryDisabled(): Promise<boolean> {
-  const config = await readConfig();
-  return config.telemetryDisabled === true;
-}
-
-export async function setTelemetryDisabled(disabled: boolean): Promise<void> {
-  const config = await readConfig();
-  if (disabled) {
-    config.telemetryDisabled = true;
-    // Opting out is an identity boundary: shed the machine id so a later
-    // opt-in starts unlinkable from prior events.
-    delete config.machineUuid;
-  } else {
-    delete config.telemetryDisabled;
-  }
-  await writeConfig(config);
-}
-
-type ResolvedVia = "remote" | "git-common-dir" | "directory";
-
-export async function resolveProfile(cwd: string): Promise<
-  | {
-      path: string;
-      profile: Profile;
-      resolvedVia: ResolvedVia;
-      availableRemote?: string;
-    }
-  | undefined
-> {
-  const config = await readConfig();
-
-  // Try normalized remote URL first (cross-clone matching)
-  const normalizedRemote = await getGitNormalizedRemote(cwd);
-  if (normalizedRemote && config.profiles[normalizedRemote]) {
-    return {
-      path: normalizedRemote,
-      profile: config.profiles[normalizedRemote],
-      resolvedVia: "remote",
-    };
-  }
-
-  // For non-remote matches, include availableRemote when a remote URL exists
-  const fallbackFields = normalizedRemote ? { availableRemote: normalizedRemote } : {};
-
-  // Try git repo identifier (shared across worktrees, backward compat)
-  const repoId = await getGitRepoIdentifier(cwd);
-  if (repoId && config.profiles[repoId]) {
-    return {
-      path: repoId,
-      profile: config.profiles[repoId],
-      resolvedVia: "git-common-dir",
-      ...fallbackFields,
-    };
-  }
-
-  // Fall back to directory walking for backward compatibility
-  let dir = cwd;
-  while (true) {
-    const profile = config.profiles[dir];
-    if (profile) {
-      return { path: dir, profile, resolvedVia: "directory", ...fallbackFields };
-    }
-    const parent = join(dir, "..");
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return undefined;
-}
-
-export const INSTANCE_ALIASES: Record<string, "development" | "production"> = {
-  dev: "development",
-  development: "development",
-  prod: "production",
-  production: "production",
-};
-
-export function resolveInstanceId(profile: Profile, flag?: string): { id: string; label: string } {
-  if (!flag) {
-    return { id: profile.instances.development, label: "development" };
-  }
-
-  const env = INSTANCE_ALIASES[flag];
-  if (!env) return { id: flag, label: flag }; // literal instance ID
-
-  const id = profile.instances[env];
-  if (!id) {
-    throw new CliError(`No ${env} instance configured. Run \`clerk link\` to set one up.`, {
-      code: ERROR_CODE.INSTANCE_NOT_FOUND,
-      docsUrl: "https://clerk.com/docs/guides/development/managing-environments",
+    // Falls back to `getConfigFile`, so its test override applies to layers
+    // built after it was set.
+    const configPath = Option.match(configDir, {
+      onNone: getConfigFile,
+      onSome: (dir) => join(dir, "config.json"),
     });
-  }
-  return { id, label: env };
-}
 
-interface AppContextOptions {
-  app?: string;
-  instance?: string;
-  cwd?: string;
-}
+    // The file a write through `path` lands on: its chain of symbolic links
+    // followed to the end, which may not exist yet, as `open` would.
+    const linkTarget = (
+      path: string,
+      hops = 0,
+    ): Effect.Effect<string, PlatformError.PlatformError> =>
+      hops >= MAX_LINK_HOPS
+        ? Effect.fail(
+            PlatformError.systemError({
+              _tag: "Unknown",
+              module: "FileSystem",
+              method: "readLink",
+              pathOrDescriptor: configPath,
+              description: "too many levels of symbolic links",
+            }),
+          )
+        : fs.readLink(path).pipe(
+            Effect.matchEffect({
+              onFailure: () => Effect.succeed(path),
+              onSuccess: (link) => linkTarget(resolve(dirname(path), link), hops + 1),
+            }),
+          );
 
-export function resolveFetchedApplicationInstance(
-  appId: string,
-  app: Application,
-  instance?: string,
-):
-  | { found: true; instance: ApplicationInstance; instanceId: string; instanceLabel: string }
-  | { found: false; instanceId: string; instanceLabel: string } {
-  if (instance) {
-    const env = INSTANCE_ALIASES[instance];
-    if (env) {
-      const matched = app.instances.find((entry) => entry.environment_type === env);
-      if (!matched) {
-        throw new CliError(`No ${env} instance found for application ${appId}.`, {
-          code: ERROR_CODE.INSTANCE_NOT_FOUND,
+    const read = Effect.gen(function* () {
+      yield* log.debug(`config: reading ${configPath}`);
+      return yield* host
+        .homeFs(
+          { operation: "read", target: configPath, label: "CLI config directory" },
+          Effect.gen(function* () {
+            if (!(yield* fs.exists(configPath))) return { profiles: {} };
+            return yield* fs.readFileString(configPath).pipe(
+              Effect.flatMap(Schema.decodeUnknownEffect(RawConfig)),
+              Effect.map(migrateRawConfig),
+              Effect.orElseSucceed((): ClerkConfig => ({ profiles: {} })),
+            );
+          }),
+        )
+        .pipe(Effect.mapError((cause) => new ConfigError({ path: configPath, cause })));
+    });
+
+    const write = Effect.fn("CliConfig.write")(function* (config: ClerkConfig) {
+      yield* log.debug(`config: writing ${configPath}`);
+      yield* host
+        .homeFs(
+          { operation: "write", target: configPath, label: "CLI config directory" },
+          Effect.gen(function* () {
+            yield* fs.makeDirectory(dirname(configPath), { recursive: true });
+            // Renamed into place so a concurrent reader never sees a
+            // truncated file (see `writeConfig`). Staged beside the file a
+            // symlinked config points at, with that file's mode, so the
+            // rename keeps the link and the permissions. Created with that
+            // mode (see `writeConfig`); the chmod restores what the umask took.
+            const target = yield* linkTarget(configPath);
+            const temp = configTempPath(target);
+            const mode = Option.map(
+              yield* Effect.option(fs.stat(target)),
+              (info) => info.mode & 0o7777,
+            );
+            const data = JSON.stringify(config, null, 2) + "\n";
+            yield* fs
+              .writeFileString(temp, data, { flag: "wx", mode: Option.getOrUndefined(mode) })
+              .pipe(
+                Effect.andThen(
+                  Option.match(mode, {
+                    onNone: () => Effect.void,
+                    onSome: (mode) => fs.chmod(temp, mode),
+                  }),
+                ),
+                Effect.andThen(fs.rename(temp, target)),
+                // Also on interrupt; after the rename there is nothing left.
+                Effect.ensuring(fs.remove(temp, { force: true }).pipe(Effect.ignore)),
+              );
+          }),
+        )
+        .pipe(Effect.mapError((cause) => new ConfigError({ path: configPath, cause })));
+    });
+
+    const setAuth = Effect.fn("CliConfig.setAuth")(function* (auth: Auth) {
+      const config = yield* read;
+      yield* write({ ...config, auth: { ...config.auth, [envName]: auth } });
+    });
+
+    const clearAuth = Effect.gen(function* () {
+      // Spread and delete rather than rebuild, so the remaining keys keep
+      // their order in the file.
+      const config = { ...(yield* read) };
+      if (config.auth) {
+        const { [envName]: _cleared, ...remaining } = config.auth;
+        if (Object.keys(remaining).length > 0) config.auth = remaining;
+        else delete config.auth;
+      }
+      yield* write(config);
+    });
+
+    const setEnvironment = Effect.fn("CliConfig.setEnvironment")(function* (envName: string) {
+      const config = yield* read;
+      yield* write({ ...config, environment: envName });
+    });
+
+    const setTelemetryDisabled = Effect.fn("CliConfig.setTelemetryDisabled")(function* (
+      disabled: boolean,
+    ) {
+      const config = { ...(yield* read) };
+      if (disabled) {
+        config.telemetryDisabled = true;
+        // Opting out is an identity boundary: shed the machine id so a later
+        // opt-in starts unlinkable from prior events.
+        delete config.machineUuid;
+      } else {
+        delete config.telemetryDisabled;
+      }
+      yield* write(config);
+    });
+
+    const setProfile = Effect.fn("CliConfig.setProfile")(function* (
+      path: string,
+      profile: Profile,
+    ) {
+      const config = yield* read;
+      yield* write({ ...config, profiles: { ...config.profiles, [path]: profile } });
+    });
+
+    const setRelayEntry = Effect.fn("CliConfig.setRelayEntry")(function* (
+      key: string,
+      entry: RelayEntry,
+    ) {
+      const config = yield* read;
+      yield* write({ ...config, relay: { ...config.relay, [key]: entry } });
+    });
+
+    const removeProfile = Effect.fn("CliConfig.removeProfile")(function* (path: string) {
+      const config = yield* read;
+      const { [path]: _removed, ...profiles } = config.profiles;
+      yield* write({ ...config, profiles });
+    });
+
+    const moveProfile = Effect.fn("CliConfig.moveProfile")(function* (
+      oldPath: string,
+      newPath: string,
+    ) {
+      const config = yield* read;
+      const { [oldPath]: profile, ...profiles } = config.profiles;
+      if (!profile) return;
+      yield* write({ ...config, profiles: { ...profiles, [newPath]: profile } });
+    });
+
+    const resolveProfile = Effect.fn("CliConfig.resolveProfile")(function* (cwd: string) {
+      const linked = (yield* read).profiles;
+
+      // Try normalized remote URL first (cross-clone matching)
+      const normalizedRemote = Option.getOrUndefined(yield* git.normalizedRemote(cwd));
+      if (normalizedRemote !== undefined && linked[normalizedRemote]) {
+        return Option.some<ResolvedProfile>({
+          path: normalizedRemote,
+          profile: linked[normalizedRemote],
+          resolvedVia: "remote",
+          availableRemote: undefined,
         });
       }
-      return {
-        found: true,
-        instance: matched,
-        instanceId: matched.instance_id,
-        instanceLabel: env,
-      };
-    }
 
-    const matched = app.instances.find((entry) => entry.instance_id === instance);
-    if (matched) {
-      return {
-        found: true,
-        instance: matched,
-        instanceId: matched.instance_id,
-        // Label by environment type, not the raw id — downstream guardrails
-        // (e.g. the production impersonation warning) key off this label.
-        instanceLabel: matched.environment_type || instance,
-      };
-    }
+      // Try git repo identifier (shared across worktrees, backward compat)
+      const repoId = Option.getOrUndefined(yield* git.repoIdentifier(cwd));
+      if (repoId !== undefined && linked[repoId]) {
+        return Option.some<ResolvedProfile>({
+          path: repoId,
+          profile: linked[repoId],
+          resolvedVia: "git-common-dir",
+          availableRemote: normalizedRemote,
+        });
+      }
+
+      // Fall back to directory walking for backward compatibility
+      let dir = cwd;
+      while (true) {
+        const profile = linked[dir];
+        if (profile) {
+          return Option.some<ResolvedProfile>({
+            path: dir,
+            profile,
+            resolvedVia: "directory",
+            availableRemote: normalizedRemote,
+          });
+        }
+        const parent = join(dir, "..");
+        if (parent === dir) return Option.none<ResolvedProfile>();
+        dir = parent;
+      }
+    });
 
     return {
-      found: false,
-      instanceId: instance,
-      instanceLabel: instance,
-    };
-  }
-
-  const development = app.instances.find((entry) => entry.environment_type === "development");
-  if (!development) {
-    throw new CliError(`No development instance found for application ${appId}.`, {
-      code: ERROR_CODE.INSTANCE_NOT_FOUND,
-    });
-  }
-
-  return {
-    found: true,
-    instance: development,
-    instanceId: development.instance_id,
-    instanceLabel: "development",
-  };
+      /**
+       * The config file's path, whether or not it exists.
+       */
+      path: configPath,
+      read,
+      write,
+      /**
+       * The account recorded for the active environment.
+       */
+      auth: Effect.map(read, (config) => Option.fromNullishOr(config.auth?.[envName])),
+      setAuth,
+      /**
+       * Forget the active environment's account, dropping the `auth` section
+       * once no environment has one.
+       */
+      clearAuth,
+      /**
+       * Persisted telemetry opt-out, set via `clerk telemetry disable`.
+       */
+      telemetryDisabled: Effect.map(read, (config) => config.telemetryDisabled === true),
+      /**
+       * Persist the telemetry opt-out, or remove it. Disabling also forgets
+       * the machine id.
+       */
+      setTelemetryDisabled,
+      telemetryNoticeShown: Effect.map(read, (config) => config.telemetryNoticeShown === true),
+      /**
+       * Persist `envName` as the environment later runs start in.
+       */
+      setEnvironment,
+      /**
+       * Link `profile` under `path` (a remote, repository identifier, or
+       * directory), replacing any profile already there.
+       */
+      setProfile,
+      /**
+       * The `clerk webhooks listen` relay state stored under `key`.
+       */
+      relayEntry: (key: string) =>
+        Effect.map(read, (config) => Option.fromNullishOr(config.relay?.[key])),
+      /**
+       * Store `entry` under `key`, replacing any relay state already there.
+       */
+      setRelayEntry,
+      /**
+       * Unlink the profile under `path`, if any.
+       */
+      removeProfile,
+      /**
+       * Re-key the profile under `oldPath` to `newPath`, if there is one.
+       */
+      moveProfile,
+      /**
+       * The profile linked to `cwd`: by the normalized git remote first, then
+       * the repository identifier, then the nearest linked ancestor directory.
+       */
+      resolveProfile,
+    } as const;
+  }),
+}) {
+  static readonly layer: Layer.Layer<
+    CliConfig,
+    never,
+    FileSystem.FileSystem | Git | HostCapability | Environment | Log
+  > = Layer.effect(this, this.make);
 }
-
-/**
- * Fetch an application and resolve `instance` (an alias such as `prod`, or an
- * instance ID; development when omitted) among its instances.
- */
-export async function fetchApplicationInstance(
-  appId: string,
-  instance?: string,
-  fetchOptions?: { includeSecretKeys?: boolean },
-): Promise<{
-  app: Application;
-  instance: ApplicationInstance;
-  instanceId: string;
-  instanceLabel: string;
-}> {
-  const { fetchApplication } = await import("./plapi.ts");
-  const app = await fetchApplication(appId, fetchOptions);
-  const resolved = resolveFetchedApplicationInstance(appId, app, instance);
-  if (!resolved.found) {
-    throw new CliError(`Instance ${resolved.instanceId} not found in application ${appId}.`, {
-      code: ERROR_CODE.INSTANCE_NOT_FOUND,
-    });
-  }
-  return { app, ...resolved };
-}
-
-/**
- * Resolve app context from explicit flags or linked profile.
- * This is the isomorphic resolution chain used by profile-dependent commands:
- *   1. Explicit --app flag (works from any directory)
- *   2. resolveProfile(cwd) (project-aware, existing behavior)
- *   3. Error with helpful message
- */
-export async function resolveAppContext(
-  options: AppContextOptions,
-): Promise<{ appId: string; appLabel: string; instanceId: string; instanceLabel: string }> {
-  if (options.app) {
-    const { app, instanceId, instanceLabel } = await fetchApplicationInstance(
-      options.app,
-      options.instance,
-    );
-    return { appId: options.app, appLabel: app.name || options.app, instanceId, instanceLabel };
-  }
-
-  const resolved = await resolveProfile(options.cwd ?? process.cwd());
-  if (!resolved) {
-    throw new CliError(
-      "No Clerk project linked to this directory.\n" +
-        "Either:\n" +
-        "  - Run `clerk link` from your project directory\n" +
-        "  - Pass --app <app_id> to target an app directly",
-      { code: ERROR_CODE.NOT_LINKED },
-    );
-  }
-
-  const instance = resolveInstanceId(resolved.profile, options.instance);
-  return {
-    appId: resolved.profile.appId,
-    appLabel: resolved.profile.appName || resolved.profile.appId,
-    instanceId: instance.id,
-    instanceLabel: instance.label,
-  };
-}
-
-export type { Auth, Profile, ClerkConfig, AppContextOptions };

@@ -144,7 +144,9 @@ export type SourceCarries = { passwords: Carry; mfa: Carry; metadata: Carry };
  * @property carries - What comes across: passwords, MFA, and metadata.
  * @property caveats - Anything else worth knowing before importing.
  * @property defaults - Values merged into every user from this platform.
- * @property preTransform - Runs before field mapping.
+ * @property preTransform - Runs before field mapping. Given the file's text
+ *   when the import has already read it (a JSON file), so a built-in reads
+ *   through the platform rather than the disk.
  * @property postTransform - Mutates a user after field mapping, given the
  *   run's {@link TransformContext}.
  * @property socialProviders - The social providers a user signs in with, as
@@ -162,6 +164,7 @@ export type SourceEntry = {
   preTransform?: (
     filePath: string,
     fileType: string,
+    text?: string,
   ) => PreTransformResult | Promise<PreTransformResult>;
   postTransform?: (user: Record<string, unknown>, context: TransformContext) => void;
   socialProviders?: (user: User) => string[];

@@ -1,4 +1,5 @@
 import { dirname, join } from "node:path";
+import { Effect, FileSystem, Schema } from "effect";
 import { detectCodeFormat, parseModule } from "magicast";
 import type { ASTNode } from "magicast";
 import { gte, minVersion, valid, validRange } from "semver";
@@ -6,20 +7,24 @@ import {
   addBootstrapHeader,
   authComponentName,
   authFileSpecs,
-  findFirstFile,
-  findFirstDirMatch,
   hasTailwindStyles,
   indentBlock,
   insertAfterLastImport,
   jsxAuthComponentMarkup,
   jsxExt,
   safeAddImport,
-  scaffoldAuthFiles,
-  scaffoldEnvVars,
   SIGN_ROUTE_ENV_VARS,
   wrapBodyWithProvider,
+} from "./templates.js";
+import {
+  fileExists,
+  findFirstDirMatch,
+  findFirstFile,
+  readProjectFile,
+  scaffoldAuthFiles,
+  scaffoldEnvVars,
 } from "./helpers.js";
-import type { FileAction, FrameworkScaffold, ProjectContext, ScaffoldPlan } from "./types.js";
+import type { FrameworkScaffold, FileAction, ProjectContext, ScaffoldPlan } from "./types.js";
 
 type TanstackBaseDir = "app" | "src";
 
@@ -86,24 +91,23 @@ function baseDirFromPath(path: string | null): TanstackBaseDir | null {
   return path.startsWith("app/") ? "app" : "src";
 }
 
-async function findStartFile(
-  ctx: ProjectContext,
-  baseDir?: TanstackBaseDir,
-): Promise<string | null> {
+function findStartFile(ctx: ProjectContext, baseDir?: TanstackBaseDir) {
   const candidates = baseDir
     ? START_FILE_CANDIDATES.filter((c) => c.startsWith(`${baseDir}/`))
     : [...START_FILE_CANDIDATES];
   return findFirstFile(ctx.cwd, candidates);
 }
 
-async function findRootRouteFile(ctx: ProjectContext): Promise<string | null> {
+function findRootRouteFile(ctx: ProjectContext) {
   return findFirstFile(ctx.cwd, [...ROOT_ROUTE_CANDIDATES]);
 }
 
-async function detectBaseDir(ctx: ProjectContext): Promise<TanstackBaseDir> {
-  const [rootPath, startPath] = await Promise.all([findRootRouteFile(ctx), findStartFile(ctx)]);
-  return baseDirFromPath(rootPath) ?? baseDirFromPath(startPath) ?? "src";
-}
+const detectBaseDir = Effect.fn("tanstackStart.detectBaseDir")(function* (ctx: ProjectContext) {
+  const [rootPath, startPath] = yield* Effect.all([findRootRouteFile(ctx), findStartFile(ctx)], {
+    concurrency: "unbounded",
+  });
+  return baseDirFromPath(rootPath) ?? baseDirFromPath(startPath) ?? ("src" as const);
+});
 
 /**
  * Detect a TanStack Router i18n locale directory in the routes folder.
@@ -114,7 +118,7 @@ function matchLocaleDir(entry: string): string | null {
   return null;
 }
 
-async function detectLocaleDir(cwd: string, baseDir: TanstackBaseDir): Promise<string | null> {
+function detectLocaleDir(cwd: string, baseDir: TanstackBaseDir) {
   return findFirstDirMatch(cwd, `${baseDir}/routes`, matchLocaleDir);
 }
 
@@ -128,11 +132,11 @@ function authRoutePath(
   return `${baseDir}/routes/${localePart}${kind}.$.${jsxExt(ctx)}`;
 }
 
-async function scaffoldAuthRoutes(
+function scaffoldAuthRoutes(
   ctx: ProjectContext,
   baseDir: TanstackBaseDir,
   localeDir: string | null,
-): Promise<FileAction[]> {
+) {
   const tailwind = hasTailwindStyles(ctx);
   return scaffoldAuthFiles(
     ctx.cwd,
@@ -160,24 +164,35 @@ export const startInstance = createStart(() => {
 `;
 }
 
-/** Read the installed version, walking up so hoisted monorepo installs resolve too. */
-async function installedStartVersion(cwd: string): Promise<string | null> {
+/** A package.json's string `version` field. */
+const PackageVersion = Schema.fromJsonString(
+  Schema.Struct({ version: Schema.optional(Schema.String) }),
+);
+
+/**
+ * Read the installed version, walking up so hoisted monorepo installs resolve
+ * too. The nearest install decides, even when it can't be read.
+ */
+const installedStartVersion = Effect.fn("tanstackStart.installedStartVersion")(function* (
+  cwd: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
   let dir = cwd;
   while (true) {
-    const file = Bun.file(join(dir, "node_modules/@tanstack/react-start/package.json"));
-    if (await file.exists()) {
-      try {
-        const { version } = (await file.json()) as { version?: unknown };
-        return typeof version === "string" ? version : null;
-      } catch {
-        return null;
-      }
+    const path = join(dir, "node_modules/@tanstack/react-start/package.json");
+    if (yield* fileExists(path)) {
+      // `null` when it has no string `version`, isn't JSON, or can't be read.
+      return yield* fs.readFileString(path).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(PackageVersion)),
+        Effect.map(({ version }) => version ?? null),
+        Effect.orElseSucceed(() => null),
+      );
     }
     const parent = dirname(dir);
     if (parent === dir) return null;
     dir = parent;
   }
-}
+});
 
 /**
  * Check whether the app's Start version exports createCsrfMiddleware. Prefers
@@ -465,13 +480,13 @@ function updateStartFile(content: string, startVersion: StartVersionCheck): Star
   }
 }
 
-async function scaffoldStartServer(
+const scaffoldStartServer = Effect.fn("tanstackStart.scaffoldStartServer")(function* (
   ctx: ProjectContext,
   baseDir: TanstackBaseDir,
-): Promise<StartScaffoldResult> {
-  const serverPath = await findStartFile(ctx, baseDir);
+) {
+  const serverPath = yield* findStartFile(ctx, baseDir);
   const specifier = ctx.deps["@tanstack/react-start"];
-  const startVersion = checkStartVersion(await installedStartVersion(ctx.cwd), specifier);
+  const startVersion = checkStartVersion(yield* installedStartVersion(ctx.cwd), specifier);
 
   if (!serverPath) {
     const newPath = `${baseDir}/start.ts`;
@@ -486,7 +501,7 @@ async function scaffoldStartServer(
           startVersionInstruction(startVersion, specifier),
           `Then create ${newPath} that registers createCsrfMiddleware({ filter: (ctx) => ctx.handlerType === "serverFn" }) and clerkMiddleware() in requestMiddleware, in that order`,
         ],
-      };
+      } satisfies StartScaffoldResult;
     }
     return {
       action: {
@@ -496,10 +511,10 @@ async function scaffoldStartServer(
         description: "Create start.ts with CSRF and Clerk middleware",
       },
       postInstructions: [],
-    };
+    } satisfies StartScaffoldResult;
   }
 
-  const content = await Bun.file(join(ctx.cwd, serverPath)).text();
+  const content = yield* readProjectFile(ctx.cwd, serverPath);
   const update = updateStartFile(content, startVersion);
   const postInstructions: string[] = [];
 
@@ -524,13 +539,13 @@ async function scaffoldStartServer(
           : "Could not safely add CSRF middleware automatically",
       },
       postInstructions,
-    };
+    } satisfies StartScaffoldResult;
   }
   if (update.status === "unchanged") {
     return {
       action: { type: "skip", path: serverPath, skipReason: "Already has Clerk middleware" },
       postInstructions,
-    };
+    } satisfies StartScaffoldResult;
   }
 
   return {
@@ -543,17 +558,21 @@ async function scaffoldStartServer(
         : "Add clerkMiddleware to request middleware",
     },
     postInstructions,
-  };
-}
+  } satisfies StartScaffoldResult;
+});
 
-async function scaffoldRoot(ctx: ProjectContext): Promise<FileAction | null> {
-  const rootPath = await findRootRouteFile(ctx);
+const scaffoldRoot = Effect.fn("tanstackStart.scaffoldRoot")(function* (ctx: ProjectContext) {
+  const rootPath = yield* findRootRouteFile(ctx);
   if (!rootPath) return null;
 
-  const content = await Bun.file(join(ctx.cwd, rootPath)).text();
+  const content = yield* readProjectFile(ctx.cwd, rootPath);
 
   if (content.includes("ClerkProvider")) {
-    return { type: "skip", path: rootPath, skipReason: "Already has ClerkProvider" };
+    return {
+      type: "skip",
+      path: rootPath,
+      skipReason: "Already has ClerkProvider",
+    } satisfies FileAction;
   }
 
   let newContent = safeAddImport(content, "@clerk/tanstack-react-start", "ClerkProvider");
@@ -574,8 +593,8 @@ async function scaffoldRoot(ctx: ProjectContext): Promise<FileAction | null> {
     ? "Add ClerkProvider, wrap body contents, and add auth header"
     : "Add ClerkProvider import and wrap body contents";
 
-  return { path: rootPath, type: "modify", content: newContent, description };
-}
+  return { path: rootPath, type: "modify", content: newContent, description } satisfies FileAction;
+});
 
 export const tanstackStart: FrameworkScaffold = {
   name: "TanStack Start",
@@ -583,17 +602,16 @@ export const tanstackStart: FrameworkScaffold = {
 
   matches: (ctx) => ctx.framework.dep === "@tanstack/react-start",
 
-  async scaffold(ctx: ProjectContext): Promise<ScaffoldPlan> {
-    const [rootAction, baseDir, envAction] = await Promise.all([
-      scaffoldRoot(ctx),
-      detectBaseDir(ctx),
-      scaffoldEnvVars(ctx, SIGN_ROUTE_ENV_VARS.vite),
-    ]);
-    const [serverResult, localeDir] = await Promise.all([
-      scaffoldStartServer(ctx, baseDir),
-      detectLocaleDir(ctx.cwd, baseDir),
-    ]);
-    const authActions = await scaffoldAuthRoutes(ctx, baseDir, localeDir);
+  scaffold: Effect.fn("tanstackStart.scaffold")(function* (ctx: ProjectContext) {
+    const [rootAction, baseDir, envAction] = yield* Effect.all(
+      [scaffoldRoot(ctx), detectBaseDir(ctx), scaffoldEnvVars(ctx, SIGN_ROUTE_ENV_VARS.vite)],
+      { concurrency: "unbounded" },
+    );
+    const [serverResult, localeDir] = yield* Effect.all(
+      [scaffoldStartServer(ctx, baseDir), detectLocaleDir(ctx.cwd, baseDir)],
+      { concurrency: "unbounded" },
+    );
+    const authActions = yield* scaffoldAuthRoutes(ctx, baseDir, localeDir);
 
     const actions = [serverResult.action, rootAction, ...authActions, envAction].filter(
       (action): action is FileAction => action !== null,
@@ -606,6 +624,6 @@ export const tanstackStart: FrameworkScaffold = {
       );
     }
 
-    return { actions, postInstructions };
-  },
+    return { actions, postInstructions } satisfies ScaffoldPlan;
+  }),
 };

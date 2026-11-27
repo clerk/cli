@@ -1,230 +1,175 @@
-import { test, expect, describe, afterEach, beforeEach, mock } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { _resetUserAgentCache, loggedFetch, markMigrateRequests } from "./fetch.ts";
-import { _resetInterruptState, abortInFlight, beginInterrupt, interruptSignal } from "./signals.ts";
-import { _setConfigDir, markTelemetryNoticeShown, setTelemetryDisabled } from "./config.ts";
+import { afterEach, describe, expect, test } from "bun:test";
+import { Effect, Fiber, Layer } from "effect";
+import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { useCaptureLog } from "../test/lib/stubs.ts";
+import { _resetMode, setMode } from "../startup/mode.ts";
+import { _resetAgentHostStateProbe } from "../startup/host-execution.ts";
+import { HostCapability } from "./host-execution.ts";
+import { setLogLevel } from "../startup/log.ts";
+import { Log } from "./log.ts";
+import { ClerkHttpClient } from "./fetch.ts";
+import { UserAgent } from "./user-agent.ts";
 
-const originalFetch = globalThis.fetch;
+const USER_AGENT = "Clerk-CLI/0.0.0-test (Bun/1.0.0; linux-x64)";
 
-describe("loggedFetch", () => {
+type Seen = { url: string; method: string; headers: Record<string, string>; signal: AbortSignal };
+
+function fakeClient(
+  respond: (seen: Seen) => Effect.Effect<Response, HttpClientError.HttpClientError>,
+) {
+  const seen: Seen[] = [];
+  const userAgentComputed = { count: 0 };
+  const client = HttpClient.make((request, url, signal) => {
+    const entry = { url: url.toString(), method: request.method, headers: request.headers, signal };
+    seen.push(entry);
+    return Effect.map(respond(entry), (response) => HttpClientResponse.fromWeb(request, response));
+  });
+  const userAgent = Layer.effect(
+    UserAgent,
+    Effect.map(Effect.cached(Effect.sync(() => (userAgentComputed.count++, USER_AGENT))), (value) =>
+      UserAgent.of({ forTag: () => value }),
+    ),
+  );
+  const layer = ClerkHttpClient.layer.pipe(
+    Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
+    Layer.provide(userAgent),
+    Layer.provide(HostCapability.layer),
+    Layer.provide(Log.layer),
+  );
+  return { seen, layer, userAgentComputed };
+}
+
+const URL_ = "https://api.clerk.com/v1/platform/applications";
+
+describe("ClerkHttpClient", () => {
+  const captured = useCaptureLog();
+
   afterEach(() => {
-    globalThis.fetch = originalFetch;
+    setLogLevel("info");
+    _resetAgentHostStateProbe();
+    _resetMode();
   });
 
-  test("sets a Clerk-CLI User-Agent on outbound requests", async () => {
-    globalThis.fetch = mock(
-      async () => new Response("ok", { status: 200 }),
-    ) as unknown as typeof fetch;
-    await loggedFetch("https://example.test/x", { tag: "test" });
-    const [, init] = (globalThis.fetch as unknown as ReturnType<typeof mock>).mock.calls[0]!;
-    expect(init.headers.get("User-Agent")).toMatch(/^Clerk-CLI\//);
+  test("sends the User-Agent, computed once for every request", async () => {
+    const { seen, layer, userAgentComputed } = fakeClient(() => Effect.succeed(new Response("[]")));
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const http = yield* ClerkHttpClient;
+        yield* http.client("plapi").execute(HttpClientRequest.get(URL_));
+        yield* http.client("oauth").execute(HttpClientRequest.get(URL_));
+      }).pipe(Effect.provide(layer)),
+    );
+
+    expect(seen.map((request) => request.headers["user-agent"])).toStrictEqual([
+      USER_AGENT,
+      USER_AGENT,
+    ]);
+    expect(userAgentComputed.count).toBe(1);
   });
 
-  test("preserves a caller-provided User-Agent", async () => {
-    globalThis.fetch = mock(
-      async () => new Response("ok", { status: 200 }),
-    ) as unknown as typeof fetch;
-    await loggedFetch("https://example.test/x", {
-      tag: "test",
-      headers: { "User-Agent": "Custom/1.0" },
+  test("keeps a User-Agent the caller set", async () => {
+    const { seen, layer } = fakeClient(() => Effect.succeed(new Response("[]")));
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const http = yield* ClerkHttpClient;
+        yield* http
+          .client("plapi")
+          .execute(
+            HttpClientRequest.get(URL_).pipe(HttpClientRequest.setHeader("User-Agent", "custom")),
+          );
+      }).pipe(Effect.provide(layer)),
+    );
+
+    expect(seen[0]!.headers["user-agent"]).toBe("custom");
+  });
+
+  test("a failed connection is observed for sandbox hints and propagates unchanged", async () => {
+    setMode("agent");
+    const error = new HttpClientError.HttpClientError({
+      reason: new HttpClientError.TransportError({
+        request: HttpClientRequest.get(URL_),
+        cause: new Error("EPERM: operation not permitted"),
+      }),
     });
-    const [, init] = (globalThis.fetch as unknown as ReturnType<typeof mock>).mock.calls[0]!;
-    expect(init.headers.get("User-Agent")).toBe("Custom/1.0");
+    const { layer } = fakeClient(() => Effect.fail(error));
+
+    const failure = await Effect.runPromise(
+      Effect.flip(
+        Effect.gen(function* () {
+          const http = yield* ClerkHttpClient;
+          yield* http.client("plapi").execute(HttpClientRequest.get(URL_));
+        }).pipe(Effect.provide(layer)),
+      ),
+    );
+
+    expect(failure).toBe(error);
+    expect(captured.err).toContain("possible sandboxed run");
   });
 
-  test("preserves other caller-provided headers", async () => {
-    globalThis.fetch = mock(
-      async () => new Response("ok", { status: 200 }),
-    ) as unknown as typeof fetch;
-    await loggedFetch("https://example.test/x", {
-      tag: "test",
-      headers: { Authorization: "Bearer abc" },
-    });
-    const [, init] = (globalThis.fetch as unknown as ReturnType<typeof mock>).mock.calls[0]!;
-    expect(init.headers.get("Authorization")).toBe("Bearer abc");
-    expect(init.headers.get("User-Agent")).toMatch(/^Clerk-CLI\//);
-  });
-});
+  test("logs the request line under the caller's tag", async () => {
+    setLogLevel("debug");
+    const { layer } = fakeClient(() => Effect.succeed(new Response("[]")));
 
-describe("AIAgent and migrate segments honor the telemetry opt-out", () => {
-  let configDir: string;
-  let originalClaudecode: string | undefined;
-  let originalCi: string | undefined;
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const http = yield* ClerkHttpClient;
+        yield* http.client("plapi").execute(HttpClientRequest.get(URL_));
+      }).pipe(Effect.provide(layer)),
+    );
 
-  async function sentUserAgent(tag = "bapi"): Promise<string> {
-    globalThis.fetch = mock(
-      async () => new Response("ok", { status: 200 }),
-    ) as unknown as typeof fetch;
-    await loggedFetch("https://example.test/x", { tag });
-    const [, init] = (globalThis.fetch as unknown as ReturnType<typeof mock>).mock.calls[0]!;
-    return init.headers.get("User-Agent")!;
-  }
-
-  beforeEach(async () => {
-    configDir = await mkdtemp(join(tmpdir(), "clerk-fetch-test-"));
-    _setConfigDir(configDir);
-    _resetUserAgentCache();
-    originalClaudecode = process.env.CLAUDECODE;
-    originalCi = process.env.CI;
-    process.env.CLAUDECODE = "1";
-    delete process.env.CI;
-    delete process.env.CLERK_TELEMETRY_DISABLED;
-    delete process.env.DO_NOT_TRACK;
-    // These run as a dev build; this variable lifts the guard, as for telemetry itself.
-    process.env.CLERK_TELEMETRY_URL = "https://telemetry.example.test";
+    expect(captured.err).toContain(`plapi: GET ${URL_}`);
+    expect(captured.err).not.toContain("plapi: 200");
   });
 
-  afterEach(async () => {
-    globalThis.fetch = originalFetch;
-    _setConfigDir(undefined);
-    _resetUserAgentCache();
-    if (originalClaudecode === undefined) delete process.env.CLAUDECODE;
-    else process.env.CLAUDECODE = originalClaudecode;
-    if (originalCi === undefined) delete process.env.CI;
-    else process.env.CI = originalCi;
-    delete process.env.CLERK_TELEMETRY_DISABLED;
-    delete process.env.DO_NOT_TRACK;
-    delete process.env.CLERK_TELEMETRY_URL;
-    await rm(configDir, { recursive: true, force: true });
+  test("logs status and body on a non-ok response and leaves the body readable", async () => {
+    setLogLevel("debug");
+    const { layer } = fakeClient(() =>
+      Effect.succeed(new Response('{"errors":[{"message":"nope"}]}', { status: 401 })),
+    );
+
+    const body = await Effect.runPromise(
+      Effect.gen(function* () {
+        const http = yield* ClerkHttpClient;
+        const response = yield* http.client("plapi").execute(HttpClientRequest.get(URL_));
+        return yield* response.text;
+      }).pipe(Effect.provide(layer)),
+    );
+
+    expect(captured.err).toContain(`plapi: 401 GET ${URL_} — {"errors":[{"message":"nope"}]}`);
+    expect(body).toBe('{"errors":[{"message":"nope"}]}');
   });
 
-  test("segment present once the disclosure notice has been shown", async () => {
-    await markTelemetryNoticeShown();
-    expect(await sentUserAgent()).toContain("AIAgent/claude_code");
+  test("does not add trace propagation headers", async () => {
+    const { seen, layer } = fakeClient(() => Effect.succeed(new Response("[]")));
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const http = yield* ClerkHttpClient;
+        yield* http.client("plapi").execute(HttpClientRequest.get(URL_));
+      }).pipe(Effect.provide(layer)),
+    );
+
+    expect(Object.keys(seen[0]!.headers)).not.toContain("traceparent");
+    expect(Object.keys(seen[0]!.headers)).not.toContain("b3");
   });
 
-  test("segment omitted before the disclosure notice has been shown", async () => {
-    expect(await sentUserAgent()).not.toContain("AIAgent/");
-  });
+  test("interrupting the effect aborts the in-flight request", async () => {
+    const { seen, layer } = fakeClient(() => Effect.never);
 
-  test("segment present in CI even before the notice (CI is exempt from the grace)", async () => {
-    process.env.CI = "1";
-    expect(await sentUserAgent()).toContain("AIAgent/claude_code");
-  });
+    const fiber = Effect.runFork(
+      Effect.gen(function* () {
+        const http = yield* ClerkHttpClient;
+        yield* http.client("plapi").execute(HttpClientRequest.get(URL_));
+      }).pipe(Effect.provide(layer)),
+    );
+    await Effect.runPromise(Effect.yieldNow);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.signal.aborted).toBe(false);
 
-  test("segment omitted under an env opt-out", async () => {
-    await markTelemetryNoticeShown();
-    process.env.DO_NOT_TRACK = "yes";
-    expect(await sentUserAgent()).not.toContain("AIAgent/");
-  });
+    await Effect.runPromise(Fiber.interrupt(fiber));
 
-  test("segment omitted after clerk telemetry disable", async () => {
-    await markTelemetryNoticeShown();
-    await setTelemetryDisabled(true);
-    expect(await sentUserAgent()).not.toContain("AIAgent/");
-  });
-
-  // Marks `clerk migrate`'s Backend API requests, under the same opt-outs.
-  test("migrate segment present once clerk migrate marks its requests", async () => {
-    await markTelemetryNoticeShown();
-    markMigrateRequests();
-    expect(await sentUserAgent()).toContain("; migrate)");
-  });
-
-  // Only Clerk's Backend API logs count migrations; other hosts never learn of one.
-  test("migrate segment omitted from a request that isn't to the Backend API", async () => {
-    await markTelemetryNoticeShown();
-    markMigrateRequests();
-    expect(await sentUserAgent("update-check")).not.toContain("migrate");
-  });
-
-  test("migrate segment omitted when nothing marks the requests", async () => {
-    await markTelemetryNoticeShown();
-    expect(await sentUserAgent()).not.toContain("migrate");
-  });
-
-  test("migrate segment omitted under an opt-out", async () => {
-    await markTelemetryNoticeShown();
-    await setTelemetryDisabled(true);
-    markMigrateRequests();
-    expect(await sentUserAgent()).not.toContain("migrate");
-  });
-
-  test("migrate segment omitted before the disclosure notice has been shown", async () => {
-    markMigrateRequests();
-    expect(await sentUserAgent()).not.toContain("migrate");
-  });
-
-  // Our own testing with dev builds must not count as usage, as with the events.
-  test("both segments omitted from a dev build, even in CI", async () => {
-    await markTelemetryNoticeShown();
-    process.env.CI = "1";
-    delete process.env.CLERK_TELEMETRY_URL;
-    markMigrateRequests();
-    const userAgent = await sentUserAgent();
-    expect(userAgent).not.toContain("AIAgent/");
-    expect(userAgent).not.toContain("migrate");
-  });
-});
-
-describe("loggedFetch interrupt signal", () => {
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-    // These cases abort the shared controller. Without a reset the signal stays
-    // aborted for the rest of the file and every later request gets a
-    // pre-cancelled one, which fails in confusing, order-dependent ways.
-    _resetInterruptState();
-  });
-
-  /** The signal `loggedFetch` actually handed to fetch. */
-  async function signalPassedTo(options: Parameters<typeof loggedFetch>[1]): Promise<AbortSignal> {
-    globalThis.fetch = mock(
-      async () => new Response("ok", { status: 200 }),
-    ) as unknown as typeof fetch;
-    await loggedFetch("https://example.test/x", options);
-    const [, init] = (globalThis.fetch as unknown as ReturnType<typeof mock>).mock.calls[0]!;
-    return init.signal as AbortSignal;
-  }
-
-  test("requests carry the interrupt signal itself, not just some signal", async () => {
-    // Identity, not shape: asserting `instanceof AbortSignal` would still pass
-    // if the wiring were swapped for an unrelated controller, silently ending
-    // Ctrl-C cancellation of in-flight HTTP.
-    expect(await signalPassedTo({ tag: "test" })).toBe(interruptSignal());
-  });
-
-  test("an interrupt aborts the request", async () => {
-    const signal = await signalPassedTo({ tag: "test" });
-    expect(signal.aborted).toBe(false);
-    beginInterrupt();
-    abortInFlight();
-    expect(signal.aborted).toBe(true);
-  });
-
-  test("a caller's own signal still aborts the request", async () => {
-    const own = new AbortController();
-    const signal = await signalPassedTo({ tag: "test", signal: own.signal });
-    own.abort();
-    // Composed with the interrupt signal rather than replaced by it, so a
-    // caller's timeout keeps working.
-    expect(signal.aborted).toBe(true);
-  });
-
-  test("an interrupt aborts a request that brought its own signal", async () => {
-    const own = new AbortController();
-    const signal = await signalPassedTo({ tag: "test", signal: own.signal });
-    expect(signal.aborted).toBe(false);
-    beginInterrupt();
-    abortInFlight();
-    expect(signal.aborted).toBe(true);
-  });
-
-  test("ignoreInterrupt keeps the caller's signal untouched", async () => {
-    const own = new AbortController();
-    const signal = await signalPassedTo({
-      tag: "test",
-      signal: own.signal,
-      ignoreInterrupt: true,
-    });
-    expect(signal).toBe(own.signal);
-  });
-
-  test("ignoreInterrupt with no caller signal sends none at all", async () => {
-    // This is the shutdown telemetry flush: it runs after Ctrl-C has aborted
-    // everything and must still be able to report that interrupt.
-    const signal = await signalPassedTo({ tag: "test", ignoreInterrupt: true });
-    expect(signal).toBeUndefined();
+    expect(seen[0]!.signal.aborted).toBe(true);
   });
 });

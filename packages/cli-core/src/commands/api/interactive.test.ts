@@ -1,236 +1,237 @@
-import { test, expect, describe, beforeEach, afterEach, spyOn, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Exit } from "effect";
+import { _setConfigDir } from "../../startup/config.ts";
+import { toFailure } from "../../lib/errors.ts";
+import { _resetMode } from "../../startup/mode.ts";
 import {
-  captureTelemetryPayload,
-  useCaptureLog,
-  listageStubs,
-  stubFetch,
-} from "../../test/lib/stubs.ts";
+  API_CONFIG_DIR,
+  apiPlatform,
+  type ApiPlatformOptions,
+  apiRequests,
+  BAPI_URL,
+  cachedCatalog,
+  catalogCachePath,
+  MINIMAL_SPEC,
+} from "../../test/lib/api.ts";
+import { OPENAPI_SPEC_URLS } from "../../startup/constants.ts";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import { failureOf, jsonResponse, type RecordedRequest } from "../../test/lib/platform.ts";
+import { captureTelemetryPayload, useCaptureLog } from "../../test/lib/stubs.ts";
+import type { EndpointInfo } from "./catalog.ts";
+import { apiProgram } from "./api.ts";
 
-let _mode = "human";
-mock.module("../../startup/mode.ts", () => ({
-  setMode: (m: string) => {
-    _mode = m;
-  },
-  getMode: () => _mode,
-  isAgent: () => _mode === "agent",
-  isHuman: () => _mode !== "agent",
-}));
+const LIST_USERS: EndpointInfo = {
+  method: "GET",
+  path: "/users",
+  summary: "List all users",
+  tag: "Users",
+  operationId: "GetUserList",
+  pathParams: [],
+  hasRequestBody: false,
+};
 
-const { parseSpec, _setCacheDir } = (await import("./catalog.ts")) as any;
-const { _setConfigDir } = await import("../../lib/config.ts");
-const { setMode } = (await import("../../startup/mode.ts")) as any;
+const GET_USER: EndpointInfo = {
+  method: "GET",
+  path: "/users/{user_id}",
+  summary: "Retrieve a user",
+  tag: "Users",
+  operationId: "GetUser",
+  pathParams: [{ name: "user_id", description: "The ID of the user" }],
+  hasRequestBody: false,
+};
 
-const MINIMAL_SPEC = `
-openapi: "3.0.0"
-info:
-  title: Test API
-  version: "1.0"
-paths:
-  /users:
-    get:
-      tags: [Users]
-      summary: List all users
-      operationId: GetUserList
-    post:
-      tags: [Users]
-      summary: Create a new user
-      operationId: CreateUser
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-  /users/{user_id}:
-    get:
-      tags: [Users]
-      summary: Retrieve a user
-      operationId: GetUser
-      parameters:
-        - name: user_id
-          in: path
-          description: The ID of the user
-`;
+const CREATE_USER: EndpointInfo = {
+  method: "POST",
+  path: "/users",
+  summary: "Create a new user",
+  tag: "Users",
+  operationId: "CreateUser",
+  pathParams: [],
+  hasRequestBody: true,
+};
 
-// Track mock prompt responses
-let selectResponses: unknown[] = [];
-let inputResponses: string[] = [];
-let confirmResponses: boolean[] = [];
+function setup(
+  options: ApiPlatformOptions & { reply?: (request: RecordedRequest) => Response } = {},
+) {
+  const { reply, ...platformOptions } = options;
+  let selections: unknown[] = [];
+  const platform = apiPlatform({
+    env: { CLERK_SECRET_KEY: "sk_test_123" },
+    files: cachedCatalog(),
+    respond: (request) => (reply ? reply(request) : jsonResponse({ data: [] })),
+    ...platformOptions,
+    // The endpoint pickers answer with the catalog's own entries.
+    select: async (question) => {
+      const answer = selections.shift();
+      const choice = question.choices.find((candidate) =>
+        typeof answer === "string"
+          ? candidate.value === answer
+          : (candidate.value as EndpointInfo).operationId === (answer as EndpointInfo).operationId,
+      );
+      if (!choice) throw new Error(`unscripted prompt: ${question.message}`);
+      return choice.value;
+    },
+  });
+  const run = (picks: unknown[], mode: "human" | "agent" = "human") => {
+    selections = [...picks];
+    return runCommandEffect(apiProgram(undefined, undefined, {}), platform.layer, mode);
+  };
+  return { run, platform, sent: () => apiRequests(platform.requests) };
+}
 
-// Track fetch calls made by the real api handler
-let fetchCalls: { url: string; method: string }[] = [];
-
-mock.module("../../lib/prompts.ts", () => ({
-  confirm: async () => confirmResponses.shift(),
-  text: async () => inputResponses.shift(),
-  editor: async () => inputResponses.shift(),
-}));
-
-mock.module("../../startup/listage.ts", () => ({
-  ...listageStubs,
-  select: async () => selectResponses.shift(),
-}));
-
-describe("apiInteractive", () => {
-  let tempDir: string;
-  let errorSpy: ReturnType<typeof spyOn>;
-  let logSpy: ReturnType<typeof spyOn>;
-  let exitSpy: ReturnType<typeof spyOn>;
+describe("api interactive builder", () => {
   const captured = useCaptureLog();
-  const originalFetch = globalThis.fetch;
-  const originalIsTTY = process.stdin.isTTY;
 
-  const originalEnv = { ...process.env };
-
-  beforeEach(async () => {
-    tempDir = await mkdtemp(join(tmpdir(), "clerk-interactive-test-"));
-    _setCacheDir(tempDir);
-    _setConfigDir(tempDir);
-
-    // Pre-populate fresh cache
-    const cached = parseSpec(MINIMAL_SPEC);
-    cached.fetchedAt = Date.now();
-    await Bun.write(join(tempDir, "bapi-catalog.json"), JSON.stringify(cached));
-
-    process.env.CLERK_SECRET_KEY = "sk_test_123";
-    // Prevent resolveBody from trying to read stdin
-    Object.defineProperty(process.stdin, "isTTY", {
-      value: true,
-      writable: true,
-      configurable: true,
-    });
-
-    errorSpy = spyOn(console, "error").mockImplementation(() => {});
-    logSpy = spyOn(console, "log").mockImplementation(() => {});
-    exitSpy = spyOn(process, "exit").mockImplementation(() => {
-      throw new Error("process.exit");
-    });
-    // Capture fetch calls from the real api handler
-    stubFetch(async (input, init) => {
-      fetchCalls.push({ url: input.toString(), method: init?.method ?? "GET" });
-      return new Response(JSON.stringify({ data: [] }), { status: 200 });
-    });
-
-    // Reset tracking
-    selectResponses = [];
-    inputResponses = [];
-    confirmResponses = [];
-    fetchCalls = [];
+  beforeEach(() => {
+    _setConfigDir(API_CONFIG_DIR);
   });
 
-  afterEach(async () => {
-    _setCacheDir(undefined);
+  afterEach(() => {
     _setConfigDir(undefined);
-    process.env = { ...originalEnv };
-    globalThis.fetch = originalFetch;
-    Object.defineProperty(process.stdin, "isTTY", {
-      value: originalIsTTY,
-      writable: true,
-      configurable: true,
-    });
-    errorSpy.mockRestore();
-    logSpy.mockRestore();
-    exitSpy.mockRestore();
-    await rm(tempDir, { recursive: true, force: true });
+    _resetMode();
+    process.exitCode = 0;
   });
-
-  async function runApiInteractive(options: Record<string, unknown> = {}) {
-    const { apiInteractive } = await import("./interactive.ts");
-    return apiInteractive(options);
-  }
 
   test("shows help and returns in agent mode", async () => {
-    setMode("agent");
-    await runApiInteractive({});
+    const { run, sent, platform } = setup();
+
+    const exit = await run([], "agent");
+
+    expect(exit).toEqual(Exit.succeed("success"));
     expect(captured.err).toContain("Interactive mode requires a TTY");
-    setMode("human");
+    expect(platform.prompted).toEqual([]);
+    expect(sent()).toHaveLength(0);
   });
 
   test("completes full flow for GET endpoint (no body, no params)", async () => {
-    setMode("human");
-    // Step 1: select tag "Users"
-    selectResponses.push("Users");
-    // Step 2: select endpoint GET /users
-    selectResponses.push({
-      method: "GET",
-      path: "/users",
-      summary: "List all users",
-      tag: "Users",
-      operationId: "GetUserList",
-      pathParams: [],
-      hasRequestBody: false,
-    });
-    // Step 5: confirm execution
-    confirmResponses.push(true);
+    const { run, sent, platform } = setup({ confirms: [true] });
 
-    await runApiInteractive({});
+    const exit = await run(["Users", LIST_USERS]);
 
-    expect(fetchCalls.length).toBe(1);
-    expect(fetchCalls[0]!.url).toContain("/v1/users");
-    expect(fetchCalls[0]!.method).toBe("GET");
+    expect(exit).toEqual(Exit.succeed("success"));
+    expect(platform.prompted).toEqual([
+      "Select a category:",
+      "Select an endpoint:",
+      "Execute this request?",
+    ]);
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]).toMatchObject({ method: "GET", url: `${BAPI_URL}/v1/users` });
   });
 
-  // The builder hands the catalog's path to the real handler; what telemetry
-  // records for a bare 404 on it is the seam this pins, end to end.
-  test("a bare 404 on a catalog endpoint is recorded as the CLI's failure", async () => {
-    setMode("human");
-    selectResponses.push("Users");
-    selectResponses.push({
-      method: "GET",
-      path: "/users",
-      summary: "List all users",
-      tag: "Users",
-      operationId: "GetUserList",
-      pathParams: [],
-      hasRequestBody: false,
+  test("a corrupt catalog cache is a miss: the catalog is fetched again", async () => {
+    const { run, sent } = setup({
+      confirms: [true],
+      files: { [catalogCachePath()]: "{not json" },
+      reply: (request) =>
+        request.url === OPENAPI_SPEC_URLS.bapi
+          ? new Response(MINIMAL_SPEC)
+          : jsonResponse({ data: [] }),
     });
-    confirmResponses.push(true);
-    stubFetch(async () => new Response("404 page not found", { status: 404 }));
-    const { payload } = await captureTelemetryPayload("api", () => runApiInteractive({}));
-    expect(payload.outcome).toBe("error");
-    expect(payload.exit_code).toBe(1);
-    expect(payload.error_code).toBe("cli_endpoint_not_found");
+
+    const exit = await run(["Users", LIST_USERS]);
+
+    expect(exit).toEqual(Exit.succeed("success"));
+    expect(sent().map((request) => request.url)).toEqual([
+      OPENAPI_SPEC_URLS.bapi,
+      `${BAPI_URL}/v1/users`,
+    ]);
   });
 
   test("prompts for path parameters", async () => {
-    setMode("human");
-    selectResponses.push("Users");
-    selectResponses.push({
-      method: "GET",
-      path: "/users/{user_id}",
-      summary: "Retrieve a user",
-      tag: "Users",
-      operationId: "GetUser",
-      pathParams: [{ name: "user_id", description: "The ID of the user" }],
-      hasRequestBody: false,
+    const { run, sent } = setup({ texts: [" user_abc123 "], confirms: [true] });
+
+    await run(["Users", GET_USER]);
+
+    expect(sent()[0]!.url).toBe(`${BAPI_URL}/v1/users/user_abc123`);
+  });
+
+  test("writes the body in the editor and sends it", async () => {
+    const { run, sent, platform } = setup({
+      confirms: [true, true],
+      env: { CLERK_SECRET_KEY: "sk_test_123", EDITOR: "vi" },
+      spawn: ({ args }) => {
+        platform.files[args.at(-1)!] = '{"first_name":"Alice"}\n';
+        return {};
+      },
     });
-    inputResponses.push("user_abc123");
-    confirmResponses.push(true);
 
-    await runApiInteractive({});
+    await run(["Users", CREATE_USER]);
 
-    expect(fetchCalls.length).toBe(1);
-    expect(fetchCalls[0]!.url).toContain("/v1/users/user_abc123");
+    expect(platform.prompted).toContain("Provide a request body?");
+    expect(platform.spawned[0]!.command).toBe("vi");
+    expect(platform.spawned[0]!.args.at(-1)).toEndWith(".json");
+    expect(captured.err).toContain(JSON.stringify({ first_name: "Alice" }, null, 2));
+    expect(sent()[0]).toMatchObject({ method: "POST", body: '{"first_name":"Alice"}' });
+  });
+
+  test("sends no body when the user declines one", async () => {
+    const { run, sent, platform } = setup({ confirms: [false, true] });
+
+    await run(["Users", CREATE_USER]);
+
+    expect(platform.spawned).toHaveLength(0);
+    expect(sent()[0]).toMatchObject({ method: "POST", body: "" });
   });
 
   test("aborts when user declines confirmation", async () => {
-    setMode("human");
-    selectResponses.push("Users");
-    selectResponses.push({
-      method: "GET",
-      path: "/users",
-      summary: "List all users",
-      tag: "Users",
-      operationId: "GetUserList",
-      pathParams: [],
-      hasRequestBody: false,
+    const { run, sent } = setup({ confirms: [false] });
+
+    const exit = await run(["Users", LIST_USERS]);
+
+    expect(toFailure(failureOf(exit))).toMatchObject({ kind: "abort" });
+    expect(sent()).toHaveLength(0);
+  });
+
+  // The builder hands the catalog's path to the request program; what
+  // telemetry records for a bare 404 on it is the seam this pins, end to end.
+  describe("telemetry", () => {
+    let configDir: string;
+    beforeEach(async () => {
+      configDir = await mkdtemp(join(tmpdir(), "clerk-api-interactive-"));
+      _setConfigDir(configDir);
     });
-    confirmResponses.push(false); // decline
+    afterEach(async () => {
+      _setConfigDir(undefined);
+      await rm(configDir, { recursive: true, force: true });
+    });
 
-    await expect(runApiInteractive({})).rejects.toThrow("User aborted");
+    test("a bare 404 on a catalog endpoint is recorded as the CLI's failure", async () => {
+      const { run } = setup({
+        confirms: [true],
+        reply: () => new Response("404 page not found", { status: 404 }),
+      });
 
-    expect(fetchCalls.length).toBe(0);
+      const { payload } = await captureTelemetryPayload("api", async () => {
+        await run(["Users", LIST_USERS]);
+      });
+
+      expect(payload.outcome).toBe("error");
+      expect(payload.exit_code).toBe(1);
+      expect(payload.error_code).toBe("cli_endpoint_not_found");
+    });
+
+    test("a coded 404 on a catalog endpoint keeps its Clerk code", async () => {
+      // A coded 404 names the resource, whoever wrote the path.
+      const { run } = setup({
+        texts: ["user_bad"],
+        confirms: [true],
+        reply: () =>
+          jsonResponse(
+            { errors: [{ code: "resource_not_found", message: "not found", long_message: "" }] },
+            404,
+          ),
+      });
+
+      const { payload } = await captureTelemetryPayload("api", async () => {
+        await run(["Users", GET_USER]);
+      });
+
+      expect(payload.outcome).toBe("error");
+      expect(payload.exit_code).toBe(1);
+      expect(payload.error_code).toBe("resource_not_found");
+    });
   });
 });

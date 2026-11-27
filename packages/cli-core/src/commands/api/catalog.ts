@@ -3,15 +3,17 @@
  * Used by `clerk api ls` and the interactive request builder.
  */
 
-import { parse as parseYaml } from "yaml";
-import { mkdir } from "node:fs/promises";
+import { Clock, Effect, FileSystem } from "effect";
+import { HttpClientRequest } from "effect/http";
 import { join } from "node:path";
+import { parse as parseYaml } from "yaml";
 import { CLERK_CACHE_DIR, CACHE_TTL_MS, OPENAPI_SPEC_URLS } from "../../startup/constants.ts";
-import { CliError, ERROR_CODE } from "../../lib/errors.ts";
-import { loggedFetch } from "../../lib/fetch.ts";
-import { withHomeFsAccess } from "../../lib/host-execution.ts";
-import { withSpinner } from "../../lib/spinner.ts";
-import { log } from "../../lib/log.ts";
+import { errorMessage } from "../../startup/errors.ts";
+import { ApiCatalogError } from "../../lib/errors.ts";
+import { ClerkHttpClient, isOkStatus } from "../../lib/fetch.ts";
+import { HostCapability } from "../../lib/host-execution.ts";
+import { Log } from "../../lib/log.ts";
+import { Output } from "../../lib/ui.ts";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -61,52 +63,40 @@ export interface Catalog {
 /** Bump when the parsed catalog gains or changes fields, so old caches are refreshed. */
 const CATALOG_FORMAT = 3;
 
-// ── Test helper ────────────────────────────────────────────────────────────
-
-let overrideCacheDir: string | undefined;
-
-/** Test-only: override the cache directory. Pass undefined to reset. */
-export function _setCacheDir(dir: string | undefined): void {
-  overrideCacheDir = dir;
-}
-
-function cacheDir(): string {
-  return overrideCacheDir ?? CLERK_CACHE_DIR;
-}
-
-function cacheFilePath(platform: boolean): string {
-  return join(cacheDir(), platform ? "plapi-catalog.json" : "bapi-catalog.json");
-}
-
 // ── Cache I/O ──────────────────────────────────────────────────────────────
 
-async function readCache(platform: boolean): Promise<Catalog | null> {
-  const path = cacheFilePath(platform);
-  return withHomeFsAccess(
-    { operation: "read", target: path, label: "CLI cache directory" },
-    async () => {
-      try {
-        const file = Bun.file(path);
-        if (!(await file.exists())) return null;
-        const data = await file.json();
-        return data as Catalog;
-      } catch {
-        return null;
-      }
-    },
-  );
+const CACHE_LABEL = "CLI cache directory";
+
+function cacheFilePath(platform: boolean): string {
+  return join(CLERK_CACHE_DIR, platform ? "plapi-catalog.json" : "bapi-catalog.json");
 }
 
-async function writeCache(platform: boolean, catalog: Catalog): Promise<void> {
-  const path = cacheFilePath(platform);
-  await withHomeFsAccess(
-    { operation: "write", target: path, label: "CLI cache directory" },
-    async () => {
-      await mkdir(cacheDir(), { recursive: true });
-      await Bun.write(path, JSON.stringify(catalog));
-    },
+/** The cached catalog, or null when there is none or it can't be read. */
+const readCache = Effect.fn("api.readCatalogCache")(function* (path: string) {
+  const fs = yield* FileSystem.FileSystem;
+  return yield* (yield* HostCapability)
+    .homeFs(
+      { operation: "read", target: path, label: CACHE_LABEL },
+      Effect.gen(function* () {
+        if (!(yield* fs.exists(path))) return null;
+        const text = yield* fs.readFileString(path);
+        // A corrupt cache (a write cut short) is a miss, not a defect.
+        return yield* Effect.try({ try: () => JSON.parse(text) as Catalog, catch: () => null });
+      }),
+    )
+    .pipe(Effect.orElseSucceed(() => null));
+});
+
+const writeCache = Effect.fn("api.writeCatalogCache")(function* (path: string, catalog: Catalog) {
+  const fs = yield* FileSystem.FileSystem;
+  yield* (yield* HostCapability).homeFs(
+    { operation: "write", target: path, label: CACHE_LABEL },
+    Effect.gen(function* () {
+      yield* fs.makeDirectory(CLERK_CACHE_DIR, { recursive: true });
+      yield* fs.writeFileString(path, JSON.stringify(catalog));
+    }),
   );
-}
+});
 
 // ── Spec parsing ───────────────────────────────────────────────────────────
 
@@ -236,7 +226,7 @@ function parseRequestBody(spec: Schema, requestBody: unknown): RequestBodyInfo |
 }
 
 /** Parse an OpenAPI YAML string into a Catalog. Pure function, no I/O. */
-export function parseSpec(yamlText: string): Catalog {
+export function parseSpec(yamlText: string, fetchedAt = Date.now()): Catalog {
   const spec = parseYaml(yamlText);
   const endpoints: EndpointInfo[] = [];
 
@@ -273,48 +263,55 @@ export function parseSpec(yamlText: string): Catalog {
   }
 
   const tags = [...new Set(endpoints.map((e) => e.tag))].sort();
-  return { endpoints, tags, fetchedAt: Date.now(), format: CATALOG_FORMAT };
+  return { endpoints, tags, fetchedAt, format: CATALOG_FORMAT };
 }
 
 // ── Loading ────────────────────────────────────────────────────────────────
 
-export async function loadCatalog(options: { platform?: boolean } = {}): Promise<Catalog> {
+/**
+ * The Backend API catalog, or the Platform API one with `platform`, from
+ * the cache while it is fresh. A failed refresh falls back to a stale cache.
+ */
+export const loadCatalog = Effect.fn("api.loadCatalog")(function* (
+  options: { platform?: boolean } = {},
+) {
   const platform = options.platform ?? false;
+  const path = cacheFilePath(platform);
+  const now = yield* Clock.currentTimeMillis;
 
   // Check cache
-  const cached = await readCache(platform);
-  if (cached && cached.format === CATALOG_FORMAT && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+  const cached = yield* readCache(path);
+  if (cached && cached.format === CATALOG_FORMAT && now - cached.fetchedAt < CACHE_TTL_MS) {
     return cached;
   }
 
   // Fetch spec
   const url = platform ? OPENAPI_SPEC_URLS.platform : OPENAPI_SPEC_URLS.bapi;
-  try {
-    const catalog = await withSpinner("Fetching API catalog...", async () => {
-      const response = await loggedFetch(url, { tag: "api-catalog" });
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-      const yamlText = await response.text();
-      const parsed = parseSpec(yamlText);
-      await writeCache(platform, parsed);
-      return parsed;
-    });
-    return catalog;
-  } catch (error) {
-    // Fall back to stale cache
-    if (cached) {
-      log.warn("Unable to refresh API catalog, using cached version");
-      return cached;
+  const client = (yield* ClerkHttpClient).client("api-catalog");
+  const fetchSpec = Effect.gen(function* () {
+    const response = yield* client.execute(HttpClientRequest.get(url));
+    if (!isOkStatus(response)) {
+      return yield* Effect.fail(new Error(`HTTP ${response.status}`));
     }
-    throw new CliError(
-      `Unable to fetch API catalog. Check your network connection.\n` +
-        `  URL: ${url}\n` +
-        `  ${(error as Error).message}`,
-      { code: ERROR_CODE.CATALOG_ERROR },
-    );
-  }
-}
+    const yamlText = yield* response.text;
+    const parsed = yield* Effect.try({ try: () => parseSpec(yamlText, now), catch: (e) => e });
+    yield* writeCache(path, parsed);
+    return parsed;
+  });
+
+  return yield* (yield* Output).withSpinner("Fetching API catalog...", fetchSpec).pipe(
+    Effect.catch((error) => {
+      // Fall back to stale cache
+      if (cached) {
+        return Effect.as(
+          Log.use((log) => log.warn("Unable to refresh API catalog, using cached version")),
+          cached,
+        );
+      }
+      return Effect.fail(new ApiCatalogError({ url, detail: errorMessage(error) }));
+    }),
+  );
+});
 
 // ── Querying ───────────────────────────────────────────────────────────────
 

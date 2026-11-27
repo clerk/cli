@@ -1,11 +1,12 @@
 import { OAUTH_PROVIDERS } from "@clerk/shared/oauth";
+import { Effect } from "effect";
 import { bundleIdentifiersEqual } from "../../lib/apple-native-identity.ts";
+import { Browser } from "../../lib/browser.ts";
 import { bold, cyan, dim, yellow } from "../../startup/color.ts";
-import { clerkSubdomains } from "./copy.ts";
-import { log } from "../../lib/log.ts";
 import { OAUTH_KEY_PREFIX, isCredentialPlaceholder } from "../../lib/oauth-config.ts";
+import { clerkSubdomains } from "./copy.ts";
+import { Log } from "../../lib/log.ts";
 import { wrap } from "../../startup/wrap.ts";
-import { openBrowser } from "../../lib/open.ts";
 import type {
   ConfigSchemaProperty,
   IOSApplication,
@@ -543,28 +544,29 @@ export function oauthWalkthroughUrls(
 /**
  * Show OAuth provider walkthrough values and open provider docs.
  */
-export async function showOAuthWalkthrough(
+export const showOAuthWalkthrough = Effect.fn("deploy.showOAuthWalkthrough")(function* (
   provider: OAuthProvider | OAuthProviderDescriptor,
   domain: string,
   frontendApiUrl?: string,
-): Promise<void> {
+) {
+  const log = yield* Log;
   const descriptor = providerDescriptorFromInput(provider);
   const slug = descriptor?.provider ?? (provider as OAuthProvider);
   const label = descriptor?.label ?? providerLabel(slug);
   const docsUrl = descriptor?.docsUrl ?? providerDocsUrl(slug);
   const { authorizedOrigins, redirectUri } = oauthWalkthroughUrls(domain, frontendApiUrl);
 
-  log.info(`\nConfigure your ${bold(label)} OAuth app with these values:\n`);
-  log.info(`  ${dim("Authorized JavaScript origins")}`);
+  yield* log.info(`\nConfigure your ${bold(label)} OAuth app with these values:\n`);
+  yield* log.info(`  ${dim("Authorized JavaScript origins")}`);
   for (const origin of authorizedOrigins) {
-    log.info(`    ${cyan(origin)}`);
+    yield* log.info(`    ${cyan(origin)}`);
   }
-  log.info(`  ${dim(descriptor?.redirectLabel ?? providerRedirectLabel(slug))}`);
-  log.info(`    ${cyan(redirectUri)}`);
+  yield* log.info(`  ${dim(descriptor?.redirectLabel ?? providerRedirectLabel(slug))}`);
+  yield* log.info(`    ${cyan(redirectUri)}`);
   const gotcha = descriptor?.gotcha ?? providerGotcha(slug);
   if (gotcha) {
-    log.blank();
-    log.info(`${yellow("IMPORTANT")}  ${gotcha}`);
+    yield* log.blank;
+    yield* log.info(`${yellow("IMPORTANT")}  ${gotcha}`);
   }
   // Google makes you fill in the OAuth consent screen before it will create a
   // client, and the name entered there is what end users see. It is free-form
@@ -573,20 +575,20 @@ export async function showOAuthWalkthrough(
   // showing it read as a recommendation to use it. Guidance, not a value to
   // paste, so it follows the values.
   if (slug === "google") {
-    log.blank();
+    yield* log.blank;
     for (const line of wrap(
       `${dim(cyan("TIP"))}        The consent screen's app name is what users see when they sign in with Google. Use the name you want them to see.`,
       { hang: 11 },
     )) {
-      log.info(line);
+      yield* log.info(line);
     }
   }
-  log.blank();
-  log.info(dim(`Provider guide: ${docsUrl}`));
+  yield* log.blank;
+  yield* log.info(dim(`Provider guide: ${docsUrl}`));
 
-  const openResult = await openBrowser(docsUrl);
+  const openResult = yield* (yield* Browser).open(docsUrl);
   if (!openResult.ok) {
-    log.info(dim(`Open the setup guide: ${docsUrl}`));
+    yield* log.info(dim(`Open the setup guide: ${docsUrl}`));
   }
-  log.blank();
-}
+  yield* log.blank;
+});

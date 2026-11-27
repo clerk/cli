@@ -1,4 +1,4 @@
-import { errorMessage } from "../../../lib/errors.ts";
+import { failureMessage } from "../../../lib/errors.ts";
 
 /**
  * What an agent needs to do before native setup can run: choose a Clerk application, then run
@@ -37,7 +37,7 @@ export function setupInterrupted(starter: StarterProjectSummary, error: unknown)
   return {
     status: "setup-interrupted",
     appIntegrationComplete: false,
-    error: errorMessage(error),
+    error: failureMessage(error),
     starter,
     next: [
       `Resolve the error, then run \`${starter.continuation}\` to finish setting up the new app. Don't run --starter again.`,

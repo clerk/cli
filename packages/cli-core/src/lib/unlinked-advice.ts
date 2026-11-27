@@ -1,4 +1,5 @@
-import { peekKeylessBreadcrumb, readSdkClaimUrl } from "./keyless.ts";
+import { Effect, Option } from "effect";
+import { Keyless } from "./keyless.ts";
 
 /**
  * Who created the application an unlinked folder runs on, when no account owns it yet:
@@ -12,21 +13,27 @@ import { peekKeylessBreadcrumb, readSdkClaimUrl } from "./keyless.ts";
  */
 export type UnlinkedFolder = "init_app" | "sdk_app" | "plain";
 
-export async function classifyUnlinkedFolder(cwd: string): Promise<UnlinkedFolder> {
-  // Peek, not read: `readKeylessBreadcrumb` deletes a malformed file, and an error
+export const classifyUnlinkedFolder = Effect.fn("UnlinkedAdvice.classify")(function* (cwd: string) {
+  const keyless = yield* Keyless;
+  // Peek, not read: `read` deletes a breadcrumb of the wrong shape, and an error
   // message must not change the folder it describes.
-  const breadcrumb = await peekKeylessBreadcrumb(cwd);
-  if (breadcrumb?.claimToken) return "init_app";
-  if (await readSdkClaimUrl(cwd)) return "sdk_app";
-  return "plain";
-}
+  const breadcrumb = yield* keyless.peek(cwd);
+  if (Option.isSome(breadcrumb) && breadcrumb.value.claimToken) {
+    return "init_app" satisfies UnlinkedFolder;
+  }
+  if (Option.isSome(yield* keyless.sdkClaimUrl(cwd))) return "sdk_app" satisfies UnlinkedFolder;
+  return "plain" satisfies UnlinkedFolder;
+});
 
 /**
  * The `not_linked` message for a command that needs a linked folder. `rerun` is the
  * command to retry afterwards, e.g. "clerk deploy status".
  */
-export async function notLinkedMessage(cwd: string, rerun: string): Promise<string> {
-  switch (await classifyUnlinkedFolder(cwd)) {
+export const notLinkedMessage = Effect.fn("UnlinkedAdvice.notLinkedMessage")(function* (
+  cwd: string,
+  rerun: string,
+) {
+  switch (yield* classifyUnlinkedFolder(cwd)) {
     case "init_app":
       return (
         "This folder holds a claim token a signed-out `clerk init` wrote to `.clerk/keyless.json`. " +
@@ -43,4 +50,4 @@ export async function notLinkedMessage(cwd: string, rerun: string): Promise<stri
     case "plain":
       return `No Clerk project linked to this directory. Run \`clerk link\`, then rerun \`${rerun}\`.`;
   }
-}
+});

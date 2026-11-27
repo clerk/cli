@@ -1,676 +1,1029 @@
-import { test, expect, describe, beforeEach, afterEach, mock } from "bun:test";
-import { credentialStoreStubs, stubFetch } from "../test/lib/stubs.ts";
+import { afterEach, describe, expect, test } from "bun:test";
+import { Effect, Exit, Layer, Option } from "effect";
+import { runCommandEffect } from "../test/lib/command.ts";
+import { failureOf, fakeEnvironment, fakePlatform } from "../test/lib/platform.ts";
+import { _resetMode } from "../startup/mode.ts";
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { useCaptureLog } from "../test/lib/stubs.ts";
+import { setLogLevel } from "../startup/log.ts";
+import { Log } from "./log.ts";
+import { ClerkHttpClient } from "./fetch.ts";
+import { Credentials } from "./credentials.ts";
+import { AuthRequiredError, PlapiRequestError, toFailure } from "./errors.ts";
+import { Plapi } from "./plapi.ts";
 
-const mockGetValidToken = mock();
-mock.module("./credential-store.ts", () => ({
-  ...credentialStoreStubs,
-  getValidToken: (...args: unknown[]) => mockGetValidToken(...args),
-}));
+type Seen = { method: string; url: string; headers: Record<string, string>; body: string };
 
-const {
-  fetchApplication,
-  fetchInstanceConfig,
-  fetchInstanceConfigSchema,
-  putInstanceConfig,
-  patchInstanceConfig,
-  listApplications,
-  createApplication,
-  createProductionInstance,
-  getApplicationDomainStatus,
-  triggerApplicationDomainDNSCheck,
-  listApplicationDomains,
-  getNativeSettings,
-  enableNativeApi,
-  listIOSApplications,
-  createIOSApplication,
-} = await import("./plapi.ts");
-const { AuthError, ERROR_CODE, PlapiError } = await import("./errors.ts");
+const BASE = "https://api.clerk.test";
 
-describe("plapi", () => {
-  const originalEnv = { ...process.env };
-  const originalFetch = globalThis.fetch;
+const RAW_APPS = `[
+  {
+    "object": "application",
+    "application_id": "app_abc123",
+    "name": "My SaaS App",
+    "logo_url": null,
+    "instances": [
+      {
+        "object": "instance",
+        "instance_id": "ins_dev1",
+        "environment_type": "development",
+        "publishable_key": "pk_test_xxx",
+        "secret_key": "sk_test_xxx"
+      }
+    ]
+  }
+]`;
 
-  beforeEach(() => {
-    mockGetValidToken.mockResolvedValue(null);
-    process.env.CLERK_PLATFORM_API_KEY = "test_key_123";
+function setup(options: {
+  apiKey?: string;
+  token?: Effect.Effect<Option.Option<string>, AuthRequiredError>;
+  response?: () => Response;
+}) {
+  const seen: Seen[] = [];
+  let credentialsRead = 0;
+  const client = HttpClient.make((request, url) =>
+    Effect.gen(function* () {
+      const web = yield* Effect.orDie(HttpClientRequest.toWeb(request));
+      const body = yield* Effect.promise(() => web.text());
+      seen.push({ method: request.method, url: url.toString(), headers: request.headers, body });
+      const response = options.response?.() ?? new Response(RAW_APPS);
+      return HttpClientResponse.fromWeb(request, response);
+    }),
+  );
+  const token = options.token ?? Effect.succeed(Option.none());
+  const layer = Plapi.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.succeed(ClerkHttpClient, ClerkHttpClient.of({ client: () => client })),
+        Layer.succeed(
+          Credentials,
+          Credentials.of({
+            validToken: Effect.suspend(() => {
+              credentialsRead++;
+              return token;
+            }),
+            hasStoredCredentials: Effect.die("unused"),
+            hasAccountCredentials: Effect.die("unused"),
+            storedSession: Effect.die("unused"),
+          }),
+        ),
+        fakeEnvironment({
+          plapiBaseUrl: BASE,
+          platformApiKey: Option.fromNullishOr(options.apiKey),
+          envName: "staging",
+        }),
+        Log.layer,
+      ),
+    ),
+  );
+  const run = <A, E>(program: Effect.Effect<A, E, Plapi>) =>
+    Effect.runPromiseExit(program.pipe(Effect.provide(layer)));
+  return { seen, run, credentialsRead: () => credentialsRead };
+}
+
+const listApplications = Effect.gen(function* () {
+  return yield* (yield* Plapi).listApplications;
+});
+
+const createApplication = (name: string) =>
+  Effect.gen(function* () {
+    return yield* (yield* Plapi).createApplication(name);
   });
+
+const fetchApplication = (applicationId: string) =>
+  Effect.gen(function* () {
+    return yield* (yield* Plapi).fetchApplication(applicationId);
+  });
+
+const RAW_APP = `{
+  "object": "application",
+  "application_id": "app_abc123",
+  "name": "My SaaS App",
+  "logo_url": null,
+  "instances": [
+    {
+      "object": "instance",
+      "instance_id": "ins_dev1",
+      "environment_type": "development",
+      "publishable_key": "pk_test_xxx",
+      "secret_key": "sk_test_xxx"
+    }
+  ]
+}`;
+
+describe("Plapi", () => {
+  const captured = useCaptureLog();
 
   afterEach(() => {
-    process.env = { ...originalEnv };
-    globalThis.fetch = originalFetch;
-    mockGetValidToken.mockReset();
+    setLogLevel("info");
   });
 
-  test("throws when neither OAuth token nor env var is set", async () => {
-    mockGetValidToken.mockResolvedValue(null);
-    delete process.env.CLERK_PLATFORM_API_KEY;
-    await expect(fetchInstanceConfig("app_1", "ins_1")).rejects.toBeInstanceOf(AuthError);
-    await expect(fetchInstanceConfig("app_1", "ins_1")).rejects.toThrow("Not authenticated");
-  });
-
-  test("prefers CLERK_PLATFORM_API_KEY over OAuth token", async () => {
-    mockGetValidToken.mockResolvedValue("oauth_token_abc");
-    process.env.CLERK_PLATFORM_API_KEY = "env_key_xyz";
-    let capturedHeaders: Headers | undefined;
-    stubFetch(async (_input, init) => {
-      capturedHeaders = new Headers(init?.headers);
-      return new Response(JSON.stringify({}), { status: 200 });
-    });
-
-    await fetchInstanceConfig("app_1", "ins_1");
-    expect(capturedHeaders?.get("Authorization")).toBe("Bearer env_key_xyz");
-  });
-
-  test("falls back to OAuth token when no CLERK_PLATFORM_API_KEY", async () => {
-    delete process.env.CLERK_PLATFORM_API_KEY;
-    mockGetValidToken.mockResolvedValue("oauth_token_abc");
-    let capturedHeaders: Headers | undefined;
-    stubFetch(async (_input, init) => {
-      capturedHeaders = new Headers(init?.headers);
-      return new Response(JSON.stringify({}), { status: 200 });
-    });
-
-    await fetchInstanceConfig("app_1", "ins_1");
-    expect(capturedHeaders?.get("Authorization")).toBe("Bearer oauth_token_abc");
-  });
-
-  test("constructs correct URL", async () => {
-    let requestedUrl = "";
-    stubFetch(async (input) => {
-      requestedUrl = input.toString();
-      return new Response(JSON.stringify({}), { status: 200 });
-    });
-
-    await fetchInstanceConfig("app_abc", "ins_def");
-    expect(requestedUrl).toBe(
-      "https://api.clerk.com/v1/platform/applications/app_abc/instances/ins_def/config",
-    );
-  });
-
-  test("sends Bearer token in Authorization header", async () => {
-    let capturedHeaders: Headers | undefined;
-    stubFetch(async (_input, init) => {
-      capturedHeaders = new Headers(init?.headers);
-      return new Response(JSON.stringify({}), { status: 200 });
-    });
-
-    await fetchInstanceConfig("app_1", "ins_1");
-    expect(capturedHeaders?.get("Authorization")).toBe("Bearer test_key_123");
-    expect(capturedHeaders?.get("Accept")).toBe("application/json");
-  });
-
-  test("returns parsed JSON on success", async () => {
-    const mockConfig = { session: { lifetime: 604800 }, sign_up: { mode: "public" } };
-    stubFetch(async () => new Response(JSON.stringify(mockConfig), { status: 200 }));
-
-    const result = await fetchInstanceConfig("app_1", "ins_1");
-    expect(result).toEqual(mockConfig);
-  });
-
-  test("throws PlapiError on non-2xx response", async () => {
-    stubFetch(async () => new Response("Not Found", { status: 404 }));
-
-    try {
-      await fetchInstanceConfig("app_1", "ins_bad");
-      expect(true).toBe(false); // should not reach
-    } catch (error) {
-      expect(error).toBeInstanceOf(PlapiError);
-      expect((error as InstanceType<typeof PlapiError>).status).toBe(404);
-      expect((error as InstanceType<typeof PlapiError>).body).toBe("Not Found");
-    }
-  });
-
-  test("default base URL is api.clerk.com", async () => {
-    let requestedUrl = "";
-    stubFetch(async (input) => {
-      requestedUrl = input.toString();
-      return new Response(JSON.stringify({}), { status: 200 });
-    });
-
-    await fetchInstanceConfig("app_1", "ins_1");
-    expect(requestedUrl).toStartWith("https://api.clerk.com/");
-  });
-
-  describe("fetchInstanceConfigSchema", () => {
-    test("constructs schema URL without keys", async () => {
-      let requestedUrl = "";
-      stubFetch(async (input) => {
-        requestedUrl = input.toString();
-        return new Response(JSON.stringify({ properties: {} }), { status: 200 });
+  describe("auth token", () => {
+    test("CLERK_PLATFORM_API_KEY wins over stored credentials", async () => {
+      setLogLevel("debug");
+      const { seen, run, credentialsRead } = setup({
+        apiKey: "ak_env",
+        token: Effect.succeed(Option.some("oat_stored")),
       });
 
-      await fetchInstanceConfigSchema("app_abc", "ins_def");
+      await run(listApplications);
 
-      expect(requestedUrl).toBe(
-        "https://api.clerk.com/v1/platform/applications/app_abc/instances/ins_def/config/schema",
+      expect(seen[0]!.headers.authorization).toBe("Bearer ak_env");
+      expect(credentialsRead()).toBe(0);
+      expect(captured.err).toContain(
+        `plapi: using CLERK_PLATFORM_API_KEY for auth (env=staging, target=${BASE})`,
       );
     });
 
-    test("appends repeated keys query params", async () => {
-      let requestedUrl = "";
-      stubFetch(async (input) => {
-        requestedUrl = input.toString();
-        return new Response(JSON.stringify({ properties: {} }), { status: 200 });
-      });
+    test("a secret key in CLERK_PLATFORM_API_KEY fails with InvalidKeyFormatError", async () => {
+      const { seen, run } = setup({ apiKey: "sk_test_oops" });
 
-      await fetchInstanceConfigSchema("app_abc", "ins_def", [
-        "connection_oauth_google,connection_oauth_discord",
-        "connection_oauth_apple",
-      ]);
+      const error = failureOf(await run(listApplications));
 
-      expect(requestedUrl).toBe(
-        "https://api.clerk.com/v1/platform/applications/app_abc/instances/ins_def/config/schema?keys=connection_oauth_google&keys=connection_oauth_discord&keys=connection_oauth_apple",
+      expect(error).toMatchObject({ _tag: "InvalidKeyFormatError" });
+      expect(error).toHaveProperty(
+        "message",
+        "Expected a Platform API key (ak_...), but received a secret key (sk_...).\n" +
+          "Get the correct key from: https://dashboard.clerk.com/last-active?path=api-keys",
       );
+      expect(seen).toHaveLength(0);
     });
-  });
 
-  describe("putInstanceConfig", () => {
-    test("sends PUT method with correct URL", async () => {
-      let capturedMethod = "";
-      let capturedUrl = "";
-      stubFetch(async (input, init) => {
-        capturedUrl = input.toString();
-        capturedMethod = init?.method ?? "GET";
-        return new Response(JSON.stringify({}), { status: 200 });
-      });
+    test("falls back to the stored OAuth token", async () => {
+      setLogLevel("debug");
+      const { seen, run } = setup({ token: Effect.succeed(Option.some("oat_stored")) });
 
-      await putInstanceConfig("app_abc", "ins_def", { session: { lifetime: 3600 } });
-      expect(capturedMethod).toBe("PUT");
-      expect(capturedUrl).toBe(
-        "https://api.clerk.com/v1/platform/applications/app_abc/instances/ins_def/config",
+      await run(listApplications);
+
+      expect(seen[0]!.headers.authorization).toBe("Bearer oat_stored");
+      expect(captured.err).toContain(
+        `plapi: using OAuth token from credential store for auth (env=staging, target=${BASE})`,
       );
     });
 
-    test("sends Content-Type and Authorization headers", async () => {
-      let capturedHeaders: Headers | undefined;
-      stubFetch(async (_input, init) => {
-        capturedHeaders = new Headers(init?.headers);
-        return new Response(JSON.stringify({}), { status: 200 });
+    test("no API key and no stored credentials fails with AuthRequiredError", async () => {
+      const { seen, run } = setup({});
+
+      const error = failureOf(await run(listApplications));
+
+      expect(error).toMatchObject({
+        _tag: "AuthRequiredError",
+        reason: "not_logged_in",
+        message: "Not authenticated. Run `clerk auth login` or set CLERK_PLATFORM_API_KEY",
+        docsUrl: "https://clerk.com/docs/guides/development/clerk-environment-variables",
+      });
+      expect(seen).toHaveLength(0);
+    });
+
+    test("a session-expired credential failure propagates", async () => {
+      const { run } = setup({
+        token: Effect.fail(
+          new AuthRequiredError({ reason: "session_expired", message: undefined }),
+        ),
       });
 
-      await putInstanceConfig("app_1", "ins_1", {});
-      expect(capturedHeaders?.get("Authorization")).toBe("Bearer test_key_123");
-      expect(capturedHeaders?.get("Content-Type")).toBe("application/json");
-      expect(capturedHeaders?.get("Accept")).toBe("application/json");
-    });
-
-    test("sends JSON body", async () => {
-      let capturedBody = "";
-      stubFetch(async (_input, init) => {
-        capturedBody = init?.body as string;
-        return new Response(JSON.stringify({}), { status: 200 });
+      expect(failureOf(await run(listApplications))).toMatchObject({
+        _tag: "AuthRequiredError",
+        reason: "session_expired",
       });
-
-      const payload = { session: { lifetime: 3600 } };
-      await putInstanceConfig("app_1", "ins_1", payload);
-      expect(JSON.parse(capturedBody)).toEqual(payload);
-    });
-
-    test("returns parsed JSON on success", async () => {
-      const mockResult = { session: { lifetime: 3600 }, sign_up: { mode: "restricted" } };
-      stubFetch(async () => new Response(JSON.stringify(mockResult), { status: 200 }));
-
-      const result = await putInstanceConfig("app_1", "ins_1", { session: { lifetime: 3600 } });
-      expect(result).toEqual(mockResult);
-    });
-
-    test("throws PlapiError on non-2xx response", async () => {
-      stubFetch(async () => new Response("Bad Request", { status: 400 }));
-
-      try {
-        await putInstanceConfig("app_1", "ins_1", {});
-        expect(true).toBe(false);
-      } catch (error) {
-        expect(error).toBeInstanceOf(PlapiError);
-        expect((error as InstanceType<typeof PlapiError>).status).toBe(400);
-      }
-    });
-  });
-
-  describe("patchInstanceConfig", () => {
-    test("sends PATCH method with correct URL", async () => {
-      let capturedMethod = "";
-      let capturedUrl = "";
-      stubFetch(async (input, init) => {
-        capturedUrl = input.toString();
-        capturedMethod = init?.method ?? "GET";
-        return new Response(JSON.stringify({}), { status: 200 });
-      });
-
-      await patchInstanceConfig("app_abc", "ins_def", { session: { lifetime: 3600 } });
-      expect(capturedMethod).toBe("PATCH");
-      expect(capturedUrl).toBe(
-        "https://api.clerk.com/v1/platform/applications/app_abc/instances/ins_def/config",
-      );
-    });
-
-    test("sends Content-Type and Authorization headers", async () => {
-      let capturedHeaders: Headers | undefined;
-      stubFetch(async (_input, init) => {
-        capturedHeaders = new Headers(init?.headers);
-        return new Response(JSON.stringify({}), { status: 200 });
-      });
-
-      await patchInstanceConfig("app_1", "ins_1", {});
-      expect(capturedHeaders?.get("Authorization")).toBe("Bearer test_key_123");
-      expect(capturedHeaders?.get("Content-Type")).toBe("application/json");
-    });
-
-    test("sends If-Match when a config version is supplied", async () => {
-      let capturedHeaders: Headers | undefined;
-      stubFetch(async (_input, init) => {
-        capturedHeaders = new Headers(init?.headers);
-        return new Response(JSON.stringify({}), { status: 200 });
-      });
-
-      await patchInstanceConfig(
-        "app_1",
-        "ins_1",
-        { connection_oauth_apple: { enabled: true } },
-        { ifMatch: "v1_12345678" },
-      );
-      expect(capturedHeaders?.get("If-Match")).toBe("v1_12345678");
-    });
-
-    test("sends JSON body", async () => {
-      let capturedBody = "";
-      stubFetch(async (_input, init) => {
-        capturedBody = init?.body as string;
-        return new Response(JSON.stringify({}), { status: 200 });
-      });
-
-      const payload = { sign_up: { mode: "restricted" } };
-      await patchInstanceConfig("app_1", "ins_1", payload);
-      expect(JSON.parse(capturedBody)).toEqual(payload);
-    });
-
-    test("returns full config after merge", async () => {
-      const mockResult = { session: { lifetime: 3600 }, sign_up: { mode: "public" } };
-      stubFetch(async () => new Response(JSON.stringify(mockResult), { status: 200 }));
-
-      const result = await patchInstanceConfig("app_1", "ins_1", { session: { lifetime: 3600 } });
-      expect(result).toEqual(mockResult);
-    });
-
-    test("throws PlapiError on non-2xx response", async () => {
-      stubFetch(async () => new Response("Unprocessable Entity", { status: 422 }));
-
-      try {
-        await patchInstanceConfig("app_1", "ins_1", { bad: "config" });
-        expect(true).toBe(false);
-      } catch (error) {
-        expect(error).toBeInstanceOf(PlapiError);
-        expect((error as InstanceType<typeof PlapiError>).status).toBe(422);
-      }
-    });
-  });
-
-  describe("fetchApplication", () => {
-    const mockApp = {
-      application_id: "app_abc",
-      instances: [
-        { instance_id: "ins_1", environment_type: "development", publishable_key: "pk_test_123" },
-      ],
-    };
-
-    test("sends include_secret_keys=true by default", async () => {
-      let requestedUrl = "";
-      stubFetch(async (input) => {
-        requestedUrl = input.toString();
-        return new Response(JSON.stringify(mockApp), { status: 200 });
-      });
-
-      await fetchApplication("app_abc");
-      const url = new URL(requestedUrl);
-      expect(url.pathname).toBe("/v1/platform/applications/app_abc");
-      expect(url.searchParams.get("include_secret_keys")).toBe("true");
-    });
-
-    test("sends include_secret_keys=false when the caller opts out", async () => {
-      let requestedUrl = "";
-      stubFetch(async (input) => {
-        requestedUrl = input.toString();
-        return new Response(JSON.stringify(mockApp), { status: 200 });
-      });
-
-      await fetchApplication("app_abc", { includeSecretKeys: false });
-      expect(new URL(requestedUrl).searchParams.get("include_secret_keys")).toBe("false");
-    });
-
-    test("returns parsed application JSON", async () => {
-      stubFetch(async () => new Response(JSON.stringify(mockApp), { status: 200 }));
-
-      const result = await fetchApplication("app_abc");
-      expect(result).toEqual(mockApp);
-    });
-
-    test("throws PlapiError on non-2xx response", async () => {
-      stubFetch(async () => new Response("Not Found", { status: 404 }));
-
-      try {
-        await fetchApplication("app_bad");
-        expect(true).toBe(false);
-      } catch (error) {
-        expect(error).toBeInstanceOf(PlapiError);
-        expect((error as InstanceType<typeof PlapiError>).status).toBe(404);
-      }
-    });
-  });
-
-  describe("createApplication", () => {
-    test("sends POST to correct URL with name in body", async () => {
-      let capturedUrl = "";
-      let capturedMethod = "";
-      let capturedBody = "";
-      stubFetch(async (input, init) => {
-        capturedUrl = input.toString();
-        capturedMethod = init?.method ?? "GET";
-        capturedBody = init?.body as string;
-        return new Response(
-          JSON.stringify({ application_id: "app_new", name: "My App", instances: [] }),
-          { status: 200 },
-        );
-      });
-
-      await createApplication("My App");
-      expect(capturedMethod).toBe("POST");
-      expect(capturedUrl).toBe("https://api.clerk.com/v1/platform/applications");
-      expect(JSON.parse(capturedBody)).toEqual({ name: "My App", from_source: "cli" });
-    });
-
-    test("sends Content-Type and Authorization headers", async () => {
-      let capturedHeaders: Headers | undefined;
-      stubFetch(async (_input, init) => {
-        capturedHeaders = new Headers(init?.headers);
-        return new Response(JSON.stringify({ application_id: "app_new", instances: [] }), {
-          status: 200,
-        });
-      });
-
-      await createApplication("Test");
-      expect(capturedHeaders?.get("Authorization")).toBe("Bearer test_key_123");
-      expect(capturedHeaders?.get("Content-Type")).toBe("application/json");
-      expect(capturedHeaders?.get("Accept")).toBe("application/json");
-    });
-
-    test("returns parsed application JSON", async () => {
-      const mockApp = { application_id: "app_new", name: "My App", instances: [] };
-      stubFetch(async () => new Response(JSON.stringify(mockApp), { status: 200 }));
-
-      const result = await createApplication("My App");
-      expect(result).toEqual(mockApp);
-    });
-
-    test("throws PlapiError on non-2xx response", async () => {
-      stubFetch(async () => new Response("Bad Request", { status: 400 }));
-
-      try {
-        await createApplication("Bad");
-        expect(true).toBe(false);
-      } catch (error) {
-        expect(error).toBeInstanceOf(PlapiError);
-        expect((error as InstanceType<typeof PlapiError>).status).toBe(400);
-      }
     });
   });
 
   describe("listApplications", () => {
-    test("constructs correct URL", async () => {
-      let requestedUrl = "";
-      stubFetch(async (input) => {
-        requestedUrl = input.toString();
-        return new Response(JSON.stringify([]), { status: 200 });
+    test("GETs the applications endpoint with JSON accept", async () => {
+      const { seen, run } = setup({ apiKey: "ak_env" });
+
+      await run(listApplications);
+
+      expect(seen[0]!.url).toBe(`${BASE}/v1/platform/applications`);
+      expect(seen[0]!.headers.accept).toBe("application/json");
+    });
+
+    test("keeps unknown fields and their order, so JSON output is unchanged", async () => {
+      const { run } = setup({ apiKey: "ak_env" });
+
+      const exit = await run(listApplications);
+
+      expect(Exit.isSuccess(exit)).toBe(true);
+      const apps = Exit.isSuccess(exit) ? exit.value : [];
+      expect(JSON.stringify(apps, null, 2)).toBe(JSON.stringify(JSON.parse(RAW_APPS), null, 2));
+    });
+
+    test("a non-ok response fails with PlapiRequestError", async () => {
+      const body = '{"errors":[{"message":"Unauthorized","code":"unauthorized"}]}';
+      const { run } = setup({
+        apiKey: "ak_env",
+        response: () => new Response(body, { status: 401 }),
       });
 
-      await listApplications();
-      expect(requestedUrl).toBe("https://api.clerk.com/v1/platform/applications");
-    });
-
-    test("returns parsed application list", async () => {
-      const mockApps = [
-        { application_id: "app_1", instances: [] },
-        { application_id: "app_2", instances: [] },
-      ];
-      stubFetch(async () => new Response(JSON.stringify(mockApps), { status: 200 }));
-
-      const result = await listApplications();
-      expect(result).toEqual(mockApps);
-    });
-
-    test("throws PlapiError on non-2xx response", async () => {
-      stubFetch(async () => new Response("Forbidden", { status: 403 }));
-
-      try {
-        await listApplications();
-        expect(true).toBe(false);
-      } catch (error) {
-        expect(error).toBeInstanceOf(PlapiError);
-        expect((error as InstanceType<typeof PlapiError>).status).toBe(403);
-      }
-    });
-  });
-
-  describe("createProductionInstance", () => {
-    test("sends POST to instances with clone params", async () => {
-      let capturedMethod = "";
-      let capturedUrl = "";
-      let capturedBody = "";
-      const responseBody = {
-        object: "instance" as const,
-        id: "ins_prod_123",
-        environment_type: "production" as const,
-        active_domain: {
-          object: "domain" as const,
-          id: "dmn_123",
-          name: "example.com",
-          is_satellite: false,
-          is_provider_domain: false,
-          frontend_api_url: "https://clerk.example.com",
-          development_origin: "",
-          cname_targets: [
-            { host: "clerk.example.com", value: "frontend-api.clerk.services", required: true },
-          ],
-          created_at: "2026-05-06T00:00:00Z",
-          updated_at: "2026-05-06T00:00:00Z",
-        },
-        publishable_key: "pk_live_123",
-        secret_key: "sk_live_123",
-        created_at: 1770000000000,
-        updated_at: 1770000000000,
-      };
-      stubFetch(async (input, init) => {
-        capturedMethod = init?.method ?? "GET";
-        capturedUrl = input.toString();
-        capturedBody = init?.body as string;
-        return new Response(JSON.stringify(responseBody), { status: 201 });
-      });
-
-      const result = await createProductionInstance("app_abc", {
-        domain: "example.com",
-        environment_type: "production",
-        clone_instance_id: "ins_dev_123",
-      });
-
-      expect(capturedMethod).toBe("POST");
-      expect(capturedUrl).toBe("https://api.clerk.com/v1/platform/applications/app_abc/instances");
-      expect(JSON.parse(capturedBody)).toEqual({
-        domain: "example.com",
-        environment_type: "production",
-        clone_instance_id: "ins_dev_123",
-      });
-      expect(result).toEqual(responseBody);
-    });
-  });
-
-  describe("getApplicationDomainStatus", () => {
-    test("sends GET to domain status and returns parsed status", async () => {
-      let capturedMethod = "";
-      let capturedUrl = "";
-      const responseBody = {
-        status: "complete",
-        dns: { status: "complete", cnames: {} },
-        ssl: { status: "complete", required: true, failure_hints: [] },
-        mail: { status: "complete", required: true },
-      } as const;
-      stubFetch(async (input, init) => {
-        capturedMethod = init?.method ?? "GET";
-        capturedUrl = input.toString();
-        return new Response(JSON.stringify(responseBody), { status: 200 });
-      });
-
-      const result = await getApplicationDomainStatus("app_abc", "dmn_123");
-
-      expect(capturedMethod).toBe("GET");
-      expect(capturedUrl).toBe(
-        "https://api.clerk.com/v1/platform/applications/app_abc/domains/dmn_123/status",
-      );
-      expect(result).toEqual(responseBody);
-    });
-  });
-
-  describe("triggerApplicationDomainDNSCheck", () => {
-    test("sends POST to domain dns_check and returns parsed status", async () => {
-      let capturedMethod = "";
-      let capturedUrl = "";
-      const responseBody = {
-        status: "incomplete",
-        domain_id: "dmn_123",
-        last_run_at: 1779739200000,
-        dns: { status: "not_started", cnames: {} },
-        ssl: { status: "not_started", required: true, failure_hints: [] },
-        mail: { status: "not_started", required: true },
-      } as const;
-      stubFetch(async (input, init) => {
-        capturedMethod = init?.method ?? "GET";
-        capturedUrl = input.toString();
-        return new Response(JSON.stringify(responseBody), { status: 200 });
-      });
-
-      const result = await triggerApplicationDomainDNSCheck("app_abc", "dmn_123");
-
-      expect(capturedMethod).toBe("POST");
-      expect(capturedUrl).toBe(
-        "https://api.clerk.com/v1/platform/applications/app_abc/domains/dmn_123/dns_check",
-      );
-      expect(result).toEqual(responseBody);
-    });
-  });
-
-  describe("listApplicationDomains", () => {
-    test("sends GET to application domains and returns parsed domains", async () => {
-      let capturedMethod = "";
-      let capturedUrl = "";
-      const responseBody = {
-        data: [
-          {
-            object: "domain" as const,
-            id: "dmn_123",
-            name: "example.com",
-            is_satellite: false,
-            is_provider_domain: false,
-            frontend_api_url: "https://clerk.example.com",
-            accounts_portal_url: "https://accounts.example.com",
-            development_origin: "",
-            cname_targets: [
-              { host: "clerk.example.com", value: "frontend-api.clerk.services", required: true },
-            ],
-            created_at: "2026-05-06T00:00:00Z",
-            updated_at: "2026-05-06T00:00:00Z",
-          },
-        ],
-        total_count: 1,
-      };
-      stubFetch(async (input, init) => {
-        capturedMethod = init?.method ?? "GET";
-        capturedUrl = input.toString();
-        return new Response(JSON.stringify(responseBody), { status: 200 });
-      });
-
-      const result = await listApplicationDomains("app_abc");
-
-      expect(capturedMethod).toBe("GET");
-      expect(capturedUrl).toBe("https://api.clerk.com/v1/platform/applications/app_abc/domains");
-      expect(result).toEqual(responseBody);
-    });
-  });
-
-  describe("native applications", () => {
-    function captureRequests(body: unknown): Request[] {
-      const requests: Request[] = [];
-      stubFetch(async (input, init) => {
-        requests.push(new Request(input.toString(), init));
-        return Response.json(body);
-      });
-      return requests;
-    }
-
-    const iosApp = {
-      object: "ios_application" as const,
-      id: "iosapp_1",
-      app_id_prefix: "ABCD123456",
-      bundle_id: "com.example.app",
-    };
-
-    test("reads native settings", async () => {
-      const requests = captureRequests({ object: "native_settings", api_enabled: false });
-
-      expect(await getNativeSettings("app_1", "ins_1")).toEqual({
-        object: "native_settings",
-        api_enabled: false,
-      });
-      expect(requests[0]?.method).toBe("GET");
-      expect(requests[0]?.url).toBe(
-        "https://api.clerk.com/v1/platform/applications/app_1/instances/ins_1/native_settings",
-      );
-    });
-
-    test("enables Native API", async () => {
-      const requests = captureRequests({ object: "native_settings", api_enabled: true });
-
-      await enableNativeApi("app_1", "ins_1");
-      expect(requests[0]?.method).toBe("PATCH");
-      expect(await requests[0]?.json()).toEqual({ api_enabled: true });
-    });
-
-    test("lists iOS registrations", async () => {
-      const requests = captureRequests([{ ...iosApp, created_at: 1 }]);
-
-      expect(await listIOSApplications("app_1", "ins_1")).toEqual([iosApp]);
-      expect(requests[0]?.url).toBe(
-        "https://api.clerk.com/v1/platform/applications/app_1/instances/ins_1/native_applications/ios",
-      );
-    });
-
-    test("creates an iOS registration with an idempotency key", async () => {
-      const requests = captureRequests(iosApp);
-
-      await createIOSApplication(
-        "app_1",
-        "ins_1",
-        { app_id_prefix: "ABCD123456", bundle_id: "com.example.app" },
-        "key_1",
-      );
-      expect(requests[0]?.method).toBe("POST");
-      expect(requests[0]?.headers.get("Idempotency-Key")).toBe("key_1");
-      expect(await requests[0]?.json()).toEqual({
-        app_id_prefix: "ABCD123456",
-        bundle_id: "com.example.app",
+      expect(failureOf(await run(listApplications))).toMatchObject({
+        _tag: "PlapiRequestError",
+        status: 401,
+        body,
+        url: `${BASE}/v1/platform/applications`,
       });
     });
 
     test.each([
-      { name: "native settings", request: () => getNativeSettings("app_1", "ins_1"), body: [] },
-      {
-        name: "an iOS registration list",
-        request: () => listIOSApplications("app_1", "ins_1"),
-        body: [{ ...iosApp, bundle_id: undefined }],
-      },
-    ])("rejects unexpected $name", async ({ request, body }) => {
-      stubFetch(async () => Response.json(body));
+      ["a non-array body", '{"data":[]}'],
+      ["an application without an id", '[{"name":"x","instances":[]}]'],
+      [
+        "an instance without an id",
+        '[{"application_id":"app_1","instances":[{"environment_type":"development"}]}]',
+      ],
+    ])("%s fails with PlapiResponseError", async (_label, raw) => {
+      const { run } = setup({
+        apiKey: "ak_env",
+        response: () => new Response(raw),
+      });
 
-      await expect(request()).rejects.toMatchObject({
-        code: ERROR_CODE.PLAPI_UNEXPECTED_RESPONSE,
+      expect(failureOf(await run(listApplications))).toMatchObject({
+        _tag: "PlapiResponseError",
+        url: `${BASE}/v1/platform/applications`,
       });
     });
+
+    // The Platform API spec marks only `instance_id` and `environment_type`
+    // required on an instance.
+    test("an instance without a publishable key is accepted as sent", async () => {
+      const raw =
+        '[{"application_id":"app_1","instances":[{"instance_id":"ins_1","environment_type":"development"}]}]';
+      const { run } = setup({ apiKey: "ak_env", response: () => new Response(raw) });
+
+      expect(await run(listApplications)).toEqual(Exit.succeed(JSON.parse(raw)));
+    });
+
+    test("a wrongly typed field fails naming the field", async () => {
+      const { run } = setup({
+        apiKey: "ak_env",
+        response: () =>
+          new Response(
+            '[{"application_id":"app_1","instances":[{"instance_id":"ins_1","environment_type":"development","publishable_key":7}]}]',
+          ),
+      });
+
+      const failure = failureOf(await run(listApplications));
+      expect(failure).toMatchObject({ _tag: "PlapiResponseError" });
+      expect((failure as { detail: string }).detail).toContain(
+        '[0]["instances"][0]["publishable_key"]',
+      );
+    });
+  });
+
+  describe("createApplication", () => {
+    test("POSTs the name and CLI attribution as JSON", async () => {
+      const { seen, run } = setup({
+        apiKey: "ak_env",
+        response: () => new Response('{"application_id":"app_new","name":"My App"}'),
+      });
+
+      await run(createApplication("My App"));
+
+      expect(seen[0]).toMatchObject({
+        method: "POST",
+        url: `${BASE}/v1/platform/applications`,
+        body: '{"name":"My App","from_source":"cli"}',
+      });
+      expect(seen[0]!.headers["content-type"]).toBe("application/json");
+      expect(seen[0]!.headers.accept).toBe("application/json");
+    });
+
+    test("keeps the parsed response", async () => {
+      const raw = '{"object":"application","application_id":"app_new","name":"My App"}';
+      const { run } = setup({
+        apiKey: "ak_env",
+        response: () => new Response(raw),
+      });
+
+      expect(await run(createApplication("My App"))).toEqual(Exit.succeed(JSON.parse(raw)));
+    });
+
+    test("malformed instances fail with PlapiResponseError", async () => {
+      const { run } = setup({
+        apiKey: "ak_env",
+        response: () => new Response('{"application_id":"app_new","instances":"none"}'),
+      });
+
+      expect(failureOf(await run(createApplication("My App")))).toMatchObject({
+        _tag: "PlapiResponseError",
+        url: `${BASE}/v1/platform/applications`,
+      });
+    });
+
+    test("a response without an application ID fails with PlapiResponseError", async () => {
+      const { run } = setup({
+        apiKey: "ak_env",
+        response: () => new Response('{"name":"My App"}'),
+      });
+
+      expect(failureOf(await run(createApplication("My App")))).toMatchObject({
+        _tag: "PlapiResponseError",
+        url: `${BASE}/v1/platform/applications`,
+      });
+    });
+
+    test("a non-ok response fails with PlapiRequestError", async () => {
+      const body = '{"errors":[{"message":"Unprocessable Entity"}]}';
+      const { run } = setup({
+        apiKey: "ak_env",
+        response: () => new Response(body, { status: 422 }),
+      });
+
+      expect(failureOf(await run(createApplication("My App")))).toMatchObject({
+        _tag: "PlapiRequestError",
+        status: 422,
+        body,
+        url: `${BASE}/v1/platform/applications`,
+      });
+    });
+  });
+
+  describe("fetchApplication", () => {
+    test("GETs the application with its secret keys", async () => {
+      const { seen, run } = setup({
+        apiKey: "ak_env",
+        response: () => new Response(RAW_APP),
+      });
+
+      await run(fetchApplication("app_abc123"));
+
+      const url = `${BASE}/v1/platform/applications/app_abc123?include_secret_keys=true`;
+      expect(seen[0]).toMatchObject({ method: "GET", url, body: "" });
+      expect(seen[0]!.headers.accept).toBe("application/json");
+      expect(seen[0]!.headers).not.toHaveProperty("content-type");
+    });
+
+    test("leaves the secret keys out when asked", async () => {
+      const { seen, run } = setup({
+        apiKey: "ak_env",
+        response: () => new Response(RAW_APP),
+      });
+
+      await run(
+        Effect.gen(function* () {
+          return yield* (yield* Plapi).fetchApplication("app_abc123", {
+            includeSecretKeys: false,
+          });
+        }),
+      );
+
+      expect(seen[0]!.url).toBe(
+        `${BASE}/v1/platform/applications/app_abc123?include_secret_keys=false`,
+      );
+    });
+
+    test("keeps unknown fields and their order, so JSON output is unchanged", async () => {
+      const { run } = setup({
+        apiKey: "ak_env",
+        response: () => new Response(RAW_APP),
+      });
+
+      const exit = await run(fetchApplication("app_abc123"));
+
+      expect(Exit.isSuccess(exit)).toBe(true);
+      const app = Exit.isSuccess(exit) ? exit.value : undefined;
+      expect(JSON.stringify(app, null, 2)).toBe(JSON.stringify(JSON.parse(RAW_APP), null, 2));
+    });
+
+    test("a non-ok response fails with PlapiRequestError", async () => {
+      const { run } = setup({
+        apiKey: "ak_env",
+        response: () => new Response("Service Unavailable", { status: 503 }),
+      });
+
+      expect(failureOf(await run(fetchApplication("app_abc123")))).toMatchObject({
+        _tag: "PlapiRequestError",
+        status: 503,
+        url: `${BASE}/v1/platform/applications/app_abc123?include_secret_keys=true`,
+      });
+    });
+
+    test("a malformed body fails with PlapiResponseError", async () => {
+      const { run } = setup({
+        apiKey: "ak_env",
+        response: () => new Response('{"application_id":"app_abc123"}'),
+      });
+
+      expect(failureOf(await run(fetchApplication("app_abc123")))).toMatchObject({
+        _tag: "PlapiResponseError",
+        url: `${BASE}/v1/platform/applications/app_abc123?include_secret_keys=true`,
+      });
+    });
+  });
+});
+
+describe("Plapi instance config", () => {
+  useCaptureLog();
+
+  afterEach(() => {
+    _resetMode();
+  });
+
+  const CONFIG_URL = `${BASE}/v1/platform/applications/app_1/instances/ins_dev/config`;
+  const RAW_CONFIG = '{"session":{"lifetime":604800},"sign_up":{"mode":"public"}}';
+
+  async function run<A, E>(
+    program: (plapi: Plapi["Service"]) => Effect.Effect<A, E>,
+    respond: () => Response = () => new Response(RAW_CONFIG),
+  ) {
+    const platform = fakePlatform({
+      env: { CLERK_PLATFORM_API_URL: BASE, CLERK_PLATFORM_API_KEY: "ak_env" },
+      respond,
+    });
+    const exit = await runCommandEffect(Plapi.use(program), platform.layer, "human");
+    return { exit, requests: platform.requests };
+  }
+
+  describe("fetchInstanceConfig", () => {
+    test("GETs the instance's config document, kept as parsed", async () => {
+      const { exit, requests } = await run((plapi) =>
+        plapi.fetchInstanceConfig("app_1", "ins_dev"),
+      );
+
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([`GET ${CONFIG_URL}`]);
+      expect(requests[0]!.headers.authorization).toBe("Bearer ak_env");
+      expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(RAW_CONFIG);
+    });
+
+    test("sends each key as its own `keys` param, splitting commas and trimming", async () => {
+      const { requests } = await run((plapi) =>
+        plapi.fetchInstanceConfig("app_1", "ins_dev", ["session, auth_email", "sign_up"]),
+      );
+
+      expect(requests[0]!.url).toBe(`${CONFIG_URL}?keys=session&keys=auth_email&keys=sign_up`);
+    });
+
+    test("a non-ok response fails with PlapiRequestError", async () => {
+      const { exit } = await run(
+        (plapi) => plapi.fetchInstanceConfig("app_1", "ins_dev"),
+        () => new Response("Unauthorized", { status: 401 }),
+      );
+
+      expect(failureOf(exit)).toMatchObject({
+        _tag: "PlapiRequestError",
+        status: 401,
+        body: "Unauthorized",
+        url: CONFIG_URL,
+      });
+    });
+
+    test("a body that isn't an object fails with PlapiResponseError", async () => {
+      const { exit } = await run(
+        (plapi) => plapi.fetchInstanceConfig("app_1", "ins_dev"),
+        () => new Response("[]"),
+      );
+
+      expect(failureOf(exit)).toMatchObject({ _tag: "PlapiResponseError", url: CONFIG_URL });
+    });
+  });
+
+  describe("fetchInstanceConfigSchema", () => {
+    const SCHEMA_URL = `${CONFIG_URL}/schema`;
+    const RAW_SCHEMA = '{"type":"object","properties":{"session":{"type":"object"}}}';
+
+    test("GETs the instance's config schema, kept as parsed", async () => {
+      const { exit, requests } = await run(
+        (plapi) => plapi.fetchInstanceConfigSchema("app_1", "ins_dev"),
+        () => new Response(RAW_SCHEMA),
+      );
+
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([`GET ${SCHEMA_URL}`]);
+      expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(RAW_SCHEMA);
+    });
+
+    test("sends each key as its own `keys` param", async () => {
+      const { requests } = await run(
+        (plapi) => plapi.fetchInstanceConfigSchema("app_1", "ins_dev", ["session,auth_email"]),
+        () => new Response(RAW_SCHEMA),
+      );
+
+      expect(requests[0]!.url).toBe(`${SCHEMA_URL}?keys=session&keys=auth_email`);
+    });
+
+    test("a non-ok response fails with PlapiRequestError", async () => {
+      const { exit } = await run(
+        (plapi) => plapi.fetchInstanceConfigSchema("app_1", "ins_dev"),
+        () => new Response("nope", { status: 500 }),
+      );
+
+      expect(failureOf(exit)).toMatchObject({
+        _tag: "PlapiRequestError",
+        status: 500,
+        url: SCHEMA_URL,
+      });
+    });
+  });
+
+  describe.each([
+    ["patchInstanceConfig", "PATCH"],
+    ["putInstanceConfig", "PUT"],
+  ] as Array<["patchInstanceConfig" | "putInstanceConfig", string]>)("%s", (name, method) => {
+    test(`${method}s the payload as JSON and keeps the response as parsed`, async () => {
+      const { exit, requests } = await run((plapi) =>
+        plapi[name]("app_1", "ins_dev", { session: { lifetime: 3600 } }),
+      );
+
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([`${method} ${CONFIG_URL}`]);
+      expect(requests[0]!.headers["content-type"]).toBe("application/json");
+      expect(requests[0]!.headers.authorization).toBe("Bearer ak_env");
+      expect(requests[0]!.headers["if-match"]).toBeUndefined();
+      expect(JSON.parse(requests[0]!.body)).toEqual({ session: { lifetime: 3600 } });
+      expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(RAW_CONFIG);
+    });
+
+    test("sends destructive, dry_run, and If-Match when asked", async () => {
+      const { requests } = await run((plapi) =>
+        plapi[name]("app_1", "ins_dev", {}, { destructive: true, dryRun: true, ifMatch: "v7" }),
+      );
+
+      expect(requests[0]!.url).toBe(`${CONFIG_URL}?destructive=true&dry_run=true`);
+      expect(requests[0]!.headers["if-match"]).toBe("v7");
+    });
+
+    test("a non-ok response fails with PlapiRequestError", async () => {
+      const { exit } = await run(
+        (plapi) => plapi[name]("app_1", "ins_dev", {}),
+        () => new Response('{"errors":[]}', { status: 422 }),
+      );
+
+      expect(failureOf(exit)).toMatchObject({
+        _tag: "PlapiRequestError",
+        status: 422,
+        body: '{"errors":[]}',
+        url: CONFIG_URL,
+      });
+    });
+
+    test("a body that isn't an object fails with PlapiResponseError", async () => {
+      const { exit } = await run(
+        (plapi) => plapi[name]("app_1", "ins_dev", {}),
+        () => new Response("[]"),
+      );
+
+      expect(failureOf(exit)).toMatchObject({ _tag: "PlapiResponseError", url: CONFIG_URL });
+    });
+  });
+});
+
+describe("Plapi deploy endpoints", () => {
+  useCaptureLog();
+
+  afterEach(() => {
+    _resetMode();
+  });
+
+  const APP_URL = `${BASE}/v1/platform/applications/app_1`;
+
+  async function run<A, E>(
+    program: (plapi: Plapi["Service"]) => Effect.Effect<A, E>,
+    respond: () => Response,
+  ) {
+    const platform = fakePlatform({
+      env: { CLERK_PLATFORM_API_URL: BASE, CLERK_PLATFORM_API_KEY: "ak_env" },
+      respond,
+    });
+    const exit = await runCommandEffect(Plapi.use(program), platform.layer, "human");
+    return { exit, requests: platform.requests };
+  }
+
+  const requestLines = (requests: ReadonlyArray<{ method: string; url: string }>) =>
+    requests.map((r) => `${r.method} ${r.url}`);
+
+  describe("createProductionInstance", () => {
+    const RAW_INSTANCE =
+      '{"object":"instance","id":"ins_prod","environment_type":"production","active_domain":{"object":"domain","id":"dmn_1","name":"example.com","is_satellite":false,"frontend_api_url":"https://clerk.example.com"},"publishable_key":"pk_live_x"}';
+    const PARAMS = {
+      domain: "example.com",
+      environment_type: "production",
+      clone_instance_id: "ins_dev",
+    } as const;
+
+    test("POSTs the domain and the instance to clone, kept as parsed", async () => {
+      const { exit, requests } = await run(
+        (plapi) => plapi.createProductionInstance("app_1", PARAMS),
+        () => new Response(RAW_INSTANCE),
+      );
+
+      expect(requestLines(requests)).toEqual([`POST ${APP_URL}/instances`]);
+      expect(JSON.parse(requests[0]!.body)).toEqual(PARAMS);
+      expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(RAW_INSTANCE);
+    });
+
+    test("an instance without a domain is accepted", async () => {
+      const { exit } = await run(
+        (plapi) => plapi.createProductionInstance("app_1", PARAMS),
+        () => new Response('{"id":"ins_prod","active_domain":null}'),
+      );
+
+      expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(
+        '{"id":"ins_prod","active_domain":null}',
+      );
+    });
+
+    test("a 409 fails with PlapiRequestError carrying the Clerk code", async () => {
+      const { exit } = await run(
+        (plapi) => plapi.createProductionInstance("app_1", PARAMS),
+        () =>
+          new Response('{"errors":[{"code":"production_instance_exists","message":"exists"}]}', {
+            status: 409,
+          }),
+      );
+
+      expect(failureOf(exit)).toMatchObject({
+        _tag: "PlapiRequestError",
+        status: 409,
+        code: "production_instance_exists",
+      });
+    });
+
+    test("a body without an instance ID fails with PlapiResponseError", async () => {
+      const { exit } = await run(
+        (plapi) => plapi.createProductionInstance("app_1", PARAMS),
+        () => new Response('{"active_domain":null}'),
+      );
+
+      expect(failureOf(exit)).toMatchObject({ _tag: "PlapiResponseError" });
+    });
+  });
+
+  describe("listApplicationDomains", () => {
+    const RAW_DOMAINS =
+      '{"data":[{"object":"domain","id":"dmn_1","name":"example.com","is_satellite":false,"cname_targets":[{"host":"clerk.example.com","value":"frontend-api.clerk.services","required":true}]}],"total_count":1}';
+
+    test("GETs the application's domains, kept as parsed", async () => {
+      const { exit, requests } = await run(
+        (plapi) => plapi.listApplicationDomains("app_1"),
+        () => new Response(RAW_DOMAINS),
+      );
+
+      expect(requestLines(requests)).toEqual([`GET ${APP_URL}/domains`]);
+      expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(RAW_DOMAINS);
+    });
+
+    test("a body without a domain list fails with PlapiResponseError", async () => {
+      const { exit } = await run(
+        (plapi) => plapi.listApplicationDomains("app_1"),
+        () => new Response("{}"),
+      );
+
+      expect(failureOf(exit)).toMatchObject({ _tag: "PlapiResponseError" });
+    });
+
+    // `is_satellite` is optional in the Platform API spec.
+    test("a domain without is_satellite is accepted as sent", async () => {
+      const raw =
+        '{"data":[{"object":"domain","id":"dmn_1","name":"example.com"}],"total_count":1}';
+      const { exit } = await run(
+        (plapi) => plapi.listApplicationDomains("app_1"),
+        () => new Response(raw),
+      );
+
+      expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(raw);
+    });
+  });
+
+  describe("getApplicationDomainStatus", () => {
+    const RAW_STATUS =
+      '{"status":"incomplete","dns":{"status":"not_started"},"ssl":{"status":"complete","required":true}}';
+
+    test("GETs the domain's status, kept as parsed", async () => {
+      const { exit, requests } = await run(
+        (plapi) => plapi.getApplicationDomainStatus("app_1", "dmn_1"),
+        () => new Response(RAW_STATUS),
+      );
+
+      expect(requestLines(requests)).toEqual([`GET ${APP_URL}/domains/dmn_1/status`]);
+      expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(RAW_STATUS);
+    });
+
+    test("a non-ok response fails with PlapiRequestError", async () => {
+      const { exit } = await run(
+        (plapi) => plapi.getApplicationDomainStatus("app_1", "dmn_1"),
+        () => new Response("boom", { status: 500 }),
+      );
+
+      expect(failureOf(exit)).toMatchObject({ _tag: "PlapiRequestError", status: 500 });
+    });
+
+    test("a body without an aggregate status fails with PlapiResponseError", async () => {
+      const { exit } = await run(
+        (plapi) => plapi.getApplicationDomainStatus("app_1", "dmn_1"),
+        () => new Response('{"dns":{"status":"complete"}}'),
+      );
+
+      expect(failureOf(exit)).toMatchObject({ _tag: "PlapiResponseError" });
+    });
+  });
+
+  describe("triggerApplicationDomainDNSCheck", () => {
+    test("POSTs the DNS check without a body", async () => {
+      const { exit, requests } = await run(
+        (plapi) => plapi.triggerApplicationDomainDNSCheck("app_1", "dmn_1"),
+        () => new Response('{"status":"incomplete","domain_id":"dmn_1","last_run_at":null}'),
+      );
+
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(requestLines(requests)).toEqual([`POST ${APP_URL}/domains/dmn_1/dns_check`]);
+      expect(requests[0]!.body).toBe("");
+    });
+
+    test("a 409 fails with PlapiRequestError carrying the Clerk code", async () => {
+      const { exit } = await run(
+        (plapi) => plapi.triggerApplicationDomainDNSCheck("app_1", "dmn_1"),
+        () => new Response('{"errors":[{"code":"conflict"}]}', { status: 409 }),
+      );
+
+      const error = failureOf(exit);
+      expect(error).toMatchObject({ _tag: "PlapiRequestError", status: 409 });
+      expect(error instanceof PlapiRequestError && error.code).toBe("conflict");
+    });
+  });
+
+  describe("getNativeSettings", () => {
+    const SETTINGS_URL = `${APP_URL}/instances/ins_prod/native_settings`;
+
+    test("GETs the instance's Native API settings", async () => {
+      const { exit, requests } = await run(
+        (plapi) => plapi.getNativeSettings("app_1", "ins_prod"),
+        () => new Response('{"object":"native_settings","api_enabled":true,"extra":1}'),
+      );
+
+      expect(requestLines(requests)).toEqual([`GET ${SETTINGS_URL}`]);
+      expect(exit).toEqual(Exit.succeed({ object: "native_settings", api_enabled: true }));
+    });
+
+    test("encodes the application and instance IDs into the path", async () => {
+      const { requests } = await run(
+        (plapi) => plapi.getNativeSettings("app/1", "ins 2"),
+        () => new Response('{"object":"native_settings","api_enabled":false}'),
+      );
+
+      expect(requests[0]!.url).toBe(
+        `${BASE}/v1/platform/applications/app%2F1/instances/ins%202/native_settings`,
+      );
+    });
+
+    test("an unexpected body fails with PlapiUnexpectedResponseError", async () => {
+      const { exit } = await run(
+        (plapi) => plapi.getNativeSettings("app_1", "ins_prod"),
+        () => new Response('{"object":"native_settings"}'),
+      );
+
+      const error = failureOf(exit);
+      expect(error).toMatchObject({
+        _tag: "PlapiUnexpectedResponseError",
+        resource: "Native API settings",
+      });
+      expect(toFailure(error)).toMatchObject({
+        message: "Clerk returned an unexpected Native API settings response.",
+        code: "plapi_unexpected_response",
+      });
+    });
+  });
+
+  describe("listIOSApplications", () => {
+    const IOS_URL = `${APP_URL}/instances/ins_prod/native_applications/ios`;
+
+    test("GETs the instance's iOS registrations", async () => {
+      const { exit, requests } = await run(
+        (plapi) => plapi.listIOSApplications("app_1", "ins_prod"),
+        () =>
+          new Response(
+            '[{"object":"ios_application","id":"ios_1","app_id_prefix":"ABCDE12345","bundle_id":"com.example.app","created_at":1}]',
+          ),
+      );
+
+      expect(requestLines(requests)).toEqual([`GET ${IOS_URL}`]);
+      expect(exit).toEqual(
+        Exit.succeed([
+          {
+            object: "ios_application",
+            id: "ios_1",
+            app_id_prefix: "ABCDE12345",
+            bundle_id: "com.example.app",
+          },
+        ]),
+      );
+    });
+
+    test("a body that isn't a list fails with PlapiUnexpectedResponseError", async () => {
+      const { exit } = await run(
+        (plapi) => plapi.listIOSApplications("app_1", "ins_prod"),
+        () => new Response("{}"),
+      );
+
+      expect(failureOf(exit)).toMatchObject({
+        _tag: "PlapiUnexpectedResponseError",
+        resource: "iOS registrations",
+      });
+    });
+
+    test("a malformed registration fails with PlapiUnexpectedResponseError", async () => {
+      const { exit } = await run(
+        (plapi) => plapi.listIOSApplications("app_1", "ins_prod"),
+        () => new Response('[{"object":"ios_application","id":"ios_1"}]'),
+      );
+
+      expect(failureOf(exit)).toMatchObject({
+        _tag: "PlapiUnexpectedResponseError",
+        resource: "iOS registration",
+      });
+    });
+  });
+
+  describe("enableNativeApi", () => {
+    const SETTINGS_URL = `${APP_URL}/instances/ins_prod/native_settings`;
+
+    test("PATCHes api_enabled and answers the resulting settings", async () => {
+      const { exit, requests } = await run(
+        (plapi) => plapi.enableNativeApi("app_1", "ins_prod"),
+        () => new Response('{"object":"native_settings","api_enabled":true}'),
+      );
+
+      expect(requestLines(requests)).toEqual([`PATCH ${SETTINGS_URL}`]);
+      expect(JSON.parse(requests[0]!.body)).toEqual({ api_enabled: true });
+      expect(exit).toEqual(Exit.succeed({ object: "native_settings", api_enabled: true }));
+    });
+
+    test("an unexpected body fails with PlapiUnexpectedResponseError", async () => {
+      const { exit } = await run(
+        (plapi) => plapi.enableNativeApi("app_1", "ins_prod"),
+        () => new Response("{}"),
+      );
+
+      expect(failureOf(exit)).toMatchObject({
+        _tag: "PlapiUnexpectedResponseError",
+        resource: "Native API settings",
+      });
+    });
+  });
+
+  describe("createIOSApplication", () => {
+    const IOS_URL = `${APP_URL}/instances/ins_prod/native_applications/ios`;
+    const params = { app_id_prefix: "ABCDE12345", bundle_id: "com.example.app" };
+
+    test("POSTs the registration with its Idempotency-Key", async () => {
+      const { exit, requests } = await run(
+        (plapi) => plapi.createIOSApplication("app_1", "ins_prod", params, "ios-init-abc"),
+        () =>
+          new Response(
+            `{"object":"ios_application","id":"ios_1",${JSON.stringify(params).slice(1)}`,
+          ),
+      );
+
+      expect(requestLines(requests)).toEqual([`POST ${IOS_URL}`]);
+      expect(requests[0]!.headers["idempotency-key"]).toBe("ios-init-abc");
+      expect(JSON.parse(requests[0]!.body)).toEqual(params);
+      expect(exit).toEqual(Exit.succeed({ object: "ios_application", id: "ios_1", ...params }));
+    });
+
+    test("a malformed registration fails with PlapiUnexpectedResponseError", async () => {
+      const { exit } = await run(
+        (plapi) => plapi.createIOSApplication("app_1", "ins_prod", params, "ios-init-abc"),
+        () => new Response('{"object":"ios_application"}'),
+      );
+
+      expect(failureOf(exit)).toMatchObject({
+        _tag: "PlapiUnexpectedResponseError",
+        resource: "iOS registration",
+      });
+    });
+  });
+
+  describe("listAndroidApplications", () => {
+    const ANDROID_URL = `${APP_URL}/instances/ins_prod/native_applications/android`;
+    const registration = {
+      object: "android_application",
+      id: "android_1",
+      namespace: "android_app",
+      package_name: "com.example.app",
+      fingerprints: ["AA:BB"],
+    } as const;
+
+    test("GETs the instance's Android registrations", async () => {
+      const { exit, requests } = await run(
+        (plapi) => plapi.listAndroidApplications("app_1", "ins_prod"),
+        () => new Response(JSON.stringify([{ ...registration, created_at: 1 }])),
+      );
+
+      expect(requestLines(requests)).toEqual([`GET ${ANDROID_URL}`]);
+      expect(exit).toEqual(Exit.succeed([registration]));
+    });
+
+    test("a body that isn't a list fails with PlapiUnexpectedResponseError", async () => {
+      const { exit } = await run(
+        (plapi) => plapi.listAndroidApplications("app_1", "ins_prod"),
+        () => new Response("{}"),
+      );
+
+      expect(failureOf(exit)).toMatchObject({
+        _tag: "PlapiUnexpectedResponseError",
+        resource: "Android registrations",
+      });
+    });
+
+    test("a registration with a non-string fingerprint fails with PlapiUnexpectedResponseError", async () => {
+      const { exit } = await run(
+        (plapi) => plapi.listAndroidApplications("app_1", "ins_prod"),
+        () => new Response(JSON.stringify([{ ...registration, fingerprints: [1] }])),
+      );
+
+      expect(failureOf(exit)).toMatchObject({
+        _tag: "PlapiUnexpectedResponseError",
+        resource: "Android registration",
+      });
+    });
+  });
+
+  describe("createAndroidApplication", () => {
+    const ANDROID_URL = `${APP_URL}/instances/ins_prod/native_applications/android`;
+    const params = {
+      namespace: "android_app" as const,
+      package_name: "com.example.app",
+      fingerprints: ["AA:BB"],
+    };
+
+    test("POSTs the registration with its Idempotency-Key", async () => {
+      const { exit, requests } = await run(
+        (plapi) => plapi.createAndroidApplication("app_1", "ins_prod", params, "android-init-abc"),
+        () =>
+          new Response(
+            JSON.stringify({ object: "android_application", id: "android_1", ...params }),
+          ),
+      );
+
+      expect(requestLines(requests)).toEqual([`POST ${ANDROID_URL}`]);
+      expect(requests[0]!.headers["idempotency-key"]).toBe("android-init-abc");
+      expect(JSON.parse(requests[0]!.body)).toEqual(params);
+      expect(exit).toEqual(
+        Exit.succeed({ object: "android_application", id: "android_1", ...params }),
+      );
+    });
+
+    test("a malformed registration fails with PlapiUnexpectedResponseError", async () => {
+      const { exit } = await run(
+        (plapi) => plapi.createAndroidApplication("app_1", "ins_prod", params, "android-init-abc"),
+        () => new Response('{"object":"android_application"}'),
+      );
+
+      expect(failureOf(exit)).toMatchObject({
+        _tag: "PlapiUnexpectedResponseError",
+        resource: "Android registration",
+      });
+    });
+  });
+});
+
+describe("Plapi passthrough", () => {
+  useCaptureLog();
+
+  test("sends the path under /v1 with the auth token and forwards the body byte for byte", async () => {
+    const raw = '{"name":  "My App"}';
+    const { seen, run } = setup({
+      apiKey: "ak_env",
+      response: () =>
+        new Response('{"application_id":"app_1"}', {
+          status: 201,
+          headers: { "x-request-id": "r1" },
+        }),
+    });
+
+    const exit = await run(
+      Plapi.use((plapi) => plapi.passthrough("POST", "platform/applications", raw)),
+    );
+
+    expect(exit).toEqual(
+      Exit.succeed({
+        status: 201,
+        headers: expect.objectContaining({ "x-request-id": "r1" }),
+        body: { application_id: "app_1" },
+        rawBody: '{"application_id":"app_1"}',
+      }),
+    );
+    expect(seen[0]).toMatchObject({
+      method: "POST",
+      url: `${BASE}/v1/platform/applications`,
+      body: raw,
+    });
+    expect(seen[0]!.headers.authorization).toBe("Bearer ak_env");
+    expect(seen[0]!.headers["content-type"]).toBe("application/json");
+  });
+
+  test("a non-ok response fails with PlapiRequestError carrying the headers", async () => {
+    const { run } = setup({
+      apiKey: "ak_env",
+      response: () => new Response("nope", { status: 404, headers: { "x-request-id": "r2" } }),
+    });
+
+    const exit = await run(Plapi.use((plapi) => plapi.passthrough("GET", "/v1/platform/bogus")));
+
+    const error = failureOf(exit) as PlapiRequestError;
+    expect(error).toMatchObject({
+      _tag: "PlapiRequestError",
+      status: 404,
+      body: "nope",
+      url: `${BASE}/v1/platform/bogus`,
+    });
+    expect(error.headers).toMatchObject({ "x-request-id": "r2" });
   });
 });

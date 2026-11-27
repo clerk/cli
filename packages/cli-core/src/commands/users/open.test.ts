@@ -1,404 +1,354 @@
-import { test, expect, describe, afterEach, beforeEach, mock } from "bun:test";
-import { setMode } from "../../startup/mode.ts";
-import { setCurrentEnv } from "../../lib/environment.ts";
-import { CliError, ERROR_CODE } from "../../lib/errors.ts";
-import { configStubs, keylessTargetStubs, useCaptureLog } from "../../test/lib/stubs.ts";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Effect, Exit } from "effect";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import { failureOf, jsonResponse, type RecordedRequest } from "../../test/lib/platform.ts";
+import { captureUi, useCaptureLog } from "../../test/lib/stubs.ts";
+import {
+  DEV_INSTANCE,
+  LINKED_PROFILE,
+  PK_TEST,
+  USERS_CONFIG_DIR,
+  USERS_CWD,
+  usersPlatform,
+  type UsersPlatformOptions,
+} from "../../test/lib/users.ts";
+import { _resetMode } from "../../startup/mode.ts";
+import { _setConfigDir } from "../../startup/config.ts";
+import {
+  InstanceNotFoundError,
+  InvalidKeyFormatError,
+  NotLinkedError,
+  UsageError,
+  toFailure,
+} from "../../lib/errors.ts";
+import { Output } from "../../lib/ui.ts";
+import { usersOpenProgram, type UsersOpenOptions } from "./open.ts";
 
-const mockResolveAppContext = mock();
-const mockResolveProfile = mock();
-const mockResolveInstanceId = mock();
-// Spread the full stub set: a partial module mock only stays valid while
-// nothing else in the import graph reaches for the exports it left out.
-mock.module("../../lib/config.ts", () => ({
-  ...configStubs,
-  resolveAppContext: (...args: unknown[]) => mockResolveAppContext(...args),
-  resolveProfile: (...args: unknown[]) => mockResolveProfile(...args),
-  resolveInstanceId: (...args: unknown[]) => mockResolveInstanceId(...args),
-}));
+const DASHBOARD = "https://dashboard.clerk.com";
+const LINKED_URL = `${DASHBOARD}/apps/app_linked/instances/ins_dev/users/user_123`;
 
-const mockResolveUsersInstanceContext = mock();
-mock.module("./interactive/instance-context.ts", () => ({
-  resolveUsersInstanceContext: (...args: unknown[]) => mockResolveUsersInstanceContext(...args),
-}));
+const linked: UsersPlatformOptions = { profiles: { [USERS_CWD]: LINKED_PROFILE } };
 
-const mockPickUser = mock();
-mock.module("./interactive/pick-user.ts", () => ({
-  pickUser: (...args: unknown[]) => mockPickUser(...args),
-}));
+/** BAPI's instance, with the `workspace_id` that says whether it is claimed. */
+const claimed = (workspaceId: string | null): UsersPlatformOptions => ({
+  instance: { object: "instance", id: "ins_dev", workspace_id: workspaceId },
+});
 
-const mockOpenBrowser = mock();
-mock.module("../../lib/open.ts", () => ({
-  openBrowser: (...args: unknown[]) => mockOpenBrowser(...args),
-}));
+/** The Backend API instance reads a run made, by the key each sent. */
+const instanceReads = (requests: ReadonlyArray<RecordedRequest>) =>
+  requests
+    .filter((r) => new URL(r.url).pathname === "/v1/instance")
+    .map((r) => r.headers.authorization);
 
-const mockResolveKeylessTarget = mock();
-const mockKeyAccess = mock();
-mock.module("../../lib/keyless-target.ts", () => ({
-  ...keylessTargetStubs,
-  resolveKeylessTarget: (...args: unknown[]) => mockResolveKeylessTarget(...args),
-  keyAccess: (...args: unknown[]) => mockKeyAccess(...args),
-}));
-
-mock.module("../../lib/spinner.ts", () => ({
-  intro: () => {},
-  outro: () => {},
-  pausedOutro: () => {},
-  withSpinner: (_msg: string, fn: () => Promise<unknown>) => fn(),
-}));
-
-const { open } = await import("./open.ts");
-
-const CTX = {
-  secretKey: "sk_test_123",
-  appId: "app_abc123",
-  appLabel: "My App",
-  instanceId: "ins_prod789",
-  instanceLabel: "production",
-};
+function setup(platformOptions: UsersPlatformOptions = {}) {
+  const platform = usersPlatform(platformOptions);
+  const run = (options: UsersOpenOptions, mode: "human" | "agent" = "human") =>
+    runCommandEffect(usersOpenProgram({ cwd: USERS_CWD, ...options }), platform.layer, mode);
+  const opened = () =>
+    platform.spawned.filter(({ command }) => command !== "git").map(({ args }) => args.at(-1));
+  return { run, platform, opened };
+}
 
 describe("users open", () => {
   const captured = useCaptureLog();
+  let ui: ReturnType<typeof captureUi>;
 
   beforeEach(() => {
-    setMode("human");
-    setCurrentEnv("production");
-    mockResolveAppContext.mockResolvedValue({
-      appId: CTX.appId,
-      appLabel: CTX.appLabel,
-      instanceId: CTX.instanceId,
-      instanceLabel: CTX.instanceLabel,
-    });
-    mockResolveProfile.mockResolvedValue(undefined);
-    mockResolveInstanceId.mockReturnValue({
-      id: CTX.instanceId,
-      label: CTX.instanceLabel,
-    });
-    mockResolveUsersInstanceContext.mockResolvedValue(CTX);
-    mockOpenBrowser.mockResolvedValue({ ok: true, launcher: "open" });
-    mockResolveKeylessTarget.mockResolvedValue(undefined);
-    mockKeyAccess.mockResolvedValue({ claimed: false, source: ".env.local" });
+    _setConfigDir(USERS_CONFIG_DIR);
+    ui = captureUi();
+    ui.install();
   });
 
   afterEach(() => {
-    mockResolveAppContext.mockReset();
-    mockResolveProfile.mockReset();
-    mockResolveInstanceId.mockReset();
-    mockResolveUsersInstanceContext.mockReset();
-    mockPickUser.mockReset();
-    mockOpenBrowser.mockReset();
-    mockResolveKeylessTarget.mockReset();
-    mockKeyAccess.mockReset();
+    ui.teardown();
+    _setConfigDir(undefined);
+    _resetMode();
   });
 
-  describe("on an unclaimed keyless application", () => {
-    beforeEach(() => {
-      // Nothing linked and no account context — the state `clerk init` leaves
-      // behind before anyone claims the app.
-      mockResolveAppContext.mockRejectedValue(
-        new Error("No Clerk project linked to this directory."),
+  test("opens a known user's page in the linked instance without any request", async () => {
+    const { run, platform, opened } = setup(linked);
+
+    const exit = await run({ userId: "user_123" });
+
+    expect(exit).toEqual(Exit.succeed(undefined));
+    expect(opened()).toEqual([LINKED_URL]);
+    expect(platform.requests).toHaveLength(0);
+    expect(Bun.stripANSI(captured.err)).toContain(
+      "↗ Opening Linked App (development) → users/user_123",
+    );
+    expect(captured.err).toContain(LINKED_URL);
+    expect(ui.out).toContain("Opening user");
+  });
+
+  test("inside an open frame, such as the users menu's, draws its own frame nested in it", async () => {
+    const { platform, opened } = setup(linked);
+
+    const exit = await runCommandEffect(
+      Effect.gen(function* () {
+        const output = yield* Output;
+        yield* output.withGutter(
+          "Managing users",
+          usersOpenProgram({ cwd: USERS_CWD, userId: "user_123" }),
+        );
+      }),
+      platform.layer,
+      "human",
+    );
+
+    expect(exit).toEqual(Exit.succeed(undefined));
+    expect(opened()).toEqual([LINKED_URL]);
+    const out = Bun.stripANSI(ui.out);
+    expect(out.match(/^┌ {2}.*$/gm)).toStrictEqual(["┌  Managing users", "┌  Opening user"]);
+    expect(out.match(/^└ {2}.*$/gm)).toStrictEqual(["└  Done", "└  Done"]);
+  });
+
+  test.each([
+    { label: "human mode", mode: "human" as const },
+    { label: "agent mode", mode: "agent" as const },
+  ])("--print writes only the URL to stdout in $label", async ({ mode }) => {
+    const { run, opened } = setup(linked);
+
+    await run({ userId: "user_123", print: true }, mode);
+
+    expect(captured.out).toBe(LINKED_URL);
+    expect(opened()).toEqual([]);
+    expect(ui.out).toBe("");
+  });
+
+  test("agent mode describes the page as JSON without opening a browser", async () => {
+    const { run, opened } = setup(linked);
+
+    await run({ userId: "user_123" }, "agent");
+
+    expect(JSON.parse(captured.out)).toEqual({
+      url: LINKED_URL,
+      appId: "app_linked",
+      appName: "Linked App",
+      instanceId: "ins_dev",
+      instanceLabel: "development",
+      userId: "user_123",
+    });
+    expect(opened()).toEqual([]);
+  });
+
+  test("--app matching the linked profile reads the target from it", async () => {
+    const { run, platform } = setup(linked);
+
+    await run({ userId: "user_123", app: "app_linked", print: true });
+
+    expect(captured.out).toBe(LINKED_URL);
+    expect(platform.requests).toHaveLength(0);
+  });
+
+  test("--app elsewhere resolves the target over PLAPI", async () => {
+    const { run } = setup({ apps: { app_123: [DEV_INSTANCE] } });
+
+    await run({ userId: "user_123", app: "app_123", print: true });
+
+    expect(captured.out).toBe(`${DASHBOARD}/apps/app_123/instances/ins_dev/users/user_123`);
+  });
+
+  test("--secret-key with --app reads the instance from BAPI", async () => {
+    const { run } = setup({ instance: { id: "ins_dev", publishable_key: PK_TEST } });
+
+    await run(
+      { userId: "user_123", secretKey: "sk_test_raw", app: "app_123", print: true },
+      "agent",
+    );
+
+    expect(captured.out).toBe(`${DASHBOARD}/apps/app_123/instances/ins_dev/users/user_123`);
+  });
+
+  describe("--secret-key without a resolvable dashboard target", () => {
+    // A different key in this directory must not speak for the one passed.
+    const localKey = { [`${USERS_CWD}/.env.local`]: "CLERK_SECRET_KEY=sk_test_local\n" };
+
+    test("classifies the passed key, not the directory's", async () => {
+      const { run, platform, opened } = setup({ ...claimed(null), files: localKey });
+
+      const exit = await run({ userId: "user_123", secretKey: "sk_test_raw" }, "agent");
+
+      const error = failureOf(exit);
+      expect(error).toBeInstanceOf(InstanceNotFoundError);
+      expect(toFailure(error).message).toMatch(
+        /secret key from the `--secret-key` flag belongs to an unclaimed/,
       );
-      mockResolveKeylessTarget.mockResolvedValue({
-        secretKey: "sk_test_keyless",
-        source: ".env.local",
+      expect(instanceReads(platform.requests)).toEqual(["Bearer sk_test_raw"]);
+      expect(opened()).toEqual([]);
+    });
+
+    test("points a claimed passed key at `--app`, as not_linked", async () => {
+      const { run } = setup(claimed("org_123"));
+
+      const exit = await run({ userId: "user_123", secretKey: "sk_test_raw" }, "agent");
+
+      const error = failureOf(exit);
+      expect(error).toBeInstanceOf(NotLinkedError);
+      expect(toFailure(error)).toMatchObject({
+        message: expect.stringContaining("or pass `--app <id>`"),
+        code: "not_linked",
       });
     });
 
-    test("says the application is unclaimed rather than that nothing is linked", async () => {
-      await expect(open({ userId: "user_abc" })).rejects.toThrow(
-        /secret key from \.env\.local belongs to an unclaimed accountless application.*no Dashboard page/s,
-      );
-    });
+    test("rejects a passed key that isn't a secret key before asking Clerk", async () => {
+      const { run, platform } = setup(claimed(null));
 
-    test("suggests claiming, and a command that works right now", async () => {
-      const error = await open({ userId: "user_abc" }).catch((thrown: unknown) => thrown);
-      // `clerk users get` does not exist; `clerk api` is the reader that does.
-      expect((error as Error).message).toContain("clerk auth login");
-      expect((error as Error).message).toContain("clerk api /users/user_abc");
+      const exit = await run({ userId: "user_123", secretKey: "ak_test_wrong" }, "agent");
+
+      const error = failureOf(exit);
+      expect(error).toBeInstanceOf(InvalidKeyFormatError);
+      expect(toFailure(error).message).toMatch(/Expected a Secret key/);
+      expect(instanceReads(platform.requests)).toEqual([]);
+    });
+  });
+
+  test("keeps the not-linked error in agent mode with no target", async () => {
+    const { run } = setup();
+
+    const exit = await run({ userId: "user_123" }, "agent");
+
+    expect(failureOf(exit)).toBeInstanceOf(NotLinkedError);
+  });
+
+  test.each(["user-123", "usr_123", "user_"])(
+    "rejects the malformed user ID %s",
+    async (userId) => {
+      const { run } = setup(linked);
+
+      const exit = await run({ userId });
+
+      expect(failureOf(exit)).toEqual(
+        new UsageError({ message: `Invalid user ID '${userId}'. Expected format: user_<id>.` }),
+      );
+    },
+  );
+
+  describe("on an unclaimed keyless application", () => {
+    const keyless: UsersPlatformOptions = {
+      files: { [`${USERS_CWD}/.env.local`]: "CLERK_SECRET_KEY=sk_test_keyless\n" },
+    };
+
+    test("says the application is unclaimed and how to inspect the user now", async () => {
+      const { run } = setup({ ...keyless, ...claimed(null) });
+
+      const exit = await run({ userId: "user_123" }, "agent");
+
+      const error = failureOf(exit);
+      expect(error).toBeInstanceOf(InstanceNotFoundError);
+      const message = toFailure(error).message;
+      expect(message).toContain("unclaimed accountless application");
+      expect(message).toContain("clerk auth login");
+      expect(message).toContain("clerk api /users/user_123");
     });
 
     // Any `sk_` key lands here, so a claimed application's key does too.
     test("points a claimed application at `clerk link`, without calling it unclaimed", async () => {
-      mockKeyAccess.mockResolvedValue({ claimed: true, source: ".env.local" });
+      const { run } = setup({ ...keyless, ...claimed("org_123") });
 
-      const error = (await open({ userId: "user_abc" }).catch(
-        (thrown: unknown) => thrown,
-      )) as CliError;
+      const exit = await run({ userId: "user_123" }, "agent");
 
-      expect(error.message).toContain("This application belongs to a Clerk account");
-      expect(error.message).toContain("Run `clerk link` (or pass `--app <id>`)");
-      expect(error.message).toContain("clerk api /users/user_abc");
-      expect(error.message).not.toContain("unclaimed");
-      expect(error.code).toBe(ERROR_CODE.NOT_LINKED);
+      const error = failureOf(exit);
+      expect(error).toBeInstanceOf(NotLinkedError);
+      const message = toFailure(error).message;
+      expect(message).toContain("This application belongs to a Clerk account");
+      expect(message).toContain("Run `clerk link` (or pass `--app <id>`)");
+      expect(message).toContain("clerk api /users/user_123");
+      expect(message).not.toContain("unclaimed");
     });
 
     test("covers both cases when Clerk can't say whether the application is claimed", async () => {
-      mockKeyAccess.mockResolvedValue({ claimed: undefined, source: ".env.local" });
+      const { run } = setup(keyless);
 
-      const error = await open({ userId: "user_abc" }).catch((thrown: unknown) => thrown);
+      const exit = await run({ userId: "user_123" }, "agent");
 
-      const message = (error as Error).message;
+      const message = toFailure(failureOf(exit)).message;
       expect(message).toContain("If this application is unclaimed, run `clerk auth login`");
       expect(message).toContain("If it belongs to a Clerk account, run `clerk link`");
     });
 
     test("does not hijack an explicit --app target", async () => {
-      // Naming an application says the user isn't asking about the keyless one
-      // sitting in this directory, so that resolution must run untouched.
-      await open({ userId: "user_abc", app: "app_other", print: true });
+      const { run } = setup({ ...keyless, apps: { app_123: [DEV_INSTANCE] } });
 
-      expect(mockResolveKeylessTarget).not.toHaveBeenCalled();
-      expect(captured.out).toContain(`/apps/${CTX.appId}`);
+      await run({ userId: "user_123", app: "app_123", print: true }, "agent");
+
+      expect(captured.out).toBe(`${DASHBOARD}/apps/app_123/instances/ins_dev/users/user_123`);
     });
   });
 
-  test("explicit user-id + linked profile: opens dashboard URL for that user", async () => {
-    await open({ userId: "user_2x9k" });
+  describe("without a user ID", () => {
+    test("picks a user in human mode and opens their page", async () => {
+      const { run, platform, opened } = setup({
+        ...linked,
+        apps: { app_linked: [DEV_INSTANCE] },
+        users: () => jsonResponse([{ id: "user_456", first_name: "Bob" }]),
+        search: async (options) => {
+          const choices = await options.source(undefined);
+          return (choices[0] as { value: string }).value;
+        },
+      });
 
-    expect(mockResolveAppContext).toHaveBeenCalledWith({
-      instance: undefined,
+      const exit = await run({});
+
+      expect(exit).toEqual(Exit.succeed(undefined));
+      expect(platform.prompted).toEqual(["Pick a user to open in the dashboard:"]);
+      expect(opened()).toEqual([`${DASHBOARD}/apps/app_linked/instances/ins_dev/users/user_456`]);
     });
-    expect(mockResolveUsersInstanceContext).not.toHaveBeenCalled();
-    expect(mockPickUser).not.toHaveBeenCalled();
-    expect(mockOpenBrowser).toHaveBeenCalledWith(
-      "https://dashboard.clerk.com/apps/app_abc123/instances/ins_prod789/users/user_2x9k",
-    );
-    expect(captured.err).toContain("Opening");
-    expect(captured.err).toContain("users/user_2x9k");
-    expect(captured.err).toContain("My App");
-    expect(captured.err).toContain("(production)");
-  });
 
-  test("--print: plain URL only on stdout, no browser, no intro/outro", async () => {
-    await open({ userId: "user_2x9k", print: true });
+    describe("with --secret-key and no resolvable dashboard target", () => {
+      test("refuses an unclaimed key before the picker, pointing at claiming it", async () => {
+        const { run, platform } = setup({ ...claimed(null), search: async () => "user_456" });
 
-    expect(captured.out).toBe(
-      "https://dashboard.clerk.com/apps/app_abc123/instances/ins_prod789/users/user_2x9k",
-    );
-    expect(mockOpenBrowser).not.toHaveBeenCalled();
-  });
+        const exit = await run({ secretKey: "sk_test_raw" });
 
-  test("agent mode without --print: emits structured JSON, no browser", async () => {
-    setMode("agent");
+        const message = toFailure(failureOf(exit)).message;
+        expect(message).toContain(
+          "secret key from the `--secret-key` flag belongs to an unclaimed accountless application",
+        );
+        expect(message).toContain("clerk auth login");
+        expect(instanceReads(platform.requests)).toEqual(["Bearer sk_test_raw"]);
+        expect(platform.prompted).toEqual([]);
+      });
 
-    await open({ userId: "user_2x9k" });
+      test("refuses a claimed key before the picker, pointing at `--app`, as not_linked", async () => {
+        const { run, platform } = setup({ ...claimed("org_123"), search: async () => "user_456" });
 
-    const payload = JSON.parse(captured.out);
-    expect(payload).toEqual({
-      url: "https://dashboard.clerk.com/apps/app_abc123/instances/ins_prod789/users/user_2x9k",
-      appId: "app_abc123",
-      appName: "My App",
-      instanceId: "ins_prod789",
-      instanceLabel: "production",
-      userId: "user_2x9k",
-    });
-    expect(mockOpenBrowser).not.toHaveBeenCalled();
-  });
+        const exit = await run({ secretKey: "sk_test_raw" });
 
-  test("agent mode with --print still wins: URL only, no JSON", async () => {
-    setMode("agent");
+        const error = failureOf(exit);
+        expect(error).toBeInstanceOf(NotLinkedError);
+        expect(toFailure(error).message).toContain("or pass `--app <id>`");
+        expect(platform.prompted).toEqual([]);
+      });
 
-    await open({ userId: "user_2x9k", print: true });
+      // `--instance` skips the claim check, but `--app` is still missing.
+      test("with --instance, refuses before the picker with the usage error", async () => {
+        const { run, platform } = setup({
+          ...claimed(null),
+          search: async () => "user_456",
+        });
 
-    expect(captured.out).toBe(
-      "https://dashboard.clerk.com/apps/app_abc123/instances/ins_prod789/users/user_2x9k",
-    );
-    expect(() => JSON.parse(captured.out)).toThrow();
-    expect(mockOpenBrowser).not.toHaveBeenCalled();
-  });
+        const exit = await run({ secretKey: "sk_test_raw", instance: "ins_dev" });
 
-  test("--secret-key alone: uses linked app context and direct BAPI auth", async () => {
-    await open({ secretKey: "sk_test_loose", userId: "user_2x9k", print: true });
-
-    expect(mockResolveAppContext).toHaveBeenCalledWith({
-      instance: undefined,
-    });
-    expect(mockResolveUsersInstanceContext).not.toHaveBeenCalled();
-    expect(captured.out).toBe(
-      "https://dashboard.clerk.com/apps/app_abc123/instances/ins_prod789/users/user_2x9k",
-    );
-  });
-
-  describe("--secret-key without a resolvable dashboard target", () => {
-    beforeEach(() => {
-      setMode("agent");
-      mockResolveAppContext.mockRejectedValue(
-        new CliError("Not linked.", { code: ERROR_CODE.NOT_LINKED }),
-      );
-      mockResolveUsersInstanceContext.mockRejectedValue(
-        new CliError("Not linked.", { code: ERROR_CODE.NOT_LINKED }),
-      );
-      // A different key in this directory must not speak for the one passed.
-      mockResolveKeylessTarget.mockResolvedValue({
-        secretKey: "sk_test_local",
-        source: ".env.local",
+        expect((failureOf(exit) as UsageError).message).toContain(
+          "Cannot build a dashboard URL from --secret-key alone",
+        );
+        // Only the resolver's own read of the instance: no claim check.
+        expect(instanceReads(platform.requests)).toEqual(["Bearer sk_test_raw"]);
+        expect(platform.prompted).toEqual([]);
       });
     });
 
-    test("classifies the passed key, not the directory's", async () => {
-      mockKeyAccess.mockResolvedValue({ claimed: false, source: "the `--secret-key` flag" });
+    test("is a usage error in agent mode, without picking", async () => {
+      const { run, platform } = setup(linked);
 
-      await expect(open({ secretKey: "sk_test_loose", userId: "user_2x9k" })).rejects.toThrow(
-        /secret key from the `--secret-key` flag belongs to an unclaimed/,
+      const exit = await run({}, "agent");
+
+      expect(failureOf(exit)).toEqual(
+        new UsageError({
+          message: "User ID is required in agent mode. Pass it as a positional argument.",
+        }),
       );
-      expect(mockKeyAccess).toHaveBeenCalledWith({
-        secretKey: "sk_test_loose",
-        source: "the `--secret-key` flag",
-      });
-      expect(mockResolveKeylessTarget).not.toHaveBeenCalled();
-      expect(mockOpenBrowser).not.toHaveBeenCalled();
+      expect(platform.prompted).toEqual([]);
     });
-
-    test("points a claimed passed key at `--app`, as not_linked", async () => {
-      mockKeyAccess.mockResolvedValue({ claimed: true, source: "the `--secret-key` flag" });
-
-      const error = (await open({ secretKey: "sk_test_loose", userId: "user_2x9k" }).catch(
-        (thrown: unknown) => thrown,
-      )) as CliError;
-
-      expect(error.message).toContain("or pass `--app <id>`");
-      expect(error.code).toBe(ERROR_CODE.NOT_LINKED);
-    });
-
-    test("rejects a passed key that isn't a secret key before asking Clerk", async () => {
-      await expect(open({ secretKey: "ak_test_wrong", userId: "user_2x9k" })).rejects.toThrow(
-        /Expected a Secret key/,
-      );
-      expect(mockKeyAccess).not.toHaveBeenCalled();
-    });
-  });
-
-  test("no user-id + human mode: invokes pickUser and uses returned id", async () => {
-    mockPickUser.mockResolvedValue("user_picked");
-
-    await open({ print: true });
-
-    expect(mockPickUser).toHaveBeenCalledWith({
-      secretKey: CTX.secretKey,
-      message: "Pick a user to open in the dashboard:",
-    });
-    expect(captured.out).toBe(
-      "https://dashboard.clerk.com/apps/app_abc123/instances/ins_prod789/users/user_picked",
-    );
-  });
-
-  test("no user-id + agent mode: throws usage error, does not invoke pickUser", async () => {
-    setMode("agent");
-
-    await expect(open({})).rejects.toThrow(/User ID is required/);
-    expect(mockPickUser).not.toHaveBeenCalled();
-    expect(mockOpenBrowser).not.toHaveBeenCalled();
-  });
-
-  describe("no user-id + --secret-key without a resolvable dashboard target", () => {
-    beforeEach(() => {
-      mockResolveUsersInstanceContext.mockResolvedValue({ secretKey: "sk_test_loose" });
-    });
-
-    test("refuses an unclaimed key before the picker, pointing at claiming it", async () => {
-      mockKeyAccess.mockResolvedValue({ claimed: false, source: "the `--secret-key` flag" });
-
-      const error = await open({ secretKey: "sk_test_loose" }).catch((thrown: unknown) => thrown);
-
-      expect((error as Error).message).toContain(
-        "secret key from the `--secret-key` flag belongs to an unclaimed accountless application",
-      );
-      expect((error as Error).message).toContain("clerk auth login");
-      expect(mockKeyAccess).toHaveBeenCalledWith({
-        secretKey: "sk_test_loose",
-        source: "the `--secret-key` flag",
-      });
-      expect(mockPickUser).not.toHaveBeenCalled();
-    });
-
-    test("refuses a claimed key before the picker, pointing at `--app`, as not_linked", async () => {
-      mockKeyAccess.mockResolvedValue({ claimed: true, source: "the `--secret-key` flag" });
-
-      const error = (await open({ secretKey: "sk_test_loose" }).catch(
-        (thrown: unknown) => thrown,
-      )) as CliError;
-
-      expect(error.message).toContain("or pass `--app <id>`");
-      expect(error.code).toBe(ERROR_CODE.NOT_LINKED);
-      expect(mockPickUser).not.toHaveBeenCalled();
-    });
-
-    // `--instance` skips the claim check, but `--app` is still missing.
-    test("with --instance, refuses before the picker with the usage error", async () => {
-      await expect(open({ secretKey: "sk_test_loose", instance: "dev" })).rejects.toThrow(
-        /Cannot build a dashboard URL from --secret-key alone/,
-      );
-      expect(mockKeyAccess).not.toHaveBeenCalled();
-      expect(mockPickUser).not.toHaveBeenCalled();
-    });
-  });
-
-  test("forwards --app and --instance to the resolver", async () => {
-    mockResolveProfile.mockResolvedValue(undefined);
-
-    await open({ userId: "user_2x9k", app: "app_other", instance: "prod", print: true });
-
-    expect(mockResolveUsersInstanceContext).toHaveBeenCalledWith({
-      app: "app_other",
-      instance: "prod",
-    });
-  });
-
-  test("accepts --secret-key combined with --app and --instance", async () => {
-    mockResolveProfile.mockResolvedValue(undefined);
-    mockResolveUsersInstanceContext.mockReset();
-    mockResolveUsersInstanceContext
-      .mockRejectedValueOnce(new Error("Not authenticated"))
-      .mockResolvedValueOnce(CTX);
-
-    await open({
-      userId: "user_2x9k",
-      print: true,
-      secretKey: "sk_test_direct",
-      app: "app_other",
-      instance: "prod",
-    });
-
-    expect(mockResolveUsersInstanceContext).toHaveBeenCalledWith({
-      app: "app_other",
-      instance: "prod",
-    });
-    expect(mockResolveUsersInstanceContext).toHaveBeenCalledWith({
-      secretKey: "sk_test_direct",
-      app: "app_other",
-      instance: "prod",
-    });
-  });
-
-  test("propagates NOT_LINKED when resolver throws (agent mode, no targeting)", async () => {
-    setMode("agent");
-    const { CliError, ERROR_CODE } = await import("../../lib/errors.ts");
-    mockResolveAppContext.mockRejectedValueOnce(
-      new CliError("Not linked.", {
-        code: ERROR_CODE.NOT_LINKED,
-      }),
-    );
-    mockResolveUsersInstanceContext.mockRejectedValueOnce(
-      new CliError("Not linked.", {
-        code: ERROR_CODE.NOT_LINKED,
-      }),
-    );
-
-    await expect(open({ userId: "user_2x9k" })).rejects.toThrow(/Not linked/);
-  });
-
-  test("registers an action in the users registry", async () => {
-    const { listUsersActions } = await import("./registry.ts");
-    const actions = listUsersActions();
-    const action = actions.find((a) => a.key === "open");
-    expect(action).toBeDefined();
-    expect(action?.label).toBe("Open user in dashboard");
-  });
-
-  test("rejects malformed user IDs with a usage error", async () => {
-    await expect(open({ userId: "../foo", print: true })).rejects.toThrow(/Invalid user ID/);
-
-    await expect(open({ userId: "not-a-user-id", print: true })).rejects.toThrow(/Invalid user ID/);
-
-    expect(mockResolveUsersInstanceContext).not.toHaveBeenCalled();
   });
 });

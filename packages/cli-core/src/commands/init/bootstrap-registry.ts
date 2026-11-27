@@ -1,4 +1,4 @@
-import { PM_INSTALL_HARDENING_FLAGS, type PackageManager } from "../../lib/package-manager.ts";
+import { PM_INSTALL_HARDENING_FLAGS, type PackageManager } from "../../startup/package-manager.ts";
 
 export type BootstrapEntry = {
   label: string;

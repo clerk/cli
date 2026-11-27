@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { basename, delimiter, resolve } from "node:path";
-import { log } from "./log.ts";
+import { log } from "../startup/log.ts";
 
 /** How this process was started, as far as choosing a command's first words needs. */
 export interface LaunchFacts {

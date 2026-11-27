@@ -1,6 +1,4 @@
 import type { Program } from "../../cli-program.ts";
-import { list } from "./list.ts";
-import { create } from "./create.ts";
 
 export function registerApps(program: Program): void {
   const apps = program.command("apps").description("Manage your Clerk applications");
@@ -13,7 +11,11 @@ export function registerApps(program: Program): void {
       { command: "clerk apps list", description: "List all applications" },
       { command: "clerk apps list --json", description: "Output as JSON" },
     ])
-    .action(list);
+    .action(async (options) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { list } = await import("./list.ts");
+      await list(options);
+    });
 
   apps
     .command("create")
@@ -24,5 +26,9 @@ export function registerApps(program: Program): void {
       { command: 'clerk apps create "My App"', description: "Create a new application" },
       { command: 'clerk apps create "My App" --json', description: "Output as JSON" },
     ])
-    .action(create);
+    .action(async (name: string, options) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { create } = await import("./create.ts");
+      await create(name, options);
+    });
 }

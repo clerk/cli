@@ -4,6 +4,7 @@
  * must agree on which URLs are the same.
  */
 
+import { Effect } from "effect";
 import { decodePublishableKey } from "../../../lib/fapi.ts";
 
 /**
@@ -134,11 +135,14 @@ export function protectedResourceMetadataUrl(resource: string): string {
  * The instance's issuer, its Frontend API origin, read from its publishable key;
  * `undefined` when the key can't be decoded.
  */
-export function issuerFromPublishableKey(publishableKey: string | undefined): string | undefined {
-  if (!publishableKey) return undefined;
-  try {
-    return `https://${decodePublishableKey(publishableKey).fapiHost}`;
-  } catch {
-    return undefined;
-  }
-}
+export const issuerFromPublishableKey = (
+  publishableKey: string | undefined,
+): Effect.Effect<string | undefined> =>
+  publishableKey
+    ? decodePublishableKey(publishableKey).pipe(
+        Effect.match({
+          onFailure: () => undefined,
+          onSuccess: ({ fapiHost }) => `https://${fapiHost}`,
+        }),
+      )
+    : Effect.succeed(undefined);

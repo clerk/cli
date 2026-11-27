@@ -14,6 +14,15 @@
  * removal.
  */
 
+import { Clock, Duration, Effect } from "effect";
+import { HttpClientError } from "effect/http";
+import { type ConfigError, UsageError, UserAbortError } from "../../lib/errors.ts";
+import { Log } from "../../lib/log.ts";
+import { Mode } from "../../lib/mode.ts";
+import { answeredByYes, Prompts } from "../../lib/prompts.ts";
+import { redactAndCap } from "../../lib/redact.ts";
+import { MainLayer, runCliEffect } from "../../lib/runtime.ts";
+import { Telemetry } from "../../lib/telemetry.ts";
 import {
   FEEDBACK_DAILY_LIMIT,
   FEEDBACK_FIELD_MAX_LENGTH,
@@ -21,27 +30,21 @@ import {
   FEEDBACK_WINDOW_MS,
   GITHUB_ISSUES_URL,
 } from "../../startup/constants.ts";
-import { throwUsageError, throwUserAbort } from "../../lib/errors.ts";
-import type { Example } from "../../startup/help.ts";
-import { select } from "../../startup/listage.ts";
-import { log } from "../../lib/log.ts";
-import { confirm, editor, text } from "../../lib/prompts.ts";
-import { redactAndCap } from "../../lib/redact.ts";
-import { interruptedExitCode, isCancelled } from "../../lib/signals.ts";
 import {
   asPostedTelemetryEvent,
-  buildTelemetryEnvelope,
-  getTelemetryStatus,
-  peekTelemetryEnvelope,
   type PostedTelemetryEvent,
   type SendOutcome,
-  sendTelemetryEvent,
-  showTelemetryNoticeOnce,
   type TelemetryEnvelope,
   type TelemetryEnvelopePreview,
   type TelemetryStatus,
-} from "../../lib/telemetry.ts";
-import { isAgent } from "../../startup/mode.ts";
+} from "../../startup/telemetry.ts";
+import {
+  FEEDBACK_EXAMPLES,
+  FEEDBACK_OUTCOME_CHOICES,
+  FEEDBACK_OUTCOMES,
+  FIELD_MAX_LENGTH_TEXT,
+  type FeedbackOutcome,
+} from "./options.ts";
 import {
   checkFeedbackRateLimit,
   readRecentFeedbackSends,
@@ -49,23 +52,17 @@ import {
   type RateLimitVerdict,
 } from "./rate-limit.ts";
 
-export const FEEDBACK_EVENT = "CLI_FEEDBACK";
+export {
+  ATTACHED_FIELD_PHRASES,
+  ATTACHED_FIELDS,
+  FEEDBACK_EXAMPLES,
+  FEEDBACK_OUTCOME_CHOICES,
+  FEEDBACK_OUTCOMES,
+  FIELD_MAX_LENGTH_TEXT,
+  type FeedbackOutcome,
+} from "./options.ts";
 
-/**
- * Same values as the MCP server's `submit_feedback` tool, so the two read the
- * same. They are not stored together: this event goes to the telemetry
- * warehouse, not the MCP server's feedback store. The one list the help text,
- * the prompt and the shell completion all derive from.
- */
-export const FEEDBACK_OUTCOME_CHOICES = [
-  { value: "blocked", description: "Could not finish" },
-  { value: "worked_around", description: "Finished with a workaround" },
-  { value: "succeeded_with_friction", description: "Finished, but harder than it should be" },
-] as const;
-export type FeedbackOutcome = (typeof FEEDBACK_OUTCOME_CHOICES)[number]["value"];
-export const FEEDBACK_OUTCOMES: readonly FeedbackOutcome[] = FEEDBACK_OUTCOME_CHOICES.map(
-  (choice) => choice.value,
-);
+export const FEEDBACK_EVENT = "CLI_FEEDBACK";
 
 /** The MCP tool's caps, applied after scrubbing (see `redactAndCap`). */
 const FIELD_CAPS = {
@@ -75,38 +72,6 @@ const FIELD_CAPS = {
   error_text: 4000,
   suggestion: 2000,
 } as const;
-
-/**
- * What the event attaches to a report besides its fields, one phrase per
- * field, in the order the help text lists them: the telemetry envelope, and
- * the CLI version every event carries (`sdkv`). Typed against the envelope so
- * a new envelope field cannot ship without a phrase, and pinned against the
- * command's README by a test so the two always name the same fields.
- */
-export const ATTACHED_FIELDS: Readonly<Record<keyof TelemetryEnvelope | "sdkv", string>> = {
-  machine_uuid: "a random machine id",
-  sdkv: "CLI version",
-  install_method: "install method",
-  ai_agent: "detected AI agent",
-  terminal_program: "terminal",
-  mode: "mode",
-  os: "OS",
-  arch: "architecture",
-  ci: "CI flag",
-  in_tmux: "tmux and screen flags",
-  in_screen: "tmux and screen flags",
-  env: "environment name",
-  workspace_id: "workspace and app ids when a project is linked",
-  app_id: "workspace and app ids when a project is linked",
-};
-
-/** The phrases above, each once, for the help text and the README test. */
-export const ATTACHED_FIELD_PHRASES: readonly string[] = [
-  ...new Set(Object.values(ATTACHED_FIELDS)),
-];
-
-/** The ceiling as the help text and the usage error print it. */
-export const FIELD_MAX_LENGTH_TEXT = `${FEEDBACK_FIELD_MAX_LENGTH.toLocaleString("en-US")} characters`;
 
 /** The shape every `ERROR_CODE` value and API error code has, checked after lowercasing. */
 const ERROR_CODE_PATTERN = /^[a-z0-9_]{1,64}$/;
@@ -154,22 +119,6 @@ export type CommandTree = {
   _actionHandler?: unknown;
   _hidden?: boolean;
 };
-
-export const FEEDBACK_EXAMPLES: Example[] = [
-  {
-    command:
-      'clerk feedback --goal "pull keys" --attempted "clerk env pull" --issue "wrote .env only" --outcome worked_around',
-    description: "Report a command that did something other than expected",
-  },
-  {
-    command: "clerk feedback --input-json @report.json",
-    description: "Pass long text from a file (keys: goal, attempted, issue, outcome, ...)",
-  },
-  {
-    command: "clerk feedback --dry-run --input-json @report.json",
-    description: "Show exactly what would be sent, and send no report",
-  },
-];
 
 type SendFailureReason = "telemetry_disabled" | "dev_build" | "rate_limited" | "send_failed";
 
@@ -329,6 +278,8 @@ const underCeiling = (value: string | undefined): string | undefined => {
 const nonEmptyUnderCeiling = (value: string | undefined): string | undefined =>
   value?.trim() ? underCeiling(value) : "This field is required.";
 
+const usageError = (message: string) => new UsageError({ message, examples: FEEDBACK_EXAMPLES });
+
 /**
  * Step 1 in both modes: the shape of whatever was supplied. Presence of the
  * required fields is checked afterwards, differently per mode. Validated here
@@ -336,25 +287,22 @@ const nonEmptyUnderCeiling = (value: string | undefined): string | undefined =>
  * text and exit 1 before any hook runs; a usage error from the handler gets
  * the JSON envelope, exit 2 and the examples.
  */
-function validateShape(options: FeedbackOptions, tree: CommandTree): ValidatedFields {
+const validateShape = Effect.fn("feedback.validateShape")(function* (
+  options: FeedbackOptions,
+  tree: CommandTree,
+) {
   for (const [name, value] of Object.entries(TEXT_OPTIONS(options))) {
     if (value !== undefined && value.length > FEEDBACK_FIELD_MAX_LENGTH) {
-      throwUsageError(
+      return yield* usageError(
         `--${name} is ${value.length.toLocaleString("en-US")} characters; the limit is ${FIELD_MAX_LENGTH_TEXT}. Shorten it to what describes the problem.`,
-        undefined,
-        undefined,
-        FEEDBACK_EXAMPLES,
       );
     }
   }
 
   const outcome = trimmedOrUndefined(options.outcome);
   if (outcome !== undefined && !isOutcome(outcome)) {
-    throwUsageError(
+    return yield* usageError(
       `Invalid --outcome "${outcome}". Expected one of: ${FEEDBACK_OUTCOMES.join(", ")}.`,
-      undefined,
-      undefined,
-      FEEDBACK_EXAMPLES,
     );
   }
 
@@ -363,11 +311,11 @@ function validateShape(options: FeedbackOptions, tree: CommandTree): ValidatedFi
   if (commandInput !== undefined) {
     const resolved = resolveCommand(tree, commandInput);
     if (resolved.path === null) {
-      const detail =
+      return yield* usageError(
         resolved.reason === "bare_group"
           ? `"${resolved.group}" runs nothing on its own; name the subcommand: ${resolved.subcommands.join(", ")}.`
-          : `Unknown --command "${commandInput}". Use the command path as you would type it after \`clerk\`, e.g. "users list".`;
-      throwUsageError(detail, undefined, undefined, FEEDBACK_EXAMPLES);
+          : `Unknown --command "${commandInput}". Use the command path as you would type it after \`clerk\`, e.g. "users list".`,
+      );
     }
     command = resolved.path;
   }
@@ -377,15 +325,12 @@ function validateShape(options: FeedbackOptions, tree: CommandTree): ValidatedFi
   const errorCodeInput = trimmedOrUndefined(options.errorCode);
   const errorCode = errorCodeInput?.toLowerCase() ?? null;
   if (errorCode !== null && !ERROR_CODE_PATTERN.test(errorCode)) {
-    throwUsageError(
+    return yield* usageError(
       `Invalid --error-code "${errorCodeInput}". Expected the code from the error output: letters, digits and underscores, e.g. not_linked.`,
-      undefined,
-      undefined,
-      FEEDBACK_EXAMPLES,
     );
   }
 
-  return {
+  const fields: ValidatedFields = {
     goal: trimmedOrUndefined(options.goal),
     attempted: trimmedOrUndefined(options.attempted),
     issue: trimmedOrUndefined(options.issue),
@@ -395,7 +340,8 @@ function validateShape(options: FeedbackOptions, tree: CommandTree): ValidatedFi
     errorCode,
     suggestion: trimmedOrUndefined(options.suggestion) ?? null,
   };
-}
+  return fields;
+});
 
 const REQUIRED: Array<"goal" | "attempted" | "issue" | "outcome"> = [
   "goal",
@@ -409,33 +355,36 @@ function missingFields(fields: ValidatedFields): string[] {
 }
 
 /** Agent mode: a missing field is an input the agent can fix, so it is the usage error, never `sent: false`. */
-function requireFields(fields: ValidatedFields): CompleteFields {
+const requireFields = (fields: ValidatedFields): Effect.Effect<CompleteFields, UsageError> => {
   const missing = missingFields(fields);
-  if (missing.length > 0) {
-    throwUsageError(
+  if (missing.length === 0) return Effect.succeed(fields as CompleteFields);
+  return Effect.fail(
+    usageError(
       `Missing required ${missing.length === 1 ? "option" : "options"}: ${missing.map((name) => `--${name}`).join(", ")}.`,
-      undefined,
-      undefined,
-      FEEDBACK_EXAMPLES,
-    );
-  }
-  return fields as CompleteFields;
-}
+    ),
+  );
+};
 
 /** Human mode: ask for whatever was not passed as a flag. `--command` and `--error-code` are flags only. */
-async function promptMissingFields(fields: ValidatedFields): Promise<CompleteFields> {
+const promptMissingFields = Effect.fn("feedback.promptMissingFields")(function* (
+  fields: ValidatedFields,
+) {
+  const prompts = yield* Prompts;
   const goal =
     fields.goal ??
-    (await text({ message: "What were you trying to do?", validate: nonEmptyUnderCeiling })).trim();
+    (yield* prompts.text({
+      message: "What were you trying to do?",
+      validate: nonEmptyUnderCeiling,
+    })).trim();
   const attempted =
     fields.attempted ??
-    (await requiredFromEditor(
+    (yield* requiredFromEditor(
       "What did you run, and what did you expect? (opens your editor)",
       "--attempted",
     ));
   const outcome =
     fields.outcome ??
-    (await select<FeedbackOutcome>({
+    (yield* prompts.select<FeedbackOutcome>({
       message: "How did it end?",
       choices: FEEDBACK_OUTCOME_CHOICES.map((choice) => ({
         value: choice.value,
@@ -444,23 +393,32 @@ async function promptMissingFields(fields: ValidatedFields): Promise<CompleteFie
     }));
   const issue =
     fields.issue ??
-    (await requiredFromEditor("What went wrong or was confusing? (opens your editor)", "--issue"));
-  return { ...fields, goal, attempted, outcome, issue };
-}
+    (yield* requiredFromEditor("What went wrong or was confusing? (opens your editor)", "--issue"));
+  const complete: CompleteFields = { ...fields, goal, attempted, outcome, issue };
+  return complete;
+});
 
 /**
  * An empty save cancels, as an empty message cancels `git commit`. Requiring
- * a value instead would loop: `editor()` reopens at once when its check fails,
- * so an editor that returns before anything is typed relaunches without end.
+ * a value instead would loop: `Prompts.editor` reopens at once when its check
+ * fails, so an editor that returns before anything is typed relaunches
+ * without end.
  */
-async function requiredFromEditor(message: string, flag: string): Promise<string> {
-  const value = (await editor({ message, postfix: ".md", validate: underCeiling })).trim();
+const requiredFromEditor = Effect.fn("feedback.requiredFromEditor")(function* (
+  message: string,
+  flag: string,
+) {
+  const value = (yield* (yield* Prompts).editor({
+    message,
+    postfix: ".md",
+    validate: underCeiling,
+  })).trim();
   if (value) return value;
-  log.warn(
+  yield* (yield* Log).warn(
     `Nothing was written in the editor, so the report was not sent. If it closed before you could type, point VISUAL or EDITOR at an editor that waits (for example "code --wait"), or pass ${flag}.`,
   );
-  throwUserAbort();
-}
+  return yield* new UserAbortError();
+});
 
 /** The report as sent. `redactions` is the sum across the free-text fields. */
 export type FeedbackPayload = TelemetryEnvelopePreview & {
@@ -517,33 +475,47 @@ function buildPayload(
   };
 }
 
+const peekEnvelope = Telemetry.use((telemetry) => telemetry.peekEnvelope);
+
 /** The envelope for a real send, or null when the config file cannot be written (no machine id yet). */
-async function buildEnvelopeOrNull(): Promise<TelemetryEnvelope | null> {
-  try {
-    return await buildTelemetryEnvelope();
-  } catch (error) {
-    log.debug(`feedback: could not build the telemetry envelope: ${error}`);
-    return null;
-  }
-}
+const buildEnvelopeOrNull: Effect.Effect<TelemetryEnvelope | null, never, Telemetry | Log> =
+  Telemetry.use((telemetry) => telemetry.envelope).pipe(
+    Effect.catch((error) =>
+      Log.use((log) =>
+        log.debug(`feedback: could not build the telemetry envelope: ${error}`),
+      ).pipe(Effect.as(null)),
+    ),
+  );
 
 function refusalFor(status: TelemetryStatus): Refusal | null {
   if (status.enabled) return null;
   return { reason: status.reason === "dev-build" ? "dev_build" : "telemetry_disabled" };
 }
 
+/** The opt-out as of now; a config file that cannot be read is `send_failed`, never a crash. */
+const currentRefusal = Effect.gen(function* () {
+  const status = yield* (yield* Telemetry).status;
+  return refusalFor(status);
+}).pipe(
+  Effect.catch((error: ConfigError) =>
+    Log.use((log) => log.debug(`feedback: could not read the telemetry status: ${error}`)).pipe(
+      Effect.as<Refusal>({ reason: "send_failed" }),
+    ),
+  ),
+);
+
 /** Opt-out, then the cap. Null when the report may go; `send_failed` when the config file cannot be read. */
-async function gate(fields: ValidatedFields): Promise<Refusal | null> {
-  const refused = await currentRefusal();
+const gate = Effect.fn("feedback.gate")(function* (fields: ValidatedFields) {
+  const refused = yield* currentRefusal;
   if (refused) return refused;
-  const recent = await readRecentFeedbackSends();
+  const recent = yield* readRecentFeedbackSends(yield* Clock.currentTimeMillis);
   const verdict = checkFeedbackRateLimit(recent, {
     command: fields.command,
     errorCode: fields.errorCode,
   });
-  if (!verdict.allowed) return { reason: "rate_limited", limit: verdict.reason };
+  if (!verdict.allowed) return { reason: "rate_limited", limit: verdict.reason } satisfies Refusal;
   return null;
-}
+});
 
 function describeRefusal(refusal: Refusal): string {
   switch (refusal.reason) {
@@ -569,33 +541,37 @@ function resultOf(refusal: Refusal, reportId?: string): FeedbackResult {
   };
 }
 
-function printRefusal(refusal: Refusal, reportId?: string): void {
+const printRefusal = Effect.fn("feedback.printRefusal")(function* (
+  refusal: Refusal,
+  reportId?: string,
+) {
+  const log = yield* Log;
   const result = resultOf(refusal, reportId);
-  if (isAgent()) {
-    log.data(JSON.stringify(result));
+  if ((yield* Mode).isAgent) {
+    yield* log.data(JSON.stringify(result));
     return;
   }
-  log.warn(describeRefusal(refusal));
-  log.info(`You can file it instead at ${GITHUB_ISSUES_URL}`);
-  if (reportId) log.info(`Report id: ${reportId}`);
-}
+  yield* log.warn(describeRefusal(refusal));
+  yield* log.info(`You can file it instead at ${GITHUB_ISSUES_URL}`);
+  if (reportId) yield* log.info(`Report id: ${reportId}`);
+});
 
-function printSent(reportId: string): void {
-  if (isAgent()) {
-    log.data(JSON.stringify({ sent: true, report_id: reportId } satisfies FeedbackResult));
+const printSent = Effect.fn("feedback.printSent")(function* (reportId: string) {
+  const log = yield* Log;
+  if ((yield* Mode).isAgent) {
+    yield* log.data(JSON.stringify({ sent: true, report_id: reportId } satisfies FeedbackResult));
     return;
   }
-  log.success(`Sent. Thank you. Report id: ${reportId}`);
-}
+  yield* log.success(`Sent. Thank you. Report id: ${reportId}`);
+});
 
 /** The report as the event the CLI posts: `sdk`, `sdkv` (the CLI version), the event name and the payload. */
 function feedbackEvent(payload: FeedbackPayload): PostedFeedbackEvent {
   return asPostedTelemetryEvent({ event: FEEDBACK_EVENT, payload });
 }
 
-function printEvent(payload: FeedbackPayload): void {
-  log.data(JSON.stringify(feedbackEvent(payload), null, 2));
-}
+const printEvent = (payload: FeedbackPayload) =>
+  Log.use((log) => log.data(JSON.stringify(feedbackEvent(payload), null, 2)));
 
 /** What became of a feedback send: sent, or refused, with whether the report may have been stored (which earns the report id). */
 type FeedbackSendResult = { sent: true } | { sent: false; refusal: Refusal; posted: boolean };
@@ -646,9 +622,14 @@ const CERTIFICATE_REJECTED = new Set([
  * answering "access denied", or a telemetry URL containing "sandbox", says
  * nothing about whether the request left the machine. When it is true,
  * nothing left the machine: the send is not counted and gets no report id.
- * Anything else, a timeout included, may have reached the server.
+ * Anything else, a timeout included, may have reached the server. A failed
+ * request is read through to what `fetch` threw.
  */
-function provesNoConnection(error: unknown): boolean {
+function provesNoConnection(failure: unknown): boolean {
+  const error =
+    failure instanceof HttpClientError.HttpClientError
+      ? (failure.reason as { cause?: unknown }).cause
+      : failure;
   for (const candidate of [error, (error as { cause?: unknown } | null)?.cause]) {
     const fields = candidate as { code?: unknown; syscall?: unknown } | null | undefined;
     const code = fields?.code;
@@ -669,86 +650,100 @@ function provesNoConnection(error: unknown): boolean {
  * against the cap. A 4xx stored nothing, so it counts toward the daily total
  * only: a corrected retry is not blocked, and a retry loop stays bounded. A
  * failure that {@link provesNoConnection} sent nothing: no id, no count.
+ * Ctrl-C while the request is out still prints the id and records the send,
+ * since the request may have landed.
  */
-async function send(payload: FeedbackPayload): Promise<FeedbackSendResult> {
-  try {
-    const refused = refusalFor(await getTelemetryStatus());
-    if (refused) return { sent: false, refusal: refused, posted: false };
+const send = Effect.fn("feedback.send")(function* (payload: FeedbackPayload) {
+  const log = yield* Log;
+  const failed = (posted: boolean): FeedbackSendResult => ({
+    sent: false,
+    refusal: { reason: "send_failed" },
+    posted,
+  });
+
+  const refused = yield* Effect.gen(function* () {
+    const refusal = refusalFor(yield* (yield* Telemetry).status);
+    if (refusal) return refusal;
     // Immediately before the POST, so the notice never promises a report that
     // an opt-out, the cap or a declined confirmation stopped.
-    await showTelemetryNoticeOnce(FEEDBACK_NOTICE_LAST_LINE);
-  } catch (error) {
-    log.debug(`feedback: could not prepare the send: ${error}`);
-    return { sent: false, refusal: { reason: "send_failed" }, posted: false };
+    yield* (yield* Telemetry).showNoticeOnce(FEEDBACK_NOTICE_LAST_LINE);
+    return null;
+  }).pipe(
+    Effect.catch((error) =>
+      log
+        .debug(`feedback: could not prepare the send: ${error}`)
+        .pipe(Effect.as<Refusal>({ reason: "send_failed" })),
+    ),
+  );
+  if (refused) {
+    const result: FeedbackSendResult = { sent: false, refusal: refused, posted: false };
+    return result;
   }
 
   let posted = false;
-  let outcome: SendOutcome;
-  const record = async (dailyTotalOnly = false): Promise<void> => {
-    await recordFeedbackSend({
-      sentAt: Date.now(),
-      command: payload.command,
-      errorCode: payload.error_code,
-      ...(dailyTotalOnly ? { dailyTotalOnly } : {}),
-    });
-  };
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FEEDBACK_SEND_TIMEOUT_MS);
-  try {
-    outcome = await sendTelemetryEvent(
-      { event: FEEDBACK_EVENT, payload },
-      {
-        signal: controller.signal,
-        onPost: () => {
-          posted = true;
-        },
-      },
+  const record = (dailyTotalOnly = false) =>
+    Effect.flatMap(Clock.currentTimeMillis, (sentAt) =>
+      recordFeedbackSend({
+        sentAt,
+        command: payload.command,
+        errorCode: payload.error_code,
+        ...(dailyTotalOnly ? { dailyTotalOnly } : {}),
+      }),
     );
-  } catch (error) {
-    // A connection that was never made sent nothing: no count, no id.
-    const sent = posted && !provesNoConnection(error);
-    // A request that was out may have landed, so Ctrl-C still prints its id
-    // and records it; the id first, since the CLI's interrupt handler can
-    // exit the process before the record is written.
-    if (sent && interruptedExitCode() !== null) {
-      printRefusal({ reason: "send_failed" }, payload.report_id);
-    }
-    if (sent) await record();
-    if (isCancelled(error)) throw error;
-    log.debug(`feedback: send failed: ${error}`);
-    return { sent: false, refusal: { reason: "send_failed" }, posted: sent };
-  } finally {
-    clearTimeout(timer);
-  }
+
+  const telemetry = yield* Telemetry;
+  const outcome = yield* telemetry
+    .send({ event: FEEDBACK_EVENT, payload }, () => {
+      posted = true;
+    })
+    .pipe(
+      Effect.timeout(Duration.millis(FEEDBACK_SEND_TIMEOUT_MS)),
+      Effect.map((value): SendOutcome | FeedbackSendResult => value),
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          // A connection that was never made sent nothing: no count, no id.
+          const sent = posted && !provesNoConnection(error);
+          if (sent) yield* record();
+          yield* log.debug(`feedback: send failed: ${error}`);
+          return failed(sent);
+        }),
+      ),
+      // A request that was out may have landed, so Ctrl-C still prints its id
+      // and records it; the id first, so it is on screen however the exit goes.
+      Effect.onInterrupt(() =>
+        posted
+          ? printRefusal({ reason: "send_failed" }, payload.report_id).pipe(
+              Effect.andThen(record()),
+            )
+          : Effect.void,
+      ),
+    );
+  if (typeof outcome !== "string") return outcome;
 
   if (outcome === "disabled") {
-    return { sent: false, refusal: { reason: "telemetry_disabled" }, posted: false };
+    const result: FeedbackSendResult = {
+      sent: false,
+      refusal: { reason: "telemetry_disabled" },
+      posted: false,
+    };
+    return result;
   }
   // Any response means the request reached the server, so it counts toward
   // the daily total. A 4xx was not stored: no id, and no repeat block.
   if (outcome === "refused") {
-    await record(true);
-    return { sent: false, refusal: { reason: "send_failed" }, posted: false };
+    yield* record(true);
+    return failed(false);
   }
-  await record();
-  if (outcome === "rejected") return { sent: false, refusal: { reason: "send_failed" }, posted };
-  return { sent: true };
-}
+  yield* record();
+  if (outcome === "rejected") return failed(posted);
+  const result: FeedbackSendResult = { sent: true };
+  return result;
+});
 
-function printOutcome(outcome: FeedbackSendResult, reportId: string): void {
-  if (outcome.sent) return printSent(reportId);
-  printRefusal(outcome.refusal, outcome.posted ? reportId : undefined);
-}
-
-/** The opt-out as of now; a config file that cannot be read is `send_failed`, never a crash. */
-async function currentRefusal(): Promise<Refusal | null> {
-  try {
-    return refusalFor(await getTelemetryStatus());
-  } catch (error) {
-    log.debug(`feedback: could not read the telemetry status: ${error}`);
-    return { reason: "send_failed" };
-  }
-}
+const printOutcome = (outcome: FeedbackSendResult, reportId: string) =>
+  outcome.sent
+    ? printSent(reportId)
+    : printRefusal(outcome.refusal, outcome.posted ? reportId : undefined);
 
 /**
  * What a dry run would report: the refusal a real run would meet now from
@@ -758,14 +753,13 @@ async function currentRefusal(): Promise<Refusal | null> {
  * opted-out machine shows the id it already has, or null, and so does one
  * whose id cannot be created.
  */
-async function dryRunVerdict(
-  fields: CompleteFields,
-): Promise<{ refusal: Refusal | null; envelope: TelemetryEnvelopePreview }> {
-  const refusal = await gate(fields);
+const dryRunVerdict = Effect.fn("feedback.dryRunVerdict")(function* (fields: CompleteFields) {
+  const refusal = yield* gate(fields);
   const telemetryOff = refusal?.reason === "telemetry_disabled" || refusal?.reason === "dev_build";
-  const built = telemetryOff ? null : await buildEnvelopeOrNull();
-  return { refusal, envelope: built ?? (await peekTelemetryEnvelope()) };
-}
+  const built = telemetryOff ? null : yield* buildEnvelopeOrNull;
+  const envelope: TelemetryEnvelopePreview = built ?? (yield* peekEnvelope);
+  return { refusal, envelope };
+});
 
 /**
  * `--dry-run`: the exact event, and whether a real run would send it now.
@@ -773,35 +767,48 @@ async function dryRunVerdict(
  * sent) but reports what the gates would say. Whatever fails while deciding,
  * it prints its own shape, with `send_failed`.
  */
-async function dryRun(fields: CompleteFields): Promise<void> {
-  let verdict: { refusal: Refusal | null; envelope: TelemetryEnvelopePreview };
-  try {
-    verdict = await dryRunVerdict(fields);
-  } catch (error) {
-    log.debug(`feedback: dry run could not decide: ${error}`);
-    verdict = { refusal: { reason: "send_failed" }, envelope: await peekTelemetryEnvelope() };
-  }
-  const { refusal, envelope } = verdict;
+const dryRun = Effect.fn("feedback.dryRun")(function* (fields: CompleteFields) {
+  const log = yield* Log;
+  const { refusal, envelope } = yield* dryRunVerdict(fields).pipe(
+    // Every failure the gates can meet already decides `send_failed`, so
+    // what is left is a defect; an interrupt still stops the run.
+    Effect.catchDefect((defect) =>
+      Effect.gen(function* () {
+        yield* log.debug(`feedback: dry run could not decide: ${defect}`);
+        return {
+          refusal: { reason: "send_failed" } as Refusal | null,
+          envelope: yield* peekEnvelope,
+        };
+      }),
+    ),
+  );
   const report = buildPayload(fields, envelope, DRY_RUN_REPORT_ID);
 
-  if (isAgent()) {
+  if ((yield* Mode).isAgent) {
     const result: DryRunResult = {
       dry_run: true,
       would_send: refusal === null,
       ...(refusal ? { reason: refusal.reason } : {}),
       event: feedbackEvent(report),
     };
-    log.data(JSON.stringify(result));
+    yield* log.data(JSON.stringify(result));
     return;
   }
 
-  printEvent(report);
-  log.info("Dry run: no report was sent. (The usual usage event for this command still applies.)");
-  if (refusal) log.warn(`A real run would not send this report now: ${describeRefusal(refusal)}`);
-  else log.info("A real run would send this report now.");
-}
+  yield* printEvent(report);
+  yield* log.info(
+    "Dry run: no report was sent. (The usual usage event for this command still applies.)",
+  );
+  if (refusal) {
+    yield* log.warn(`A real run would not send this report now: ${describeRefusal(refusal)}`);
+  } else {
+    yield* log.info("A real run would send this report now.");
+  }
+});
 
 /**
+ * `clerk feedback` as an Effect program.
+ *
  * Agent: shape → presence → dry-run → opt-out → cap → notice → POST.
  * Human: shape → dry-run (prompting first) → opt-out → cap → prompts →
  * opt-out again → preview and confirmation → notice → POST.
@@ -811,42 +818,54 @@ async function dryRun(fields: CompleteFields): Promise<void> {
  * told before writing a report. The second human opt-out read honours an
  * opt-out that landed while the editor was open, before a machine id exists.
  */
-export async function feedback(options: FeedbackOptions, tree: CommandTree): Promise<void> {
-  const root = rootOf(tree);
-  const fields = validateShape(options, root);
+export const feedbackProgram = Effect.fn("feedback")(function* (
+  options: FeedbackOptions,
+  tree: CommandTree,
+) {
+  const log = yield* Log;
+  const fields = yield* validateShape(options, rootOf(tree));
 
-  if (isAgent()) {
-    const complete = requireFields(fields);
-    if (options.dryRun) return dryRun(complete);
+  if ((yield* Mode).isAgent) {
+    const complete = yield* requireFields(fields);
+    if (options.dryRun) return yield* dryRun(complete);
     const reportId = crypto.randomUUID();
-    const refused = await gate(complete);
-    if (refused) return printRefusal(refused);
-    const envelope = await buildEnvelopeOrNull();
-    if (!envelope) return printRefusal({ reason: "send_failed" });
-    return printOutcome(await send(buildPayload(complete, envelope, reportId)), reportId);
+    const refused = yield* gate(complete);
+    if (refused) return yield* printRefusal(refused);
+    const envelope = yield* buildEnvelopeOrNull;
+    if (!envelope) return yield* printRefusal({ reason: "send_failed" });
+    return yield* printOutcome(yield* send(buildPayload(complete, envelope, reportId)), reportId);
   }
 
-  if (options.dryRun) return dryRun(await promptMissingFields(fields));
+  if (options.dryRun) return yield* dryRun(yield* promptMissingFields(fields));
   const reportId = crypto.randomUUID();
 
-  const refused = await gate(fields);
-  if (refused) return printRefusal(refused);
+  const refused = yield* gate(fields);
+  if (refused) return yield* printRefusal(refused);
 
-  const complete = await promptMissingFields(fields);
-  const refusedAfterPrompts = await currentRefusal();
-  if (refusedAfterPrompts) return printRefusal(refusedAfterPrompts);
+  const complete = yield* promptMissingFields(fields);
+  const refusedAfterPrompts = yield* currentRefusal;
+  if (refusedAfterPrompts) return yield* printRefusal(refusedAfterPrompts);
 
-  const envelope = await buildEnvelopeOrNull();
-  if (!envelope) return printRefusal({ reason: "send_failed" });
+  const envelope = yield* buildEnvelopeOrNull;
+  if (!envelope) return yield* printRefusal({ reason: "send_failed" });
   const payload = buildPayload(complete, envelope, reportId);
-  log.info("This is exactly what will be sent:");
-  printEvent(payload);
-  log.info(
+  yield* log.info("This is exactly what will be sent:");
+  yield* printEvent(payload);
+  yield* log.info(
     `${payload.redactions} ${payload.redactions === 1 ? "replacement" : "replacements"} made for secrets, home paths or email addresses.`,
   );
-  if (!options.yes) {
-    const ok = await confirm({ message: "Send this report to Clerk?", default: true });
-    if (!ok) throwUserAbort();
-  }
-  return printOutcome(await send(payload), reportId);
+  const ok = yield* (yield* Prompts).confirm({
+    message: "Send this report to Clerk?",
+    default: true,
+    answeredBy: answeredByYes(options.yes),
+  });
+  if (!ok) return yield* new UserAbortError();
+  return yield* printOutcome(yield* send(payload), reportId);
+});
+
+/**
+ * Commander action for `clerk feedback`.
+ */
+export async function feedback(options: FeedbackOptions, tree: CommandTree): Promise<void> {
+  await runCliEffect(feedbackProgram(options, tree), MainLayer);
 }

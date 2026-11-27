@@ -1,423 +1,278 @@
-import { test, expect, describe, beforeEach, afterEach, spyOn } from "bun:test";
-import { BapiError, CliError, ERROR_CODE } from "./errors.ts";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { captureTelemetryPayload, useCaptureLog } from "../test/lib/stubs.ts";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Exit } from "effect";
+import { runCommandEffect } from "../test/lib/command.ts";
+import {
+  asCliFailure,
+  failureOf,
+  fakePlatform,
+  jsonResponse,
+  notARepo,
+  type RecordedRequest,
+} from "../test/lib/platform.ts";
+import { useCaptureLog } from "../test/lib/stubs.ts";
+import { _resetMode } from "../startup/mode.ts";
+import { resolveBapiSecretKey } from "./bapi-command.ts";
+import { _setConfigDir, type Profile } from "../startup/config.ts";
+import { ERROR_CODE, EXIT_CODE } from "../startup/errors.ts";
+import {
+  InstanceNotFoundError,
+  InvalidKeyFormatError,
+  NoSecretKeyError,
+  toFailure,
+  UsageError,
+} from "./errors.ts";
 
-const configModule = await import("./config.ts");
-const plapiModule = await import("./plapi.ts");
-const keylessTargetModule = await import("./keyless-target.ts");
+const CONFIG_DIR = "/fake-clerk";
+const CWD = "/projects/my-app";
 
-const { normalizeBapiPath, handleBapiError, resolveBapiSecretKey, describeBapiTarget } =
-  await import("./bapi-command.ts");
+const APPLICATION = {
+  application_id: "app_1",
+  name: "My App",
+  instances: [
+    {
+      instance_id: "ins_dev",
+      environment_type: "development",
+      publishable_key: "pk_test_x",
+      secret_key: "sk_test_dev",
+    },
+    {
+      instance_id: "ins_prod",
+      environment_type: "production",
+      publishable_key: "pk_live_x",
+    },
+    {
+      instance_id: "ins_custom_123",
+      environment_type: "staging",
+      publishable_key: "pk_test_custom",
+      secret_key: "sk_test_custom",
+    },
+  ],
+};
 
-describe("bapi-command", () => {
-  let resolveAppContextSpy: ReturnType<typeof spyOn>;
-  let fetchApplicationSpy: ReturnType<typeof spyOn>;
-  let validateKeyPrefixSpy: ReturnType<typeof spyOn>;
-  let resolveKeylessTargetSpy: ReturnType<typeof spyOn>;
-  const captured = useCaptureLog();
+const KEYLESS_FILES = { [`${CWD}/.env.local`]: "CLERK_SECRET_KEY=sk_test_keyless\n" };
+
+const linked: Profile = {
+  workspaceId: "org_1",
+  appId: "app_1",
+  instances: { development: "ins_dev", production: "ins_prod" },
+};
+
+const isApplication = (request: RecordedRequest) =>
+  new URL(request.url).pathname === "/v1/platform/applications/app_1";
+
+function setup({
+  env = {},
+  files = {},
+  profiles = {},
+}: {
+  env?: Record<string, string>;
+  files?: Record<string, string>;
+  profiles?: Record<string, Profile>;
+} = {}) {
+  const platform = fakePlatform({
+    env: { CLERK_PLATFORM_API_KEY: "ak_test_key", ...env },
+    files: { [`${CONFIG_DIR}/config.json`]: JSON.stringify({ profiles }), ...files },
+    spawn: notARepo,
+    respond: (request) => (isApplication(request) ? jsonResponse(APPLICATION) : undefined),
+  });
+  const run = (options: Omit<Parameters<typeof resolveBapiSecretKey>[0], "cwd">) =>
+    runCommandEffect(resolveBapiSecretKey({ cwd: CWD, ...options }), platform.layer, "human");
+  return { run, requests: platform.requests };
+}
+
+describe("resolveBapiSecretKey", () => {
+  useCaptureLog();
 
   beforeEach(() => {
-    delete process.env.CLERK_SECRET_KEY;
-    resolveAppContextSpy = spyOn(configModule, "resolveAppContext");
-    fetchApplicationSpy = spyOn(plapiModule, "fetchApplication");
-    validateKeyPrefixSpy = spyOn(plapiModule, "validateKeyPrefix");
-    // Defaults to "no keyless project here" so existing account-path tests are
-    // unaffected; individual tests override this to exercise the keyless path.
-    resolveKeylessTargetSpy = spyOn(keylessTargetModule, "resolveKeylessTarget").mockResolvedValue(
-      undefined,
-    );
+    _setConfigDir(CONFIG_DIR);
   });
 
   afterEach(() => {
-    delete process.env.CLERK_SECRET_KEY;
-    process.exitCode = 0;
-    resolveAppContextSpy.mockRestore();
-    fetchApplicationSpy.mockRestore();
-    validateKeyPrefixSpy.mockRestore();
-    resolveKeylessTargetSpy.mockRestore();
+    _setConfigDir(undefined);
+    _resetMode();
   });
 
-  test("normalizes unversioned paths", () => {
-    expect(normalizeBapiPath("users")).toBe("/v1/users");
-    expect(normalizeBapiPath("/users")).toBe("/v1/users");
-    expect(normalizeBapiPath("/v1/users")).toBe("/v1/users");
-    expect(normalizeBapiPath("v1")).toBe("/v1");
-    expect(normalizeBapiPath("/v1")).toBe("/v1");
+  test("an explicit --secret-key wins without any request", async () => {
+    const { run, requests } = setup({ profiles: { [CWD]: linked } });
+
+    const exit = await run({ secretKey: "sk_test_flag", app: "app_1" });
+
+    expect(exit).toEqual(Exit.succeed("sk_test_flag"));
+    expect(requests).toHaveLength(0);
   });
 
-  test("prints raw BAPI error bodies for machine use", () => {
-    const handled = handleBapiError(
-      BapiError.fromBody(
-        422,
-        JSON.stringify({
-          errors: [
-            {
-              code: "form_param_missing",
-              message: "email_address is required",
-            },
-          ],
-        }),
-        new Headers(),
-      ),
-    );
+  test("a Platform API key passed as --secret-key fails with InvalidKeyFormatError", async () => {
+    const { run } = setup();
 
-    expect(handled).toBe(true);
-    expect(JSON.parse(captured.out)).toEqual({
-      errors: [
-        {
-          code: "form_param_missing",
-          message: "email_address is required",
-        },
-      ],
-    });
-    expect(process.exitCode).toBe(1);
+    const exit = await run({ secretKey: "ak_test_wrong" });
+
+    expect(failureOf(exit)).toBeInstanceOf(InvalidKeyFormatError);
   });
 
-  // Same catch-and-print shape as `users create`: the error never reaches the
-  // throw path, so this is where its code has to be handed to telemetry.
-  test("hands telemetry the code of the BAPI error it swallowed", async () => {
-    const configDir = await mkdtemp(join(tmpdir(), "clerk-bapi-command-telemetry-"));
-    configModule._setConfigDir(configDir);
-    try {
-      const { payload } = await captureTelemetryPayload("users ban", () => {
-        handleBapiError(
-          BapiError.fromBody(
-            404,
-            JSON.stringify({ errors: [{ code: "resource_not_found", message: "" }] }),
-            new Headers(),
-          ),
-        );
-      });
-      expect(payload.outcome).toBe("error");
-      expect(payload.exit_code).toBe(1);
-      expect(payload.error_code).toBe("resource_not_found");
-    } finally {
-      configModule._setConfigDir(undefined);
-      await rm(configDir, { recursive: true, force: true });
-    }
+  test("--app reads the secret key of the named instance", async () => {
+    const { run, requests } = setup();
+
+    const exit = await run({ app: "app_1", instance: "development" });
+
+    expect(exit).toEqual(Exit.succeed("sk_test_dev"));
+    expect(requests.filter(isApplication)).toHaveLength(1);
   });
 
-  test("resolves secret key from explicit app and instance", async () => {
-    fetchApplicationSpy.mockResolvedValue({
-      application_id: "app_123",
-      name: "My App",
-      instances: [
-        {
-          instance_id: "ins_dev",
-          environment_type: "development",
-          secret_key: "sk_test_123",
-          publishable_key: "pk_test_123",
-        },
-      ],
-    });
+  test("an explicit --secret-key wins over CLERK_SECRET_KEY and --app", async () => {
+    const { run, requests } = setup({ env: { CLERK_SECRET_KEY: "sk_test_env" } });
 
-    await expect(resolveBapiSecretKey({ app: "app_123", instance: "dev" })).resolves.toBe(
-      "sk_test_123",
-    );
+    const exit = await run({ secretKey: "sk_test_flag", app: "app_1", instance: "development" });
 
-    expect(resolveAppContextSpy).not.toHaveBeenCalled();
-    expect(fetchApplicationSpy).toHaveBeenCalledTimes(1);
-    expect(fetchApplicationSpy).toHaveBeenCalledWith("app_123");
+    expect(exit).toEqual(Exit.succeed("sk_test_flag"));
+    expect(requests).toHaveLength(0);
   });
 
-  test("resolves secret key from explicit app and literal instance id", async () => {
-    fetchApplicationSpy.mockResolvedValue({
-      application_id: "app_123",
-      name: "My App",
-      instances: [
-        {
-          instance_id: "ins_custom_123",
-          environment_type: "staging",
-          secret_key: "sk_test_custom_123",
-          publishable_key: "pk_test_custom_123",
-        },
-      ],
+  test("--app reads the secret key of a literal instance id", async () => {
+    const { run, requests } = setup();
+
+    const exit = await run({ app: "app_1", instance: "ins_custom_123" });
+
+    expect(exit).toEqual(Exit.succeed("sk_test_custom"));
+    expect(requests.filter(isApplication)).toHaveLength(1);
+  });
+
+  test("--app wins over CLERK_SECRET_KEY", async () => {
+    const { run, requests } = setup({ env: { CLERK_SECRET_KEY: "sk_test_env" } });
+
+    const exit = await run({ app: "app_1", instance: "development" });
+
+    expect(exit).toEqual(Exit.succeed("sk_test_dev"));
+    expect(requests.filter(isApplication)).toHaveLength(1);
+  });
+
+  test("--app wins over a keyless project's local secret key", async () => {
+    const { run, requests } = setup({ files: KEYLESS_FILES });
+
+    const exit = await run({ app: "app_1", instance: "development" });
+
+    expect(exit).toEqual(Exit.succeed("sk_test_dev"));
+    expect(requests.filter(isApplication)).toHaveLength(1);
+  });
+
+  test("--app with an instance it lacks fails with InstanceNotFoundError", async () => {
+    const { run } = setup();
+
+    const exit = await run({ app: "app_1", instance: "ins_missing" });
+
+    const error = failureOf(exit);
+    expect(error).toBeInstanceOf(InstanceNotFoundError);
+    expect(toFailure(error).message).toBe("Instance ins_missing not found in application.");
+  });
+
+  test("an instance without a secret key fails with a non-usage NoSecretKeyError", async () => {
+    const { run } = setup();
+
+    const exit = await run({ app: "app_1", instance: "production" });
+
+    const error = failureOf(exit);
+    expect(error).toBeInstanceOf(NoSecretKeyError);
+    const legacy = asCliFailure(toFailure(error));
+    expect(legacy.message).toBe("No secret key found for production instance.");
+    expect(legacy.code).toBe(ERROR_CODE.NO_SECRET_KEY);
+    expect(legacy.exitCode).not.toBe(EXIT_CODE.USAGE);
+  });
+
+  test("CLERK_SECRET_KEY wins over a linked profile", async () => {
+    const { run, requests } = setup({
+      env: { CLERK_SECRET_KEY: "sk_test_env" },
+      profiles: { [CWD]: linked },
     });
 
-    await expect(
-      resolveBapiSecretKey({ app: "app_123", instance: "ins_custom_123" }),
-    ).resolves.toBe("sk_test_custom_123");
+    const exit = await run({});
 
-    expect(resolveAppContextSpy).not.toHaveBeenCalled();
-    expect(fetchApplicationSpy).toHaveBeenCalledTimes(1);
+    expect(exit).toEqual(Exit.succeed("sk_test_env"));
+    expect(requests).toHaveLength(0);
   });
 
-  test("throws instance-not-found for explicit app and missing literal instance id", async () => {
-    fetchApplicationSpy.mockResolvedValue({
-      application_id: "app_123",
-      name: "My App",
-      instances: [
-        {
-          instance_id: "ins_dev",
-          environment_type: "development",
-          secret_key: "sk_test_123",
-          publishable_key: "pk_test_123",
-        },
-      ],
+  test("--instance is a no-op next to CLERK_SECRET_KEY", async () => {
+    const { run, requests } = setup({
+      env: { CLERK_SECRET_KEY: "sk_test_env" },
+      profiles: { [CWD]: linked },
     });
 
-    const error = await resolveBapiSecretKey({
-      app: "app_123",
-      instance: "ins_missing_123",
-    }).catch((error_) => error_);
+    const exit = await run({ instance: "production" });
 
-    expect(error).toBeInstanceOf(CliError);
-    expect(error.code).toBe(ERROR_CODE.INSTANCE_NOT_FOUND);
-    expect(error.message).toContain("Instance ins_missing_123 not found in application.");
-    expect(resolveAppContextSpy).not.toHaveBeenCalled();
-    expect(fetchApplicationSpy).toHaveBeenCalledTimes(1);
+    expect(exit).toEqual(Exit.succeed("sk_test_env"));
+    expect(requests).toHaveLength(0);
   });
 
-  test("resolves secret key from linked app context when no explicit app is provided", async () => {
-    resolveAppContextSpy.mockResolvedValue({
-      appId: "app_123",
-      appLabel: "My App",
-      instanceId: "ins_dev",
-      instanceLabel: "development",
+  test("CLERK_SECRET_KEY wins over a keyless project's local secret key", async () => {
+    const { run, requests } = setup({
+      env: { CLERK_SECRET_KEY: "sk_test_env" },
+      files: KEYLESS_FILES,
     });
 
-    fetchApplicationSpy.mockResolvedValue({
-      application_id: "app_123",
-      instances: [{ instance_id: "ins_dev", secret_key: "sk_test_123" }],
+    const exit = await run({});
+
+    expect(exit).toEqual(Exit.succeed("sk_test_env"));
+    expect(requests).toHaveLength(0);
+  });
+
+  test("a Platform API key exported as CLERK_SECRET_KEY fails with InvalidKeyFormatError", async () => {
+    const { run, requests } = setup({ env: { CLERK_SECRET_KEY: "ak_test_not_secret" } });
+
+    const exit = await run({});
+
+    expect(failureOf(exit)).toBeInstanceOf(InvalidKeyFormatError);
+    expect(requests).toHaveLength(0);
+  });
+
+  // The local key addresses exactly one instance, so there is none to pick.
+  test("--instance next to a keyless project's local secret key fails with a UsageError", async () => {
+    const { run } = setup({ files: KEYLESS_FILES });
+
+    const exit = await run({ instance: "development" });
+
+    expect(failureOf(exit)).toBeInstanceOf(UsageError);
+  });
+
+  test("an unclaimed keyless project's local secret key is used", async () => {
+    const { run, requests } = setup({
+      files: KEYLESS_FILES,
     });
 
-    await expect(resolveBapiSecretKey({ instance: "dev" })).resolves.toBe("sk_test_123");
+    const exit = await run({});
+
+    expect(exit).toEqual(Exit.succeed("sk_test_keyless"));
+    expect(requests).toHaveLength(0);
   });
 
-  test("prefers an explicit secret key over env and app resolution", async () => {
-    process.env.CLERK_SECRET_KEY = "sk_env_123";
+  test("a linked profile resolves its instance's secret key", async () => {
+    const { run, requests } = setup({ profiles: { [CWD]: linked } });
 
-    await expect(
-      resolveBapiSecretKey({
-        secretKey: "sk_option_123",
-        app: "app_123",
-        instance: "dev",
-      }),
-    ).resolves.toBe("sk_option_123");
+    const exit = await run({});
 
-    expect(validateKeyPrefixSpy).toHaveBeenCalledWith("sk_option_123", "sk_");
-    expect(resolveAppContextSpy).not.toHaveBeenCalled();
-    expect(fetchApplicationSpy).not.toHaveBeenCalled();
+    expect(exit).toEqual(Exit.succeed("sk_test_dev"));
+    expect(requests.filter(isApplication)).toHaveLength(1);
   });
 
-  test("prefers explicit app targeting over CLERK_SECRET_KEY", async () => {
-    process.env.CLERK_SECRET_KEY = "sk_env_123";
-    fetchApplicationSpy.mockResolvedValue({
-      application_id: "app_123",
-      instances: [
-        {
-          instance_id: "ins_dev",
-          environment_type: "development",
-          secret_key: "sk_test_123",
-        },
-      ],
-    });
+  test("a linked profile resolves the secret key of the --instance it names", async () => {
+    const { run, requests } = setup({ profiles: { [CWD]: linked } });
 
-    await expect(resolveBapiSecretKey({ app: "app_123", instance: "dev" })).resolves.toBe(
-      "sk_test_123",
-    );
+    const exit = await run({ instance: "development" });
 
-    expect(validateKeyPrefixSpy).not.toHaveBeenCalledWith("sk_env_123", "sk_");
-    expect(resolveAppContextSpy).not.toHaveBeenCalled();
-    expect(fetchApplicationSpy).toHaveBeenCalledWith("app_123");
+    expect(exit).toEqual(Exit.succeed("sk_test_dev"));
+    expect(requests.filter(isApplication)).toHaveLength(1);
   });
 
-  test("an exported CLERK_SECRET_KEY wins over a linked profile", async () => {
-    process.env.CLERK_SECRET_KEY = "sk_env_123";
+  test("with nothing to go on it fails with a usage NoSecretKeyError", async () => {
+    const { run } = setup();
 
-    await expect(resolveBapiSecretKey({})).resolves.toBe("sk_env_123");
+    const exit = await run({});
 
-    // The env var is explicit user intent: neither the keyless resolver (which
-    // stands down for linked directories) nor the profile lookup runs at all.
-    expect(resolveKeylessTargetSpy).not.toHaveBeenCalled();
-    expect(resolveAppContextSpy).not.toHaveBeenCalled();
-    expect(fetchApplicationSpy).not.toHaveBeenCalled();
-  });
-
-  test("--instance stays a no-op next to an exported CLERK_SECRET_KEY", async () => {
-    process.env.CLERK_SECRET_KEY = "sk_env_123";
-
-    // The key addresses exactly one instance, so --instance has always been
-    // ignored here — never a usage error.
-    await expect(resolveBapiSecretKey({ instance: "prod" })).resolves.toBe("sk_env_123");
-
-    expect(resolveKeylessTargetSpy).not.toHaveBeenCalled();
-  });
-
-  test("rejects an exported CLERK_SECRET_KEY that is not a secret key", async () => {
-    process.env.CLERK_SECRET_KEY = "pk_test_not_secret";
-    validateKeyPrefixSpy.mockImplementation(() => {
-      throw new Error("bad prefix");
-    });
-
-    await expect(resolveBapiSecretKey({})).rejects.toThrow("bad prefix");
-    expect(validateKeyPrefixSpy).toHaveBeenCalledWith("pk_test_not_secret", "sk_");
-  });
-
-  test("falls back to the shared keyless resolution when no explicit app or secret key is provided", async () => {
-    resolveKeylessTargetSpy.mockResolvedValue({
-      secretKey: "sk_keyless_123",
-      source: ".env.local",
-    });
-
-    await expect(resolveBapiSecretKey({ instance: "dev" })).resolves.toBe("sk_keyless_123");
-
-    expect(resolveKeylessTargetSpy).toHaveBeenCalledWith({ instance: "dev", cwd: undefined });
-    expect(resolveAppContextSpy).not.toHaveBeenCalled();
-    expect(fetchApplicationSpy).not.toHaveBeenCalled();
-  });
-
-  test("prefers an explicit app over the keyless project's own key", async () => {
-    resolveKeylessTargetSpy.mockResolvedValue({
-      secretKey: "sk_keyless_123",
-      source: ".env.local",
-    });
-    fetchApplicationSpy.mockResolvedValue({
-      application_id: "app_123",
-      instances: [
-        {
-          instance_id: "ins_dev",
-          environment_type: "development",
-          secret_key: "sk_test_123",
-        },
-      ],
-    });
-
-    await expect(resolveBapiSecretKey({ app: "app_123", instance: "dev" })).resolves.toBe(
-      "sk_test_123",
-    );
-
-    expect(resolveKeylessTargetSpy).not.toHaveBeenCalled();
-  });
-
-  test("prefers keyless resolution over the account-linked fallback", async () => {
-    resolveKeylessTargetSpy.mockResolvedValue({
-      secretKey: "sk_keyless_123",
-      source: ".env.local",
-    });
-
-    await expect(resolveBapiSecretKey({})).resolves.toBe("sk_keyless_123");
-
-    expect(resolveAppContextSpy).not.toHaveBeenCalled();
-    expect(fetchApplicationSpy).not.toHaveBeenCalled();
-  });
-
-  test("remaps not-linked app context errors to a no-secret-key usage error", async () => {
-    resolveAppContextSpy.mockRejectedValue(
-      new CliError("linked profile missing", {
-        code: ERROR_CODE.NOT_LINKED,
-      }),
-    );
-
-    const error = await resolveBapiSecretKey({}).catch((error_) => error_);
-    expect(error).toBeInstanceOf(CliError);
-    expect(error.code).toBe(ERROR_CODE.NO_SECRET_KEY);
-    expect(error.exitCode).toBe(2);
-    expect(error.docsUrl).toContain(
+    const error = failureOf(exit);
+    expect(error).toBeInstanceOf(NoSecretKeyError);
+    const legacy = asCliFailure(toFailure(error));
+    expect(legacy.message).toContain("No secret key found. Provide one via:");
+    expect(legacy.code).toBe(ERROR_CODE.NO_SECRET_KEY);
+    expect(legacy.exitCode).toBe(EXIT_CODE.USAGE);
+    expect(legacy.docsUrl).toBe(
       "https://clerk.com/docs/guides/development/clerk-environment-variables",
     );
-    expect(error.message).toContain("No secret key found.");
-
-    expect(fetchApplicationSpy).not.toHaveBeenCalled();
-  });
-
-  test("describes the resolved app and instance target", async () => {
-    resolveAppContextSpy.mockResolvedValue({
-      appId: "app_123",
-      appLabel: "My App",
-      instanceId: "ins_prod",
-      instanceLabel: "production",
-    });
-
-    await expect(describeBapiTarget({ app: "app_123", instance: "prod" })).resolves.toBe(
-      "My App (production)",
-    );
-
-    expect(resolveAppContextSpy).toHaveBeenCalledWith({
-      app: "app_123",
-      instance: "prod",
-    });
-  });
-
-  test("returns no target description when only a secret key is available", async () => {
-    resolveAppContextSpy.mockRejectedValue(
-      new CliError("linked profile missing", {
-        code: ERROR_CODE.NOT_LINKED,
-      }),
-    );
-
-    await expect(describeBapiTarget({ secretKey: "sk_test_123" })).resolves.toBeUndefined();
-  });
-
-  test("describes an unclaimed keyless target without querying the account", async () => {
-    resolveKeylessTargetSpy.mockResolvedValue({ secretKey: "sk_test_123", source: ".env.local" });
-
-    await expect(describeBapiTarget({})).resolves.toBe(
-      "this accountless application (secret key from .env.local)",
-    );
-
-    expect(resolveAppContextSpy).not.toHaveBeenCalled();
-  });
-
-  test("an explicit --secret-key wins over a keyless target on disk, matching resolveBapiSecretKey", async () => {
-    resolveKeylessTargetSpy.mockResolvedValue({ secretKey: "sk_test_disk", source: ".env.local" });
-
-    await expect(describeBapiTarget({ secretKey: "sk_test_explicit" })).resolves.toBeUndefined();
-
-    expect(resolveKeylessTargetSpy).not.toHaveBeenCalled();
-  });
-
-  test("throws instance-not-found when the resolved instance is missing from the application", async () => {
-    resolveAppContextSpy.mockResolvedValue({
-      appId: "app_123",
-      appLabel: "My App",
-      instanceId: "ins_missing",
-      instanceLabel: "development",
-    });
-
-    fetchApplicationSpy.mockResolvedValue({
-      application_id: "app_123",
-      instances: [
-        {
-          instance_id: "ins_dev",
-          environment_type: "development",
-          secret_key: "sk_test_123",
-          publishable_key: "pk_test_123",
-        },
-      ],
-    });
-
-    const error = await resolveBapiSecretKey({}).catch((error_) => error_);
-    expect(error).toBeInstanceOf(CliError);
-    expect(error.code).toBe(ERROR_CODE.INSTANCE_NOT_FOUND);
-    expect(error.message).toContain("Instance ins_missing not found in application.");
-  });
-
-  test("throws no-secret-key when the resolved instance has no secret key", async () => {
-    resolveAppContextSpy.mockResolvedValue({
-      appId: "app_123",
-      appLabel: "My App",
-      instanceId: "ins_dev",
-      instanceLabel: "development",
-    });
-
-    fetchApplicationSpy.mockResolvedValue({
-      application_id: "app_123",
-      instances: [
-        {
-          instance_id: "ins_dev",
-          environment_type: "development",
-          publishable_key: "pk_test_123",
-        },
-      ],
-    });
-
-    const error = await resolveBapiSecretKey({}).catch((error_) => error_);
-    expect(error).toBeInstanceOf(CliError);
-    expect(error.code).toBe(ERROR_CODE.NO_SECRET_KEY);
-    expect(error.message).toContain("No secret key found for development instance.");
   });
 });

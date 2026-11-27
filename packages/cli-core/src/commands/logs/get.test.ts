@@ -1,39 +1,26 @@
-import { test, expect, describe, beforeEach, afterEach, mock } from "bun:test";
-import { BapiError, CliError } from "../../lib/errors.ts";
-import { useCaptureLog } from "../../test/lib/stubs.ts";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Effect, Exit } from "effect";
+import { BapiRequestError, BapiResponseError, LogsError, UsageError } from "../../lib/errors.ts";
+import { _setConfigDir } from "../../startup/config.ts";
+import { EXIT_CODE } from "../../startup/errors.ts";
+import { _resetMode } from "../../startup/mode.ts";
+import { asCliFailure, failureOf, reportedFailureOf } from "../../test/lib/platform.ts";
+import { captureUi, useCaptureLog } from "../../test/lib/stubs.ts";
+import { DEV_INSTANCE, LINKED_PROFILE, PROD_INSTANCE } from "../../test/lib/users.ts";
+import { groupSubject, logsGetProgram, parseLogLookup, type LogsGetOptions } from "./get.ts";
+import {
+  type Answer,
+  apiError,
+  body,
+  LOGS_CONFIG_DIR,
+  LOGS_CWD,
+  logsPlatform,
+  type LogsPlatformOptions,
+  page,
+  plain,
+  runLogs,
+} from "./test-helpers.ts";
 
-const mockBapiRequest = mock();
-mock.module("../../lib/bapi.ts", () => ({
-  bapiRequest: (...args: unknown[]) => mockBapiRequest(...args),
-}));
-
-const mockResolveBapiSecretKey = mock();
-const mockDescribeBapiTarget = mock();
-mock.module("../../lib/bapi-command.ts", () => ({
-  resolveBapiSecretKey: (...args: unknown[]) => mockResolveBapiSecretKey(...args),
-  describeBapiTarget: (...args: unknown[]) => mockDescribeBapiTarget(...args),
-}));
-
-const mockWithSpinner = mock((_msg: string, fn: () => Promise<unknown>) => fn());
-mock.module("../../lib/spinner.ts", () => ({
-  intro: () => {},
-  outro: () => {},
-  pausedOutro: () => {},
-  bar: () => {},
-  withSpinner: (...args: Parameters<typeof mockWithSpinner>) => mockWithSpinner(...args),
-}));
-
-const mockIsAgent = mock();
-mock.module("../../startup/mode.ts", () => ({
-  isAgent: (...args: unknown[]) => mockIsAgent(...args),
-  isHuman: (...args: unknown[]) => !mockIsAgent(...args),
-  setMode: () => {},
-  getMode: () => "human",
-}));
-
-const { get, parseLogLookup, groupSubject } = await import("./get.ts");
-
-const ANSI_ESCAPE_PATTERN = new RegExp(String.raw`\x1b\[[0-9;]*m`, "g");
 const GROUP_ID = "sua_2xYzAbC123";
 const STARTED_AT = Date.UTC(2026, 10, 9, 15, 30, 0);
 
@@ -55,22 +42,30 @@ function makeLog(id: string, overrides: Record<string, unknown> = {}) {
   };
 }
 
-function page(data: unknown[], cursor: Record<string, unknown> = {}) {
-  return { status: 200, headers: new Headers(), body: { data, cursor }, rawBody: "" };
-}
-
-function requestedUrl(call = 0): URL {
-  const request = mockBapiRequest.mock.calls[call]?.[0] as { path: string };
-  return new URL(request.path, "https://api.clerk.test");
-}
-
-function notFound(): BapiError {
-  return new BapiError(
-    404,
+function notFound() {
+  return new Response(
     JSON.stringify({ errors: [{ code: "resource_not_found", message: "not found" }] }),
-    new Headers(),
+    { status: 404 },
   );
 }
+
+const lookup = (raw: string | undefined) => Effect.runSyncExit(parseLogLookup(raw));
+
+function setup(answers: Answer[] = [], platformOptions: LogsPlatformOptions = {}) {
+  const platform = logsPlatform({
+    fallback: () => page([makeLog("log_1")], { next_page_status: "false" }),
+    ...platformOptions,
+    answers,
+  });
+  const run = (
+    id: string | undefined,
+    options: LogsGetOptions = {},
+    mode: "human" | "agent" = "human",
+  ) => runLogs(logsGetProgram(id, { cwd: LOGS_CWD, ...options }), platform, mode);
+  return { platform, run, requestedUrl: platform.requestedUrl, requests: platform.logsRequests };
+}
+
+const messageOf = (exit: Exit.Exit<unknown, unknown>) => reportedFailureOf(exit).message;
 
 describe("parseLogLookup", () => {
   test.each<[string, "sign_in" | "sign_up"]>([
@@ -78,35 +73,30 @@ describe("parseLogLookup", () => {
     ["sua_2xYzAbC123", "sign_up"],
     ["  sia_abc  ", "sign_in"],
   ])("reads %p as a %s group", (raw, groupType) => {
-    expect(parseLogLookup(raw)).toEqual({ kind: "group", id: raw.trim(), groupType });
+    expect(lookup(raw)).toEqual(Exit.succeed({ kind: "group", id: raw.trim(), groupType }));
   });
 
   test("reads a UUID as a log ID", () => {
-    expect(parseLogLookup("019D8E31-A1BC-7E07-9347-0FD20B25C475")).toEqual({
-      kind: "log",
-      id: "019d8e31-a1bc-7e07-9347-0fd20b25c475",
-    });
+    expect(lookup("019D8E31-A1BC-7E07-9347-0FD20B25C475")).toEqual(
+      Exit.succeed({ kind: "log", id: "019d8e31-a1bc-7e07-9347-0fd20b25c475" }),
+    );
   });
 
   test.each([["sia_"], ["sua_"], ["sia_abc/def"], ["user_123"], ["sess_123"], ["hello"], ["1"]])(
     "rejects %p as a usage error listing the accepted forms",
     (raw) => {
-      expect(() => parseLogLookup(raw)).toThrow(
+      expect(messageOf(lookup(raw))).toBe(
         `Invalid ID "${raw}". Pass the ID of a log group: a sign-in ID (sia_…) or a sign-up ID (sua_…).`,
       );
     },
   );
 
   test.each([[undefined], [""], ["   "]])("asks for an ID when given %p", (raw) => {
-    let caught: unknown;
-    try {
-      parseLogLookup(raw);
-    } catch (error) {
-      caught = error;
-    }
-    expect(caught).toBeInstanceOf(CliError);
-    expect((caught as CliError).exitCode).toBe(2);
-    expect((caught as CliError).message).toContain("Pass the ID of a log group");
+    const exit = lookup(raw);
+    expect(failureOf(exit)).toBeInstanceOf(UsageError);
+    const failure = asCliFailure(reportedFailureOf(exit));
+    expect(failure.exitCode).toBe(EXIT_CODE.USAGE);
+    expect(failure.message).toContain("Pass the ID of a log group");
   });
 });
 
@@ -131,69 +121,79 @@ describe("groupSubject", () => {
   });
 });
 
+let ui: ReturnType<typeof captureUi>;
+
+beforeEach(() => {
+  _setConfigDir(LOGS_CONFIG_DIR);
+  ui = captureUi();
+  ui.install();
+});
+
+afterEach(() => {
+  ui.teardown();
+  _setConfigDir(undefined);
+  _resetMode();
+});
+
 describe("logs get", () => {
   const captured = useCaptureLog();
-  let savedSecretKey: string | undefined;
-
-  beforeEach(() => {
-    savedSecretKey = process.env.CLERK_SECRET_KEY;
-    delete process.env.CLERK_SECRET_KEY;
-    mockIsAgent.mockReturnValue(false);
-    mockResolveBapiSecretKey.mockResolvedValue("sk_test_123");
-    mockDescribeBapiTarget.mockResolvedValue("my-app (development)");
-    mockBapiRequest.mockResolvedValue(page([makeLog("log_1")], { next_page_status: "false" }));
-  });
-
-  afterEach(() => {
-    if (savedSecretKey === undefined) delete process.env.CLERK_SECRET_KEY;
-    else process.env.CLERK_SECRET_KEY = savedSecretKey;
-    mockBapiRequest.mockReset();
-    mockResolveBapiSecretKey.mockReset();
-    mockDescribeBapiTarget.mockReset();
-    mockWithSpinner.mockClear();
-    mockIsAgent.mockReset();
-  });
 
   test("requests the group's events with the pinned API version, the default limit and no started_at", async () => {
-    await get(GROUP_ID, { json: true });
+    const { run, requests, requestedUrl } = setup();
 
-    expect(mockBapiRequest).toHaveBeenCalledTimes(1);
-    expect(mockBapiRequest).toHaveBeenCalledWith({
-      method: "GET",
-      path: `/logs/groups/${GROUP_ID}/events?limit=50`,
-      secretKey: "sk_test_123",
-      apiVersion: "2026-08-20",
-    });
+    await run(GROUP_ID, { json: true });
+
+    expect(requests()).toHaveLength(1);
+    expect(requests()[0]!.method).toBe("GET");
+    expect(requestedUrl().pathname).toBe(`/v1/logs/groups/${GROUP_ID}/events`);
+    expect(requestedUrl().search).toBe("?limit=50");
+    expect(requests()[0]!.headers.authorization).toBe("Bearer sk_test_123");
+    expect(requests()[0]!.headers["clerk-api-version"]).toBe("2026-08-20");
     expect(requestedUrl().searchParams.has("started_at")).toBe(false);
   });
 
-  test("forwards targeting options when resolving the secret key", async () => {
-    await get(GROUP_ID, { json: true, secretKey: "sk_test_x", app: "app_1", instance: "prod" });
-
-    expect(mockResolveBapiSecretKey).toHaveBeenCalledWith({
-      secretKey: "sk_test_x",
-      app: "app_1",
-      instance: "prod",
+  test("resolves the secret key from the targeting options", async () => {
+    const { run, requests } = setup([], {
+      env: { CLERK_SECRET_KEY: "" },
+      apps: { app_1: [DEV_INSTANCE, PROD_INSTANCE] },
     });
+
+    await run(GROUP_ID, { json: true, app: "app_1", instance: "prod" });
+
+    expect(requests()[0]!.headers.authorization).toBe("Bearer sk_live_prod");
+  });
+
+  test("prefers --secret-key over the other targeting options", async () => {
+    const { run, requests } = setup();
+
+    await run(GROUP_ID, { json: true, secretKey: "sk_test_x", app: "app_1", instance: "prod" });
+
+    expect(requests()[0]!.headers.authorization).toBe("Bearer sk_test_x");
   });
 
   test("wraps the request in a spinner", async () => {
-    await get(GROUP_ID);
+    const { run } = setup();
 
-    expect(mockWithSpinner).toHaveBeenCalledWith("Fetching logs...", expect.any(Function));
+    await run(GROUP_ID);
+
+    expect(ui.out).toContain("Fetching logs");
   });
 
   test("passes --limit and --cursor (as starting_after) through", async () => {
-    await get(GROUP_ID, { json: true, limit: 10, cursor: "cur_events" });
+    const { run, requestedUrl } = setup();
+
+    await run(GROUP_ID, { json: true, limit: 10, cursor: "cur_events" });
 
     const url = requestedUrl();
-    expect(url.pathname).toBe(`/logs/groups/${GROUP_ID}/events`);
+    expect(url.pathname).toBe(`/v1/logs/groups/${GROUP_ID}/events`);
     expect(url.searchParams.get("limit")).toBe("10");
     expect(url.searchParams.get("starting_after")).toBe("cur_events");
   });
 
   test("sends the event filters", async () => {
-    await get(GROUP_ID, {
+    const { run, requestedUrl } = setup();
+
+    await run(GROUP_ID, {
       json: true,
       type: "sign_up.*",
       user: "user_123",
@@ -212,100 +212,115 @@ describe("logs get", () => {
   });
 
   test("rejects invalid filters before resolving a key or calling the API", async () => {
-    await expect(get(GROUP_ID, { user: "user_1", actor: "user_2" })).rejects.toThrow(
-      "--user can't be combined with --actor.",
-    );
-    expect(mockResolveBapiSecretKey).not.toHaveBeenCalled();
-    expect(mockBapiRequest).not.toHaveBeenCalled();
+    const { run, platform } = setup();
+
+    const exit = await run(GROUP_ID, { user: "user_1", actor: "user_2" });
+
+    expect(messageOf(exit)).toBe("--user can't be combined with --actor.");
+    expect(platform.requests).toHaveLength(0);
   });
 
   test("rejects a log ID as not supported yet, before any request", async () => {
-    let caught: unknown;
-    try {
-      await get("019d8e31-a1bc-7e07-9347-0fd20b25c475", { json: true });
-    } catch (error) {
-      caught = error;
-    }
-    expect(caught).toBeInstanceOf(CliError);
-    expect((caught as CliError).exitCode).toBe(2);
-    expect((caught as CliError).message).toBe(
+    const { run, platform } = setup();
+
+    const exit = await run("019d8e31-a1bc-7e07-9347-0fd20b25c475", { json: true });
+
+    expect(failureOf(exit)).toBeInstanceOf(UsageError);
+    const failure = asCliFailure(reportedFailureOf(exit));
+    expect(failure.exitCode).toBe(EXIT_CODE.USAGE);
+    expect(failure.message).toBe(
       "Looking up a single log by its ID isn't supported yet. Pass the ID of a log group instead: a sign-in ID (sia_…) or a sign-up ID (sua_…).",
     );
-    expect(mockResolveBapiSecretKey).not.toHaveBeenCalled();
-    expect(mockBapiRequest).not.toHaveBeenCalled();
+    expect(platform.requests).toHaveLength(0);
   });
 
   test("rejects an invalid ID before any request", async () => {
-    await expect(get("user_123", { json: true })).rejects.toThrow('Invalid ID "user_123"');
-    expect(mockBapiRequest).not.toHaveBeenCalled();
+    const { run, platform } = setup();
+
+    const exit = await run("user_123", { json: true });
+
+    expect(messageOf(exit)).toContain('Invalid ID "user_123"');
+    expect(platform.requests).toHaveLength(0);
   });
 
   test("turns a 404 into a log-group-not-found error naming the targeted instance", async () => {
-    mockBapiRequest.mockRejectedValueOnce(notFound());
-
-    let caught: unknown;
-    try {
-      await get(GROUP_ID, { json: true, app: "app_1", instance: "dev" });
-    } catch (error) {
-      caught = error;
-    }
-    expect(caught).toBeInstanceOf(CliError);
-    expect((caught as CliError).code).toBe("log_group_not_found");
-    expect((caught as CliError).message).toStartWith(
-      `Log group not found: no log group ${GROUP_ID} in my-app (development).`,
-    );
-    expect(mockDescribeBapiTarget).toHaveBeenCalledWith({
-      json: true,
-      app: "app_1",
-      instance: "dev",
+    const { run } = setup([notFound()], {
+      env: { CLERK_SECRET_KEY: "" },
+      apps: { app_1: [DEV_INSTANCE] },
     });
+
+    const exit = await run(GROUP_ID, { json: true, app: "app_1", instance: "dev" });
+
+    expect(failureOf(exit)).toBeInstanceOf(LogsError);
+    const failure = asCliFailure(reportedFailureOf(exit));
+    expect(failure.code).toBe("log_group_not_found");
+    expect(failure.message).toStartWith(
+      `Log group not found: no log group ${GROUP_ID} in My App (development).`,
+    );
+  });
+
+  test("names the linked application on a 404", async () => {
+    const { run } = setup([notFound()], {
+      env: { CLERK_SECRET_KEY: "" },
+      profiles: { [LOGS_CWD]: LINKED_PROFILE },
+      apps: { app_linked: [DEV_INSTANCE] },
+    });
+
+    const exit = await run(GROUP_ID, { json: true });
+
+    expect(messageOf(exit)).toStartWith(
+      `Log group not found: no log group ${GROUP_ID} in Linked App (development).`,
+    );
   });
 
   test("names the secret key's instance on a 404 when --secret-key picked it", async () => {
-    mockBapiRequest.mockRejectedValueOnce(notFound());
+    const { run } = setup([notFound()]);
 
-    await expect(get(GROUP_ID, { json: true, secretKey: "sk_test_x" })).rejects.toThrow(
+    const exit = await run(GROUP_ID, { json: true, secretKey: "sk_test_x" });
+
+    expect(messageOf(exit)).toContain(
       `Log group not found: no log group ${GROUP_ID} in the instance of this secret key.`,
     );
-    expect(mockDescribeBapiTarget).not.toHaveBeenCalled();
   });
 
   test("names the secret key's instance on a 404 when CLERK_SECRET_KEY picked it", async () => {
-    process.env.CLERK_SECRET_KEY = "sk_test_env";
-    mockBapiRequest.mockRejectedValueOnce(notFound());
+    const { run, platform } = setup([notFound()], {
+      env: { CLERK_SECRET_KEY: "sk_test_env" },
+      apps: { app_linked: [DEV_INSTANCE] },
+      profiles: { [LOGS_CWD]: LINKED_PROFILE },
+    });
 
-    await expect(get(GROUP_ID, { json: true })).rejects.toThrow(
-      "in the instance of this secret key.",
-    );
-    expect(mockDescribeBapiTarget).not.toHaveBeenCalled();
+    const exit = await run(GROUP_ID, { json: true });
+
+    expect(messageOf(exit)).toContain("in the instance of this secret key.");
+    // The target isn't looked up when the key alone picked it.
+    expect(platform.requests.filter((request) => request.url.includes("/platform/"))).toEqual([]);
   });
 
   test("passes other API errors through", async () => {
-    const error = new BapiError(
-      422,
-      JSON.stringify({ errors: [{ message: "bad" }] }),
-      new Headers(),
-    );
-    mockBapiRequest.mockRejectedValueOnce(error);
+    const { run } = setup([apiError(422, {}, "bad")]);
 
-    await expect(get(GROUP_ID, { json: true })).rejects.toBe(error);
+    const exit = await run(GROUP_ID, { json: true });
+
+    const error = failureOf(exit);
+    expect(error).toBeInstanceOf(BapiRequestError);
+    expect((error as BapiRequestError).status).toBe(422);
+    expect((error as BapiRequestError).context).toBe("Failed to read the log group");
   });
 
   test("rejects a body without a data array", async () => {
-    mockBapiRequest.mockResolvedValueOnce({
-      status: 200,
-      headers: new Headers(),
-      body: { cursor: {} },
-      rawBody: "",
-    });
+    const { run } = setup([body({ cursor: {} })]);
 
-    await expect(get(GROUP_ID, { json: true })).rejects.toThrow(
-      "The Logs API returned an unexpected response.",
-    );
+    const exit = await run(GROUP_ID, { json: true });
+
+    expect(failureOf(exit)).toBeInstanceOf(BapiResponseError);
+    expect(messageOf(exit)).toBe("The Logs API returned an unexpected response.");
   });
 
   test("prints a { data, cursor } envelope with a null next on the last page", async () => {
-    await get(GROUP_ID, { json: true });
+    const { run } = setup();
+
+    await run(GROUP_ID, { json: true });
 
     expect(JSON.parse(captured.out)).toEqual({
       data: [makeLog("log_1")],
@@ -314,35 +329,35 @@ describe("logs get", () => {
   });
 
   test("prints the next cursor when the group has more logs", async () => {
-    mockBapiRequest.mockResolvedValueOnce(
+    const { run } = setup([
       page([makeLog("log_1")], { next_page_status: "true", starting_after: "cur_next" }),
-    );
+    ]);
 
-    await get(GROUP_ID, { json: true, limit: 1 });
+    await run(GROUP_ID, { json: true, limit: 1 });
 
     expect(JSON.parse(captured.out).cursor).toEqual({ next: "cur_next" });
   });
 
   test("makes one request even when the group has more logs", async () => {
-    mockBapiRequest.mockResolvedValueOnce(
+    const { run, requests } = setup([
       page([makeLog("log_1")], { next_page_status: "true", starting_after: "cur_next" }),
-    );
+    ]);
 
-    await get(GROUP_ID, { json: true, limit: 1 });
+    await run(GROUP_ID, { json: true, limit: 1 });
 
-    expect(mockBapiRequest).toHaveBeenCalledTimes(1);
+    expect(requests()).toHaveLength(1);
   });
 
   test("outputs JSON in agent mode", async () => {
-    mockIsAgent.mockReturnValue(true);
+    const { run } = setup();
 
-    await get(GROUP_ID);
+    await run(GROUP_ID, {}, "agent");
 
     expect(JSON.parse(captured.out).data).toHaveLength(1);
   });
 
   test("prints a header, the event table and the summary in human mode", async () => {
-    mockBapiRequest.mockResolvedValueOnce(
+    const { run } = setup([
       page(
         [
           makeLog("log_1"),
@@ -354,14 +369,13 @@ describe("logs get", () => {
         ],
         { next_page_status: "true", starting_after: "cur_next" },
       ),
-    );
+    ]);
 
-    await get(GROUP_ID);
+    await run(GROUP_ID);
 
     expect(captured.out).toBe("");
-    const err = captured.err.replace(ANSI_ESCAPE_PATTERN, "");
-    const lines = err.split("\n");
-    expect(lines).toContain(`sign_up ${GROUP_ID}`);
+    const err = plain(captured.err);
+    expect(err).toContain(`sign_up ${GROUP_ID}\n`);
     // More logs to page through, so the subject could be wrong and is left out.
     expect(err).not.toContain("Subject");
     expect(err).toMatch(/Started (\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}:\d{2}/);
@@ -369,6 +383,7 @@ describe("logs get", () => {
     expect(err).toMatch(/sign_up\.created\s+-\s+ins_123\s+Lima, PE\s+log_1/);
     expect(err).toContain("sign_up.completed");
     expect(err).toContain("2 logs · more: re-run with `--cursor cur_next`");
+    expect(ui.out).toContain("Reading log group");
   });
 
   test.each([
@@ -387,39 +402,39 @@ describe("logs get", () => {
     },
     { label: "the group has more logs", options: {}, status: "true", shown: false },
   ])("shows the subject ($shown) when $label", async ({ options, status, shown }) => {
-    mockBapiRequest.mockResolvedValueOnce(
+    const { run } = setup([
       page([makeLog("log_1"), makeLog("log_2", { subject: "user_123" })], {
         next_page_status: status,
         starting_after: "cur_next",
       }),
-    );
+    ]);
 
-    await get(GROUP_ID, options);
+    await run(GROUP_ID, options);
 
     expect(captured.err.includes("Subject user_123")).toBe(shown);
   });
 
   test("adds a PAYLOAD column with the requested fields when --fields is set", async () => {
-    mockBapiRequest.mockResolvedValueOnce(
+    const { run } = setup([
       page([makeLog("log_1", { payload: { sign_up_id: GROUP_ID } })], {
         next_page_status: "false",
       }),
-    );
+    ]);
 
-    await get(GROUP_ID, { type: "sign_up.created", fields: "sign_up_id" });
+    await run(GROUP_ID, { type: "sign_up.created", fields: "sign_up_id" });
 
-    const err = captured.err.replace(ANSI_ESCAPE_PATTERN, "");
+    const err = plain(captured.err);
     expect(err).toMatch(/LOCATION\s+PAYLOAD\s+LOG ID/);
     expect(err).toContain(`sign_up_id=${GROUP_ID}`);
   });
 
   test("takes the group type from the ID prefix when no log is returned", async () => {
-    mockBapiRequest.mockResolvedValueOnce(page([], { next_page_status: "false" }));
+    const { run } = setup([page([], { next_page_status: "false" })]);
 
-    await get("sia_abc");
+    await run("sia_abc");
 
-    const err = captured.err.replace(ANSI_ESCAPE_PATTERN, "");
-    expect(err.split("\n")).toContain("sign_in sia_abc");
+    const err = plain(captured.err);
+    expect(err).toContain("sign_in sia_abc\n");
     expect(err).toContain("No logs found.");
     expect(err).toContain("0 logs");
     expect(err).not.toContain("more:");

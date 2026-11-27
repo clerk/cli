@@ -9,29 +9,25 @@
  * `check_mcp_server` tools. Change them in step.
  */
 
-import { fetchApplicationInstance, resolveAppContext } from "../../../lib/config.ts";
+import { Effect } from "effect";
+import { resolveAppContext, resolveFetchedApplicationInstance } from "../../../lib/app-context.ts";
 import {
-  CliError,
-  ERROR_CODE,
-  PlapiError,
-  throwUsageError,
+  AgentsMcpError,
+  InstanceNotFoundError,
+  PlapiRequestError,
+  UsageError,
   withApiContext,
 } from "../../../lib/errors.ts";
-import { log } from "../../../lib/log.ts";
-import {
-  fetchOAuthApplicationSettings,
-  listOAuthResources,
-  type OAuthApplicationSettings,
-  type OAuthResource,
-} from "../../../lib/plapi.ts";
+import { Log } from "../../../lib/log.ts";
+import { Plapi, type OAuthApplicationSettings, type OAuthResource } from "../../../lib/plapi.ts";
+import { Output } from "../../../lib/ui.ts";
+import { ERROR_CODE } from "../../../startup/errors.ts";
 import {
   issuerFromPublishableKey,
   mcpResourceName,
   protectedResourceMetadataUrl,
   resourceUrlProblem,
 } from "./resource-url.ts";
-import { withSpinner } from "../../../lib/spinner.ts";
-import { isAgent } from "../../../startup/mode.ts";
 
 /**
  * The `--app` / `--instance` / `--json` options every `clerk agents mcp`
@@ -79,49 +75,55 @@ const BLOCKERS = {
  * The application is always fetched, so only PLAPI decides which instance a
  * selector names, and the instance's publishable key gives its issuer.
  */
-export async function resolveMcpInstance(options: McpTargetOptions): Promise<McpInstance> {
+export const resolveMcpInstance = Effect.fn("agents.mcp.resolveInstance")(function* (
+  options: McpTargetOptions,
+  cwd: string,
+) {
   let applicationId = options.app;
   let selector = options.instance;
   if (!applicationId) {
-    const linked = await resolveAppContext(options);
+    const linked = yield* resolveAppContext({ instance: options.instance, cwd });
     applicationId = linked.appId;
     selector = linked.instanceId;
   }
-  const { app, instance, instanceId, instanceLabel } = await withApiContext(
-    fetchApplicationInstance(applicationId, selector, {
-      includeSecretKeys: false,
-    }),
-    "Failed to fetch application",
-  );
+  const app = yield* (yield* Plapi)
+    .fetchApplication(applicationId, { includeSecretKeys: false })
+    .pipe(withApiContext("Failed to fetch application"));
+  const resolved = yield* resolveFetchedApplicationInstance(applicationId, app, selector);
+  if (!resolved.found) {
+    return yield* new InstanceNotFoundError({
+      message: `Instance ${resolved.instanceId} not found in application ${applicationId}.`,
+    });
+  }
   return {
     applicationId,
-    instanceId,
-    issuer: issuerFromPublishableKey(instance.publishable_key),
-    label: `${app.name || applicationId} (${instanceLabel})`,
-  };
-}
+    instanceId: resolved.instanceId,
+    issuer: yield* issuerFromPublishableKey(resolved.instance.publishable_key),
+    label: `${app.name || applicationId} (${resolved.instanceLabel})`,
+  } satisfies McpInstance;
+});
 
 /**
  * Runs an OAuth settings or resources call, turning PLAPI's refusal for an
  * application on the legacy OAuth provider into an actionable error.
  */
-export async function withProviderGuard<T>(run: Promise<T>, context: string): Promise<T> {
-  try {
-    return await withApiContext(run, context);
-  } catch (error) {
-    if (
-      error instanceof PlapiError &&
-      error.status === 403 &&
-      error.code === "feature_not_enabled"
-    ) {
-      throw new CliError(
-        "This application still uses the legacy OAuth provider, which cannot host MCP servers. Migrate it to the new OAuth provider on the OAuth applications page of the Clerk Dashboard, then try again.",
-        { code: ERROR_CODE.LEGACY_OAUTH_PROVIDER },
-      );
-    }
-    throw error;
-  }
-}
+export const withProviderGuard =
+  (context: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E | PlapiRequestError, R>) =>
+    effect.pipe(
+      withApiContext(context),
+      Effect.mapError((error) =>
+        error instanceof PlapiRequestError &&
+        error.status === 403 &&
+        error.code === "feature_not_enabled"
+          ? new AgentsMcpError({
+              message:
+                "This application still uses the legacy OAuth provider, which cannot host MCP servers. Migrate it to the new OAuth provider on the OAuth applications page of the Clerk Dashboard, then try again.",
+              code: ERROR_CODE.LEGACY_OAUTH_PROVIDER,
+            })
+          : error,
+      ),
+    );
 
 /**
  * The instance's OAuth application settings and every OAuth resource
@@ -132,27 +134,29 @@ export interface McpOAuthState {
   resources: OAuthResource[];
 }
 
-async function readOAuthState(target: McpInstance): Promise<McpOAuthState> {
-  const [settings, resources] = await Promise.all([
-    withProviderGuard(
-      fetchOAuthApplicationSettings(target.applicationId, target.instanceId),
-      "Failed to fetch OAuth settings",
-    ),
-    withProviderGuard(
-      listOAuthResources(target.applicationId, target.instanceId),
-      "Failed to list OAuth resources",
-    ),
-  ]);
-  return { settings, resources };
-}
+const readOAuthState = Effect.fn("agents.mcp.readOAuthState")(function* (target: McpInstance) {
+  const plapi = yield* Plapi;
+  const [settings, resources] = yield* Effect.all(
+    [
+      plapi
+        .fetchOAuthApplicationSettings(target.applicationId, target.instanceId)
+        .pipe(withProviderGuard("Failed to fetch OAuth settings")),
+      plapi
+        .listOAuthResources(target.applicationId, target.instanceId)
+        .pipe(withProviderGuard("Failed to list OAuth resources")),
+    ],
+    { concurrency: "unbounded" },
+  );
+  return { settings, resources } satisfies McpOAuthState;
+});
 
 /**
  * How a `clerk agents mcp` subcommand runs on its target. `run` shows its own
  * spinner, so it can prompt before it writes.
  */
-export interface McpCommand<T> {
-  run: (target: McpInstance, state: McpOAuthState) => Promise<T>;
-  printHuman: (result: T, target: McpInstance) => void;
+export interface McpCommand<T, E, R> {
+  run: (target: McpInstance, state: McpOAuthState) => Effect.Effect<T, E, R>;
+  printHuman: (result: T, target: McpInstance) => Effect.Effect<void, never, Log>;
 }
 
 /**
@@ -161,24 +165,27 @@ export interface McpCommand<T> {
  * the command, then print the result as JSON (`--json` or agent mode) or for a
  * person. Returns the result for the caller to act on.
  */
-export async function runMcpCommand<T>(
+export const runMcpCommand = <T, E, R>(
   url: string | undefined,
   options: McpTargetOptions,
-  command: McpCommand<T>,
-): Promise<T> {
-  const problem = url === undefined ? undefined : resourceUrlProblem(url);
-  if (problem) throwUsageError(`The MCP server URL ${problem}.`);
+  cwd: string,
+  command: McpCommand<T, E, R>,
+) =>
+  Effect.gen(function* () {
+    const problem = url === undefined ? undefined : resourceUrlProblem(url);
+    if (problem) return yield* new UsageError({ message: `The MCP server URL ${problem}.` });
 
-  const target = await resolveMcpInstance(options);
-  const state = await withSpinner(`Reading OAuth settings on ${target.label}...`, async () =>
-    readOAuthState(target),
-  );
-  const result = await command.run(target, state);
+    const output = yield* Output;
+    const target = yield* resolveMcpInstance(options, cwd);
+    const state = yield* output.withSpinner(
+      `Reading OAuth settings on ${target.label}...`,
+      readOAuthState(target),
+    );
+    const result = yield* command.run(target, state);
 
-  if (options.json || isAgent()) log.data(JSON.stringify(result, null, 2));
-  else command.printHuman(result, target);
-  return result;
-}
+    if (!(yield* output.printJson(result, options))) yield* command.printHuman(result, target);
+    return result;
+  });
 
 /**
  * Whether a resource looks like an MCP server the Dashboard registered before

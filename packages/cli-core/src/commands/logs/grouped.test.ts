@@ -1,5 +1,7 @@
 import { test, expect, describe } from "bun:test";
-import { CliError, EXIT_CODE } from "../../lib/errors.ts";
+import { Effect, Exit } from "effect";
+import { UsageError } from "../../lib/errors.ts";
+import { failureOf } from "../../test/lib/platform.ts";
 import {
   collectChoice,
   GROUP_TYPE_CHOICES,
@@ -32,17 +34,19 @@ const ungrouped: LogListItem = { object: "log", id: "log_1", event_time: 0, type
 
 describe("resolveListView", () => {
   test("is the flat view with no group filters by default", () => {
-    expect(resolveListView({})).toEqual({ view: "flat", groupFilters: [] });
+    expect(Effect.runSync(resolveListView({}))).toEqual({ view: "flat", groupFilters: [] });
   });
 
   test("maps --group-type and --status to group_type and status in order", () => {
     expect(
-      resolveListView({
-        grouped: true,
-        groupType: ["sign_up", "sign_in"],
-        status: ["completed", "failed"],
-        limit: 100,
-      }),
+      Effect.runSync(
+        resolveListView({
+          grouped: true,
+          groupType: ["sign_up", "sign_in"],
+          status: ["completed", "failed"],
+          limit: 100,
+        }),
+      ),
     ).toEqual({
       view: "grouped",
       groupFilters: [
@@ -61,15 +65,11 @@ describe("resolveListView", () => {
   ];
 
   test.each(invalid)("rejects $label as a usage error", ({ options, message }) => {
-    let error: unknown;
-    try {
-      resolveListView(options);
-    } catch (caught) {
-      error = caught;
-    }
-    expect(error).toBeInstanceOf(CliError);
-    expect((error as CliError).exitCode).toBe(EXIT_CODE.USAGE);
-    expect((error as Error).message).toContain(message);
+    const exit = Effect.runSyncExit(resolveListView(options));
+    expect(Exit.isFailure(exit)).toBe(true);
+    const error = failureOf(exit);
+    expect(error).toBeInstanceOf(UsageError);
+    expect(error?.message).toContain(message);
   });
 });
 

@@ -1,6 +1,6 @@
 import { test, expect, describe } from "bun:test";
-import { EXIT_CODE } from "../../lib/errors.ts";
-import { parseDuration, parseTimestamp, resolveTimeRange } from "./time.ts";
+import { EXIT_CODE } from "../../startup/errors.ts";
+import { parseDuration, parseTimestamp } from "./time.ts";
 
 function captureError(fn: () => unknown): Error {
   try {
@@ -100,47 +100,5 @@ describe("parseTimestamp", () => {
     ["a date-time", "1975-01-01T00:00:00Z", Date.UTC(1975, 0, 1)],
   ])("still accepts %s before 2020", (_name, value, expected) => {
     expect(parseTimestamp(value, "--from")).toBe(expected);
-  });
-});
-
-describe("resolveTimeRange", () => {
-  const now = Date.UTC(2026, 10, 9, 18, 0);
-
-  test("sends no bounds without time flags", () => {
-    expect(resolveTimeRange({}, now)).toEqual({ after: undefined, before: undefined });
-  });
-
-  test("turns --since into now minus the duration", () => {
-    expect(resolveTimeRange({ since: HOUR }, now)).toEqual({
-      after: now - HOUR,
-      before: undefined,
-    });
-  });
-
-  test("passes --from and --to through", () => {
-    expect(resolveTimeRange({ from: 1_000, to: 2_000 }, now)).toEqual({
-      after: 1_000,
-      before: 2_000,
-    });
-  });
-
-  test("combines --since with --to", () => {
-    expect(resolveTimeRange({ since: HOUR, to: now }, now)).toEqual({
-      after: now - HOUR,
-      before: now,
-    });
-  });
-
-  test("rejects --since with --from", () => {
-    expect(() => resolveTimeRange({ since: HOUR, from: 1_000 }, now)).toThrow(
-      "Pass either --since or --from, not both.",
-    );
-  });
-
-  test.each([
-    ["--from", { from: 2_000, to: 1_000 }],
-    ["--since", { since: HOUR, to: now - 2 * HOUR }],
-  ])("rejects a %s that starts after --to", (flag, options) => {
-    expect(() => resolveTimeRange(options, now)).toThrow(`${flag} must start before --to.`);
   });
 });

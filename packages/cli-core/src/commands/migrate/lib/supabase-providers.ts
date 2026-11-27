@@ -140,6 +140,4 @@ export function findDisabledProviders(
 }
 
 /** Reads a Supabase export and returns its raw rows for provider analysis. */
-export async function readSupabaseRows(file: string): Promise<Record<string, unknown>[]> {
-  return readRawUsers(file, "supabase");
-}
+export const readSupabaseRows = (file: string, cwd: string) => readRawUsers(file, "supabase", cwd);

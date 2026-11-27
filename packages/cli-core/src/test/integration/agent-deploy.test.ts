@@ -8,7 +8,6 @@
 
 import { describe, test, expect } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   useIntegrationTestHarness,
@@ -21,7 +20,8 @@ import {
   type CLIResult,
 } from "./lib/harness.ts";
 
-const h = useIntegrationTestHarness();
+// `clerk deploy status` waits for Clerk's DNS check before reading.
+const h = useIntegrationTestHarness({ advanceClockOnSleep: true });
 // The test process isn't a clerk install, so commands would start with bun
 // and the test runner. The prefix rule has its own tests.
 const { _setCliPrefix } = await import("../../lib/cli-invocation.ts");
@@ -319,8 +319,9 @@ describe("the whole handoff", () => {
     );
 
     // What the agent and user do: the payload in a file outside the project,
-    // the placeholders replaced with the real (here fake) values.
-    const dir = await mkdtemp(join(tmpdir(), "clerk-oauth-"));
+    // the placeholders replaced with the real (here fake) values. The
+    // harness's filesystem stops at its temp dir, so the file goes under it.
+    const dir = await mkdtemp(join(h.tempDir, "clerk-oauth-"));
     const file = join(dir, "google.json");
     await Bun.write(
       file,

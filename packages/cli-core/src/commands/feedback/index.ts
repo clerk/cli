@@ -1,11 +1,10 @@
 import type { Program } from "../../cli-program.ts";
 import {
   ATTACHED_FIELD_PHRASES,
-  feedback,
   FEEDBACK_EXAMPLES,
   FEEDBACK_OUTCOMES,
   FIELD_MAX_LENGTH_TEXT,
-} from "./feedback.ts";
+} from "./options.ts";
 
 /**
  * The long form of `clerk feedback --help`: when to use the command, what it
@@ -60,5 +59,9 @@ export function registerFeedback(program: Program): void {
     )
     .option("--yes", "Skip the confirmation prompt")
     .setExamples(FEEDBACK_EXAMPLES)
-    .action(async (options, command) => feedback(options, command));
+    .action(async (options, command) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { feedback } = await import("./feedback.ts");
+      await feedback(options, command);
+    });
 }

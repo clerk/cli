@@ -1,25 +1,35 @@
-import { log } from "../../lib/log.ts";
+import { Effect } from "effect";
+import { Log } from "../../lib/log.ts";
+import { Mode } from "../../lib/mode.ts";
 import { NEXT_STEPS } from "../../lib/next-steps.ts";
-import { intro, outro } from "../../lib/spinner.ts";
-import { isAgent } from "../../startup/mode.ts";
+import { MainLayer, runCliEffect } from "../../lib/runtime.ts";
+import { Output } from "../../lib/ui.ts";
 import { inTier } from "./evaluate.ts";
 import { formatReportHuman, formatReportJson } from "./format.ts";
 import { loadAudit } from "./load.ts";
 import type { AuditOptions } from "./types.ts";
 
-export async function securityAudit(options: AuditOptions = {}): Promise<void> {
-  const json = Boolean(options.json) || isAgent();
+/**
+ * `clerk security audit` as an Effect program.
+ */
+export const securityAuditProgram = Effect.fn("security.audit")(function* (
+  options: AuditOptions = {},
+) {
+  const output = yield* Output;
+  const log = yield* Log;
+  const json = Boolean(options.json) || (yield* Mode).isAgent;
 
-  if (!json) intro("Security audit");
-  const { report } = await loadAudit(options);
+  // Opened by hand: a failed load leaves the frame to the error report.
+  if (!json) yield* output.intro("Security audit");
+  const { report } = yield* loadAudit(options);
 
   if (json) {
-    log.data(formatReportJson(report));
+    yield* log.data(formatReportJson(report));
     return;
   }
 
-  log.blank();
-  for (const line of formatReportHuman(report)) log.info(line);
+  yield* log.blank;
+  for (const line of formatReportHuman(report)) yield* log.info(line);
 
   const flags = `${options.app ? ` --app ${options.app}` : ""}${options.instance ? ` --instance ${options.instance}` : ""}`;
   // --all skips decision checks unless their flag is passed.
@@ -31,7 +41,7 @@ export async function securityAudit(options: AuditOptions = {}): Promise<void> {
   const allHint = needsInput.length
     ? `\`clerk security fix --all${flags}\` for the critical and recommended ones that need no input (add ${flagList} to include ${idList})`
     : `\`clerk security fix --all${flags}\` for every critical and recommended one`;
-  await outro(
+  yield* output.nextStepsOutro(
     report.fixCommand
       ? [
           `Run \`clerk security fix${flags}\` to choose which recommendations to apply, or ${allHint}`,
@@ -39,4 +49,11 @@ export async function securityAudit(options: AuditOptions = {}): Promise<void> {
         ]
       : NEXT_STEPS.SECURITY_AUDIT,
   );
+});
+
+/**
+ * Commander action for `clerk security audit`.
+ */
+export async function securityAudit(options: AuditOptions = {}): Promise<void> {
+  await runCliEffect(securityAuditProgram(options), MainLayer);
 }

@@ -28,7 +28,7 @@ afterAll(() => {
 
 test("a real Ctrl-C mid-import leaves the run ID and folder on screen", async () => {
   const source = `
-    const { CLI_SIGINT_HANDLER } = await import(${JSON.stringify(`${import.meta.dir}/../../lib/signals.ts`)});
+    const { CLI_SIGINT_HANDLER } = await import(${JSON.stringify(`${import.meta.dir}/../../startup/signals.ts`)});
     process.on("SIGINT", CLI_SIGINT_HANDLER);
     setTimeout(() => process.exit(99), 10_000); // guard against a hang
     globalThis.fetch = async (input, init) => {

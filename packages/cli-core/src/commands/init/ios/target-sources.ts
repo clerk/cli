@@ -1,6 +1,7 @@
-import { lstat, readdir } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parse } from "@bacons/xcode/json";
+import { Effect, FileSystem } from "effect";
+import { SafeFiles } from "../../../lib/safe-files.ts";
 import { parseXCProjSource } from "./xcproj.ts";
 import type { Inspection } from "./xcode.ts";
 
@@ -20,16 +21,19 @@ const unknown = (what: string): TargetSources => ({
 });
 
 /** Every `.swift` file under a synchronized folder, skipping nested bundles Xcode treats as opaque. */
-async function swiftFilesUnder(folder: string, files: string[]): Promise<void> {
-  for (const entry of await readdir(folder, { withFileTypes: true })) {
+const swiftFilesUnder = Effect.fnUntraced(function* (
+  folder: string,
+  files: string[],
+): Effect.fn.Return<void, unknown, SafeFiles> {
+  for (const entry of yield* (yield* SafeFiles).readDirectory(folder)) {
     if (entry.name.startsWith(".")) continue;
     const path = join(folder, entry.name);
-    if (entry.isDirectory()) {
+    if (entry.directory) {
       if (/\.(?:xcodeproj|xcworkspace|bundle|app|framework|xcassets)$/.test(entry.name)) continue;
-      await swiftFilesUnder(path, files);
-    } else if (entry.isFile() && entry.name.endsWith(".swift")) files.push(path);
+      yield* swiftFilesUnder(path, files);
+    } else if (entry.name.endsWith(".swift")) files.push(path);
   }
-}
+});
 
 /**
  * Resolves where a `.pbxproj` group or file reference lives, following its parent groups the way
@@ -62,7 +66,10 @@ export function pbxprojLocations(objects: Record<string, any>, sourceRoot: strin
   return (id: string) => location(id);
 }
 
-async function pbxprojSources(inspection: Inspection, sourceRoot: string): Promise<TargetSources> {
+const pbxprojSources = Effect.fnUntraced(function* (
+  inspection: Inspection,
+  sourceRoot: string,
+): Effect.fn.Return<TargetSources, unknown, SafeFiles> {
   const objects = parse(inspection.document.source).objects as Record<string, any>;
   const target = objects[inspection.input.selection.targetId];
   if (!target) return unknown("doesn't list the selected target");
@@ -105,14 +112,14 @@ async function pbxprojSources(inspection: Inspection, sourceRoot: string): Promi
       for (const path of exception.membershipExceptions ?? []) excluded.add(join(folder, path));
     }
     const found: string[] = [];
-    await swiftFilesUnder(folder, found);
+    yield* swiftFilesUnder(folder, found);
     // An exception names a file or a folder relative to the synchronized folder.
     const within = (file: string) =>
       [...excluded].some((path) => !relative(path, file).startsWith(".."));
     files.push(...found.filter((file) => !within(file)));
   }
   return { files };
-}
+});
 
 const XCPROJ_KEYS = new Set([
   "kind",
@@ -125,17 +132,23 @@ const XCPROJ_KEYS = new Set([
   "target-membership",
 ]);
 
-async function xcprojSources(inspection: Inspection, sourceRoot: string): Promise<TargetSources> {
+const xcprojSources = Effect.fnUntraced(function* (
+  inspection: Inspection,
+  sourceRoot: string,
+): Effect.fn.Return<TargetSources, unknown, SafeFiles> {
   const { root } = parseXCProjSource(inspection.document.source);
   const name = inspection.input.selection.targetName;
   const files: string[] = [];
-  const visit = async (entries: unknown, base: string): Promise<TargetSources | undefined> => {
+  const visit = Effect.fnUntraced(function* (
+    entries: unknown,
+    base: string,
+  ): Effect.fn.Return<TargetSources | undefined, unknown, SafeFiles> {
     if (!Array.isArray(entries)) return unknown("lists its files in an unexpected shape");
     for (const entry of entries as Record<string, unknown>[]) {
       const path = typeof entry.path === "string" ? entry.path : "";
       const location = isAbsolute(path) ? path : join(base, path);
       if (entry.kind === "group") {
-        const nested = await visit(entry.children ?? [], location);
+        const nested = yield* visit(entry.children ?? [], location);
         if (nested) return nested;
         continue;
       }
@@ -145,37 +158,46 @@ async function xcprojSources(inspection: Inspection, sourceRoot: string): Promis
         return unknown("sets file options this check doesn't read");
       const members = entry["target-membership"];
       if (!Array.isArray(members) || !members.includes(name)) continue;
-      if (entry.kind === "folder") await swiftFilesUnder(location, files);
+      if (entry.kind === "folder") yield* swiftFilesUnder(location, files);
       else files.push(location);
     }
     return undefined;
-  };
-  return (await visit(root.files ?? [], sourceRoot)) ?? { files };
-}
+  });
+  return (yield* visit(root.files ?? [], sourceRoot)) ?? { files };
+});
 
-export async function targetSwiftSources(inspection: Inspection): Promise<TargetSources> {
+/** Whether `path` is a regular file itself, not a symbolic link or a folder. */
+const regularFile = (path: string) =>
+  Effect.gen(function* () {
+    if (yield* (yield* SafeFiles).isSymbolicLink(path)) return false;
+    return (yield* (yield* FileSystem.FileSystem).stat(path)).type === "File";
+  }).pipe(Effect.orElseSucceed(() => false));
+
+export const targetSwiftSources = Effect.fn("ios.targetSwiftSources")(function* (
+  inspection: Inspection,
+) {
   const { selection, settings } = inspection.contexts[0]!;
   const sourceRoot = settings.SRCROOT ?? resolve(selection.root, dirname(selection.project));
-  let sources: TargetSources;
-  try {
-    sources =
-      inspection.input.projectFormat === "xcproj"
-        ? await xcprojSources(inspection, sourceRoot)
-        : await pbxprojSources(inspection, sourceRoot);
-  } catch {
-    return { reason: "the target's Swift sources could not be read from the project" };
-  }
+  const fallback = () =>
+    Effect.succeed<TargetSources>({
+      reason: "the target's Swift sources could not be read from the project",
+    });
+  const sources = yield* (
+    inspection.input.projectFormat === "xcproj"
+      ? xcprojSources(inspection, sourceRoot)
+      : pbxprojSources(inspection, sourceRoot)
+  ).pipe(Effect.catch(fallback), Effect.catchDefect(fallback));
   if ("reason" in sources) return sources;
   const files = [...new Set(sources.files)];
   if (files.length > MAX_FILES)
-    return { reason: `the target compiles more than ${MAX_FILES} Swift files` };
+    return { reason: `the target compiles more than ${MAX_FILES} Swift files` } as TargetSources;
   for (const file of files)
-    if ((await lstat(file).catch(() => undefined))?.isFile() !== true)
+    if (!(yield* regularFile(file)))
       return {
         reason: `a Swift source the project lists (${relative(selection.root, file)}) isn't readable`,
-      };
-  return { files };
-}
+      } as TargetSources;
+  return { files } as TargetSources;
+});
 
 /** An fnmatch-style pattern as Xcode applies it to source paths, where `*` also crosses `/`. */
 function pattern(glob: string): RegExp {

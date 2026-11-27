@@ -1,6 +1,6 @@
-import { agentDocsUrl } from "../../lib/errors.ts";
+import { docsUrlForMode } from "../../startup/errors.ts";
 import { isAgent } from "../../startup/mode.ts";
-import { buildDashboardUrl } from "../open/index.ts";
+import { buildDashboardUrl } from "../../startup/environment.ts";
 import { CHECKS, findCheck } from "./catalog.ts";
 import { computeScore } from "./score.ts";
 import type {
@@ -106,7 +106,7 @@ export function evaluate(input: CheckInput, ref: InstanceRef): Finding[] {
         decision: { ...describeDecision(decision), suggested: decision.defaults(input) },
       }),
       remedy: remedyFor(check, status, ref, input),
-      docsUrl: agentDocsUrl(check.docsUrl),
+      docsUrl: docsUrlForMode(check.docsUrl),
       dashboardUrl: buildDashboardUrl(ref.appId, ref.instanceId, check.dashboardPath),
     };
   });

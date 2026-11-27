@@ -1,160 +1,234 @@
-import { test, expect, describe, beforeEach, afterEach } from "bun:test";
-import { stubFetch } from "../test/lib/stubs.ts";
-import { bapiRequest } from "./bapi.ts";
-import { BapiError } from "./errors.ts";
+import { afterEach, describe, expect, test } from "bun:test";
+import { Effect, Exit } from "effect";
+import { runCommandEffect } from "../test/lib/command.ts";
+import { failureOf, fakePlatform, type RecordedRequest } from "../test/lib/platform.ts";
+import { useCaptureLog } from "../test/lib/stubs.ts";
+import { _resetMode } from "../startup/mode.ts";
+import { Bapi } from "./bapi.ts";
+import { BapiRequestError, toFailure, withBapiContext } from "./errors.ts";
+import { setLogLevel } from "../startup/log.ts";
 
-describe("bapi", () => {
-  const originalFetch = globalThis.fetch;
-  const originalBapiUrl = process.env.CLERK_BACKEND_API_URL;
+const BAPI_URL = "https://test-bapi.clerk.com";
+const SECRET_KEY = "sk_test_abc";
 
-  beforeEach(() => {
-    process.env.CLERK_BACKEND_API_URL = "https://api.clerk.dev";
-  });
+function setup(respond?: (request: RecordedRequest) => Response | undefined) {
+  const platform = fakePlatform({ env: { CLERK_BACKEND_API_URL: BAPI_URL }, respond });
+  const run = <A, E>(program: (bapi: Bapi["Service"]) => Effect.Effect<A, E>) =>
+    runCommandEffect(Bapi.use(program), platform.layer, "human");
+  return { run, requests: platform.requests };
+}
+
+describe("Bapi", () => {
+  const captured = useCaptureLog();
 
   afterEach(() => {
-    globalThis.fetch = originalFetch;
-    if (originalBapiUrl === undefined) {
-      delete process.env.CLERK_BACKEND_API_URL;
-    } else {
-      process.env.CLERK_BACKEND_API_URL = originalBapiUrl;
-    }
+    setLogLevel("info");
+    _resetMode();
   });
 
-  test("constructs correct URL with /v1/ prefix", async () => {
-    let requestedUrl = "";
-    stubFetch(async (input) => {
-      requestedUrl = input.toString();
-      return new Response(JSON.stringify({}), { status: 200 });
+  describe("request", () => {
+    test.each(["GET", "POST", "PATCH", "PUT", "DELETE"] as const)(
+      "sends %s to the path under /v1 with the secret key",
+      async (method) => {
+        const { run, requests } = setup(() => Response.json({ ok: true }));
+
+        const exit = await run((bapi) => bapi.request(method, "/users", SECRET_KEY));
+
+        expect(exit).toEqual(Exit.succeed({ ok: true }));
+        expect(requests).toHaveLength(1);
+        expect(requests[0]!.method).toBe(method);
+        expect(requests[0]!.url).toBe(`${BAPI_URL}/v1/users`);
+        expect(requests[0]!.headers.authorization).toBe(`Bearer ${SECRET_KEY}`);
+        expect(requests[0]!.headers.accept).toBe("application/json");
+      },
+    );
+
+    test.each([
+      ["/users", "/v1/users"],
+      ["users", "/v1/users"],
+      ["/v1/users", "/v1/users"],
+      ["v1", "/v1"],
+      ["/v1", "/v1"],
+    ])("sends %s to %s", async (path, expected) => {
+      const { run, requests } = setup(() => Response.json({}));
+
+      await run((bapi) => bapi.request("GET", path, SECRET_KEY));
+
+      expect(requests[0]!.url).toBe(`${BAPI_URL}${expected}`);
     });
-    await bapiRequest({ method: "GET", path: "/users", secretKey: "sk_test_123" });
-    expect(requestedUrl).toBe("https://api.clerk.dev/v1/users");
+
+    test("encodes a body as JSON", async () => {
+      const { run, requests } = setup(() => Response.json({}));
+
+      await run((bapi) =>
+        bapi.request("PATCH", "/instance", SECRET_KEY, { support_email: "a@b.com" }),
+      );
+
+      expect(JSON.parse(requests[0]!.body)).toEqual({ support_email: "a@b.com" });
+      expect(requests[0]!.headers["content-type"]).toBe("application/json");
+    });
+
+    test("sends Clerk-API-Version only when apiVersion is set", async () => {
+      const { run, requests } = setup(() => Response.json({}));
+
+      await run((bapi) => bapi.get("/logs", SECRET_KEY));
+      await run((bapi) => bapi.get("/logs", SECRET_KEY, { apiVersion: "2026-08-20" }));
+
+      expect(requests.map((request) => request.headers["clerk-api-version"])).toEqual([
+        undefined,
+        "2026-08-20",
+      ]);
+    });
+
+    test("sends no body or content type when there is none", async () => {
+      const { run, requests } = setup(() => Response.json({}));
+
+      await run((bapi) => bapi.request("DELETE", "/users/user_1", SECRET_KEY));
+
+      expect(requests[0]!.body).toBe("");
+      expect(requests[0]!.headers["content-type"]).toBeUndefined();
+    });
+
+    test("keeps a body that isn't JSON as text", async () => {
+      const { run } = setup(() => new Response("plain text"));
+
+      const exit = await run((bapi) => bapi.request("GET", "/health", SECRET_KEY));
+
+      expect(exit).toEqual(Exit.succeed("plain text"));
+    });
+
+    // `PATCH /v1/instance` answers 204; the keyless config write reads the
+    // empty text as "nothing came back to verify".
+    test("answers an empty body with empty text", async () => {
+      const { run } = setup(() => new Response(null, { status: 204 }));
+
+      const exit = await run((bapi) =>
+        bapi.request("PATCH", "/instance", SECRET_KEY, { test_mode: true }),
+      );
+
+      expect(exit).toEqual(Exit.succeed(""));
+    });
+
+    test("fails with BapiRequestError on a non-2xx response", async () => {
+      const { run } = setup(
+        () => new Response('{"errors":[]}', { status: 422, headers: { "Retry-After": "2" } }),
+      );
+
+      const exit = await run((bapi) => bapi.request("POST", "/users", SECRET_KEY, {}));
+
+      const failure = failureOf(exit);
+      expect(failure).toBeInstanceOf(BapiRequestError);
+      expect(failure).toMatchObject({
+        status: 422,
+        body: '{"errors":[]}',
+        url: `${BAPI_URL}/v1/users`,
+      });
+      // Keyed in lower case, as `Headers` reads them.
+      expect((failure as BapiRequestError).headers?.["retry-after"]).toBe("2");
+    });
+
+    test("reports a failure as an API error, keeping its context", async () => {
+      const { run } = setup(() => new Response("Not Found", { status: 404 }));
+
+      const exit = await run((bapi) =>
+        bapi
+          .request("PATCH", "/instance/protect", SECRET_KEY, {})
+          .pipe(withBapiContext("Failed to update protect")),
+      );
+
+      expect(toFailure(failureOf(exit))).toMatchObject({
+        kind: "api",
+        status: 404,
+        body: "Not Found",
+        context: "Failed to update protect",
+      });
+    });
+
+    test("logs the request and a failed response under the bapi tag", async () => {
+      setLogLevel("debug");
+      const { run } = setup(() => new Response("nope", { status: 500 }));
+
+      await run((bapi) => bapi.request("PATCH", "/instance", SECRET_KEY, {}));
+
+      expect(captured.err).toContain(`bapi: PATCH ${BAPI_URL}/v1/instance`);
+      expect(captured.err).toContain(`bapi: 500 PATCH ${BAPI_URL}/v1/instance — nope`);
+    });
   });
 
-  test("does not double-prefix /v1/", async () => {
-    let requestedUrl = "";
-    stubFetch(async (input) => {
-      requestedUrl = input.toString();
-      return new Response(JSON.stringify({}), { status: 200 });
+  describe("get", () => {
+    test("is a GET request", async () => {
+      const { run, requests } = setup(() => Response.json({ id: "ins_1" }));
+
+      const exit = await run((bapi) => bapi.get("/instance", SECRET_KEY));
+
+      expect(exit).toEqual(Exit.succeed({ id: "ins_1" }));
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([`GET ${BAPI_URL}/v1/instance`]);
     });
-    await bapiRequest({ method: "GET", path: "/v1/users", secretKey: "sk_test_123" });
-    expect(requestedUrl).toBe("https://api.clerk.dev/v1/users");
   });
 
-  test("handles path without leading slash", async () => {
-    let requestedUrl = "";
-    stubFetch(async (input) => {
-      requestedUrl = input.toString();
-      return new Response(JSON.stringify({}), { status: 200 });
-    });
-    await bapiRequest({ method: "GET", path: "users", secretKey: "sk_test_123" });
-    expect(requestedUrl).toBe("https://api.clerk.dev/v1/users");
-  });
+  describe("passthrough", () => {
+    test("forwards a JSON body byte for byte and answers the status, headers, and body", async () => {
+      const { run, requests } = setup(
+        () => new Response('{"id":"user_1"}', { status: 201, headers: { "x-request-id": "r1" } }),
+      );
+      const raw = '{"first_name":  "Alice", "n": 12345678901234567890}';
 
-  test("sends Bearer token in Authorization header", async () => {
-    let capturedHeaders: Headers | undefined;
-    stubFetch(async (_input, init) => {
-      capturedHeaders = new Headers(init?.headers);
-      return new Response(JSON.stringify({}), { status: 200 });
-    });
-    await bapiRequest({ method: "GET", path: "/users", secretKey: "sk_test_abc" });
-    expect(capturedHeaders?.get("Authorization")).toBe("Bearer sk_test_abc");
-  });
+      const exit = await run((bapi) => bapi.passthrough("POST", "users", SECRET_KEY, raw));
 
-  test("sends Clerk-API-Version only when apiVersion is set", async () => {
-    const versions: Array<string | null> = [];
-    stubFetch(async (_input, init) => {
-      versions.push(new Headers(init?.headers).get("Clerk-API-Version"));
-      return new Response(JSON.stringify({}), { status: 200 });
+      expect(exit).toEqual(
+        Exit.succeed({
+          status: 201,
+          headers: expect.objectContaining({ "x-request-id": "r1" }),
+          body: { id: "user_1" },
+          rawBody: '{"id":"user_1"}',
+        }),
+      );
+      expect(requests[0]!.url).toBe(`${BAPI_URL}/v1/users`);
+      expect(requests[0]!.body).toBe(raw);
+      expect(requests[0]!.headers["content-type"]).toBe("application/json");
+      expect(requests[0]!.headers.authorization).toBe(`Bearer ${SECRET_KEY}`);
     });
-    await bapiRequest({ method: "GET", path: "/logs", secretKey: "sk_test_abc" });
-    await bapiRequest({
-      method: "GET",
-      path: "/logs",
-      secretKey: "sk_test_abc",
-      apiVersion: "2026-08-20",
-    });
-    expect(versions).toEqual([null, "2026-08-20"]);
-  });
 
-  test("sends Content-Type header when body is present", async () => {
-    let capturedHeaders: Headers | undefined;
-    stubFetch(async (_input, init) => {
-      capturedHeaders = new Headers(init?.headers);
-      return new Response(JSON.stringify({}), { status: 200 });
-    });
-    await bapiRequest({
-      method: "POST",
-      path: "/users",
-      secretKey: "sk_test_abc",
-      body: '{"email":"a@b.com"}',
-    });
-    expect(capturedHeaders?.get("Content-Type")).toBe("application/json");
-  });
+    test("does not double-prefix a path already under /v1", async () => {
+      const { run, requests } = setup(() => Response.json({}));
 
-  test("does not send Content-Type header when no body", async () => {
-    let capturedHeaders: Headers | undefined;
-    stubFetch(async (_input, init) => {
-      capturedHeaders = new Headers(init?.headers);
-      return new Response(JSON.stringify({}), { status: 200 });
-    });
-    await bapiRequest({ method: "GET", path: "/users", secretKey: "sk_test_abc" });
-    expect(capturedHeaders?.get("Content-Type")).toBeNull();
-  });
+      await run((bapi) => bapi.passthrough("GET", "/v1/users", SECRET_KEY));
 
-  test("returns parsed JSON body on success", async () => {
-    const data = { data: [{ id: "user_1" }] };
-    stubFetch(async () => new Response(JSON.stringify(data), { status: 200 }));
-    const result = await bapiRequest({ method: "GET", path: "/users", secretKey: "sk_test_abc" });
-    expect(result.body).toEqual(data);
-    expect(result.status).toBe(200);
-  });
-
-  test("returns raw text when response is not JSON", async () => {
-    stubFetch(async () => new Response("plain text", { status: 200 }));
-    const result = await bapiRequest({ method: "GET", path: "/health", secretKey: "sk_test_abc" });
-    expect(result.body).toBe("plain text");
-    expect(result.rawBody).toBe("plain text");
-  });
-
-  test("throws BapiError on non-2xx response", async () => {
-    stubFetch(async () => new Response("Not Found", { status: 404 }));
-    try {
-      await bapiRequest({ method: "GET", path: "/users/bad", secretKey: "sk_test_abc" });
-      expect(true).toBe(false); // should not reach
-    } catch (error) {
-      expect(error).toBeInstanceOf(BapiError);
-      expect((error as BapiError).status).toBe(404);
-      expect((error as BapiError).body).toBe("Not Found");
-    }
-  });
-
-  test("respects baseUrl override", async () => {
-    let requestedUrl = "";
-    stubFetch(async (input) => {
-      requestedUrl = input.toString();
-      return new Response(JSON.stringify({}), { status: 200 });
+      expect(requests[0]!.url).toBe(`${BAPI_URL}/v1/users`);
     });
-    await bapiRequest({
-      method: "GET",
-      path: "/users",
-      secretKey: "sk_test_abc",
-      baseUrl: "https://custom.api.dev",
-    });
-    expect(requestedUrl).toBe("https://custom.api.dev/v1/users");
-  });
 
-  test("sends request body", async () => {
-    let capturedBody = "";
-    stubFetch(async (_input, init) => {
-      capturedBody = init?.body as string;
-      return new Response(JSON.stringify({}), { status: 200 });
+    test("sends no content type without a body", async () => {
+      const { run, requests } = setup(() => Response.json({}));
+
+      await run((bapi) => bapi.passthrough("GET", "/users", SECRET_KEY));
+
+      expect(requests[0]!.body).toBe("");
+      expect(requests[0]!.headers["content-type"]).toBeUndefined();
     });
-    await bapiRequest({
-      method: "POST",
-      path: "/users",
-      secretKey: "sk_test_abc",
-      body: '{"email":"a@b.com"}',
+
+    test("answers a body that isn't JSON as text, raw and parsed alike", async () => {
+      const { run } = setup(() => new Response("plain text"));
+
+      const exit = await run((bapi) => bapi.passthrough("GET", "/health", SECRET_KEY));
+
+      expect(exit).toEqual(
+        Exit.succeed(
+          expect.objectContaining({ status: 200, body: "plain text", rawBody: "plain text" }),
+        ),
+      );
     });
-    expect(JSON.parse(capturedBody)).toEqual({ email: "a@b.com" });
+
+    test("fails with BapiRequestError carrying the response headers on a non-2xx", async () => {
+      const { run } = setup(
+        () => new Response("nope", { status: 400, headers: { "x-request-id": "r2" } }),
+      );
+
+      const exit = await run((bapi) => bapi.passthrough("GET", "/users", SECRET_KEY));
+
+      const error = failureOf(exit) as BapiRequestError;
+      expect(error).toBeInstanceOf(BapiRequestError);
+      expect(error).toMatchObject({ status: 400, body: "nope", url: `${BAPI_URL}/v1/users` });
+      expect(error.headers).toMatchObject({ "x-request-id": "r2" });
+    });
   });
 });

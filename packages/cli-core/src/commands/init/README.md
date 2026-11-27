@@ -414,6 +414,8 @@ By default, `clerk init` sends `source=cli` on `POST /v1/accountless_application
 
 In accountless mode, after calling `POST /v1/accountless_applications`, `clerk init` writes the legacy-named `.clerk/keyless.json` breadcrumb to the project root. The filename remains unchanged so older CLI versions can still claim the application. This file records the claim token extracted from `claim_url` so that `clerk auth login` can automatically claim the temporary application the next time the user authenticates.
 
+If the response lacks `publishable_key` or `secret_key`, `clerk init` stops with `keyless_app_incomplete` (exit 1) and writes no keys. If only `claim_url` is missing, it writes the keys, skips the breadcrumb, and warns. Any other failure to create the application (a refusal, a timeout, an unreadable response) warns and lets the rest of `clerk init` finish.
+
 ```json
 {
   "claimToken": "<token>",

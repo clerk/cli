@@ -1,5 +1,5 @@
 /**
- * Backend API (BAPI) sessions client.
+ * Backend API (BAPI) sessions client for the Effect code path.
  *
  * Sessions created from an actor token carry the initiating actor in
  * `session.actor` (the CLI stamps `cli:<login-email>`), which is how
@@ -7,7 +7,8 @@
  * actor token itself was accepted and can no longer be revoked.
  */
 
-import { bapiRequest } from "./bapi.ts";
+import { Effect } from "effect";
+import { Bapi } from "./bapi.ts";
 
 /** The actor claim stamped onto sessions created from an actor token. */
 export type SessionActor = {
@@ -22,39 +23,30 @@ export type Session = {
   actor?: SessionActor | null;
 };
 
-/** Result of revoking a session. Fields are optional — BAPI may echo them. */
-export type RevokedSession = {
-  id?: string;
-  status?: string;
-};
-
-export async function listUserSessions(
+/**
+ * `query.userId`'s sessions, narrowed to `query.status` when given.
+ */
+export const listUserSessions = Effect.fn("Sessions.list")(function* (
   secretKey: string,
   query: { userId: string; status?: string },
-): Promise<Session[]> {
+) {
   const params = new URLSearchParams({ user_id: query.userId });
   if (query.status) {
     params.set("status", query.status);
   }
 
-  const response = await bapiRequest({
-    method: "GET",
-    path: `/sessions?${params}`,
-    secretKey,
-  });
-
+  const body = yield* (yield* Bapi).get(`/sessions?${params}`, secretKey);
   // Unpaginated BAPI list endpoints (like this one) return a plain array —
-  // same convention as `/users` (see lib/users.ts).
-  const body = response.body;
+  // same convention as `/users` (see pick-user.ts).
   return Array.isArray(body) ? (body as Session[]) : [];
-}
+});
 
-export async function revokeSession(secretKey: string, sessionId: string): Promise<RevokedSession> {
-  const response = await bapiRequest({
-    method: "POST",
-    path: `/sessions/${sessionId}/revoke`,
-    secretKey,
-  });
-
-  return response.body as RevokedSession;
-}
+/**
+ * Revoke the session `sessionId`.
+ */
+export const revokeSession = Effect.fn("Sessions.revoke")(function* (
+  secretKey: string,
+  sessionId: string,
+) {
+  yield* (yield* Bapi).request("POST", `/sessions/${sessionId}/revoke`, secretKey);
+});

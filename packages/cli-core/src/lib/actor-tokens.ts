@@ -1,5 +1,5 @@
 /**
- * Backend API (BAPI) actor-token client.
+ * Backend API (BAPI) actor-token client for the Effect code path.
  *
  * Actor tokens back the `clerk impersonate` flow: creating one returns a
  * sign-in URL that logs the caller in as another user, stamped with the
@@ -8,8 +8,9 @@
  * instead of hand-built object literals.
  */
 
-import { bapiRequest } from "./bapi.ts";
-import { BapiError } from "./errors.ts";
+import { Effect } from "effect";
+import { Bapi } from "./bapi.ts";
+import { BapiRequestError } from "./errors.ts";
 
 /** The initiator stamped onto an actor token, echoed into the session's JWT. */
 export type ActorTokenActor = {
@@ -35,23 +36,22 @@ export type RevokedActorToken = {
   status?: string;
 };
 
-export async function createActorToken(
+/**
+ * Create an actor token for `request.userId`, stamped with `request.actor`.
+ * The body is answered as BAPI sent it, unchecked: a token without an id or
+ * url prints without them.
+ */
+export const createActorToken = Effect.fn("ActorTokens.create")(function* (
   secretKey: string,
   request: CreateActorTokenRequest,
-): Promise<ActorToken> {
-  const response = await bapiRequest({
-    method: "POST",
-    path: "/actor_tokens",
-    secretKey,
-    body: JSON.stringify({
-      user_id: request.userId,
-      actor: { sub: request.actor.sub, iss: request.actor.iss },
-      expires_in_seconds: request.expiresInSeconds,
-    }),
+) {
+  const body = yield* (yield* Bapi).request("POST", "/actor_tokens", secretKey, {
+    user_id: request.userId,
+    actor: { sub: request.actor.sub, iss: request.actor.iss },
+    expires_in_seconds: request.expiresInSeconds,
   });
-
-  return response.body as ActorToken;
-}
+  return body as ActorToken;
+});
 
 /**
  * BAPI's `POST /actor_tokens/{id}/revoke` only revokes **pending** tokens and
@@ -59,19 +59,20 @@ export async function createActorToken(
  * point the impersonation lives on as a session — only a sessions-API revoke
  * can end it.
  */
-export function isActorTokenNotRevocableError(error: unknown): boolean {
-  return error instanceof BapiError && error.status === 400;
-}
+export const isActorTokenNotRevocable = (error: unknown): error is BapiRequestError =>
+  error instanceof BapiRequestError && error.status === 400;
 
-export async function revokeActorToken(
+/**
+ * Revoke the pending actor token `actorTokenId`.
+ */
+export const revokeActorToken = Effect.fn("ActorTokens.revoke")(function* (
   secretKey: string,
   actorTokenId: string,
-): Promise<RevokedActorToken> {
-  const response = await bapiRequest({
-    method: "POST",
-    path: `/actor_tokens/${actorTokenId}/revoke`,
+) {
+  const body = yield* (yield* Bapi).request(
+    "POST",
+    `/actor_tokens/${actorTokenId}/revoke`,
     secretKey,
-  });
-
-  return response.body as RevokedActorToken;
-}
+  );
+  return body as RevokedActorToken;
+});

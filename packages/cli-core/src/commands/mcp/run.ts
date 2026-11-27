@@ -14,16 +14,13 @@
  * nothing else.
  */
 
-import { CliError, ERROR_CODE } from "../../lib/errors.ts";
-import { log } from "../../lib/log.ts";
+import { Duration, Effect, Option } from "effect";
+import { ERROR_CODE } from "../../startup/errors.ts";
+import { McpError } from "../../lib/errors.ts";
+import { Log } from "../../lib/log.ts";
 import { isRecord } from "../../startup/objects.ts";
+import { MainLayer, runCliEffect } from "../../lib/runtime.ts";
 import { MCP_DOCS_URL } from "./clients/types.ts";
-
-/** Injectable stdin (and read timeout) so the stub can be driven in-process by tests. */
-interface RunStreams {
-  input?: AsyncIterable<Uint8Array | string> | undefined;
-  timeoutMs?: number;
-}
 
 const REMOVED_MESSAGE =
   "`clerk mcp run` was removed in clerk 4.0. Re-run `clerk mcp install` to switch to the HTTP-based Clerk MCP server.";
@@ -34,7 +31,7 @@ const SERVER_ERROR = -32000;
 // A client sends `initialize` as soon as it spawns the server. Give up after
 // this long, or on a line this large, so a pipe that stays open without one
 // can't hold the stub (and its buffer) forever.
-const FIRST_LINE_TIMEOUT_MS = 5_000;
+const FIRST_LINE_TIMEOUT = Duration.seconds(5);
 const FIRST_LINE_MAX_CHARS = 64 * 1024;
 
 async function scanFirstLine(input: AsyncIterable<Uint8Array | string>): Promise<string> {
@@ -49,21 +46,6 @@ async function scanFirstLine(input: AsyncIterable<Uint8Array | string>): Promise
   return buffer;
 }
 
-async function readFirstLine(
-  input: AsyncIterable<Uint8Array | string>,
-  timeoutMs: number,
-): Promise<string> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timedOut = new Promise<string>((resolve) => {
-    timer = setTimeout(() => resolve(""), timeoutMs);
-  });
-  try {
-    return await Promise.race([scanFirstLine(input), timedOut]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 function requestId(line: string): string | number | undefined {
   let message: unknown;
   try {
@@ -76,25 +58,41 @@ function requestId(line: string): string | number | undefined {
   return typeof id === "string" || typeof id === "number" ? id : undefined;
 }
 
-export async function mcpRun(streams: RunStreams = {}): Promise<void> {
-  // An interactive terminal never sends a request; don't wait on it.
-  const input =
-    "input" in streams ? streams.input : process.stdin.isTTY ? undefined : process.stdin;
-  const id =
-    input === undefined
-      ? undefined
-      : requestId(await readFirstLine(input, streams.timeoutMs ?? FIRST_LINE_TIMEOUT_MS));
-  if (id !== undefined) {
-    log.data(
-      JSON.stringify({
-        jsonrpc: "2.0",
-        id,
-        error: { code: SERVER_ERROR, message: REMOVED_MESSAGE },
-      }),
+/**
+ * `clerk mcp run` as an Effect program: answers the first JSON-RPC request on
+ * `input` (stdin, unless it's a terminal), then fails with
+ * `MCP_BRIDGE_REMOVED`.
+ */
+export const mcpRunProgram = Effect.fn("mcp.run")(function* (
+  input: AsyncIterable<Uint8Array | string> | undefined,
+) {
+  if (input !== undefined) {
+    const line = yield* Effect.promise(async () => scanFirstLine(input)).pipe(
+      Effect.timeoutOption(FIRST_LINE_TIMEOUT),
+      Effect.map(Option.getOrElse(() => "")),
     );
+    const id = requestId(line);
+    if (id !== undefined) {
+      yield* (yield* Log).data(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          error: { code: SERVER_ERROR, message: REMOVED_MESSAGE },
+        }),
+      );
+    }
   }
-  throw new CliError(REMOVED_MESSAGE, {
+  return yield* new McpError({
+    message: REMOVED_MESSAGE,
     code: ERROR_CODE.MCP_BRIDGE_REMOVED,
     docsUrl: MCP_DOCS_URL,
   });
+});
+
+/**
+ * Commander action for the removed `clerk mcp run`.
+ */
+export async function mcpRun(): Promise<void> {
+  // An interactive terminal never sends a request; don't wait on it.
+  await runCliEffect(mcpRunProgram(process.stdin.isTTY ? undefined : process.stdin), MainLayer);
 }

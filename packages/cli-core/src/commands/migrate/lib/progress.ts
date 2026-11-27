@@ -9,14 +9,14 @@
  * requests abort, and the process exits 130 (`.claude/rules/interrupts.md`).
  */
 
+import type { Effect } from "effect";
 import { dim } from "../../../startup/color.ts";
-import { log } from "../../../lib/log.ts";
-import { isHuman } from "../../../startup/mode.ts";
+import type { ProgressDisplay } from "../../../lib/ui.ts";
 
 export type ProgressCounts = { done: number; ok: number; failed: number };
 
 /** Receives the counts as each user finishes. */
-export type ProgressUpdate = (counts: ProgressCounts) => void;
+export type ProgressUpdate = (counts: ProgressCounts) => Effect.Effect<void>;
 
 type ProgressLine = {
   total: number;
@@ -31,8 +31,6 @@ type ProgressLine = {
 const MAX_WIDTH = 80;
 /** No estimate until there is this much of a rate to go on. */
 const ESTIMATE_AFTER_MS = 2000;
-/** At most one redraw per this many ms: an import can report 100 users a second. */
-const REDRAW_MS = 100;
 
 const GUTTER = "│  ";
 const number = (value: number) => value.toLocaleString("en-US");
@@ -75,57 +73,29 @@ export function formatProgress(line: ProgressLine): [string, string] {
 }
 
 /**
- * Runs `fn` with a progress display for `total` users.
+ * The display `Output.withProgress` draws for `total` users.
  *
  * At a terminal, the two lines redraw in place. When stderr is not a terminal
  * (a log file, CI), the report line is printed at each 10% instead. An agent
  * gets nothing, as it got nothing from the spinner.
  */
-export async function withProgress<T>(
-  options: { total: number; verb: string },
-  fn: (update: ProgressUpdate) => Promise<T>,
-): Promise<T> {
-  if (!isHuman()) return fn(() => {});
-
-  const tty = Boolean(process.stderr.isTTY);
-  const started = Date.now();
-  let counts: ProgressCounts = { done: 0, ok: 0, failed: 0 };
-  let drawn = false;
-  let lastDraw = 0;
-  let lastTenth = -1;
-
-  const draw = (force: boolean) => {
-    const now = Date.now();
-    const [bar, report] = formatProgress({
-      ...options,
-      counts,
-      elapsedMs: now - started,
-      ...(process.stderr.columns ? { columns: process.stderr.columns } : {}),
-    });
-
-    if (!tty) {
-      const tenth = Math.floor((counts.done / Math.max(1, options.total)) * 10);
-      if (!force && tenth === lastTenth) return;
-      lastTenth = tenth;
-      log.ui(`${report}\n`);
-      return;
-    }
-
-    if (!force && now - lastDraw < REDRAW_MS) return;
-    lastDraw = now;
-    // Up over the two lines drawn last time, then clear and rewrite each.
-    const up = drawn ? "\x1b[2A" : "";
-    // The gutter in the gray clack draws it in.
-    const gutter = (line: string) => `${dim("│")}${line.slice(1)}`;
-    log.ui(`${up}\r\x1b[2K${gutter(bar)}\n\x1b[2K${gutter(report)}\n`);
-    drawn = true;
+export function progressDisplay(options: {
+  total: number;
+  verb: string;
+}): ProgressDisplay<ProgressCounts> {
+  // The gutter in the gray clack draws it in.
+  const gutter = (line: string) => `${dim("│")}${line.slice(1)}`;
+  return {
+    initial: { done: 0, ok: 0, failed: 0 },
+    render: (counts, { elapsedMs, columns, tty }) => {
+      const lines = formatProgress({
+        ...options,
+        counts,
+        elapsedMs,
+        ...(columns ? { columns } : {}),
+      });
+      return tty ? lines.map(gutter) : lines;
+    },
+    milestone: (counts) => Math.floor((counts.done / Math.max(1, options.total)) * 10),
   };
-
-  draw(true);
-  const result = await fn((next) => {
-    counts = next;
-    draw(false);
-  });
-  draw(true);
-  return result;
 }

@@ -1,6 +1,6 @@
 import { cyan } from "../startup/color.ts";
 import { isHuman } from "../startup/mode.ts";
-import { log } from "./log.ts";
+import { log } from "../startup/log.ts";
 
 export const NEXT_STEPS = {
   LOGIN: [
@@ -114,10 +114,11 @@ export function printNextSteps(steps: readonly string[]): void {
 
 /**
  * The same suggestions, on the paths a human never takes: agent mode and a
- * non-TTY, where `printNextSteps` and `withGutter`'s outro both print nothing.
+ * non-TTY, where `printNextSteps` and `Output.withGutter`'s outro both print
+ * nothing.
  *
  * A no-op for a human, who gets them from the outro — so a caller pairs this
- * with `setNextSteps` rather than choosing between the two.
+ * with the gutter's `nextSteps` rather than choosing between the two.
  *
  * Opt-in rather than folded into `printNextSteps`, because most steps are a
  * nudge towards a command someone might like to run next. The migrate ones are

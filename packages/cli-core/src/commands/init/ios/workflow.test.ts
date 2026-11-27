@@ -1,34 +1,34 @@
 import { createServer, type AddressInfo } from "node:net";
-import { afterEach, expect, spyOn, test } from "bun:test";
-import {
-  chmod,
-  copyFile,
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  realpath,
-  rename,
-  rm,
-  stat,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { expect, test } from "bun:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createIOSFixture, treeDigest } from "./test-helpers.ts";
+import * as BunChildProcessSpawner from "@effect/platform-bun/BunChildProcessSpawner";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
+import * as BunPath from "@effect/platform-bun/BunPath";
+import { Cause, Deferred, type Duration, Effect, Exit, Fiber, Layer, Option } from "effect";
+import { TestClock } from "effect/testing";
+import { toFailure } from "../../../lib/errors.ts";
+import { CommandFailure } from "../../../startup/failure.ts";
+import { HostCapability } from "../../../lib/host-execution.ts";
+import { Log } from "../../../lib/log.ts";
+import { failureOf, type SpawnedCommand } from "../../../test/lib/platform.ts";
+import { createIOSFixture } from "./test-helpers.ts";
+import { nativeProject } from "./native-project-test-helpers.ts";
 import type { IOSApplication } from "../../../lib/plapi.ts";
 import { applySetup, describePreview, prepareSetup, type SetupOptions } from "./workflow.ts";
 import { doctor } from "./doctor.ts";
-import { PlapiError } from "../../../lib/errors.ts";
-import { type NativeAPI, type RemoteInput } from "./remote.ts";
-import * as xcode from "./xcode.ts";
-import { resolvePackages, runCommand, XcodeCommandError, type CommandRunner } from "./xcode.ts";
+import type { RemoteInput } from "./remote.ts";
+import { resolvePackages, Xcode } from "./xcode.ts";
+import {
+  ApiAnswer,
+  nativeProcesses,
+  runNative,
+  runNativeExit,
+  XcodeFailure,
+  type CommandRunner,
+  type NativeAPI,
+} from "./native-platform-test-helpers.ts";
 
-const roots: string[] = [];
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
 const identity: RemoteInput = {
   applicationId: "app_test",
   instanceId: "ins_test",
@@ -109,15 +109,13 @@ function server() {
 }
 
 async function fixture(platform: "ios" | "macos" = "ios") {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "clerk-apple-workflow-")));
-  roots.push(root);
-  await createIOSFixture(root, {
-    platform,
-    clerkSDK: false,
-    includeKey: false,
-    secondTarget: true,
-    xcconfig: true,
-  });
+  const project = nativeProject();
+  const { root } = project;
+  await createIOSFixture(
+    root,
+    { platform, clerkSDK: false, includeKey: false, secondTarget: true, xcconfig: true },
+    project,
+  );
   const options: SetupOptions = {
     root,
     target: "MyApp",
@@ -150,9 +148,11 @@ async function fixture(platform: "ios" | "macos" = "ios") {
   return {
     root,
     path,
+    project,
     options,
     ...remote,
     dependencies: {
+      project,
       api: remote.api,
       run,
       appleAPI: {
@@ -176,15 +176,15 @@ async function fixture(platform: "ios" | "macos" = "ios") {
 for (const platform of ["ios", "macos"] as const) {
   test(`${platform}: full preview, single-file apply, remote registration, rerun, and Doctor`, async () => {
     const f = await fixture(platform);
-    const source = await readFile(f.path, "utf8");
-    await chmod(f.path, 0o640);
-    const before = await treeDigest(f.root);
-    const preview = await prepareSetup(f.options, f.dependencies);
-    expect(await treeDigest(f.root)).toEqual(before);
+    const source = await f.project.read(f.path);
+    await f.project.chmod(f.path, 0o640);
+    const before = await f.project.digest();
+    const preview = await runNative(prepareSetup(f.options), f.dependencies);
+    expect(await f.project.digest()).toEqual(before);
     expect(f.state.events).toEqual([]);
     expect(JSON.stringify(describePreview(preview))).not.toContain(key);
     expect(JSON.stringify(describePreview(preview))).not.toContain("TEAMID1234");
-    const result = await applySetup(preview, f.dependencies);
+    const result = await runNative(applySetup(preview), f.dependencies);
     expect(result).toMatchObject({ local: "updated", remote: "verified" });
     expect(result.identity).toEqual({
       bundleIdentifier: identity.bundleIdentifier,
@@ -192,8 +192,8 @@ for (const platform of ["ios", "macos"] as const) {
       prefixSource: "explicit",
       warnings: [],
     });
-    expect(await readFile(join(f.root, result.backups.at(-1)!), "utf8")).toBe(source);
-    expect((await stat(f.path)).mode & 0o777).toBe(0o640);
+    expect(await f.project.read(join(f.root, result.backups.at(-1)!))).toBe(source);
+    expect((await f.project.stat(f.path)).mode & 0o777).toBe(0o640);
     expect(f.state.events).toEqual(["register", "enable"]);
     expect(f.state.applications[0]).toMatchObject({
       bundle_id: identity.bundleIdentifier,
@@ -201,17 +201,17 @@ for (const platform of ["ios", "macos"] as const) {
     });
     expect(result.handoff.publishableKey).toBe(key);
     expect(result.instructions.join("\n")).not.toContain("ClerkProvider");
-    const after = await treeDigest(f.root);
-    const rerun = await prepareSetup(f.options, f.dependencies);
-    expect((await applySetup(rerun, f.dependencies)).local).toBe("unchanged");
-    expect(await treeDigest(f.root)).toEqual(after);
-    const report = await doctor(f.options, f.dependencies);
+    const after = await f.project.digest();
+    const rerun = await runNative(prepareSetup(f.options), f.dependencies);
+    expect((await runNative(applySetup(rerun), f.dependencies)).local).toBe("unchanged");
+    expect(await f.project.digest()).toEqual(after);
+    const report = await runNative(doctor(f.options), f.dependencies);
     expect(report.checks.find((check) => check.name === "SDK project linkage")?.status).toBe(
       "pass",
     );
     expect(report.appIntegrationComplete).toBe(false);
     expect(f.state.events).toEqual(["register", "enable"]);
-    expect(await treeDigest(f.root)).toEqual(after);
+    expect(await f.project.digest()).toEqual(after);
     expect(JSON.stringify(report)).not.toContain(key);
     const changedOriginals = before.filter(
       (entry) =>
@@ -223,13 +223,15 @@ for (const platform of ["ios", "macos"] as const) {
 
 test("ambiguous project or target requires explicit selection, including macOS inference", async () => {
   const f = await fixture("macos");
-  await expect(prepareSetup({ ...f.options, target: undefined }, f.dependencies)).rejects.toThrow(
-    "--xcode-target",
+  await expect(
+    runNative(prepareSetup({ ...f.options, target: undefined }), f.dependencies),
+  ).rejects.toThrow("--xcode-target");
+  await f.project.mkdir(join(f.root, "Other.xcodeproj"));
+  await expect(runNative(prepareSetup(f.options), f.dependencies)).rejects.toThrow(
+    "--xcode-project",
   );
-  await mkdir(join(f.root, "Other.xcodeproj"));
-  await expect(prepareSetup(f.options, f.dependencies)).rejects.toThrow("--xcode-project");
-  const preview = await prepareSetup(
-    { ...f.options, project: join(f.root, "MyApp.xcodeproj") },
+  const preview = await runNative(
+    prepareSetup({ ...f.options, project: join(f.root, "MyApp.xcodeproj") }),
     f.dependencies,
   );
   expect(preview.inspection.input.selection.sdk).toBe("macosx");
@@ -238,99 +240,83 @@ test("ambiguous project or target requires explicit selection, including macOS i
 test("stale bytes, replacement inode, and symlink edits never reach the remote writer", async () => {
   for (const mutation of ["bytes", "inode", "symlink"]) {
     const f = await fixture();
-    const preview = await prepareSetup(f.options, f.dependencies);
-    if (mutation === "bytes") await writeFile(f.path, "user edits");
+    const preview = await runNative(prepareSetup(f.options), f.dependencies);
+    if (mutation === "bytes") await f.project.write(f.path, "user edits");
     else {
-      // Keep the original inode allocated so Linux cannot reuse it for the replacement.
-      await rename(f.path, `${f.path}.saved`);
+      await f.project.rename(f.path, `${f.path}.saved`);
       if (mutation === "inode") {
-        await copyFile(`${f.path}.saved`, f.path);
-        expect((await stat(f.path)).ino).not.toBe(preview.inspection.document.inode);
-      } else await symlink(`${f.path}.saved`, f.path);
+        await f.project.copyFile(`${f.path}.saved`, f.path);
+        expect((await f.project.stat(f.path)).ino).not.toBe(preview.inspection.document.inode);
+      } else await f.project.symlink(`${f.path}.saved`, f.path);
     }
-    await expect(applySetup(preview, f.dependencies)).rejects.toThrow();
+    await expect(runNative(applySetup(preview), f.dependencies)).rejects.toThrow();
     expect(f.state.events).toEqual([]);
-    expect(await readdir(join(f.root, ".clerk/backups")).catch(() => [])).toEqual([]);
+    expect(await f.project.readdir(join(f.root, ".clerk/backups")).catch(() => [])).toEqual([]);
   }
 });
 
 test("dirty project changes are visible in the preview and backed up without an extra question", async () => {
   const f = await fixture();
-  const git = Bun.spawn(["git", "init", "--quiet", f.root], { stdout: "ignore", stderr: "ignore" });
-  expect(await git.exited).toBe(0);
-  const preview = await prepareSetup(f.options, f.dependencies);
+  f.project.gitInit();
+  const preview = await runNative(prepareSetup(f.options), f.dependencies);
   expect(describePreview(preview).existingGitChanges).toContain("MyApp.xcodeproj/project.pbxproj");
-  const { backups } = await applySetup(preview, f.dependencies);
+  const { backups } = await runNative(applySetup(preview), f.dependencies);
   expect(backups).not.toHaveLength(0);
   // Kept out of the app's folders, which Xcode 16+ would copy into the app bundle.
   for (const backup of backups) expect(backup).toStartWith(".clerk/backups/");
 });
 
-/** Commits a fixture unsigned: a developer's own Git config may require signing, which can fail. */
-const INIT_COMMIT = [
-  "git",
-  "-c",
-  "user.name=t",
-  "-c",
-  "user.email=t@t",
-  "-c",
-  "commit.gpgsign=false",
-  "commit",
-  "--quiet",
-  "-m",
-  "init",
-];
-
 test("clean committed files leave no backups behind, since Git can restore them", async () => {
   const f = await fixture();
-  for (const command of [["git", "init", "--quiet"], ["git", "add", "-A"], INIT_COMMIT]) {
-    const git = Bun.spawn(command, { cwd: f.root, stdout: "ignore", stderr: "ignore" });
-    expect(await git.exited).toBe(0);
-  }
-  const result = await applySetup(await prepareSetup(f.options, f.dependencies), f.dependencies);
+  f.project.gitInit();
+  f.project.gitCommit();
+  const result = await runNative(
+    applySetup(await runNative(prepareSetup(f.options), f.dependencies)),
+    f.dependencies,
+  );
   expect(result.local).toBe("updated");
   expect(result.backups).toEqual([]);
-  expect(await readdir(f.root)).not.toContain(".clerk");
+  expect(await f.project.readdir(f.root)).not.toContain(".clerk");
 });
 
 test("an ignored file keeps its backup, since Git can't restore it", async () => {
   const f = await fixture();
-  await writeFile(join(f.root, ".gitignore"), "MyApp.xcodeproj/project.pbxproj\n");
-  for (const command of [["git", "init", "--quiet"], ["git", "add", "-A"], INIT_COMMIT]) {
-    const git = Bun.spawn(command, { cwd: f.root, stdout: "ignore", stderr: "ignore" });
-    expect(await git.exited).toBe(0);
-  }
-  const result = await applySetup(await prepareSetup(f.options, f.dependencies), f.dependencies);
+  await f.project.write(join(f.root, ".gitignore"), "MyApp.xcodeproj/project.pbxproj\n");
+  f.project.gitInit();
+  f.project.gitCommit();
+  const result = await runNative(
+    applySetup(await runNative(prepareSetup(f.options), f.dependencies)),
+    f.dependencies,
+  );
   expect(result.local).toBe("updated");
   expect(result.backups).toEqual([expect.stringContaining("project.pbxproj.clerk-backup-")]);
 });
 
 test("a file whose Git status can't be read keeps its backup", async () => {
   const f = await fixture();
-  for (const command of [
-    ["git", "init", "--quiet"],
-    ["git", "add", "-A"],
-    INIT_COMMIT,
-    // A config git status rejects but git ls-files ignores: the file is tracked, yet whether it
-    // was clean is unknown, so its backup must survive.
-    ["git", "config", "status.showUntrackedFiles", "bogus"],
-  ]) {
-    const git = Bun.spawn(command, { cwd: f.root, stdout: "ignore", stderr: "ignore" });
-    expect(await git.exited).toBe(0);
-  }
-  const preview = await prepareSetup(f.options, f.dependencies);
+  f.project.gitInit();
+  f.project.gitCommit();
+  // A config git status rejects but git ls-files ignores: the file is tracked, yet whether it
+  // was clean is unknown, so its backup must survive.
+  const scenario = {
+    processes: async (spawned: SpawnedCommand) =>
+      spawned.command === "git" && spawned.args.includes("status")
+        ? { exitCode: 128, stderr: "fatal: bad config value for 'status.showuntrackedfiles'" }
+        : nativeProcesses(f.dependencies)(spawned),
+  };
+  const preview = await runNative(prepareSetup(f.options), f.dependencies, scenario);
   expect(preview.dirtyFiles).toEqual([]);
   expect(preview.cleanGitFiles).toEqual([]);
-  const result = await applySetup(preview, f.dependencies);
+  const result = await runNative(applySetup(preview), f.dependencies, scenario);
   expect(result.local).toBe("updated");
   expect(result.backups).toEqual([expect.stringContaining("project.pbxproj.clerk-backup-")]);
 });
 
 test("generator-managed projects receive instructions and no project write", async () => {
   const f = await fixture();
-  await writeFile(join(f.root, "project.yml"), "name: MyApp\n");
-  const preview = await prepareSetup(f.options, f.dependencies);
-  const result = await applySetup(preview, f.dependencies);
+  await f.project.write(join(f.root, "project.yml"), "name: MyApp\n");
+  const preview = await runNative(prepareSetup(f.options), f.dependencies);
+  const result = await runNative(applySetup(preview), f.dependencies);
   expect(result.local).toBe("unchanged");
   expect(result.remote).toBe("verified");
   expect(result.instructions.join("\n")).toContain("xcodegen specification");
@@ -344,8 +330,8 @@ test("production, wrong application, missing identity, and conflicting registrat
     if (failure === "missingPrefix") {
       f.options.remote = { ...identity, appIdPrefix: "" };
       const original = f.dependencies.run;
-      f.dependencies.run = async (command, root, signal) =>
-        (await original(command, root, signal)).replace("TEAMID1234", "");
+      f.dependencies.run = async (command, root) =>
+        (await original(command, root)).replace("TEAMID1234", "");
     }
     if (failure === "conflict" || failure === "duplicate") {
       const app: IOSApplication = {
@@ -356,9 +342,9 @@ test("production, wrong application, missing identity, and conflicting registrat
       };
       f.state.applications = failure === "duplicate" ? [app, app] : [app];
     }
-    const before = await treeDigest(f.root);
-    await expect(prepareSetup(f.options, f.dependencies)).rejects.toThrow();
-    expect(await treeDigest(f.root)).toEqual(before);
+    const before = await f.project.digest();
+    await expect(runNative(prepareSetup(f.options), f.dependencies)).rejects.toThrow();
+    expect(await f.project.digest()).toEqual(before);
     expect(f.state.events).toEqual([]);
   }
 });
@@ -366,22 +352,28 @@ test("production, wrong application, missing identity, and conflicting registrat
 test("changed remote key or newly required action needs a new preview", async () => {
   const f = await fixture();
   f.state.enabled = true;
-  const preview = await prepareSetup(f.options, f.dependencies);
+  const preview = await runNative(prepareSetup(f.options), f.dependencies);
   f.state.enabled = false;
-  await expect(applySetup(preview, f.dependencies)).rejects.toThrow("additional action");
+  await expect(runNative(applySetup(preview), f.dependencies)).rejects.toThrow("additional action");
   f.state.enabled = true;
   f.state.changedKey = true;
-  await expect(applySetup(preview, f.dependencies)).rejects.toThrow("key changed");
+  await expect(runNative(applySetup(preview), f.dependencies)).rejects.toThrow("key changed");
   expect(f.state.events).toEqual([]);
 });
 
 test("ambiguous registration failure preserves SDK work and stable retry identity across fresh plans", async () => {
   const f = await fixture();
   f.state.failCreate = true;
-  const first = await applySetup(await prepareSetup(f.options, f.dependencies), f.dependencies);
+  const first = await runNative(
+    applySetup(await runNative(prepareSetup(f.options), f.dependencies)),
+    f.dependencies,
+  );
   expect(first).toMatchObject({ local: "updated", remote: "incomplete" });
   f.state.failCreate = false;
-  const second = await applySetup(await prepareSetup(f.options, f.dependencies), f.dependencies);
+  const second = await runNative(
+    applySetup(await runNative(prepareSetup(f.options), f.dependencies)),
+    f.dependencies,
+  );
   expect(second).toMatchObject({ local: "unchanged", remote: "verified" });
   expect(f.state.keys).toHaveLength(2);
   expect(f.state.keys[0]).toBe(f.state.keys[1]);
@@ -390,9 +382,12 @@ test("ambiguous registration failure preserves SDK work and stable retry identit
 
 test("a create rejection is reported even when the reconcile read also fails", async () => {
   const f = await fixture();
-  f.state.createError = PlapiError.fromBody(422, '{"errors":[{"message":"bundle_id is invalid"}]}');
+  f.state.createError = new ApiAnswer(422, '{"errors":[{"message":"bundle_id is invalid"}]}');
   f.state.failListAfterCreate = true;
-  const result = await applySetup(await prepareSetup(f.options, f.dependencies), f.dependencies);
+  const result = await runNative(
+    applySetup(await runNative(prepareSetup(f.options), f.dependencies)),
+    f.dependencies,
+  );
   expect(result.remote).toBe("incomplete");
   expect(result.message).toContain("bundle_id is invalid");
   expect(result.message).not.toContain("Registrations unavailable");
@@ -401,12 +396,20 @@ test("a create rejection is reported even when the reconcile read also fails", a
 test("enable failure reconciles without duplicate registrations", async () => {
   const f = await fixture();
   f.state.failEnable = true;
-  const first = await applySetup(await prepareSetup(f.options, f.dependencies), f.dependencies);
+  const first = await runNative(
+    applySetup(await runNative(prepareSetup(f.options), f.dependencies)),
+    f.dependencies,
+  );
   expect(first.remote).toBe("incomplete");
   expect(f.state.applications).toHaveLength(1);
   f.state.failEnable = false;
   expect(
-    (await applySetup(await prepareSetup(f.options, f.dependencies), f.dependencies)).remote,
+    (
+      await runNative(
+        applySetup(await runNative(prepareSetup(f.options), f.dependencies)),
+        f.dependencies,
+      )
+    ).remote,
   ).toBe("verified");
   expect(f.state.events).toEqual(["register", "enable", "enable"]);
 });
@@ -415,7 +418,12 @@ test("a lost successful create response reconciles by reading the registration",
   const f = await fixture();
   f.state.failAfterCreate = true;
   expect(
-    (await applySetup(await prepareSetup(f.options, f.dependencies), f.dependencies)).remote,
+    (
+      await runNative(
+        applySetup(await runNative(prepareSetup(f.options), f.dependencies)),
+        f.dependencies,
+      )
+    ).remote,
   ).toBe("verified");
   expect(f.state.applications).toHaveLength(1);
   expect(f.state.events).toEqual(["register", "enable"]);
@@ -436,7 +444,12 @@ test("a connection dropped after Clerk creates the registration reconciles it", 
       throw new Error("The dropped connection should have thrown");
     };
     expect(
-      (await applySetup(await prepareSetup(f.options, f.dependencies), f.dependencies)).remote,
+      (
+        await runNative(
+          applySetup(await runNative(prepareSetup(f.options), f.dependencies)),
+          f.dependencies,
+        )
+      ).remote,
     ).toBe("verified");
     expect(f.state.applications).toHaveLength(1);
     expect(f.state.events).toEqual(["register", "enable"]);
@@ -448,7 +461,10 @@ test("a connection dropped after Clerk creates the registration reconciles it", 
 test("a wrong create response cannot enable Native API", async () => {
   const f = await fixture();
   f.state.wrongCreated = true;
-  const result = await applySetup(await prepareSetup(f.options, f.dependencies), f.dependencies);
+  const result = await runNative(
+    applySetup(await runNative(prepareSetup(f.options), f.dependencies)),
+    f.dependencies,
+  );
   expect(result.remote).toBe("incomplete");
   expect(f.state.enabled).toBe(false);
   expect(f.state.events).toEqual(["register"]);
@@ -456,39 +472,67 @@ test("a wrong create response cannot enable Native API", async () => {
 
 test("cancelled setup, invalid Xcode output, and failed processes are bounded and explain themselves", async () => {
   const f = await fixture();
-  const preview = await prepareSetup(f.options, f.dependencies);
-  await expect(applySetup(preview, f.dependencies, AbortSignal.abort())).rejects.toThrow();
+  const preview = await runNative(prepareSetup(f.options), f.dependencies);
+  const cancelled = await runNativeExit(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(applySetup(preview));
+      yield* Effect.yieldNow;
+      yield* Fiber.interrupt(fiber);
+      return yield* Fiber.await(fiber);
+    }),
+    f.dependencies,
+  );
+  expect(Exit.isSuccess(cancelled.exit) && Exit.hasInterrupts(cancelled.exit.value)).toBe(true);
   expect(f.state.events).toEqual([]);
   await expect(
-    prepareSetup(f.options, { ...f.dependencies, run: async () => "[]" }),
+    runNative(prepareSetup(f.options), { ...f.dependencies, run: async () => "[]" }),
   ).rejects.toThrow();
   await expect(
-    runCommand(
-      [
-        process.execPath,
-        "-e",
-        "console.error('You have not agreed to the Xcode license.');process.exit(1)",
-      ],
-      f.root,
-    ),
+    runReal([
+      process.execPath,
+      "-e",
+      "console.error('You have not agreed to the Xcode license.');process.exit(1)",
+    ]),
   ).rejects.toThrow(/exited with code 1[\s\S]*You have not agreed to the Xcode license/);
   await expect(
-    runCommand([process.execPath, "-e", "console.log('x'.repeat(8_000_001))"], f.root),
+    runReal([process.execPath, "-e", "console.log('x'.repeat(8_000_001))"]),
   ).rejects.toThrow("Xcode returned more output");
-  await expect(
-    runCommand(
-      [process.execPath, "-e", "setInterval(()=>{},1000)"],
-      f.root,
-      AbortSignal.timeout(50),
-    ),
-  ).rejects.toThrow();
+  const started = Date.now();
+  expect(
+    await runReal([process.execPath, "-e", "setInterval(()=>{},1000)"], "50 millis"),
+  ).toBeUndefined();
+  expect(Date.now() - started).toBeLessThan(5_000);
 });
+
+/** Runs `command` as a real process through `Xcode.run`, giving up after `limit` if set. */
+async function runReal(command: string[], limit?: Duration.Input) {
+  const run = Effect.gen(function* () {
+    return yield* (yield* Xcode).run(command, tmpdir());
+  });
+  const exit = await Effect.runPromiseExit(
+    (limit ? Effect.map(Effect.timeoutOption(run, limit), Option.getOrUndefined) : run).pipe(
+      Effect.provide(Xcode.layer),
+      Effect.provide(
+        Layer.mergeAll(
+          BunChildProcessSpawner.layer.pipe(
+            Layer.provide(Layer.mergeAll(BunFileSystem.layer, BunPath.layer)),
+          ),
+          BunFileSystem.layer,
+          HostCapability.layer,
+          Log.layer,
+        ),
+      ),
+    ),
+  );
+  if (exit._tag === "Failure") throw new CommandFailure(toFailure(Cause.squash(exit.cause)));
+  return exit.value;
+}
 
 async function discoveredFixture(platform: "ios" | "macos" = "ios") {
   const f = await fixture(platform);
   const original = f.dependencies.run;
-  f.dependencies.run = async (command, root, signal) => {
-    const rows = JSON.parse(await original(command, root, signal));
+  f.dependencies.run = async (command, root) => {
+    const rows = JSON.parse(await original(command, root));
     Object.assign(rows[0].buildSettings, {
       GENERATE_INFOPLIST_FILE: "YES",
       PRODUCT_BUNDLE_IDENTIFIER: identity.bundleIdentifier,
@@ -500,14 +544,18 @@ async function discoveredFixture(platform: "ios" | "macos" = "ios") {
 
 test("ordinary Bundle ID and existing Clerk prefix are discovered without questions", async () => {
   const f = await discoveredFixture();
-  await applySetup(await prepareSetup(f.options, f.dependencies), f.dependencies);
+  await runNative(
+    applySetup(await runNative(prepareSetup(f.options), f.dependencies)),
+    f.dependencies,
+  );
   const options = { ...f.options, remote: { applicationId: identity.applicationId } };
-  const preview = await prepareSetup(options, {
-    ...f.dependencies,
-    promptIdentity: async () => {
-      throw new Error("Unnecessary question");
-    },
-  });
+  const preview = await runNative(
+    prepareSetup({
+      ...options,
+      promptIdentity: () => Effect.die(new Error("Unnecessary question")),
+    }),
+    f.dependencies,
+  );
   expect(describePreview(preview).identity).toMatchObject({
     bundleIdentifier: identity.bundleIdentifier,
     appIdPrefix: identity.appIdPrefix,
@@ -532,7 +580,7 @@ test("a registration whose prefix differs from the signing team keeps precedence
   f.state.applications = [registeredByEarlierTeam()];
   f.state.enabled = true;
   const options = { ...f.options, remote: { applicationId: identity.applicationId } };
-  const preview = await prepareSetup(options, f.dependencies);
+  const preview = await runNative(prepareSetup(options), f.dependencies);
   const described = describePreview(preview).identity;
   expect(described).toMatchObject({
     appIdPrefix: "OLDTEAM123",
@@ -553,7 +601,7 @@ test("a registration whose prefix differs from the signing team keeps precedence
   expect(preview.remote?.context.appIdPrefix).toBe("OLDTEAM123");
   expect(preview.remote?.actions).toEqual([]);
 
-  const result = await applySetup(preview, f.dependencies);
+  const result = await runNative(applySetup(preview), f.dependencies);
   expect(result.status).toBe("manual-steps-required");
   expect(result.identity?.warnings).toEqual(described?.warnings);
   expect(result.handoff.remaining).toContainEqual({
@@ -562,7 +610,7 @@ test("a registration whose prefix differs from the signing team keeps precedence
   });
   expect(f.state.events).toEqual([]);
 
-  const report = await doctor(options, f.dependencies);
+  const report = await runNative(doctor(options), f.dependencies);
   const check = report.checks.find(({ name }) => name === "App ID Prefix");
   expect(check?.status).toBe("warn");
   expect(check?.message).toContain("signed by team TEAMID1234");
@@ -570,15 +618,15 @@ test("a registration whose prefix differs from the signing team keeps precedence
   expect(`${check?.message} ${check?.remedy}`).toBe(described!.warnings[0]!);
   expect(report.identity?.warnings).toEqual(described?.warnings);
   // Doctor takes the same confirmation.
-  const confirmedReport = await doctor(
-    { ...options, remote: { ...options.remote, appIdPrefix: "OLDTEAM123" } },
+  const confirmedReport = await runNative(
+    doctor({ ...options, remote: { ...options.remote, appIdPrefix: "OLDTEAM123" } }),
     f.dependencies,
   );
   expect(confirmedReport.checks.some(({ name }) => name === "App ID Prefix")).toBe(false);
 
   // Passing the registered prefix confirms a legacy prefix and silences the warning.
-  const confirmed = await prepareSetup(
-    { ...options, remote: { ...options.remote, appIdPrefix: "OLDTEAM123" } },
+  const confirmed = await runNative(
+    prepareSetup({ ...options, remote: { ...options.remote, appIdPrefix: "OLDTEAM123" } }),
     f.dependencies,
   );
   expect(describePreview(confirmed).identity).toMatchObject({
@@ -591,7 +639,9 @@ test("a registration that matches the signing team, or no single signing team, d
   const f = await discoveredFixture();
   f.state.applications = [{ ...registeredByEarlierTeam(), app_id_prefix: "TEAMID1234" }];
   const options = { ...f.options, remote: { applicationId: identity.applicationId } };
-  expect(describePreview(await prepareSetup(options, f.dependencies)).identity).toMatchObject({
+  expect(
+    describePreview(await runNative(prepareSetup(options), f.dependencies)).identity,
+  ).toMatchObject({
     appIdPrefix: "TEAMID1234",
     prefixSource: "clerk-registration",
     warnings: [],
@@ -599,11 +649,13 @@ test("a registration that matches the signing team, or no single signing team, d
 
   f.state.applications = [registeredByEarlierTeam()];
   const original = f.dependencies.run;
-  f.dependencies.run = async (command, root, signal) => {
-    const output = await original(command, root, signal);
+  f.dependencies.run = async (command, root) => {
+    const output = await original(command, root);
     return command.includes("Release") ? output.replace("TEAMID1234", "OTHERTEAM1") : output;
   };
-  expect(describePreview(await prepareSetup(options, f.dependencies)).identity).toMatchObject({
+  expect(
+    describePreview(await runNative(prepareSetup(options), f.dependencies)).identity,
+  ).toMatchObject({
     appIdPrefix: "OLDTEAM123",
     prefixSource: "clerk-registration",
     warnings: [],
@@ -613,8 +665,8 @@ test("a registration that matches the signing team, or no single signing team, d
 test("on macOS, a registration whose prefix differs from the signing team warns more firmly", async () => {
   const f = await discoveredFixture("macos");
   f.state.applications = [registeredByEarlierTeam()];
-  const preview = await prepareSetup(
-    { ...f.options, remote: { applicationId: identity.applicationId } },
+  const preview = await runNative(
+    prepareSetup({ ...f.options, remote: { applicationId: identity.applicationId } }),
     f.dependencies,
   );
   const [warning] = describePreview(preview).identity!.warnings;
@@ -629,16 +681,22 @@ test("on macOS, a registration whose prefix differs from the signing team warns 
   expect(warning).not.toContain("Sign in with Apple");
 
   // A Mac App ID never has a legacy prefix, so passing the registered prefix doesn't clear it.
-  const explicit = await prepareSetup(
-    { ...f.options, remote: { applicationId: identity.applicationId, appIdPrefix: "OLDTEAM123" } },
+  const explicit = await runNative(
+    prepareSetup({
+      ...f.options,
+      remote: { applicationId: identity.applicationId, appIdPrefix: "OLDTEAM123" },
+    }),
     f.dependencies,
   );
   expect(describePreview(explicit).identity).toMatchObject({
     prefixSource: "explicit",
     warnings: [warning],
   });
-  const report = await doctor(
-    { ...f.options, remote: { applicationId: identity.applicationId, appIdPrefix: "OLDTEAM123" } },
+  const report = await runNative(
+    doctor({
+      ...f.options,
+      remote: { applicationId: identity.applicationId, appIdPrefix: "OLDTEAM123" },
+    }),
     f.dependencies,
   );
   expect(report.checks.find(({ name }) => name === "App ID Prefix")?.status).toBe("warn");
@@ -646,24 +704,28 @@ test("on macOS, a registration whose prefix differs from the signing team warns 
 
 test("invalid registered prefixes produce actionable identity diagnostics without writes", async () => {
   const f = await discoveredFixture();
-  await applySetup(await prepareSetup(f.options, f.dependencies), f.dependencies);
+  await runNative(
+    applySetup(await runNative(prepareSetup(f.options), f.dependencies)),
+    f.dependencies,
+  );
   f.state.applications[0]!.app_id_prefix = "invalid-prefix";
   f.state.events.length = 0;
   const options = { ...f.options, remote: { applicationId: identity.applicationId } };
-  await expect(prepareSetup(options, f.dependencies)).rejects.toMatchObject({
-    discovery: {
-      context: undefined,
+  const { exit } = await runNativeExit(prepareSetup(options), f.dependencies);
+  expect(failureOf(exit)).toMatchObject({
+    _tag: "IOSIdentityRequiredError",
+    identity: {
       prefixSource: "clerk-registration",
       issues: [expect.stringContaining("Correct its ten-character prefix in the Clerk Dashboard")],
     },
   });
-  const report = await doctor(options, f.dependencies);
+  const report = await runNative(doctor(options), f.dependencies);
   expect(report.identity?.issues).toEqual([expect.stringContaining("invalid Apple App ID Prefix")]);
   expect(report.identity?.nativeApiEnabled).toBe(true);
   expect(f.state.events).toEqual([]);
   await expect(
-    prepareSetup(
-      { ...options, remote: { ...options.remote, appIdPrefix: "invalid-prefix" } },
+    runNative(
+      prepareSetup({ ...options, remote: { ...options.remote, appIdPrefix: "invalid-prefix" } }),
       f.dependencies,
     ),
   ).rejects.toThrow("Supply a valid ten-character Apple App ID Prefix");
@@ -671,14 +733,13 @@ test("invalid registered prefixes produce actionable identity diagnostics withou
 
 test("Doctor reads Native API and registrations without requiring or prompting for a prefix", async () => {
   const f = await discoveredFixture();
-  const report = await doctor(
-    { ...f.options, remote: { applicationId: identity.applicationId } },
-    {
-      ...f.dependencies,
-      promptIdentity: async () => {
-        throw new Error("Doctor must not prompt");
-      },
-    },
+  const report = await runNative(
+    doctor({
+      ...f.options,
+      remote: { applicationId: identity.applicationId },
+      promptIdentity: () => Effect.die(new Error("Doctor must not prompt")),
+    }),
+    f.dependencies,
   );
   expect(report.identity).toMatchObject({
     nativeApiEnabled: false,
@@ -691,15 +752,17 @@ test("Doctor reads Native API and registrations without requiring or prompting f
   expect(JSON.stringify(report)).not.toContain(key);
   expect(f.state.events).toEqual([]);
   const questions: (string | undefined)[][] = [];
-  const preview = await prepareSetup(
-    { ...f.options, remote: { applicationId: identity.applicationId } },
-    {
-      ...f.dependencies,
-      promptIdentity: async (field, _message, suggestion) => {
-        questions.push([field, suggestion]);
-        return identity.appIdPrefix;
-      },
-    },
+  const preview = await runNative(
+    prepareSetup({
+      ...f.options,
+      remote: { applicationId: identity.applicationId },
+      promptIdentity: (field, _message, suggestion) =>
+        Effect.sync(() => {
+          questions.push([field, suggestion]);
+          return identity.appIdPrefix;
+        }),
+    }),
+    f.dependencies,
   );
   expect(questions).toEqual([["appIdPrefix", "TEAMID1234"]]);
   expect(preview.remote?.context).toMatchObject({
@@ -711,22 +774,21 @@ test("Doctor reads Native API and registrations without requiring or prompting f
 test("macOS uses the signing team as the App ID Prefix without asking", async () => {
   const f = await fixture("macos");
   const original = f.dependencies.run;
-  f.dependencies.run = async (command, root, signal) => {
-    const rows = JSON.parse(await original(command, root, signal));
+  f.dependencies.run = async (command, root) => {
+    const rows = JSON.parse(await original(command, root));
     Object.assign(rows[0].buildSettings, {
       GENERATE_INFOPLIST_FILE: "YES",
       PRODUCT_BUNDLE_IDENTIFIER: identity.bundleIdentifier,
     });
     return JSON.stringify(rows);
   };
-  const preview = await prepareSetup(
-    { ...f.options, remote: { applicationId: identity.applicationId } },
-    {
-      ...f.dependencies,
-      promptIdentity: async () => {
-        throw new Error("macOS must not ask for the App ID Prefix");
-      },
-    },
+  const preview = await runNative(
+    prepareSetup({
+      ...f.options,
+      remote: { applicationId: identity.applicationId },
+      promptIdentity: () => Effect.die(new Error("macOS must not ask for the App ID Prefix")),
+    }),
+    f.dependencies,
   );
   expect(describePreview(preview).identity).toMatchObject({
     appIdPrefix: "TEAMID1234",
@@ -737,24 +799,26 @@ test("macOS uses the signing team as the App ID Prefix without asking", async ()
 test("without a prompt, one signing team supplies the App ID Prefix; differing teams don't", async () => {
   const f = await discoveredFixture();
   const options = { ...f.options, remote: { applicationId: identity.applicationId } };
-  expect(describePreview(await prepareSetup(options, f.dependencies)).identity).toMatchObject({
+  expect(
+    describePreview(await runNative(prepareSetup(options), f.dependencies)).identity,
+  ).toMatchObject({
     appIdPrefix: "TEAMID1234",
     prefixSource: "signing-team",
   });
 
   const original = f.dependencies.run;
-  f.dependencies.run = async (command, root, signal) => {
-    const output = await original(command, root, signal);
+  f.dependencies.run = async (command, root) => {
+    const output = await original(command, root);
     return command.includes("Release") ? output.replace("TEAMID1234", "OTHERTEAM1") : output;
   };
-  await expect(prepareSetup(options, f.dependencies)).rejects.toThrow();
+  await expect(runNative(prepareSetup(options), f.dependencies)).rejects.toThrow();
 });
 
 test("setup resolves preexisting dependencies only after inspection fails, then resolves the added SDK", async () => {
   const f = await discoveredFixture();
   const events: string[] = [];
   let failed = false;
-  const run: CommandRunner = async (command, root, signal) => {
+  const run: CommandRunner = async (command, root) => {
     if (command.includes("-resolvePackageDependencies")) {
       events.push("resolve");
       return "Resolved packages";
@@ -762,20 +826,24 @@ test("setup resolves preexisting dependencies only after inspection fails, then 
     events.push("inspect");
     if (!failed) {
       failed = true;
-      throw new XcodeCommandError(
-        "xcodebuild exited with code 74.",
+      throw new XcodeFailure(
         "xcodebuild: error: Could not resolve package dependencies: Missing package product 'ClerkKit'",
+        74,
       );
     }
-    return f.dependencies.run(command, root, signal);
+    return f.dependencies.run(command, root);
   };
   const progress: string[] = [];
-  const preview = await prepareSetup(
-    { ...f.options, resolvePackages: true, progress: (message) => progress.push(message) },
+  const preview = await runNative(
+    prepareSetup({
+      ...f.options,
+      resolvePackages: true,
+      progress: (message) => Effect.sync(() => void progress.push(message)),
+    }),
     { ...f.dependencies, run },
   );
   expect(events).toEqual(["inspect", "resolve", "inspect", "inspect"]);
-  const result = await applySetup(preview, { ...f.dependencies, run });
+  const result = await runNative(applySetup(preview), { ...f.dependencies, run });
   expect(result.packages).toBe("resolved");
   expect(events.at(-1)).toBe("resolve");
   expect(progress.some((message) => message.includes("Swift packages resolved"))).toBe(true);
@@ -788,18 +856,18 @@ const XCODE_RESOLVING_STDERR =
 test("package resolution waits for an open Xcode that is resolving the same packages", async () => {
   let attempts = 0;
   const run: CommandRunner = async () => {
-    if (++attempts < 3)
-      throw new XcodeCommandError("xcodebuild exited with code 74.", XCODE_RESOLVING_STDERR);
+    if (++attempts < 3) throw new XcodeFailure(XCODE_RESOLVING_STDERR, 74);
     return "Resolved packages";
   };
   const progress: string[] = [];
-  await resolvePackages(
-    "/tmp",
-    "App.xcodeproj",
-    run,
-    undefined,
-    (m) => progress.push(m),
-    [0, 0, 0],
+  await runNative(
+    resolvePackages(
+      "/tmp",
+      "App.xcodeproj",
+      (message) => Effect.sync(() => void progress.push(message)),
+      [0, 0, 0],
+    ),
+    { run },
   );
   expect(attempts).toBe(3);
   expect(progress).toContain(
@@ -812,81 +880,101 @@ test("package resolution says Xcode is still resolving when it never finishes", 
   let attempts = 0;
   const run: CommandRunner = async () => {
     attempts++;
-    throw new XcodeCommandError("xcodebuild exited with code 74.", XCODE_RESOLVING_STDERR);
+    throw new XcodeFailure(XCODE_RESOLVING_STDERR, 74);
   };
-  const error = await resolvePackages(
-    "/tmp",
-    "App.xcodeproj",
+  const message = await runNative(resolvePackages("/tmp", "App.xcodeproj", undefined, [0, 0]), {
     run,
-    undefined,
-    undefined,
-    [0, 0],
-  ).catch((e: unknown) => e);
+  }).then(
+    () => "",
+    (error: { message: string }) => error.message,
+  );
   expect(attempts).toBe(3);
-  expect(String(error)).toContain("Xcode is resolving this project's packages itself");
-  expect(String(error)).toContain("then run clerk init again");
-  expect(String(error)).not.toContain("Check network access");
+  expect(message).toContain("Xcode is resolving this project's packages itself");
+  expect(message).toContain("then run clerk init again");
+  expect(message).not.toContain("Check network access");
 });
 
 test("setup's handoff says Xcode is still resolving instead of blaming the network", async () => {
   const f = await discoveredFixture();
-  const run: CommandRunner = async (command, root, signal) => {
+  const original = f.dependencies.run;
+  const run: CommandRunner = async (command, root) => {
     if (command.includes("-resolvePackageDependencies"))
-      throw new XcodeCommandError("xcodebuild exited with code 74.", XCODE_RESOLVING_STDERR);
-    return f.dependencies.run(command, root, signal);
+      throw new XcodeFailure(XCODE_RESOLVING_STDERR, 74);
+    return original(command, root);
   };
-  const realResolve = xcode.resolvePackages;
-  const resolve = spyOn(xcode, "resolvePackages").mockImplementation(
-    (root, project, runner, signal, progress) =>
-      realResolve(root, project, runner, signal, progress, []),
+  const preview = await runNative(prepareSetup({ ...f.options, resolvePackages: true }), {
+    ...f.dependencies,
+    run,
+  });
+  // Setup waits on the clock between attempts, so move it along until setup is done.
+  const result = await runNative(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(applySetup(preview));
+      const clock = yield* Effect.forkChild(
+        Effect.forever(
+          TestClock.adjust("5 seconds").pipe(
+            Effect.andThen(TestClock.withLive(Effect.sleep("1 millis"))),
+          ),
+        ),
+      );
+      const value = yield* Fiber.join(fiber);
+      yield* Fiber.interrupt(clock);
+      return value;
+    }),
+    { ...f.dependencies, run },
   );
-  try {
-    const preview = await prepareSetup(
-      { ...f.options, resolvePackages: true },
-      { ...f.dependencies, run },
-    );
-    const result = await applySetup(preview, { ...f.dependencies, run });
-    expect(result.packages).toBe("incomplete");
-    expect(result.message).toContain("Xcode is resolving this project's packages itself");
-    const step = result.handoff.remaining.find((item) => item.id === "swift-packages");
-    expect(step?.detail).toContain("Xcode is still resolving this project's Swift packages");
-    expect(step?.detail).toContain("then run clerk init again");
-    expect(JSON.stringify(result.handoff)).not.toContain("network");
-  } finally {
-    resolve.mockRestore();
-  }
+  expect(result.packages).toBe("incomplete");
+  expect(result.message).toContain("Xcode is resolving this project's packages itself");
+  const step = result.handoff.remaining.find((item) => item.id === "swift-packages");
+  expect(step?.detail).toContain("Xcode is still resolving this project's Swift packages");
+  expect(step?.detail).toContain("then run clerk init again");
+  expect(JSON.stringify(result.handoff)).not.toContain("network");
 });
 
 test("package resolution doesn't retry other failures", async () => {
   let attempts = 0;
   const run: CommandRunner = async () => {
     attempts++;
-    throw new XcodeCommandError(
-      "xcodebuild exited with code 74.",
+    throw new XcodeFailure(
       "xcodebuild: error: Could not resolve package dependencies: network unavailable",
+      74,
     );
   };
-  const error = await resolvePackages(
-    "/tmp",
-    "App.xcodeproj",
+  const message = await runNative(resolvePackages("/tmp", "App.xcodeproj", undefined, [0, 0]), {
     run,
-    undefined,
-    undefined,
-    [0, 0],
-  ).catch((e: unknown) => e);
+  }).then(
+    () => "",
+    (error: { message: string }) => error.message,
+  );
   expect(attempts).toBe(1);
-  expect(String(error)).toContain("Check network access");
+  expect(message).toContain("Check network access");
 });
 
 test("package resolution stops waiting when cancelled", async () => {
-  const controller = new AbortController();
   const run: CommandRunner = async () => {
-    setTimeout(() => controller.abort(new Error("cancelled")), 0);
-    throw new XcodeCommandError("xcodebuild exited with code 74.", XCODE_RESOLVING_STDERR);
+    throw new XcodeFailure(XCODE_RESOLVING_STDERR, 74);
   };
-  await expect(
-    resolvePackages("/tmp", "App.xcodeproj", run, controller.signal, undefined, [60_000]),
-  ).rejects.toThrow("cancelled");
+  const exit = await runNative(
+    Effect.gen(function* () {
+      const waiting = yield* Deferred.make<void>();
+      const fiber = yield* Effect.forkChild(
+        resolvePackages(
+          "/tmp",
+          "App.xcodeproj",
+          (message) =>
+            message.includes("waiting for it to finish")
+              ? Deferred.succeed(waiting, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+          ["60 seconds"],
+        ),
+      );
+      yield* Deferred.await(waiting);
+      yield* Fiber.interrupt(fiber);
+      return yield* Fiber.await(fiber);
+    }),
+    { run },
+  );
+  expect(Exit.hasInterrupts(exit)).toBe(true);
 });
 
 test("inspection failures unrelated to packages do not trigger package resolution", async () => {
@@ -894,26 +982,26 @@ test("inspection failures unrelated to packages do not trigger package resolutio
   const events: string[] = [];
   const run: CommandRunner = async (command) => {
     events.push(command.includes("-resolvePackageDependencies") ? "resolve" : "inspect");
-    throw new XcodeCommandError(
-      "xcodebuild exited with code 69.",
-      "You have not agreed to the Xcode license agreements.",
-    );
+    throw new XcodeFailure("You have not agreed to the Xcode license agreements.", 69);
   };
   await expect(
-    prepareSetup({ ...f.options, resolvePackages: true }, { ...f.dependencies, run }),
+    runNative(prepareSetup({ ...f.options, resolvePackages: true }), { ...f.dependencies, run }),
   ).rejects.toThrow("Xcode license");
   expect(events).toEqual(["inspect"]);
 });
 
 test("package failure keeps SDK edits, still registers the app, and redacts credentials", async () => {
   const f = await fixture();
-  const preview = await prepareSetup({ ...f.options, resolvePackages: true }, f.dependencies);
-  const result = await applySetup(preview, {
+  const preview = await runNative(
+    prepareSetup({ ...f.options, resolvePackages: true }),
+    f.dependencies,
+  );
+  const result = await runNative(applySetup(preview), {
     ...f.dependencies,
     run: async () => {
-      throw new XcodeCommandError(
-        "xcodebuild exited with code 74.",
+      throw new XcodeFailure(
         "Failed to clone https://octo:ghp_secret@github.com/acme/private.git",
+        74,
       );
     },
   });
@@ -926,47 +1014,47 @@ test("package failure keeps SDK edits, still registers the app, and redacts cred
 
 test("a Bundle ID read from Xcode still registers when the added package can't resolve", async () => {
   const f = await discoveredFixture();
-  const preview = await prepareSetup(
-    {
+  const preview = await runNative(
+    prepareSetup({
       ...f.options,
       resolvePackages: true,
       remote: { applicationId: identity.applicationId, appIdPrefix: identity.appIdPrefix },
-    },
+    }),
     f.dependencies,
   );
   // Like real Xcode: once the project references the unresolved package, settings fail too.
   const original = f.dependencies.run;
-  const run: CommandRunner = async (command, root, signal) => {
-    const packageAdded = (await readFile(f.path, "utf8")).includes("clerk-ios");
+  const run: CommandRunner = async (command, root) => {
+    const packageAdded = (await f.project.read(f.path)).includes("clerk-ios");
     if (command.includes("-resolvePackageDependencies") || packageAdded)
-      throw new XcodeCommandError(
-        "xcodebuild exited with code 74.",
+      throw new XcodeFailure(
         "Could not resolve package dependencies: a resolved file is required",
+        74,
       );
-    return original(command, root, signal);
+    return original(command, root);
   };
-  const result = await applySetup(preview, { ...f.dependencies, run });
+  const result = await runNative(applySetup(preview), { ...f.dependencies, run });
   expect(result).toMatchObject({ local: "updated", packages: "incomplete", remote: "verified" });
   expect(f.state.events).toEqual(["register", "enable"]);
 });
 
 test("a Bundle ID changed after the preview is not registered", async () => {
   const f = await discoveredFixture();
-  const preview = await prepareSetup(
-    {
+  const preview = await runNative(
+    prepareSetup({
       ...f.options,
       remote: { applicationId: identity.applicationId, appIdPrefix: identity.appIdPrefix },
-    },
+    }),
     f.dependencies,
   );
   // As if an xcconfig changed PRODUCT_BUNDLE_IDENTIFIER while the user reviewed the preview.
   const original = f.dependencies.run;
-  const run: CommandRunner = async (command, root, signal) => {
-    const rows = JSON.parse(await original(command, root, signal));
+  const run: CommandRunner = async (command, root) => {
+    const rows = JSON.parse(await original(command, root));
     rows[0].buildSettings.PRODUCT_BUNDLE_IDENTIFIER = "com.example.Changed";
     return JSON.stringify(rows);
   };
-  const result = await applySetup(preview, { ...f.dependencies, run });
+  const result = await runNative(applySetup(preview), { ...f.dependencies, run });
   expect(result.remote).toBe("incomplete");
   expect(result.message).toContain("Bundle ID changed after the preview");
   expect(f.state.events).toEqual([]);
@@ -976,16 +1064,13 @@ test("inspection-only planning never retries through a package download", async 
   const f = await fixture();
   const calls: string[][] = [];
   await expect(
-    prepareSetup(
-      { ...f.options, resolvePackages: true, inspectOnly: true },
-      {
-        ...f.dependencies,
-        run: async (command) => {
-          calls.push(command);
-          throw new Error("Missing checkout");
-        },
+    runNative(prepareSetup({ ...f.options, resolvePackages: true, inspectOnly: true }), {
+      ...f.dependencies,
+      run: async (command) => {
+        calls.push(command);
+        throw new Error("Missing checkout");
       },
-    ),
+    }),
   ).rejects.toThrow("Missing checkout");
   expect(calls.some((command) => command.includes("-resolvePackageDependencies"))).toBe(false);
 });

@@ -1,23 +1,34 @@
-import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { expect, test } from "bun:test";
+import type { ResolvedProfile } from "../../lib/config.ts";
+import { useCaptureLog } from "../../test/lib/stubs.ts";
 import { runAndroidDoctorChecks } from "./android.ts";
-import type { DoctorContext } from "./types.ts";
-import { createAndroidFixture, fakeNativeAPI, keystore } from "../init/android/test-helpers.ts";
+import {
+  androidProject,
+  createAndroidFixture,
+  fakeNativeAPI,
+  keystore,
+  projectAt,
+  runAndroid,
+  writeProjectFile,
+} from "../init/android/test-helpers.ts";
 
-const roots: string[] = [];
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+useCaptureLog();
+
+const linked = (root: string): ResolvedProfile => ({
+  path: root,
+  resolvedVia: "directory",
+  availableRemote: undefined,
+  profile: { workspaceId: "", appId: "app_test", instances: { development: "ins_test" } },
 });
-
-const unlinked = { getProfile: async () => undefined } as unknown as DoctorContext;
 
 test("several application modules report the selection and the module remedy", async () => {
   const root = await createAndroidFixture();
-  roots.push(root);
-  await Bun.$`cp -R ${join(root, "app")} ${join(root, "tv")}`.quiet();
-  const [result] = await runAndroidDoctorChecks(unlinked, { root });
+  // A second module, a copy of app/.
+  const { files } = projectAt(root);
+  for (const [path, contents] of Object.entries({ ...files }))
+    if (path.startsWith(`${root}/app/`))
+      files[path.replace(`${root}/app/`, `${root}/tv/`)] = contents;
+  const [result] = await runAndroid(runAndroidDoctorChecks(undefined, { root }), { root });
   expect(result).toMatchObject({ name: "Android project", status: "fail" });
   expect(result?.message).toContain("could not be inspected");
   expect(result?.message).toContain("app, tv");
@@ -33,8 +44,9 @@ test.each([
   [
     "an unused catalog entry below the baseline",
     async (root: string) => {
-      await Bun.write(
-        join(root, "gradle/libs.versions.toml"),
+      writeProjectFile(
+        root,
+        "gradle/libs.versions.toml",
         '[libraries]\nclerk-api = { module = "com.clerk:clerk-android-api", version = "1.0.0" }\n',
       );
     },
@@ -43,12 +55,15 @@ test.each([
 ])(
   "an unsupported layout (%s) reports its reason, not the module remedy",
   async (_, arrange, reason) => {
-    const root = reason.startsWith("No Android")
-      ? await mkdtemp(join(tmpdir(), "clerk-doctor-android-"))
-      : await createAndroidFixture();
-    roots.push(root);
+    let root: string;
+    if (reason.startsWith("No Android")) {
+      // An empty folder: there is no Gradle module to inspect.
+      const project = androidProject();
+      await project.mkdir(project.root);
+      root = project.root;
+    } else root = await createAndroidFixture();
     await arrange(root);
-    const results = await runAndroidDoctorChecks(unlinked, { root });
+    const results = await runAndroid(runAndroidDoctorChecks(undefined, { root }), { root });
     expect(results).toHaveLength(1);
     expect(results[0]).toMatchObject({ name: "Android project", status: "fail" });
     expect(results[0]?.message).toContain(reason);
@@ -61,14 +76,14 @@ test.each([
 
 test("the engine's checks are reported with remedies, keeping local checks when Clerk fails", async () => {
   const root = await createAndroidFixture();
-  roots.push(root);
-  const ctx = {
-    getProfile: async () => ({ profile: { appId: "app_test" } }),
-  } as unknown as DoctorContext;
   const { api, state } = fakeNativeAPI();
   state.wrongApp = true;
-  const results = await runAndroidDoctorChecks(ctx, { root }, { api, debugKeystore: keystore() });
+  const results = await runAndroid(runAndroidDoctorChecks(linked(root), { root }), {
+    root,
+    api,
+    debugKeystore: keystore(),
+  });
   expect(results.map((result) => result.name)).toContain("Clerk initialization");
   expect(results.at(-1)).toMatchObject({ name: "Clerk native settings", status: "warn" });
-  for (const result of results) if (result.status !== "pass") expect(result.remedy).toBeTruthy();
+  expect(results.filter((result) => result.status !== "pass" && !result.remedy)).toEqual([]);
 });

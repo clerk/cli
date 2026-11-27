@@ -30,15 +30,16 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { mkdir, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { Effect, FileSystem, Option } from "effect";
+import { Environment } from "../../lib/environment.ts";
+import { Log } from "../../lib/log.ts";
 import {
   CLERK_CACHE_DIR,
   FEEDBACK_DAILY_LIMIT,
   FEEDBACK_SENDS_FILE_NAME,
   FEEDBACK_WINDOW_MS,
 } from "../../startup/constants.ts";
-import { log } from "../../lib/log.ts";
 
 export type FeedbackSend = {
   /** Epoch milliseconds. */
@@ -53,20 +54,18 @@ export type RateLimitVerdict =
   | { allowed: true }
   | { allowed: false; reason: "daily_limit" | "repeat" };
 
-let overrideDir: string | undefined;
-
 /**
- * Test-only: keep the sends file out of the real cache directory, which the
- * cache-dir constant fixes at module load from the environment. Pass undefined
- * to reset.
+ * The sends file: in `CLERK_CONFIG_DIR`'s cache directory when it is set,
+ * else in the platform cache directory.
  */
-export function _setFeedbackCacheDir(dir: string | undefined): void {
-  overrideDir = dir;
-}
-
-function sendsFile(): string {
-  return join(overrideDir ?? CLERK_CACHE_DIR, FEEDBACK_SENDS_FILE_NAME);
-}
+export const feedbackSendsFile = Effect.gen(function* () {
+  const { configDir } = yield* Environment;
+  const cacheDir = Option.match(configDir, {
+    onNone: () => CLERK_CACHE_DIR,
+    onSome: (dir) => join(dir, "cache"),
+  });
+  return join(cacheDir, FEEDBACK_SENDS_FILE_NAME);
+});
 
 function isFeedbackSend(value: unknown): value is FeedbackSend {
   if (!value || typeof value !== "object") return false;
@@ -80,36 +79,52 @@ function isFeedbackSend(value: unknown): value is FeedbackSend {
 }
 
 /**
- * Sends inside the window, oldest first; anything unreadable is dropped. The
- * window ends at `now` or at the newest recorded send, whichever is later: a
- * clock that jumped backwards makes recent sends look like the future, and
- * dropping them, or measuring the window from the earlier clock, would wipe
- * the cap. A record more than one window ahead of now is ignored: it was
- * written while the clock ran far ahead, and counting it would block reports
- * until real time caught up.
+ * The sends in `data` inside the window, oldest first; anything unreadable
+ * is dropped. The window ends at `now` or at the newest recorded send,
+ * whichever is later: a clock that jumped backwards makes recent sends look
+ * like the future, and dropping them, or measuring the window from the
+ * earlier clock, would wipe the cap. A record more than one window ahead of
+ * now is ignored: it was written while the clock ran far ahead, and counting
+ * it would block reports until real time caught up.
  */
-export async function readRecentFeedbackSends(now: number = Date.now()): Promise<FeedbackSend[]> {
-  const path = sendsFile();
+function recentSendsIn(data: unknown, now: number): FeedbackSend[] {
+  const sends = (data as { sends?: unknown } | null)?.sends;
+  if (!Array.isArray(sends)) return [];
+  const valid = sends
+    .filter(isFeedbackSend)
+    .filter((send) => send.sentAt - now <= FEEDBACK_WINDOW_MS);
+  const windowEnd = valid.reduce((latest, send) => Math.max(latest, send.sentAt), now);
+  return valid
+    .filter((send) => windowEnd - send.sentAt < FEEDBACK_WINDOW_MS)
+    .sort((a, b) => a.sentAt - b.sentAt);
+}
+
+/**
+ * Sends inside the window ending at `now` (see {@link recentSendsIn}). A
+ * missing or unreadable file is empty.
+ */
+export const readRecentFeedbackSends = Effect.fn("feedback.readRecentSends")(function* (
+  now: number,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const log = yield* Log;
+  const path = yield* feedbackSendsFile;
+  const text = yield* fs.readFileString(path).pipe(
+    Effect.map(Option.some),
+    Effect.catch((error) =>
+      error.reason._tag === "NotFound"
+        ? Effect.succeedNone
+        : log.debug(`feedback: failed to read ${path}: ${error}`).pipe(Effect.as(Option.none())),
+    ),
+  );
+  if (Option.isNone(text)) return [];
   try {
-    // No exists() first: a Bun.file handle keeps the size it first saw, so a
-    // file another send replaced in between reads cut short.
-    const data: unknown = await Bun.file(path).json();
-    const sends = (data as { sends?: unknown })?.sends;
-    if (!Array.isArray(sends)) return [];
-    const valid = sends
-      .filter(isFeedbackSend)
-      .filter((send) => send.sentAt - now <= FEEDBACK_WINDOW_MS);
-    const windowEnd = valid.reduce((latest, send) => Math.max(latest, send.sentAt), now);
-    return valid
-      .filter((send) => windowEnd - send.sentAt < FEEDBACK_WINDOW_MS)
-      .sort((a, b) => a.sentAt - b.sentAt);
+    return recentSendsIn(JSON.parse(text.value), now);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      log.debug(`feedback: failed to read ${path}: ${error}`);
-    }
+    yield* log.debug(`feedback: failed to read ${path}: ${error}`);
     return [];
   }
-}
+});
 
 export function checkFeedbackRateLimit(
   recent: FeedbackSend[],
@@ -132,17 +147,25 @@ export function checkFeedbackRateLimit(
 }
 
 /** Append one attempted send, pruning anything outside the window (measured as {@link readRecentFeedbackSends} does). Best effort. */
-export async function recordFeedbackSend(send: FeedbackSend): Promise<void> {
-  const path = sendsFile();
+export const recordFeedbackSend = Effect.fn("feedback.recordSend")(function* (send: FeedbackSend) {
+  const fs = yield* FileSystem.FileSystem;
+  const log = yield* Log;
+  const path = yield* feedbackSendsFile;
   const temp = `${path}.${process.pid}-${randomUUID()}.tmp`;
-  try {
-    const recent = await readRecentFeedbackSends(send.sentAt);
-    await mkdir(dirname(path), { recursive: true });
-    await Bun.write(temp, JSON.stringify({ sends: [...recent, send] }));
-    await rename(temp, path);
-    log.debug(`feedback: recorded send in ${path}`);
-  } catch (error) {
-    await rm(temp, { force: true }).catch(() => {});
-    log.debug(`feedback: failed to write ${path}: ${error}`);
-  }
-}
+  yield* Effect.gen(function* () {
+    const recent = yield* readRecentFeedbackSends(send.sentAt);
+    yield* fs.makeDirectory(dirname(path), { recursive: true });
+    yield* fs.writeFileString(temp, JSON.stringify({ sends: [...recent, send] }));
+    yield* fs.rename(temp, path);
+    yield* log.debug(`feedback: recorded send in ${path}`);
+  }).pipe(
+    Effect.catch((error) =>
+      fs
+        .remove(temp, { force: true })
+        .pipe(
+          Effect.ignore,
+          Effect.andThen(log.debug(`feedback: failed to write ${path}: ${error}`)),
+        ),
+    ),
+  );
+});

@@ -1,4 +1,8 @@
-import { log } from "../../../lib/log.ts";
+import { Effect, Stream } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { failureMessage } from "../../../lib/errors.ts";
+import { HostCapability } from "../../../lib/host-execution.ts";
+import { Log } from "../../../lib/log.ts";
 import { TEAM_ID } from "./starter-project.ts";
 import type { Inspection } from "./xcode.ts";
 
@@ -15,28 +19,38 @@ export interface XcodeDefaults {
   bundleIdentifierPrefix?: string;
 }
 
-function exportXcodeDefaults(): Buffer | undefined {
-  const exported = Bun.spawnSync(["defaults", "export", "com.apple.dt.Xcode", "-"], {
-    stdout: "pipe",
-    stderr: "ignore",
-    timeout: 10_000,
-  });
-  return exported.exitCode === 0 ? exported.stdout : undefined;
-}
+/** Runs `command` with `stdin` piped in, answering its stdout, or undefined when it fails. */
+const output = (command: string[], stdin?: Uint8Array) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const handle = yield* spawner.spawn(
+        ChildProcess.make(command[0]!, command.slice(1), {
+          stdin: stdin ? Stream.make(stdin) : "ignore",
+          stderr: "ignore",
+        }),
+      );
+      const [chunks, exitCode] = yield* Effect.all(
+        [Stream.runCollect(handle.stdout), handle.exitCode],
+        { concurrency: "unbounded" },
+      );
+      return exitCode === 0 ? Buffer.concat(Array.from(chunks)) : undefined;
+    }),
+  ).pipe(Effect.timeoutOrElse({ duration: "10 seconds", orElse: () => Effect.succeed(undefined) }));
 
 // Extracting one key at a time keeps a value JSON can't express elsewhere in the plist from failing the read.
 // plutil's `json` format needs a collection, so strings use `raw`.
-function extract(plist: Buffer, key: string, format: "json" | "raw"): unknown {
-  const extracted = Bun.spawnSync(["plutil", "-extract", key, format, "-o", "-", "-"], {
-    stdin: plist,
-    stdout: "pipe",
-    stderr: "ignore",
-    timeout: 10_000,
-  });
-  if (extracted.exitCode !== 0) return undefined;
-  const output = extracted.stdout.toString();
-  return format === "json" ? JSON.parse(output) : output.trim();
-}
+const extract = Effect.fnUntraced(function* (
+  plist: Uint8Array,
+  key: string,
+  format: "json" | "raw",
+) {
+  const extracted = yield* output(["plutil", "-extract", key, format, "-o", "-", "-"], plist);
+  if (!extracted) return undefined;
+  const text = extracted.toString();
+  if (format === "raw") return text.trim();
+  return yield* Effect.try({ try: (): unknown => JSON.parse(text), catch: (cause) => cause });
+});
 
 /** Parses Xcode's `IDEProvisioningTeamByIdentifier`: teams keyed by signed-in account. */
 export function parseTeams(value: unknown, lastSelected?: string): AppleTeam[] {
@@ -63,44 +77,47 @@ export function parseTeams(value: unknown, lastSelected?: string): AppleTeam[] {
   );
 }
 
-let cachedDefaults: XcodeDefaults | undefined;
-
 /**
- * The teams and Organization Identifier from Xcode's settings, read without changing them. Read
- * once per command: it starts several processes, and starter, setup, and doctor all need it.
+ * The teams and Organization Identifier from Xcode's settings, read without
+ * changing them. Without Xcode there are none. The `Xcode` service reads them
+ * once per command: it starts several processes, and starter, setup, and
+ * doctor all need them.
  */
-export function readXcodeDefaults(): XcodeDefaults {
-  cachedDefaults ??= loadXcodeDefaults();
-  return cachedDefaults;
-}
-
-function loadXcodeDefaults(): XcodeDefaults {
-  if (process.platform !== "darwin") return { teams: [] };
-  try {
-    const plist = exportXcodeDefaults();
-    if (!plist) return { teams: [] };
-    const lastSelected = extract(plist, "IDEProvisioningTeamManagerLastSelectedTeamID", "raw");
-    const prefix = extract(plist, "IDETemplateOptions.bundleIdentifierPrefix", "raw");
+export const loadXcodeDefaults = Effect.fn("ios.loadXcodeDefaults")(function* () {
+  if (!(yield* (yield* HostCapability).xcode)) return { teams: [] } satisfies XcodeDefaults;
+  return yield* Effect.gen(function* () {
+    const plist = yield* output(["defaults", "export", "com.apple.dt.Xcode", "-"]);
+    if (!plist) return { teams: [] } satisfies XcodeDefaults;
+    const lastSelected = yield* extract(
+      plist,
+      "IDEProvisioningTeamManagerLastSelectedTeamID",
+      "raw",
+    );
+    const prefix = yield* extract(plist, "IDETemplateOptions.bundleIdentifierPrefix", "raw");
     return {
       teams: parseTeams(
-        extract(plist, "IDEProvisioningTeamByIdentifier", "json"),
+        yield* extract(plist, "IDEProvisioningTeamByIdentifier", "json"),
         typeof lastSelected === "string" ? lastSelected : undefined,
       ),
       bundleIdentifierPrefix:
         typeof prefix === "string" && /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*$/.test(prefix)
           ? prefix
           : undefined,
-    };
-  } catch (error) {
-    log.debug(`Could not read Xcode settings: ${String(error)}`);
-    return { teams: [] };
-  }
-}
+    } satisfies XcodeDefaults;
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.as(
+        Log.use((log) => log.debug(`Could not read Xcode settings: ${failureMessage(error)}`)),
+        { teams: [] } satisfies XcodeDefaults,
+      ),
+    ),
+  );
+});
 
 /** Whether a team signing the app is one Xcode's account list marks as a Personal Team. */
-export function signedByPersonalTeam(inspection: Inspection, teams?: AppleTeam[]): boolean {
+export function signedByPersonalTeam(inspection: Inspection, teams: AppleTeam[]): boolean {
   const ids = new Set(inspection.contexts.map((context) => context.settings.DEVELOPMENT_TEAM));
   ids.delete(undefined);
   if (!ids.size) return false;
-  return (teams ?? readXcodeDefaults().teams).some((team) => team.personal && ids.has(team.id));
+  return teams.some((team) => team.personal && ids.has(team.id));
 }

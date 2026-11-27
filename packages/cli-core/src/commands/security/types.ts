@@ -114,12 +114,16 @@ export interface AuditReport {
 
 export interface AuditOptions {
   app?: string;
+  /** The project directory; the process's when unset. */
+  cwd?: string;
   instance?: string;
   json?: boolean;
 }
 
 export interface FixOptions {
   app?: string;
+  /** The project directory; the process's when unset. */
+  cwd?: string;
   instance?: string;
   all?: boolean;
   dryRun?: boolean;

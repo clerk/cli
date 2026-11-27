@@ -7,101 +7,74 @@
  * write, and never branch on `kind` themselves.
  */
 
+import { Effect } from "effect";
 import { withApiContext } from "../../lib/errors.ts";
 import type { InstanceTarget } from "../../lib/keyless-target.ts";
-import { fetchInstanceConfig, patchInstanceConfig, putInstanceConfig } from "../../lib/plapi.ts";
+import { Plapi } from "../../lib/plapi.ts";
+import type { ConfigMethod, WriteResult } from "./io-types.ts";
 import {
-  assertKeylessPayload,
-  patchKeylessConfig,
-  readCurrentGroups,
-  withClaimedWording,
-  type KeylessWriteVerification,
+  assertKeylessPayloadEffect,
+  patchKeylessConfigEffect,
+  readKeylessGroups,
 } from "./keyless.ts";
-
-export type ConfigMethod = "PUT" | "PATCH";
-
-export interface WriteResult {
-  /** What the API reported back — printed to the user as-is. */
-  body: Record<string, unknown>;
-  /**
-   * Only present for a keyless write. An account write's response body IS the
-   * config document, trusted outright; a keyless write only gets a 200/204
-   * meaning "request accepted", so what actually landed is checked separately.
-   */
-  verification?: KeylessWriteVerification;
-}
 
 /**
  * Rejects a payload the target can't accept, before any diff is printed or any
  * prompt is shown. Only the keyless path constrains the payload — the account
  * API validates the document server-side.
  */
-export async function assertPayloadWritable(
+export const assertPayloadWritable = Effect.fn("config.assertPayloadWritable")(function* (
   target: InstanceTarget,
   payload: Record<string, unknown>,
-): Promise<void> {
-  if (target.kind === "keyless") {
-    await withClaimedWording(target.keyless, (claimed) => assertKeylessPayload(payload, claimed));
-  }
-}
+) {
+  if (target.kind === "keyless") yield* assertKeylessPayloadEffect(target.keyless, payload);
+});
 
 /**
- * Current configuration, limited to what the write will touch.
- *
- * The account API returns one document regardless of `scope`. The keyless API
- * has no document, so `scope` selects which resources to read — passing the
- * pending payload keeps the read to the groups being diffed.
+ * Current configuration, limited to what the write will touch. The account
+ * API returns one document regardless of `scope`; the keyless API reads only
+ * the groups `scope` names.
  */
-export async function readInstanceConfig(
+export const readInstanceConfig = Effect.fn("config.readInstanceConfig")(function* (
   target: InstanceTarget,
   scope: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
-  if (target.kind === "keyless") return readCurrentGroups(target.keyless, scope);
+) {
+  if (target.kind === "keyless") return yield* readKeylessGroups(target.keyless, scope);
 
-  return withApiContext(
-    fetchInstanceConfig(target.ctx.appId, target.ctx.instanceId),
-    "Failed to fetch current config",
-  );
-}
+  const plapi = yield* Plapi;
+  return yield* plapi
+    .fetchInstanceConfig(target.ctx.appId, target.ctx.instanceId)
+    .pipe(withApiContext("Failed to fetch current config"));
+});
 
-/**
- * Server-side dry run is a Platform API feature. The Backend API has no
- * equivalent, so a keyless preview can only be produced locally.
- */
-export function supportsServerDryRun(target: InstanceTarget): boolean {
-  return target.kind === "account";
-}
-
-export const LOCAL_DRY_RUN_MESSAGE = "[dry-run] Nothing sent — no changes applied";
-
-export async function writeInstanceConfig(
+export const writeInstanceConfig = Effect.fn("config.writeInstanceConfig")(function* (
   target: InstanceTarget,
   payload: Record<string, unknown>,
   options: {
-    method: ConfigMethod;
-    destructive?: boolean;
-    dryRun?: boolean;
-    failureContext: string;
+    readonly method: ConfigMethod;
+    readonly destructive?: boolean;
+    readonly dryRun?: boolean;
+    readonly failureContext: string;
   },
-): Promise<WriteResult> {
+) {
   if (target.kind === "keyless") {
     // PUT is rejected before reaching here: there is no full document to
     // replace when the instance is addressed by its own key. The payload was
     // validated by `assertPayloadWritable` before the diff was shown.
-    const { applied, verification } = await patchKeylessConfig(
+    const { applied, verification } = yield* patchKeylessConfigEffect(
       target.keyless,
       payload as Record<string, Record<string, unknown>>,
     );
-    return { body: applied, verification };
+    const result: WriteResult = { body: applied, verification };
+    return result;
   }
 
-  const apiFn = options.method === "PUT" ? putInstanceConfig : patchInstanceConfig;
-  const body = await withApiContext(
-    apiFn(target.ctx.appId, target.ctx.instanceId, payload, {
-      destructive: options.destructive,
-      dryRun: options.dryRun,
-    }),
-    options.dryRun ? "Dry-run failed" : options.failureContext,
-  );
-  return { body };
-}
+  const plapi = yield* Plapi;
+  const write = options.method === "PUT" ? plapi.putInstanceConfig : plapi.patchInstanceConfig;
+  const body = yield* write(target.ctx.appId, target.ctx.instanceId, payload, {
+    destructive: options.destructive,
+    dryRun: options.dryRun,
+  }).pipe(withApiContext(options.dryRun ? "Dry-run failed" : options.failureContext));
+  const result: WriteResult = { body };
+  return result;
+});

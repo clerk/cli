@@ -12,7 +12,7 @@ import { afterAll } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { REPOSITORY_GIT_VARIABLES } from "../commands/init/native/files.ts";
+import { REPOSITORY_GIT_VARIABLES } from "../startup/git-env.ts";
 import { MCP_CLIENT_ENV_VARS } from "./lib/mcp-client-env.ts";
 
 // A temp dir per test file, so files running concurrently (or several `bun run test` processes)
@@ -32,10 +32,11 @@ process.env.GIT_CEILING_DIRECTORIES = dirname(dir);
 // These env vars relocate the configs the MCP clients read and write
 // (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `HERMES_HOME`,
 // `HERMES_DATA_DIR_SUFFIX`) or the base directories some of them resolve
-// under (`XDG_CONFIG_HOME`, `APPDATA`, `LOCALAPPDATA`). A test that redirects
-// homedir but inherits a developer's own value would operate on their real
-// config files — including deleting them — so clear them all before any test
-// code runs. Tests that need one set it explicitly (see `useCleanMcpClientEnv`).
+// under (`XDG_CONFIG_HOME`, `APPDATA`, `LOCALAPPDATA`). A test whose fake
+// platform inherits `process.env` (the integration harness) and reaches a
+// real filesystem would otherwise operate on a developer's real config files
+// — including deleting them — so clear them all before any test code runs.
+// MCP tests pass the ones they need in the fake platform's `env`.
 for (const key of MCP_CLIENT_ENV_VARS) delete process.env[key];
 
 // A developer's own CLERK_* settings change what the CLI resolves: credentials and API URLs

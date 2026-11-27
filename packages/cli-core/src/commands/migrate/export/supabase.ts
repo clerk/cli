@@ -10,12 +10,13 @@
  * the bcrypt digests across.
  */
 
-import { log } from "../../../lib/log.ts";
-import { withGutter, withSpinner } from "../../../lib/spinner.ts";
+import { Effect } from "effect";
+import { Log } from "../../../lib/log.ts";
+import { Output } from "../../../lib/ui.ts";
 import type { UserLine } from "../lib/run-store.ts";
 import { printTarget } from "../lib/target.ts";
 import { exportValue, type DbClient } from "../lib/db.ts";
-import { finishExport, startExportRun } from "./shared.ts";
+import { finishExport, runExport, startExportRun } from "./shared.ts";
 import {
   resolveDbUrl,
   withDbConnection,
@@ -102,9 +103,7 @@ function normalizeRow(row: SupabaseRow): Record<string, unknown> {
  * reads the file whole too, so streaming this side alone would buy nothing;
  * page both (keyset on `created_at, id`) if a project's users outgrow memory.
  */
-export async function fetchSupabaseUsers(client: DbClient): Promise<SupabaseRow[]> {
-  return client.query<SupabaseRow>(EXPORT_QUERY);
-}
+export const fetchSupabaseUsers = (client: DbClient) => client.query<SupabaseRow>(EXPORT_QUERY);
 
 export function buildSupabaseExport(
   rows: SupabaseRow[],
@@ -157,23 +156,37 @@ export const SUPABASE_DB = {
   dialect: "postgres",
 } as const satisfies ResolveConfig;
 
-export async function exportSupabase(options: DbExportOptions): Promise<void> {
-  const dbUrl = await resolveDbUrl(options, SUPABASE_DB);
+export const exportSupabaseProgram = Effect.fn("migrate.export.supabase")(function* (
+  options: DbExportOptions,
+) {
+  const log = yield* Log;
+  const output = yield* Output;
+  const dbUrl = yield* resolveDbUrl(options, SUPABASE_DB);
 
-  await withGutter("Exporting users from Supabase", async () => {
-    if (!options.json) printTarget({ platform: "supabase" });
-    const rows = await withDbConnection(dbUrl, SUPABASE_DB, options, async (client) =>
-      withSpinner("Reading auth.users...", async () => fetchSupabaseUsers(client)),
-    );
-
-    const run = await startExportRun(options, { platform: "supabase" });
-    const { users, coverage } = buildSupabaseExport(rows, run.append);
-    finishExport({ run, options, users, coverage });
-
-    if (users.length > 0) {
-      log.info(
-        "Password hashes are included — this is why the export reads the database rather than the Admin API.",
+  return yield* output.withGutter(
+    "Exporting users from Supabase",
+    Effect.gen(function* () {
+      if (!options.json) yield* printTarget({ platform: "supabase" });
+      const rows = yield* withDbConnection(dbUrl, SUPABASE_DB, options, (client) =>
+        output.withSpinner("Reading auth.users...", fetchSupabaseUsers(client)),
       );
-    }
-  });
+
+      const run = yield* startExportRun(options, { platform: "supabase" });
+      const lines: UserLine[] = [];
+      const { users, coverage } = buildSupabaseExport(rows, (line) => lines.push(line));
+      for (const line of lines) yield* run.append(line);
+      const finished = yield* finishExport({ run, options, users, coverage });
+
+      if (users.length > 0) {
+        yield* log.info(
+          "Password hashes are included — this is why the export reads the database rather than the Admin API.",
+        );
+      }
+      return finished;
+    }),
+  );
+});
+
+export async function exportSupabase(options: DbExportOptions): Promise<void> {
+  await runExport(exportSupabaseProgram(options));
 }

@@ -1,5 +1,5 @@
 import { test, expect, describe } from "bun:test";
-import { isEnabled, isRequired, enabledAttributes } from "./attributes.ts";
+import { isEnabled, isRequired } from "./attributes.ts";
 import type { UserSettingsJSON } from "@clerk/shared/types";
 
 const settings = {
@@ -24,9 +24,5 @@ describe("attributes helpers", () => {
 
   test("isEnabled returns false for unknown attribute", () => {
     expect(isEnabled(settings, "phone_number")).toBe(false);
-  });
-
-  test("enabledAttributes returns only enabled attribute names", () => {
-    expect(enabledAttributes(settings)).toEqual(["email_address", "password"]);
   });
 });

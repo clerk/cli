@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import type { FrameworkScaffold, ProjectContext, ScaffoldPlan } from "./types.js";
 
 export const ANDROID_QUICKSTART = "https://clerk.com/docs/android/getting-started/quickstart";
@@ -32,23 +33,25 @@ export const android: FrameworkScaffold = {
 
   matches: (ctx) => ctx.framework.dep === "android",
 
-  async scaffold(ctx: ProjectContext): Promise<ScaffoldPlan> {
-    if (ctx.nativeFallback)
-      return {
-        actions: [],
-        postInstructions: [
-          `clerk init couldn't set up this module itself: ${ctx.nativeFallback}`,
-          ...androidManualSteps(ctx.envFile),
-        ],
-      };
+  scaffold: (ctx) => Effect.succeed(androidPlan(ctx)),
+};
+
+function androidPlan(ctx: ProjectContext): ScaffoldPlan {
+  if (ctx.nativeFallback)
     return {
       actions: [],
       postInstructions: [
-        "clerk init sets up this Android project once it knows which Clerk application to use.",
-        'Run `clerk apps list --json` and ask the user which application to use, or create one with `clerk apps create "<name>"`. If listing fails because you are not signed in, run `clerk auth login` first.',
-        `Then run \`${ctx.nativeContinuation ?? "clerk init --app <app_id> --json"}\` to link it, configure the Gradle module, and register the app with Clerk.`,
-        `Full setup guide: ${ANDROID_QUICKSTART}`,
+        `clerk init couldn't set up this module itself: ${ctx.nativeFallback}`,
+        ...androidManualSteps(ctx.envFile),
       ],
     };
-  },
-};
+  return {
+    actions: [],
+    postInstructions: [
+      "clerk init sets up this Android project once it knows which Clerk application to use.",
+      'Run `clerk apps list --json` and ask the user which application to use, or create one with `clerk apps create "<name>"`. If listing fails because you are not signed in, run `clerk auth login` first.',
+      `Then run \`${ctx.nativeContinuation ?? "clerk init --app <app_id> --json"}\` to link it, configure the Gradle module, and register the app with Clerk.`,
+      `Full setup guide: ${ANDROID_QUICKSTART}`,
+    ],
+  };
+}
