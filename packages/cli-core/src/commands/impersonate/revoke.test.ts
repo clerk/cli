@@ -1,187 +1,234 @@
-import { test, expect, describe, beforeEach, afterEach, mock } from "bun:test";
-import { setMode } from "../../startup/mode.ts";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Cause, Exit } from "effect";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import {
+  impersonatePlatform,
+  type ImpersonatePlatformOptions,
+  pathOf,
+} from "../../test/lib/impersonate.ts";
+import {
+  asCliFailure,
+  failureOf,
+  jsonResponse,
+  type RecordedRequest,
+} from "../../test/lib/platform.ts";
 import { useCaptureLog } from "../../test/lib/stubs.ts";
-import { BapiError, CliError, ERROR_CODE } from "../../lib/errors.ts";
+import { PROD_INSTANCE, USERS_CONFIG_DIR, USERS_CWD } from "../../test/lib/users.ts";
+import { _resetMode } from "../../startup/mode.ts";
+import { _setConfigDir } from "../../startup/config.ts";
+import { ERROR_CODE } from "../../startup/errors.ts";
+import { AuthRequiredError, ImpersonationError, toFailure, UsageError } from "../../lib/errors.ts";
+import { revokeProgram, type RevokeOptions } from "./revoke.ts";
 
-const mockRequireLoginEmail = mock();
-mock.module("./actor.ts", () => ({
-  requireLoginEmail: (...args: unknown[]) => mockRequireLoginEmail(...args),
-  buildActorStamp: (loginEmail: string) => ({ sub: `cli:${loginEmail}`, iss: "clerk-cli" }),
-}));
-
-const mockResolveUsersInstanceContext = mock();
-mock.module("../users/interactive/instance-context.ts", () => ({
-  resolveUsersInstanceContext: (...args: unknown[]) => mockResolveUsersInstanceContext(...args),
-}));
-
-const mockBapiRequest = mock();
-mock.module("../../lib/bapi.ts", () => ({
-  bapiRequest: (...args: unknown[]) => mockBapiRequest(...args),
-}));
-
-mock.module("../../lib/spinner.ts", () => ({
-  intro: () => {},
-  outro: () => {},
-  pausedOutro: () => {},
-  bar: () => {},
-  withSpinner: async (_msg: string, fn: () => Promise<unknown>) => fn(),
-}));
-
-const { revoke } = await import("./revoke.ts");
-
-const CTX = {
-  secretKey: "sk_test_123",
-  appId: "app_abc123",
-  appLabel: "My App",
-  instanceId: "ins_dev789",
-  instanceLabel: "development",
+// BAPI rejects the revoke with 400 once the ticket was consumed — the token
+// is `accepted` and the impersonation lives on as a session.
+const SESSION_MINE = {
+  id: "sess_mine",
+  status: "active",
+  actor: { sub: "cli:admin@example.com", iss: "clerk-cli" },
 };
+const SESSION_MINE_CTX = {
+  id: "sess_ctx",
+  status: "active",
+  actor: { sub: "cli:admin@example.com+oncall", iss: "clerk-cli" },
+};
+const SESSION_OTHER_ACTOR = {
+  id: "sess_other",
+  status: "active",
+  actor: { sub: "cli:someone-else@example.com", iss: "clerk-cli" },
+};
+const SESSION_NO_ACTOR = { id: "sess_plain", status: "active", actor: null };
+const ALL_SESSIONS = [SESSION_MINE, SESSION_MINE_CTX, SESSION_OTHER_ACTOR, SESSION_NO_ACTOR];
 
-describe("revoke", () => {
+interface SetupOptions extends ImpersonatePlatformOptions {
+  /** The response to BAPI `POST /v1/actor_tokens/{id}/revoke`. */
+  readonly tokenRevoke?: () => Response;
+  /** The body of BAPI `GET /v1/sessions`. */
+  readonly sessions?: unknown;
+}
+
+const accepted = () => jsonResponse({ errors: [{ message: "cannot revoke" }] }, 400);
+
+function setup(options: SetupOptions = {}) {
+  const {
+    tokenRevoke = () => jsonResponse({ id: "act_1", status: "revoked" }),
+    sessions = ALL_SESSIONS,
+    ...rest
+  } = options;
+  const respond = (request: RecordedRequest) => {
+    const path = pathOf(request);
+    if (path === "/v1/actor_tokens/act_1/revoke") return tokenRevoke();
+    if (path === "/v1/sessions") return jsonResponse(sessions);
+    const sessionId = /^\/v1\/sessions\/([^/]+)\/revoke$/.exec(path)?.[1];
+    if (sessionId) return jsonResponse({ id: sessionId, status: "revoked" });
+    return undefined;
+  };
+  const fake = impersonatePlatform({ respond, ...rest });
+  const run = (runOptions: Partial<RevokeOptions> = {}, mode: "human" | "agent" = "human") =>
+    runCommandEffect(
+      revokeProgram({ actorTokenId: "act_1", cwd: USERS_CWD, ...runOptions }),
+      fake.platform.layer,
+      mode,
+    );
+  return { ...fake, run };
+}
+
+describe("impersonate revoke", () => {
   const captured = useCaptureLog();
 
   beforeEach(() => {
-    setMode("human");
-    mockRequireLoginEmail.mockResolvedValue("admin@example.com");
-    mockResolveUsersInstanceContext.mockResolvedValue(CTX);
-    mockBapiRequest.mockResolvedValue({
-      status: 200,
-      headers: new Headers(),
-      body: { id: "act_1", status: "revoked" },
-      rawBody: "",
-    });
+    _setConfigDir(USERS_CONFIG_DIR);
   });
 
   afterEach(() => {
-    mockRequireLoginEmail.mockReset();
-    mockResolveUsersInstanceContext.mockReset();
-    mockBapiRequest.mockReset();
+    _setConfigDir(undefined);
+    _resetMode();
   });
 
-  test("hard-fails before touching BAPI when not logged in", async () => {
-    mockRequireLoginEmail.mockRejectedValue(
-      new CliError("Not logged in. Run `clerk auth login` to authenticate", {
-        code: ERROR_CODE.AUTH_REQUIRED,
-      }),
+  test("fails as not logged in before touching BAPI", async () => {
+    const { run, bapiCalls } = setup({ signedIn: false });
+
+    const exit = await run();
+
+    expect(failureOf(exit)).toEqual(
+      new AuthRequiredError({ reason: "not_logged_in", message: undefined }),
     );
-
-    await expect(revoke({ actorTokenId: "act_1" })).rejects.toThrow(/Not logged in/);
-    expect(mockResolveUsersInstanceContext).not.toHaveBeenCalled();
-    expect(mockBapiRequest).not.toHaveBeenCalled();
+    expect(bapiCalls()).toEqual([]);
   });
 
-  test("calls POST /actor_tokens/{id}/revoke against the resolved secret key", async () => {
-    await revoke({ actorTokenId: "act_1" });
+  test("revokes the pending token with the resolved instance's secret key", async () => {
+    const { run, platform, bapiCalls } = setup();
 
-    expect(mockBapiRequest).toHaveBeenCalledWith({
-      method: "POST",
-      path: "/actor_tokens/act_1/revoke",
-      secretKey: CTX.secretKey,
-    });
+    const exit = await run();
+
+    expect(exit).toEqual(Exit.succeed(undefined));
+    expect(bapiCalls()).toEqual(["POST /v1/actor_tokens/act_1/revoke"]);
+    const request = platform.requests.find((r) => pathOf(r) === "/v1/actor_tokens/act_1/revoke");
+    expect(request?.headers.authorization).toBe("Bearer sk_test_dev");
   });
 
-  test("human mode: prints a success message to stderr", async () => {
-    await revoke({ actorTokenId: "act_1" });
+  test("human mode: reports the revoked token", async () => {
+    const { run } = setup();
+
+    await run();
+
     expect(captured.err).toContain("Revoked actor token act_1.");
   });
 
-  test("agent mode: emits structured JSON with the token id and status", async () => {
-    setMode("agent");
-    await revoke({ actorTokenId: "act_1" });
+  test("agent mode: emits JSON with the token id and status", async () => {
+    const { run } = setup();
+
+    await run({}, "agent");
+
     expect(JSON.parse(captured.out)).toEqual({ id: "act_1", status: "revoked" });
   });
 
-  test("targets the app/instance from resolveUsersInstanceContext", async () => {
-    await revoke({ actorTokenId: "act_1", app: "app_abc123", instance: "prod" });
-    expect(mockResolveUsersInstanceContext).toHaveBeenCalledWith({
-      secretKey: undefined,
-      app: "app_abc123",
-      instance: "prod",
-    });
+  test("agent mode: falls back to the requested id and `revoked` when BAPI echoes nothing", async () => {
+    const { run } = setup({ tokenRevoke: () => jsonResponse({}) });
+
+    await run({}, "agent");
+
+    expect(JSON.parse(captured.out)).toEqual({ id: "act_1", status: "revoked" });
   });
 
-  describe("accepted-token fallback", () => {
-    // BAPI rejects the revoke with 400 once the ticket was consumed — the
-    // token is `accepted` and the impersonation lives on as a session.
-    const SESSION_MINE = {
-      id: "sess_mine",
-      status: "active",
-      actor: { sub: "cli:admin@example.com", iss: "clerk-cli" },
-    };
-    const SESSION_MINE_CTX = {
-      id: "sess_ctx",
-      status: "active",
-      actor: { sub: "cli:admin@example.com+oncall", iss: "clerk-cli" },
-    };
-    const SESSION_OTHER_ACTOR = {
-      id: "sess_other",
-      status: "active",
-      actor: { sub: "cli:someone-else@example.com", iss: "clerk-cli" },
-    };
-    const SESSION_NO_ACTOR = { id: "sess_plain", status: "active", actor: null };
+  test.each([
+    ["a body that isn't JSON", () => new Response("ok"), { id: "act_1", status: "revoked" }],
+    ["an echo with the wrong types", () => jsonResponse({ id: 7 }), { id: 7, status: "revoked" }],
+  ])("agent mode: prints %s the way BAPI sent it", async (_, tokenRevoke, expected) => {
+    const { run } = setup({ tokenRevoke });
 
-    function bapiError(status: number, message: string): BapiError {
-      return new BapiError(status, JSON.stringify({ errors: [{ message }] }), new Headers());
-    }
+    const exit = await run({}, "agent");
 
-    function mockAcceptedTokenFlow(
-      sessions: unknown = [SESSION_MINE, SESSION_MINE_CTX, SESSION_OTHER_ACTOR, SESSION_NO_ACTOR],
-    ): void {
-      mockBapiRequest.mockImplementation(async (options: unknown) => {
-        const { method, path } = options as { method: string; path: string };
-        if (method === "POST" && path === "/actor_tokens/act_1/revoke") {
-          throw bapiError(400, "cannot revoke");
-        }
-        if (method === "GET" && path.startsWith("/sessions?")) {
-          return { status: 200, headers: new Headers(), body: sessions, rawBody: "" };
-        }
-        const revokeMatch = /^\/sessions\/([^/]+)\/revoke$/.exec(path);
-        if (method === "POST" && revokeMatch) {
-          return {
-            status: 200,
-            headers: new Headers(),
-            body: { id: revokeMatch[1], status: "revoked" },
-            rawBody: "",
-          };
-        }
-        throw new Error(`unexpected BAPI call: ${method} ${path}`);
-      });
-    }
+    expect(exit).toEqual(Exit.succeed(undefined));
+    expect(JSON.parse(captured.out)).toEqual(expected);
+  });
 
-    test("without --user: errors explaining the token was accepted, without touching the sessions API", async () => {
-      mockAcceptedTokenFlow();
-      await expect(revoke({ actorTokenId: "act_1" })).rejects.toThrow(/already accepted/);
-      expect(mockBapiRequest).toHaveBeenCalledTimes(1);
+  test("agent mode: a null body fails reading it; human mode doesn't read it", async () => {
+    const tokenRevoke = () => jsonResponse(null);
+
+    const agent = await setup({ tokenRevoke }).run({}, "agent");
+    const human = await setup({ tokenRevoke }).run();
+
+    expect(Exit.isFailure(agent) && Cause.squash(agent.cause)).toBeInstanceOf(TypeError);
+    expect(human).toEqual(Exit.succeed(undefined));
+    expect(captured.err).toContain("Revoked actor token act_1.");
+  });
+
+  test("targets --app and --instance", async () => {
+    const { run, platform } = setup({ apps: { app_prod: [PROD_INSTANCE] } });
+
+    await run({ app: "app_prod", instance: "production" });
+
+    const request = platform.requests.find((r) => pathOf(r) === "/v1/actor_tokens/act_1/revoke");
+    expect(request?.headers.authorization).toBe("Bearer sk_live_prod");
+  });
+
+  test("rejects --user values that are not user IDs before calling BAPI", async () => {
+    const { run, platform } = setup();
+
+    const exit = await run({ user: "alice@example.com" });
+
+    expect(failureOf(exit)).toEqual(
+      new UsageError({
+        message: "--user expects a user ID (user_...), got `alice@example.com`.",
+      }),
+    );
+    expect(platform.requests).toEqual([]);
+  });
+
+  test("other revoke failures keep their context and skip the sessions API", async () => {
+    const { run, bapiCalls } = setup({
+      tokenRevoke: () => jsonResponse({ errors: [{ message: "not found" }] }, 404),
     });
 
-    test("with --user: lists active sessions and revokes those matching the operator's actor stamp", async () => {
-      mockAcceptedTokenFlow();
-      await revoke({ actorTokenId: "act_1", user: "user_target" });
+    const exit = await run({ user: "user_target" });
 
-      expect(mockBapiRequest).toHaveBeenCalledWith({
-        method: "GET",
-        path: "/sessions?user_id=user_target&status=active",
-        secretKey: CTX.secretKey,
-      });
-      expect(mockBapiRequest).toHaveBeenCalledWith({
-        method: "POST",
-        path: "/sessions/sess_mine/revoke",
-        secretKey: CTX.secretKey,
-      });
-      expect(mockBapiRequest).toHaveBeenCalledWith({
-        method: "POST",
-        path: "/sessions/sess_ctx/revoke",
-        secretKey: CTX.secretKey,
-      });
-      const sessionRevokes = mockBapiRequest.mock.calls
-        .map((call) => (call[0] as { path: string }).path)
-        .filter((path) => /^\/sessions\/[^/]+\/revoke$/.test(path));
-      expect(sessionRevokes).toHaveLength(2);
+    expect(failureOf(exit)).toMatchObject({
+      _tag: "BapiRequestError",
+      status: 404,
+      context: "Failed to revoke actor token act_1",
+    });
+    expect(bapiCalls()).toEqual(["POST /v1/actor_tokens/act_1/revoke"]);
+  });
+
+  describe("once the token was accepted", () => {
+    test("without --user: explains the token was accepted, without touching the sessions API", async () => {
+      const { run, bapiCalls } = setup({ tokenRevoke: accepted });
+
+      const exit = await run();
+
+      const error = failureOf(exit);
+      expect(error).toBeInstanceOf(ImpersonationError);
+      const reported = asCliFailure(toFailure(error));
+      expect(reported.code).toBe(ERROR_CODE.ACTOR_TOKEN_ALREADY_ACCEPTED);
+      expect(reported.message).toContain("Actor token act_1 was already accepted");
+      expect(reported.examples).toEqual([
+        {
+          command: "clerk imp revoke act_1 --user <user_id>",
+          description: "Revoke the impersonation session(s) created from this token",
+        },
+      ]);
+      expect(bapiCalls()).toEqual(["POST /v1/actor_tokens/act_1/revoke"]);
+    });
+
+    test("with --user: revokes the active sessions carrying the operator's actor stamp", async () => {
+      const { run, bapiCalls } = setup({ tokenRevoke: accepted });
+
+      const exit = await run({ user: "user_target" });
+
+      expect(exit).toEqual(Exit.succeed(undefined));
+      expect(bapiCalls()).toEqual([
+        "POST /v1/actor_tokens/act_1/revoke",
+        "GET /v1/sessions?user_id=user_target&status=active",
+        "POST /v1/sessions/sess_mine/revoke",
+        "POST /v1/sessions/sess_ctx/revoke",
+      ]);
     });
 
     test("human mode: warns about the accepted token and reports each revoked session", async () => {
-      mockAcceptedTokenFlow();
-      await revoke({ actorTokenId: "act_1", user: "user_target" });
+      const { run } = setup({ tokenRevoke: accepted });
+
+      await run({ user: "user_target" });
 
       expect(captured.err).toContain(
         "Token already accepted — an active impersonation session exists.",
@@ -191,38 +238,55 @@ describe("revoke", () => {
       expect(captured.err).toContain("Revoked session sess_ctx — impersonation ended.");
     });
 
+    // OIDC only returns `email` under the `email` scope.
+    test("with --user: matches the user-ID stamp when the userinfo response has no email", async () => {
+      const { run, bapiCalls } = setup({
+        tokenRevoke: accepted,
+        userInfo: () => jsonResponse({ sub: "user_admin" }),
+        sessions: [
+          { id: "sess_id", status: "active", actor: { sub: "cli:user_admin", iss: "clerk-cli" } },
+          SESSION_MINE,
+        ],
+      });
+
+      const exit = await run({ user: "user_target" });
+
+      expect(exit).toEqual(Exit.succeed(undefined));
+      expect(bapiCalls()).toEqual([
+        "POST /v1/actor_tokens/act_1/revoke",
+        "GET /v1/sessions?user_id=user_target&status=active",
+        "POST /v1/sessions/sess_id/revoke",
+      ]);
+    });
+
     test("agent mode: emits JSON with the revoked session ids", async () => {
-      setMode("agent");
-      mockAcceptedTokenFlow();
-      await revoke({ actorTokenId: "act_1", user: "user_target" });
+      const { run } = setup({ tokenRevoke: accepted });
+
+      await run({ user: "user_target" }, "agent");
 
       expect(JSON.parse(captured.out)).toEqual({
         id: "act_1",
         status: "accepted",
         revokedSessionIds: ["sess_mine", "sess_ctx"],
       });
+      expect(captured.err).not.toContain("Found session");
     });
 
-    test("errors when no active session carries the operator's actor stamp", async () => {
-      mockAcceptedTokenFlow([SESSION_OTHER_ACTOR, SESSION_NO_ACTOR]);
-      await expect(revoke({ actorTokenId: "act_1", user: "user_target" })).rejects.toThrow(
-        /No active impersonation session/,
-      );
-    });
+    test("fails when no active session carries the operator's actor stamp", async () => {
+      const { run } = setup({
+        tokenRevoke: accepted,
+        sessions: [SESSION_OTHER_ACTOR, SESSION_NO_ACTOR],
+      });
 
-    test("non-400 revoke failures propagate without touching the sessions API", async () => {
-      mockBapiRequest.mockRejectedValue(bapiError(404, "not found"));
-      await expect(revoke({ actorTokenId: "act_1", user: "user_target" })).rejects.toThrow(
-        /not found/,
-      );
-      expect(mockBapiRequest).toHaveBeenCalledTimes(1);
-    });
+      const exit = await run({ user: "user_target" });
 
-    test("rejects --user values that are not user IDs before calling BAPI", async () => {
-      await expect(revoke({ actorTokenId: "act_1", user: "alice@example.com" })).rejects.toThrow(
-        /--user/,
+      expect(failureOf(exit)).toEqual(
+        new ImpersonationError({
+          message:
+            "No active impersonation session on user_target was started by cli:admin@example.com. Nothing to revoke.",
+          code: ERROR_CODE.IMPERSONATION_SESSION_NOT_FOUND,
+        }),
       );
-      expect(mockBapiRequest).not.toHaveBeenCalled();
     });
   });
 });

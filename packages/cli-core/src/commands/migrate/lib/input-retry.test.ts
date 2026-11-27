@@ -1,43 +1,24 @@
 /**
  * `withInputRetry` — the loop that puts a credential prompt back up when the
  * far end rejects what it was given.
- *
- * Its own file because `mock.module` registrations last for the process, and
- * `bun test --parallel` puts several files in each worker — a mocked
- * `prompts.ts` would leak into any file that later lands in the same worker and
- * imports the real one.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CliError, ERROR_CODE, EXIT_CODE, UserAbortError } from "../../../lib/errors.ts";
+import { Effect, Exit } from "effect";
+import { MigrateError, toFailure, UsageError } from "../../../lib/errors.ts";
+import type { MainServices } from "../../../lib/runtime.ts";
+import { EXIT_CODE, UserAbortError as PromptCancel } from "../../../startup/errors.ts";
+import { failureOf, fakePlatform } from "../../../test/lib/platform.ts";
 import { useCaptureLog } from "../../../test/lib/stubs.ts";
-
-let answers: string[] = [];
-let cancelPrompt = false;
-
-// Every export of the real module must appear here — a missing one is a link
-// error at import time, which takes down the whole file rather than one prompt.
-mock.module("../../../lib/prompts.ts", () => ({
-  password: async () => {
-    if (cancelPrompt) throw new UserAbortError();
-    return answers.shift() ?? "";
-  },
-  text: async () => answers.shift() ?? "",
-  confirm: async () => true,
-  multiselect: async () => [],
-  select: async () => "",
-  editor: async () => "{}",
-  note: () => {},
-}));
-
-const { withInputRetry } = await import("./input-retry.ts");
-const { terminal } = await import("./terminal.ts");
-const { promptDbUrl, resolveDbUrl, withDbConnection } = await import("../export/db-options.ts");
-const { setAssumeYes } = await import("./assume-yes.ts");
+import { promptDbUrl, resolveDbUrl, withDbConnection } from "../export/db-options.ts";
+import { driveEffect, realFileSystem } from "../test-helpers.ts";
+import { setAssumeYes } from "./assume-yes.ts";
+import { withInputRetry } from "./input-retry.ts";
+import { terminal } from "./terminal.ts";
 
 const captured = useCaptureLog();
 
@@ -50,26 +31,49 @@ const CONFIG = {
 const FIRST = "libsql://typo.turso.io?authToken=t";
 const SECOND = "libsql://right.turso.io?authToken=t";
 
-const rejected = () =>
-  new CliError("Could not reach it", { code: ERROR_CODE.USAGE_ERROR, exitCode: EXIT_CODE.USAGE });
+const rejected = () => new UsageError({ message: "Could not reach it" });
 
-let originalMode: string | undefined;
+/** Answers to the masked prompt, consumed in order. */
+let answers: string[] = [];
+let cancelPrompt = false;
+let mode: "human" | "agent" = "human";
 
-beforeAll(() => {
-  originalMode = process.env.CLERK_MODE;
-});
+/** Runs `program` with the prompt answered from `answers`, on the real disk. */
+async function run<A, E>(program: Effect.Effect<A, E, MainServices>) {
+  return driveEffect(
+    program,
+    fakePlatform({
+      fileSystem: realFileSystem(),
+      password: async (options) => {
+        if (cancelPrompt) throw new PromptCancel();
+        const answer = answers.shift();
+        if (answer === undefined) throw new Error(`unscripted prompt: ${options.message}`);
+        return answer;
+      },
+    }).layer,
+    { mode },
+  );
+}
 
-afterAll(() => {
-  if (originalMode === undefined) delete process.env.CLERK_MODE;
-  else process.env.CLERK_MODE = originalMode;
-});
+/** The failure the global handler would report, failing the test on success. */
+async function fails<A, E>(program: Effect.Effect<A, E, MainServices>) {
+  const exit = await run(program);
+  if (Exit.isSuccess(exit)) throw new Error("expected the program to fail");
+  return toFailure(failureOf(exit));
+}
 
-// The prompts here are stubs; whether this process has a terminal is not
-// what most of these tests are about.
+/** The program's value, failing the test on failure. */
+async function succeeds<A, E>(program: Effect.Effect<A, E, MainServices>): Promise<A> {
+  const exit = await run(program);
+  if (Exit.isFailure(exit)) throw new Error(toFailure(failureOf(exit)).message);
+  return exit.value;
+}
+
+// Whether this process has a terminal is not what most of these tests are about.
 const realTerminal = terminal.available;
 
 beforeEach(() => {
-  process.env.CLERK_MODE = "human";
+  mode = "human";
   setAssumeYes(false);
   answers = [];
   cancelPrompt = false;
@@ -78,54 +82,48 @@ beforeEach(() => {
 
 afterAll(() => {
   terminal.available = realTerminal;
+  setAssumeYes(false);
 });
+
+/** Work that fails with `failure` until it is given `SECOND`, counting attempts. */
+const until = (failure: () => UsageError | MigrateError = rejected) => {
+  const seen: string[] = [];
+  const work = (url: string) =>
+    Effect.suspend(() => {
+      seen.push(url);
+      return url === SECOND ? Effect.succeed("rows") : Effect.fail(failure());
+    });
+  return { seen, work };
+};
 
 describe("withInputRetry", () => {
   // `CLERK_MODE=human` with no terminal: a prompt would fail to open one and spin.
   test("fails rather than asking again when there is no terminal to ask on", async () => {
     terminal.available = () => false;
     answers = [SECOND];
+    const { work } = until();
 
-    await expect(
-      withInputRetry(
-        FIRST,
-        () => promptDbUrl(CONFIG),
-        () => Promise.reject(rejected()),
-      ),
-    ).rejects.toThrow("Could not reach it");
+    expect((await fails(withInputRetry(FIRST, promptDbUrl(CONFIG), work))).message).toBe(
+      "Could not reach it",
+    );
     expect(answers).toEqual([SECOND]);
   });
 
   test("returns the first result without prompting when the work succeeds", async () => {
-    const seen: string[] = [];
+    const { seen, work } = until();
 
-    const { value, input } = await withInputRetry(
-      FIRST,
-      () => promptDbUrl(CONFIG),
-      (url: string) => {
-        seen.push(url);
-        return Promise.resolve("rows");
-      },
-    );
+    const { value, input } = await succeeds(withInputRetry(SECOND, promptDbUrl(CONFIG), work));
 
     expect(value).toBe("rows");
-    expect(input).toBe(FIRST);
-    expect(seen).toEqual([FIRST]);
+    expect(input).toBe(SECOND);
+    expect(seen).toEqual([SECOND]);
   });
 
   test("asks again after a failure and runs with the new input", async () => {
     answers = [SECOND];
-    const seen: string[] = [];
+    const { seen, work } = until();
 
-    const { value } = await withInputRetry(
-      FIRST,
-      () => promptDbUrl(CONFIG),
-      (url: string) => {
-        seen.push(url);
-        if (url === FIRST) throw rejected();
-        return Promise.resolve("rows");
-      },
-    );
+    const { value } = await succeeds(withInputRetry(FIRST, promptDbUrl(CONFIG), work));
 
     expect(value).toBe("rows");
     expect(seen).toEqual([FIRST, SECOND]);
@@ -138,33 +136,18 @@ describe("withInputRetry", () => {
   test("reports the input that finally worked", async () => {
     answers = [SECOND];
 
-    const { input } = await withInputRetry(
-      FIRST,
-      () => promptDbUrl(CONFIG),
-      (url: string) => {
-        if (url === FIRST) throw rejected();
-        return Promise.resolve("rows");
-      },
-    );
+    const { input } = await succeeds(withInputRetry(FIRST, promptDbUrl(CONFIG), until().work));
 
     expect(input).toBe(SECOND);
   });
 
   test("keeps asking until an input works", async () => {
     answers = [FIRST, FIRST, SECOND];
-    let attempts = 0;
+    const { seen, work } = until();
 
-    await withInputRetry(
-      FIRST,
-      () => promptDbUrl(CONFIG),
-      (url: string) => {
-        attempts++;
-        if (url !== SECOND) throw rejected();
-        return Promise.resolve("rows");
-      },
-    );
+    await succeeds(withInputRetry(FIRST, promptDbUrl(CONFIG), work));
 
-    expect(attempts).toBe(4);
+    expect(seen).toHaveLength(4);
   });
 
   // Cancelling the prompt is an answer: it ends the command rather than looping
@@ -172,122 +155,78 @@ describe("withInputRetry", () => {
   test("lets a cancelled prompt out of the loop", async () => {
     cancelPrompt = true;
 
-    await expect(
-      withInputRetry(
-        FIRST,
-        () => promptDbUrl(CONFIG),
-        () => {
-          throw rejected();
-        },
-      ),
-    ).rejects.toThrow(UserAbortError);
+    expect((await fails(withInputRetry(FIRST, promptDbUrl(CONFIG), until().work))).kind).toBe(
+      "abort",
+    );
   });
 
-  test("throws without prompting when there is nobody to ask", async () => {
-    process.env.CLERK_MODE = "agent";
-    let attempts = 0;
+  test("fails without prompting when there is nobody to ask", async () => {
+    mode = "agent";
+    const { seen, work } = until();
 
-    await expect(
-      withInputRetry(
-        FIRST,
-        () => promptDbUrl(CONFIG),
-        () => {
-          attempts++;
-          throw rejected();
-        },
-      ),
-    ).rejects.toThrow(CliError);
-
-    expect(attempts).toBe(1);
+    expect((await fails(withInputRetry(FIRST, promptDbUrl(CONFIG), work))).kind).toBe("cli");
+    expect(seen).toHaveLength(1);
   });
 
   // `--json` is non-interactive by contract, even when a human is at the TTY.
-  test("throws without prompting under --json", async () => {
-    let attempts = 0;
+  test("fails without prompting under --json", async () => {
+    const { seen, work } = until();
 
-    await expect(
-      withInputRetry(
-        FIRST,
-        () => promptDbUrl(CONFIG),
-        () => {
-          attempts++;
-          throw rejected();
-        },
-        { json: true },
-      ),
-    ).rejects.toThrow(CliError);
+    await fails(withInputRetry(FIRST, promptDbUrl(CONFIG), work, { json: true }));
 
-    expect(attempts).toBe(1);
+    expect(seen).toHaveLength(1);
   });
 
   // `-y` is a human on a TTY who could be asked and said not to. Agent mode
   // cannot reach the prompt at all; this one can and declines to, so it needs
   // its own check rather than riding on the mode assertion above.
-  test("throws without prompting when `-y` said not to ask", async () => {
+  test("fails without prompting when `-y` said not to ask", async () => {
     setAssumeYes(true);
-    let attempts = 0;
+    const { seen, work } = until();
 
-    await expect(
-      withInputRetry(
-        FIRST,
-        () => promptDbUrl(CONFIG),
-        () => {
-          attempts++;
-          throw rejected();
-        },
-      ),
-    ).rejects.toThrow(CliError);
+    await fails(withInputRetry(FIRST, promptDbUrl(CONFIG), work));
 
-    expect(attempts).toBe(1);
+    expect(seen).toHaveLength(1);
+  });
+
+  // Another credential would not fix an outage, a 429 or a refused connection.
+  test.each([
+    ["a refused connection", "Could not reach x"],
+    ["a 503", "Auth0 returned 503 listing users"],
+  ])("does not ask again after %s", async (_label, message) => {
+    const { seen, work } = until(() => new MigrateError({ message }));
+
+    const failure = await fails(withInputRetry(FIRST, promptDbUrl(CONFIG), work));
+
+    expect(failure.message).toBe(message);
+    expect(seen).toHaveLength(1);
   });
 
   // A bug inside the work, or an interrupt, is not a wrong answer to a prompt.
-  // Another credential would not fix an outage, a 429 or a refused connection.
-  test.each([
-    ["a refused connection", new CliError("Could not reach x")],
-    ["a 503", new CliError("Auth0 returned 503 listing users")],
-  ])("does not ask again after %s", async (_label, failure) => {
+  test("does not retry a defect", async () => {
     let attempts = 0;
 
-    await expect(
-      withInputRetry(
-        FIRST,
-        () => promptDbUrl(CONFIG),
-        () => {
+    const failure = await fails(
+      withInputRetry(FIRST, promptDbUrl(CONFIG), () =>
+        Effect.suspend(() => {
           attempts++;
-          throw failure;
-        },
+          return Effect.die(new TypeError("undefined is not a function"));
+        }),
       ),
-    ).rejects.toBe(failure);
+    );
 
-    expect(attempts).toBe(1);
-  });
-
-  test("does not retry an error the database layer did not raise", async () => {
-    let attempts = 0;
-
-    await expect(
-      withInputRetry(
-        FIRST,
-        () => promptDbUrl(CONFIG),
-        () => {
-          attempts++;
-          throw new TypeError("undefined is not a function");
-        },
-      ),
-    ).rejects.toThrow(TypeError);
-
+    expect(failure.kind).toBe("unexpected");
     expect(attempts).toBe(1);
   });
 });
 
-// Here rather than in `db-exports.test.ts` because the prompt is mocked: a
-// missed guard reaches it and returns, where a real prompt would hang the run.
 describe("resolveDbUrl", () => {
   test("does not prompt under --json, even with a human at the TTY", async () => {
     answers = [FIRST];
 
-    await expect(resolveDbUrl({ json: true }, CONFIG, {})).rejects.toThrow(/cannot prompt here/);
+    expect((await fails(resolveDbUrl({ json: true }, CONFIG))).message).toMatch(
+      /cannot prompt here/,
+    );
     expect(answers).toEqual([FIRST]);
   });
 
@@ -296,7 +235,7 @@ describe("resolveDbUrl", () => {
     answers = [FIRST];
     setAssumeYes(true);
 
-    await expect(resolveDbUrl({}, CONFIG, {})).rejects.toThrow(/cannot prompt here/);
+    expect((await fails(resolveDbUrl({}, CONFIG))).message).toMatch(/cannot prompt here/);
     expect(answers).toEqual([FIRST]);
   });
 });
@@ -314,10 +253,14 @@ describe("withDbConnection", () => {
     answers = [sqlite()];
     let runs = 0;
 
-    const value = await withDbConnection("./no-such-dir/missing.sqlite", CONFIG, {}, async () => {
-      runs++;
-      return "rows";
-    });
+    const value = await succeeds(
+      withDbConnection("./no-such-dir/missing.sqlite", CONFIG, {}, () =>
+        Effect.sync(() => {
+          runs++;
+          return "rows";
+        }),
+      ),
+    );
 
     expect(value).toBe("rows");
     expect(runs).toBe(1);
@@ -326,15 +269,16 @@ describe("withDbConnection", () => {
 
   test("does not ask again when the read fails after connecting, and exits 1", async () => {
     answers = [sqlite()];
-    const file = sqlite();
 
-    const error = (await withDbConnection(file, CONFIG, {}, async () => {
-      throw new Error("canceling statement due to statement timeout");
-    }).catch((caught: unknown) => caught)) as CliError;
+    const failure = await fails(
+      withDbConnection(sqlite(), CONFIG, {}, (client) =>
+        client.query("SELECT * FROM no_such_table"),
+      ),
+    );
 
-    expect(error).toBeInstanceOf(CliError);
-    expect(error.exitCode).toBe(EXIT_CODE.GENERAL);
-    expect(error.message).toContain("statement timeout");
+    expect(failure.kind).toBe("cli");
+    expect(failure.kind === "cli" && failure.exitCode).toBe(EXIT_CODE.GENERAL);
+    expect(failure.message).toContain("no_such_table");
     expect(answers).toHaveLength(1);
   });
 });

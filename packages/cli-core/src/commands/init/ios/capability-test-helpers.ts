@@ -1,27 +1,34 @@
 import { expect } from "bun:test";
 import { parse } from "@bacons/xcode/json";
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createIOSFixture, IOS_FIXTURE_IDS as ids } from "./test-helpers.ts";
-import type { IOSNativeAppleAPI } from "./native-apple.ts";
 import type { IOSApplication } from "../../../lib/plapi.ts";
+import type {
+  CommandRunner,
+  IOSNativeAppleAPI,
+  NativeAPI,
+} from "./native-platform-test-helpers.ts";
 import type { SetupOptions } from "./workflow.ts";
-import type { NativeAPI } from "./remote.ts";
-import type { CommandRunner } from "./xcode.ts";
+import { nativeProject, type NativeProject } from "./native-project-test-helpers.ts";
 
 const key = `pk_test_${btoa("fixture.clerk.accounts.dev$")}`;
 export async function capabilityFixture(
-  root: string,
   platform: "ios" | "macos" = "ios",
   secondTarget = false,
+  project: NativeProject = nativeProject(),
 ) {
-  await createIOSFixture(root, {
-    platform,
-    clerkSDK: false,
-    includeKey: false,
-    secondTarget,
-    macOSAppleEntitlement: false,
-  });
+  const { root } = project;
+  await createIOSFixture(
+    root,
+    {
+      platform,
+      clerkSDK: false,
+      includeKey: false,
+      secondTarget,
+      macOSAppleEntitlement: false,
+    },
+    project,
+  );
   const path = join(root, "MyApp.xcodeproj/project.pbxproj");
   const state = {
     enabled: false,
@@ -36,6 +43,9 @@ export async function capabilityFixture(
     failApple: false,
   };
   const api: NativeAPI = {
+    async listApplications() {
+      return [];
+    },
     async fetchApplication(id) {
       return {
         application_id: id,
@@ -43,9 +53,6 @@ export async function capabilityFixture(
           { instance_id: "ins_test", environment_type: "development", publishable_key: key },
         ],
       };
-    },
-    async listApplications() {
-      return [];
     },
     async getNativeSettings() {
       return { object: "native_settings", api_enabled: state.enabled };
@@ -116,7 +123,7 @@ export async function capabilityFixture(
   // test scaffolding, not a substitute implementation of Xcode's evaluator.
   const run: CommandRunner = async (command) => {
     const configuration = command[command.indexOf("-configuration") + 1];
-    const objects = parse(await readFile(path, "utf8")).objects as Record<string, any>;
+    const objects = parse(await project.read(path)).objects as Record<string, any>;
     const settings =
       objects[configuration === "Release" ? ids.targetRelease : ids.targetDebug].buildSettings;
     const sdk = platform === "macos" ? "macosx" : "iphoneos";
@@ -166,9 +173,11 @@ export async function capabilityFixture(
   return {
     root,
     path,
+    project,
     options,
     state,
     dependencies: {
+      project,
       api,
       appleAPI,
       run,

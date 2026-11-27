@@ -1,17 +1,15 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as prompts from "../../../lib/prompts.ts";
-import * as lists from "../../../startup/listage.ts";
-import * as spinner from "../../../lib/spinner.ts";
+import { Exit } from "effect";
+import * as spinner from "../../../startup/spinner.ts";
+import { ERROR_CODE, EXIT_CODE } from "../../../startup/errors.ts";
 import type { Application } from "../../../lib/plapi.ts";
+import { failureOf } from "../../../test/lib/platform.ts";
 import { useCaptureLog } from "../../../test/lib/stubs.ts";
 import { capabilityFixture } from "./capability-test-helpers.ts";
+import { ApiAnswer, runNativeExit, type NativeScenario } from "./native-platform-test-helpers.ts";
 import { useStarterSources } from "./setup-test-helpers.ts";
-import { treeDigest } from "./test-helpers.ts";
-import { runAppleInit } from "./coordinator.ts";
-import { PublishableKeyMismatch } from "./configured-key.ts";
+import { appleInit, type AppleInitOptions } from "./coordinator.ts";
 
 const LINKED_DEV = `pk_test_${btoa("fixture.clerk.accounts.dev$")}`;
 const literal = (key: string) => JSON.stringify(key);
@@ -20,20 +18,18 @@ const OTHER_DEV = `pk_test_${btoa("other-app-42.clerk.accounts.dev$")}`;
 const OTHER_LIVE = `pk_live_${btoa("clerk.other.example$")}`;
 
 const captured = useCaptureLog();
-const roots: string[] = [];
 const spies: ReturnType<typeof spyOn>[] = [];
-afterEach(async () => {
+afterEach(() => {
   spies.splice(0).forEach((spy) => spy.mockRestore());
   process.exitCode = 0;
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
+
+const muteOutro = () => spies.push(spyOn(spinner, "outro").mockResolvedValue(undefined));
 
 /** An existing app whose Clerk.configure is passed `argument`, a Swift expression. */
 async function fixture(argument?: string, { starter = false } = {}) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "clerk-configured-key-")));
-  roots.push(root);
-  const f = await capabilityFixture(root);
-  if (starter) await useStarterSources(root);
+  const f = await capabilityFixture();
+  if (starter) await useStarterSources(f.root, f.project);
   f.state.apps.push({
     object: "ios_application",
     id: "ios_existing",
@@ -54,8 +50,8 @@ async function fixture(argument?: string, { starter = false } = {}) {
     };
   };
   if (argument)
-    await writeFile(
-      join(root, "MyApp/MyAppApp.swift"),
+    await f.project.write(
+      join(f.root, "MyApp/MyAppApp.swift"),
       `import ClerkKit
 import SwiftUI
 
@@ -69,11 +65,13 @@ struct MyApp: App {
   return f;
 }
 
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+
 /** Debug and Release read the key from Info.plist, set by a build setting that differs per configuration. */
-function keyPerConfiguration(f: Awaited<ReturnType<typeof fixture>>, keys: Record<string, string>) {
+function keyPerConfiguration(f: Fixture, keys: Record<string, string>) {
   const run = f.dependencies.run;
-  f.dependencies.run = async (command, root, signal) => {
-    const output = await run(command, root, signal);
+  f.dependencies.run = async (command, root) => {
+    const output = await run(command, root);
     if (!command.includes("-showBuildSettings")) return output;
     const configuration = command[command.indexOf("-configuration") + 1]!;
     const rows = JSON.parse(output);
@@ -83,7 +81,7 @@ function keyPerConfiguration(f: Awaited<ReturnType<typeof fixture>>, keys: Recor
     });
     return JSON.stringify(rows);
   };
-  return writeFile(
+  return f.project.write(
     join(f.root, "MyApp/Info.plist"),
     `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>ClerkPublishableKey</key><string>$(CLERK_PUBLISHABLE_KEY)</string></dict></plist>\n`,
   );
@@ -99,16 +97,6 @@ const otherApplication: Application = {
   ],
 };
 
-function noPrompts() {
-  const fail = () => Promise.reject(new Error("No prompt expected"));
-  for (const spy of [
-    spyOn(prompts, "confirm").mockImplementation(fail),
-    spyOn(prompts, "text").mockImplementation(fail),
-    spyOn(lists, "select").mockImplementation(fail),
-  ])
-    spies.push(spy);
-}
-
 const link = {
   appName: "Linked",
   scope: "/repo",
@@ -116,17 +104,27 @@ const link = {
 };
 const retryCommand = (appId?: string) => `clerk init --app ${appId ?? "<app_id>"} --json --relink`;
 
+/** `appleInit` for `app_test` in `f`'s project, with what the CLI would report. */
+async function run(
+  f: Fixture,
+  options: Omit<AppleInitOptions, "root" | "agent"> & { agent?: boolean },
+  scenario?: NativeScenario,
+) {
+  const result = await runNativeExit(
+    appleInit({ root: f.root, agent: true, ...options }, "app_test"),
+    f.dependencies,
+    scenario ?? { mode: options.agent === false ? "human" : "agent" },
+  );
+  return { ...result, tagged: failureOf(result.exit) as { _tag?: string } | undefined };
+}
+
 test("an agent stops before any change when the app's key belongs to another application, and is told which", async () => {
   const f = await fixture(literal(OTHER_DEV));
-  const before = await treeDigest(f.root);
+  const before = await f.project.digest();
   f.dependencies.api.listApplications = async () => [otherApplication];
-  const error = await runAppleInit(
-    { root: f.root, agent: true, json: true, link, retryCommand },
-    "app_test",
-    f.dependencies,
-  ).catch((caught: unknown) => caught);
-  expect(error).toBeInstanceOf(PublishableKeyMismatch);
-  expect((error as PublishableKeyMismatch).exitCode).toBe(2);
+  const { tagged, error } = await run(f, { json: true, link, retryCommand });
+  expect(tagged?._tag).toBe("IOSPublishableKeyMismatchError");
+  expect(error).toMatchObject({ code: ERROR_CODE.USAGE_ERROR, exitCode: EXIT_CODE.USAGE });
   const status = JSON.parse(captured.out);
   expect(status).toMatchObject({
     status: "input-required",
@@ -154,23 +152,21 @@ test("an agent stops before any change when the app's key belongs to another app
     "change the key for Debug and Release to Linked (app_test)'s development publishable key",
   );
   expect(status.next[0]).toContain("clerk init --app app_other --json --relink");
+  // The stop prints as compact JSON.
+  expect(captured.out.trim()).not.toContain("\n");
   // Nothing registered, enabled, or written, and the key itself is never printed.
   expect(f.state.events).toEqual([]);
   expect(f.state.apps.map((app) => app.id)).toEqual(["ios_existing"]);
-  expect(await treeDigest(f.root)).toEqual(before);
+  expect(await f.project.digest()).toEqual(before);
   expect(captured.out + captured.err).not.toContain(OTHER_DEV);
 });
 
 test("in human mode the stop names the key's Frontend API when its application isn't one the account can see", async () => {
   const f = await fixture(literal(OTHER_DEV));
-  noPrompts();
-  const error = await runAppleInit(
-    { root: f.root, agent: false, link },
-    "app_test",
-    f.dependencies,
-  ).catch((caught: unknown) => caught);
-  expect(error).toBeInstanceOf(PublishableKeyMismatch);
-  const message = (error as Error).message;
+  const { tagged, error, prompted } = await run(f, { agent: false, link });
+  expect(tagged?._tag).toBe("IOSPublishableKeyMismatchError");
+  expect(prompted).toEqual([]);
+  const message = error!.message;
   expect(message).toContain("/repo is linked to Linked (app_test)");
   expect(message).toContain("other-app-42.clerk.accounts.dev");
   expect(message).toContain("clerk init --app <app_id> --relink");
@@ -185,12 +181,8 @@ test("a failed application lookup still stops, without naming the key's applicat
   f.dependencies.api.listApplications = async () => {
     throw new Error("offline");
   };
-  const error = await runAppleInit(
-    { root: f.root, agent: true, json: true, link, retryCommand },
-    "app_test",
-    f.dependencies,
-  ).catch((caught: unknown) => caught);
-  expect(error).toBeInstanceOf(PublishableKeyMismatch);
+  const { tagged } = await run(f, { json: true, link, retryCommand });
+  expect(tagged?._tag).toBe("IOSPublishableKeyMismatchError");
   const status = JSON.parse(captured.out);
   expect(status.link.requested).toBeUndefined();
   expect(status.link.flag).toBe("--relink");
@@ -208,7 +200,8 @@ test.each([
     f.dependencies.api.listApplications = async (): Promise<Application[]> => {
       throw new Error("No owner lookup expected");
     };
-    await runAppleInit({ root: f.root, agent: true, json: true, link }, "app_test", f.dependencies);
+    const { exit } = await run(f, { json: true, link });
+    expect(exit).toStrictEqual(Exit.succeed(undefined));
     const result = JSON.parse(captured.out);
     expect(result.status).toBe("requires-source-integration");
     expect(result.configuredKeys).toEqual(
@@ -225,8 +218,8 @@ test.each([
 
 test("a production key in the configuration being set up is called out in the human preview", async () => {
   const f = await fixture(literal(LINKED_LIVE));
-  spies.push(spyOn(spinner, "outro").mockResolvedValue(undefined));
-  await runAppleInit({ root: f.root, agent: false, yes: true, link }, "app_test", f.dependencies);
+  muteOutro();
+  await run(f, { agent: false, yes: true, link });
   expect(captured.err).toContain(
     "Debug passes Clerk.configure Linked (app_test)'s production publishable key",
   );
@@ -235,7 +228,7 @@ test("a production key in the configuration being set up is called out in the hu
 
 test("a key the CLI can't read doesn't block setup and is reported as unverified", async () => {
   const f = await fixture("Env.clerkPublishableKey");
-  await runAppleInit({ root: f.root, agent: true, json: true, link }, "app_test", f.dependencies);
+  await run(f, { json: true, link });
   const result = JSON.parse(captured.out);
   expect(result.status).toBe("requires-source-integration");
   expect(
@@ -246,8 +239,8 @@ test("a key the CLI can't read doesn't block setup and is reported as unverified
   expect(f.state.events).toEqual(["enable-native"]);
 
   captured.clear();
-  spies.push(spyOn(spinner, "outro").mockResolvedValue(undefined));
-  await runAppleInit({ root: f.root, agent: false, yes: true, link }, "app_test", f.dependencies);
+  muteOutro();
+  await run(f, { agent: false, yes: true, link });
   // Debug and Release share the unreadable call, so the note prints once.
   expect(captured.err.match(/Publishable key not checked/g)).toEqual([
     "Publishable key not checked",
@@ -259,20 +252,16 @@ test("a key the CLI can't read doesn't block setup and is reported as unverified
 
 test("an unchanged starter has no key of its own to check, so it gets no unverified note", async () => {
   const f = await fixture(undefined, { starter: true });
-  await runAppleInit({ root: f.root, agent: true, json: true, link }, "app_test", f.dependencies);
+  await run(f, { json: true, link });
   expect(JSON.parse(captured.out).configuredKeys).toBeUndefined();
 });
 
 test("Debug on the linked application and Release on another stops without offering a relink that would only move the problem", async () => {
   const f = await fixture(PLIST_ARGUMENT);
   await keyPerConfiguration(f, { Debug: LINKED_DEV, Release: OTHER_LIVE });
-  const before = await treeDigest(f.root);
-  const error = await runAppleInit(
-    { root: f.root, agent: true, json: true, link, retryCommand },
-    "app_test",
-    f.dependencies,
-  ).catch((caught: unknown) => caught);
-  expect(error).toBeInstanceOf(PublishableKeyMismatch);
+  const before = await f.project.digest();
+  const { tagged } = await run(f, { json: true, link, retryCommand });
+  expect(tagged?._tag).toBe("IOSPublishableKeyMismatchError");
   const status = JSON.parse(captured.out);
   expect(status.link.flag).toBeUndefined();
   expect(status.link).toMatchObject({
@@ -296,7 +285,7 @@ test("Debug on the linked application and Release on another stops without offer
   expect(status.next).toHaveLength(2);
   expect(status.link.issue).not.toContain("--xcode-configuration");
   expect(f.state.events).toEqual([]);
-  expect(await treeDigest(f.root)).toEqual(before);
+  expect(await f.project.digest()).toEqual(before);
 });
 
 test("Debug and Release on two different known applications offer no relink", async () => {
@@ -311,11 +300,7 @@ test("Debug and Release on two different known applications offer no relink", as
       ],
     },
   ];
-  await runAppleInit(
-    { root: f.root, agent: true, json: true, link, retryCommand },
-    "app_test",
-    f.dependencies,
-  ).catch(() => undefined);
+  await run(f, { json: true, link, retryCommand });
   const status = JSON.parse(captured.out);
   expect(status.link.flag).toBeUndefined();
   expect(
@@ -330,11 +315,7 @@ test("different keys whose application the CLI can't list offer no relink", asyn
   f.dependencies.api.listApplications = async () => {
     throw new Error("offline");
   };
-  await runAppleInit(
-    { root: f.root, agent: true, json: true, link, retryCommand },
-    "app_test",
-    f.dependencies,
-  ).catch(() => undefined);
+  await run(f, { json: true, link, retryCommand });
   const status = JSON.parse(captured.out);
   expect(status.link.flag).toBeUndefined();
   expect(status.next.join(" ")).not.toContain("--relink");
@@ -344,11 +325,7 @@ test("a listed application's key and an unlisted one offer no relink", async () 
   const f = await fixture(PLIST_ARGUMENT);
   await keyPerConfiguration(f, { Debug: OTHER_DEV, Release: OTHER_LIVE });
   f.dependencies.api.listApplications = async () => [otherApplication];
-  await runAppleInit(
-    { root: f.root, agent: true, json: true, link, retryCommand },
-    "app_test",
-    f.dependencies,
-  ).catch(() => undefined);
+  await run(f, { json: true, link, retryCommand });
   const status = JSON.parse(captured.out);
   expect(status.link.flag).toBeUndefined();
   expect(status.link.requested).toBeUndefined();
@@ -370,11 +347,7 @@ test("Debug and Release on the same other application offer the relink", async (
       ],
     },
   ];
-  await runAppleInit(
-    { root: f.root, agent: true, json: true, link, retryCommand },
-    "app_test",
-    f.dependencies,
-  ).catch(() => undefined);
+  await run(f, { json: true, link, retryCommand });
   const status = JSON.parse(captured.out);
   expect(status.link).toMatchObject({ flag: "--relink", requested: "app_other" });
   expect(status.next[1]).toContain(
@@ -385,23 +358,19 @@ test("Debug and Release on the same other application offer the relink", async (
 test("a failed read of the linked application stops setup instead of skipping the check", async () => {
   const f = await fixture(literal(OTHER_DEV));
   f.dependencies.api.fetchApplication = async () => {
-    throw new Error("Service unavailable");
+    throw new ApiAnswer(503, JSON.stringify({ errors: [{ message: "Service unavailable" }] }));
   };
-  await expect(
-    runAppleInit({ root: f.root, agent: true, json: true, link }, "app_test", f.dependencies),
-  ).rejects.toThrow("Service unavailable");
+  const { tagged, error } = await run(f, { json: true, link });
+  expect(tagged?._tag).toBe("PlapiRequestError");
+  expect(error?.message).toContain("Service unavailable");
   expect(f.state.events).toEqual([]);
 });
 
 test("rerunning a set-up starter to add the sign-in view keeps the key results", async () => {
   const f = await fixture(undefined, { starter: true });
-  await runAppleInit({ root: f.root, agent: true, json: true, link }, "app_test", f.dependencies);
+  await run(f, { json: true, link });
   captured.clear();
-  await runAppleInit(
-    { root: f.root, agent: true, json: true, link, prebuiltAuthUi: true },
-    "app_test",
-    f.dependencies,
-  );
+  await run(f, { json: true, link, prebuiltAuthUi: true });
   const result = JSON.parse(captured.out);
   expect(result.changedFiles).toEqual(["MyApp/ContentView.swift"]);
   expect(result.configuredKeys?.[0]).toMatchObject({ status: "verified", instance: "development" });
@@ -411,11 +380,7 @@ test("a relink isn't offered while another configuration's key couldn't be check
   const f = await fixture(PLIST_ARGUMENT);
   await keyPerConfiguration(f, { Debug: OTHER_DEV, Release: "not-a-publishable-key" });
   f.dependencies.api.listApplications = async () => [otherApplication];
-  await runAppleInit(
-    { root: f.root, agent: true, json: true, link, retryCommand },
-    "app_test",
-    f.dependencies,
-  ).catch(() => undefined);
+  await run(f, { json: true, link, retryCommand });
   const status = JSON.parse(captured.out);
   expect(status.link.flag).toBeUndefined();
   expect(status.link.requested).toBeUndefined();

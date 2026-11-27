@@ -12,11 +12,12 @@
  * so it runs unattended with global scope and auto-detected agents.
  */
 
-import { isHuman } from "../../startup/mode.js";
-import { log } from "../../lib/log.js";
-import { confirm } from "../../lib/prompts.js";
-import { resolveSkillsRunner, runSkillsAdd } from "../../lib/skills.js";
-import type { ProjectContext } from "./frameworks/types.js";
+import { Effect, Option } from "effect";
+import { Mode } from "../../lib/mode.ts";
+import { Log } from "../../lib/log.ts";
+import { answeredByYes, Prompts } from "../../lib/prompts.ts";
+import { Skills } from "../../lib/skills.ts";
+import type { ProjectContext } from "./frameworks/types.ts";
 
 /** Upstream skills from clerk/skills — installed on every project. */
 const DEFAULT_UPSTREAM_SKILLS = [
@@ -77,41 +78,44 @@ export function formatSkillsPromptMessage(frameworkSkills: readonly string[]): s
   return `Install agent skills? (${formatSkillsSummary(frameworkSkills)})`;
 }
 
-export async function installSkills(
+export const installSkills = Effect.fn("init.installSkills")(function* (
   cwd: string,
   frameworkDep: string | undefined,
   packageManager: ProjectContext["packageManager"] | undefined,
   skipPrompt: boolean,
-): Promise<void> {
+) {
+  const { isHuman } = yield* Mode;
+  const skills = yield* Skills;
+  const log = yield* Log;
   const upstreamSkills = resolveUpstreamSkills(frameworkDep);
   const frameworkSkills = getFrameworkSkills(frameworkDep);
 
-  if (isHuman() && !skipPrompt) {
-    const install = await confirm({
-      message: formatSkillsPromptMessage(frameworkSkills),
-      default: true,
-    });
-    if (!install) return;
-  }
+  // `skipPrompt` is `-y` or agent mode, which install without asking.
+  const install = yield* (yield* Prompts).confirm({
+    message: formatSkillsPromptMessage(frameworkSkills),
+    default: true,
+    answeredBy: answeredByYes(skipPrompt || !isHuman),
+  });
+  if (!install) return;
 
-  const interactive = isHuman() && !skipPrompt;
+  const interactive = isHuman && !skipPrompt;
 
   // Detect runner after the user accepts — no point probing PATH if they decline.
-  const runner = await resolveSkillsRunner(packageManager, interactive);
-  if (!runner) return;
+  const runner = yield* skills.resolveRunner(packageManager, interactive);
+  if (Option.isNone(runner)) return;
 
-  log.debug(`skills: upstream install — ${upstreamSkills.join(", ")}`);
-  const upstreamOk = await runSkillsAdd(
-    runner,
+  yield* log.debug(`skills: upstream install — ${upstreamSkills.join(", ")}`);
+  const upstreamOk = yield* skills.add({
+    runner: runner.value,
     cwd,
-    UPSTREAM_SKILLS_SOURCE,
-    upstreamSkills,
+    source: UPSTREAM_SKILLS_SOURCE,
+    skills: upstreamSkills,
     interactive,
-    formatSkillsSummary(frameworkSkills),
-  );
+    label: formatSkillsSummary(frameworkSkills),
+  });
 
   if (upstreamOk) {
-    log.blank();
-    log.success("Agent skills installed. AI agents now have Clerk context in this project.");
+    yield* log.blank;
+    yield* log.success("Agent skills installed. AI agents now have Clerk context in this project.");
   }
-}
+});

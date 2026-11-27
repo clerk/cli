@@ -1,49 +1,65 @@
-import { readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { Effect, FileSystem } from "effect";
 import {
   addSuspenseImport,
   authFileSpecs,
-  findFirstFile,
+  type AuthKind,
   hasTailwindStyles,
   injectHeaderInProvider,
   jsxAuthPageContent,
   jsxExt,
   safeAddImport,
+  SIGN_ROUTE_ENV_VARS,
+  srcPrefix,
+  wrapBodyWithProvider,
+} from "./templates.js";
+import {
+  dirExists,
+  fileExists,
+  findFirstFile,
+  readProjectFile,
   scaffoldAuthFiles,
   scaffoldEnvVars,
   scaffoldNextjsMiddleware,
-  SIGN_ROUTE_ENV_VARS,
-  srcPrefix,
-  type AuthKind,
-  wrapBodyWithProvider,
 } from "./helpers.js";
 import { enrichNextjsContext } from "./nextjs-context.js";
-import type { FileAction, FrameworkScaffold, ProjectContext, ScaffoldPlan } from "./types.js";
+import type { FrameworkScaffold, FileAction, ProjectContext, ScaffoldPlan } from "./types.js";
 
 // Place the Suspense import after the Clerk and Next.js imports, before local and CSS imports.
 function precedesSuspenseImport(specifier: string): boolean {
   return specifier === "@clerk/nextjs" || specifier === "next" || specifier.startsWith("next/");
 }
 
-async function scaffoldLayout(ctx: ProjectContext): Promise<FileAction> {
+const scaffoldLayout = Effect.fn("nextjsApp.scaffoldLayout")(function* (ctx: ProjectContext) {
   const base = srcPrefix(ctx);
   const jsx = jsxExt(ctx);
   const expectedPath = ctx.layoutPath ?? `${base}app/layout.${jsx}`;
 
   if (!ctx.layoutPath) {
-    return { type: "skip", path: expectedPath, skipReason: "Layout file not found" };
+    return {
+      type: "skip",
+      path: expectedPath,
+      skipReason: "Layout file not found",
+    } satisfies FileAction;
   }
 
-  const fullPath = join(ctx.cwd, ctx.layoutPath);
-  const file = Bun.file(fullPath);
-  if (!(await file.exists())) {
-    return { type: "skip", path: ctx.layoutPath, skipReason: "Layout file not found" };
+  const layoutPath = ctx.layoutPath;
+  if (!(yield* fileExists(join(ctx.cwd, layoutPath)))) {
+    return {
+      type: "skip",
+      path: layoutPath,
+      skipReason: "Layout file not found",
+    } satisfies FileAction;
   }
 
-  const content = await file.text();
+  const content = yield* readProjectFile(ctx.cwd, layoutPath);
 
   if (content.includes("ClerkProvider")) {
-    return { type: "skip", path: ctx.layoutPath, skipReason: "Already has ClerkProvider" };
+    return {
+      type: "skip",
+      path: layoutPath,
+      skipReason: "Already has ClerkProvider",
+    } satisfies FileAction;
   }
 
   let newContent = safeAddImport(content, "@clerk/nextjs", "ClerkProvider");
@@ -66,7 +82,7 @@ async function scaffoldLayout(ctx: ProjectContext): Promise<FileAction> {
   }
 
   return {
-    path: ctx.layoutPath,
+    path: layoutPath,
     type: "modify",
     content: newContent,
     description: hasBody
@@ -74,8 +90,8 @@ async function scaffoldLayout(ctx: ProjectContext): Promise<FileAction> {
         ? "Add ClerkProvider, wrap body contents, and add auth header"
         : "Add ClerkProvider import and wrap body contents"
       : "Add ClerkProvider import (manual wrapping needed)",
-  };
-}
+  } satisfies FileAction;
+});
 
 function authPagePath(ctx: ProjectContext, kind: AuthKind): string {
   const localeSegment = ctx.i18nLocaleDir ? `${ctx.i18nLocaleDir}/` : "";
@@ -90,37 +106,40 @@ function isRouteGroup(segment: string): boolean {
 }
 
 /** List the directories in `dir`, sorted so the scan is deterministic. A missing `dir` has none. */
-async function listDirs(cwd: string, dir: string): Promise<string[]> {
-  try {
-    const entries = await readdir(join(cwd, dir), { withFileTypes: true });
-    return entries
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name)
-      .sort();
-  } catch {
-    return [];
-  }
-}
+const listDirs = (cwd: string, dir: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const names = yield* fs.readDirectory(join(cwd, dir));
+    const dirs: string[] = [];
+    for (const name of names) {
+      if (yield* dirExists(join(cwd, dir, name))) dirs.push(name);
+    }
+    return dirs.toSorted();
+  }).pipe(Effect.orElseSucceed((): string[] => []));
 
 /** Find a page in an optional catch-all under `dir`, looking through any route groups in between. */
-async function findCatchAllPage(cwd: string, dir: string): Promise<string | null> {
-  const names = await listDirs(cwd, dir);
+const findCatchAllPage = (
+  cwd: string,
+  dir: string,
+): Effect.Effect<string | null, never, FileSystem.FileSystem> =>
+  Effect.gen(function* () {
+    const names = yield* listDirs(cwd, dir);
 
-  for (const name of names.filter((n) => OPTIONAL_CATCH_ALL.test(n))) {
-    const page = await findFirstFile(
-      cwd,
-      PAGE_EXTENSIONS.map((ext) => `${dir}/${name}/page.${ext}`),
-    );
-    if (page) return page;
-  }
+    for (const name of names.filter((n) => OPTIONAL_CATCH_ALL.test(n))) {
+      const page = yield* findFirstFile(
+        cwd,
+        PAGE_EXTENSIONS.map((ext) => `${dir}/${name}/page.${ext}`),
+      );
+      if (page) return page;
+    }
 
-  for (const name of names.filter(isRouteGroup)) {
-    const page = await findCatchAllPage(cwd, `${dir}/${name}`);
-    if (page) return page;
-  }
+    for (const name of names.filter(isRouteGroup)) {
+      const page = yield* findCatchAllPage(cwd, `${dir}/${name}`);
+      if (page) return page;
+    }
 
-  return null;
-}
+    return null;
+  });
 
 /**
  * Find an existing optional catch-all auth page that serves the same URL as `authPagePath`.
@@ -129,18 +148,21 @@ async function findCatchAllPage(cwd: string, dir: string): Promise<string | null
  * The catch-all's parameter name doesn't change the URL either, so `sign-in/[[...rest]]`
  * counts too.
  */
-async function findExistingAuthPage(ctx: ProjectContext, kind: AuthKind): Promise<string | null> {
+const findExistingAuthPage = Effect.fn("nextjsApp.findExistingAuthPage")(function* (
+  ctx: ProjectContext,
+  kind: AuthKind,
+) {
   const pending = [{ dir: `${srcPrefix(ctx)}app`, needsLocale: Boolean(ctx.i18nLocaleDir) }];
 
   while (pending.length > 0) {
     const { dir, needsLocale } = pending.shift()!;
 
     if (!needsLocale) {
-      const page = await findCatchAllPage(ctx.cwd, `${dir}/${kind}`);
+      const page = yield* findCatchAllPage(ctx.cwd, `${dir}/${kind}`);
       if (page) return page;
     }
 
-    for (const name of await listDirs(ctx.cwd, dir)) {
+    for (const name of yield* listDirs(ctx.cwd, dir)) {
       if (isRouteGroup(name)) {
         pending.push({ dir: `${dir}/${name}`, needsLocale });
       } else if (needsLocale && name === ctx.i18nLocaleDir) {
@@ -150,9 +172,9 @@ async function findExistingAuthPage(ctx: ProjectContext, kind: AuthKind): Promis
   }
 
   return null;
-}
+});
 
-async function scaffoldAuthPages(ctx: ProjectContext): Promise<FileAction[]> {
+function scaffoldAuthPages(ctx: ProjectContext) {
   const tailwind = hasTailwindStyles(ctx);
   return scaffoldAuthFiles(
     ctx.cwd,
@@ -161,7 +183,7 @@ async function scaffoldAuthPages(ctx: ProjectContext): Promise<FileAction[]> {
       content: (kind) => jsxAuthPageContent(kind, "@clerk/nextjs", tailwind, { suspense: true }),
       surface: "page",
     }),
-    { findExisting: async (kind) => findExistingAuthPage(ctx, kind) },
+    { findExisting: (kind) => findExistingAuthPage(ctx, kind) },
   );
 }
 
@@ -175,19 +197,22 @@ export const nextjsApp: FrameworkScaffold = {
 
   matches: (ctx) => ctx.framework.dep === "next" && ctx.variant !== "pages-router",
 
-  async scaffold(ctx: ProjectContext): Promise<ScaffoldPlan> {
-    const [middlewareAction, layoutAction, authActions, envAction] = await Promise.all([
-      scaffoldNextjsMiddleware(ctx),
-      scaffoldLayout(ctx),
-      scaffoldAuthPages(ctx),
-      scaffoldEnvVars(ctx, SIGN_ROUTE_ENV_VARS.nextjs),
-    ]);
+  scaffold: Effect.fn("nextjsApp.scaffold")(function* (ctx: ProjectContext) {
+    const [middlewareAction, layoutAction, authActions, envAction] = yield* Effect.all(
+      [
+        scaffoldNextjsMiddleware(ctx),
+        scaffoldLayout(ctx),
+        scaffoldAuthPages(ctx),
+        scaffoldEnvVars(ctx, SIGN_ROUTE_ENV_VARS.nextjs),
+      ],
+      { concurrency: "unbounded" },
+    );
 
     return {
       actions: [middlewareAction, layoutAction, ...authActions, envAction],
       postInstructions: [
         "Routes are public by default — protect pages, Route Handlers, and Server Actions individually with `await auth.protect()`. See: https://clerk.com/docs/reference/nextjs/auth",
       ],
-    };
-  },
+    } satisfies ScaffoldPlan;
+  }),
 };

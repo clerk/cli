@@ -1,7 +1,7 @@
 import { Command, type CommandUnknownOpts, type Option } from "@commander-js/extra-typings";
 import { expandInputJson } from "./startup/input-json.ts";
-import { setLogLevel } from "./lib/log.ts";
-import { interruptedExitCode } from "./lib/signals.ts";
+import { setLogLevel } from "./startup/log.ts";
+import { interruptedExitCode } from "./startup/signals.ts";
 import { setMode, type Mode } from "./startup/mode.ts";
 import { registerInit } from "./commands/init/index.ts";
 import { registerAuth } from "./commands/auth/index.ts";
@@ -29,26 +29,19 @@ import { registerUpdate } from "./commands/update/index.ts";
 import { registerDeploy } from "./commands/deploy/index.ts";
 import { registerWebhooks } from "./commands/webhooks/index.ts";
 import { registerMigrate } from "./commands/migrate/index.ts";
-import { getEnvironment } from "./lib/config.ts";
+import { getEnvironment } from "./startup/config.ts";
 import {
   setCurrentEnv,
   isValidEnv,
   getCurrentEnvName,
   getAvailableEnvs,
   getPlapiBaseUrl,
-} from "./lib/environment.ts";
-import {
-  CliError,
-  UserAbortError,
-  ApiError,
-  PlapiError,
-  FapiError,
-  EXIT_CODE,
-  throwUsageError,
-} from "./lib/errors.ts";
+} from "./startup/environment.ts";
+import { EXIT_CODE, throwUsageError } from "./startup/errors.ts";
+import { failureExitCode, failureOfThrown } from "./startup/failure.ts";
 import { clerkHelpConfig, formatExamplesBlock, type Example } from "./startup/help.ts";
 import { isAgent } from "./startup/mode.ts";
-import { log } from "./lib/log.ts";
+import { log } from "./startup/log.ts";
 import { maybeNotifyUpdate } from "./startup/update-check.ts";
 import { CURRENT_VERSION } from "./startup/version.ts";
 import { registerExtras } from "@clerk/cli-extras";
@@ -57,7 +50,7 @@ import {
   startCommandTelemetry,
   telemetryResultForError,
   telemetryResultForSoftExit,
-} from "./lib/telemetry.ts";
+} from "./startup/telemetry.ts";
 
 /**
  * The root `clerk` program with its global options applied, so registrants
@@ -348,81 +341,77 @@ export async function runProgram(
  * Must stay synchronous — `runProgram` relies on nothing awaiting between the
  * telemetry send starting and the message reaching the terminal.
  *
- * The returned code must match `telemetryResultForError`'s `exitCode` for the
- * same error, or telemetry records an exit code the user never saw. Both
- * cascades are pinned together in `cli-program.test.ts`.
+ * The returned code is `failureExitCode`, which `telemetryResultForError`
+ * reports too, so telemetry never records an exit code the user never saw.
  *
  * Exported for testing; production callers go through `runProgram`.
  */
 export function reportError(error: unknown, verbose: boolean): number {
-  if (error instanceof UserAbortError) {
-    return EXIT_CODE.SUCCESS;
-  }
-
-  if (error instanceof CliError) {
-    if (isAgent() && error.code) {
-      outputJsonError(error.code, error.message, error.docsUrl, undefined, error.examples);
-    } else {
-      if (error.message) {
-        log.error(error.message);
+  const failure = failureOfThrown(error);
+  switch (failure.kind) {
+    case "abort":
+      break;
+    case "cli":
+      if (isAgent() && failure.code) {
+        outputJsonError(
+          failure.code,
+          failure.message,
+          failure.docsUrl,
+          undefined,
+          failure.examples,
+        );
+        break;
       }
-      if (error.examples?.length) {
-        log.info(`\n${formatExamplesBlock(error.examples)}`);
+      if (failure.message) {
+        log.error(failure.message);
       }
-      if (error.docsUrl) {
-        log.info(`\nFor more information, see: ${error.docsUrl}`);
+      if (failure.examples?.length) {
+        log.info(`\n${formatExamplesBlock(failure.examples)}`);
       }
+      if (failure.docsUrl) {
+        log.info(`\nFor more information, see: ${failure.docsUrl}`);
+      }
+      break;
+    case "api": {
+      const detail = formatApiBody(failure.body, verbose);
+      const prefix = failure.context ?? "Request failed";
+      if (isAgent()) {
+        const apiErrors: ApiErrorEntry[] | undefined =
+          failure.code || failure.meta
+            ? [
+                {
+                  ...(failure.code ? { code: failure.code } : {}),
+                  ...(failure.message ? { message: failure.message } : {}),
+                  ...(failure.meta ? { meta: failure.meta } : {}),
+                },
+              ]
+            : undefined;
+        outputJsonError(
+          failure.code ?? "api_error",
+          `${prefix} (${failure.status}): ${detail}`,
+          undefined,
+          apiErrors,
+        );
+        break;
+      }
+      log.error(`${prefix} (${failure.status}): ${detail}`);
+      if (verbose && failure.url) {
+        log.error(`       URL: ${failure.url}`);
+      }
+      if (verbose && failure.clerkTraceId) {
+        log.error(`       Trace: ${failure.clerkTraceId}`);
+      }
+      break;
     }
-    return error.exitCode;
-  }
-
-  if (error instanceof ApiError) {
-    const detail = formatApiBody(error.body, verbose);
-    const prefix = error.context ?? "Request failed";
-    if (isAgent()) {
-      const apiErrors: ApiErrorEntry[] | undefined =
-        error.code || error.meta
-          ? [
-              {
-                ...(error.code ? { code: error.code } : {}),
-                ...(error.message ? { message: error.message } : {}),
-                ...(error.meta ? { meta: error.meta } : {}),
-              },
-            ]
-          : undefined;
-      outputJsonError(
-        error.code ?? "api_error",
-        `${prefix} (${error.status}): ${detail}`,
-        undefined,
-        apiErrors,
-      );
-    } else {
-      log.error(`${prefix} (${error.status}): ${detail}`);
-      if (verbose && (error instanceof PlapiError || error instanceof FapiError) && error.url) {
-        log.error(`       URL: ${error.url}`);
+    case "unexpected":
+      if (isAgent()) {
+        outputJsonError("unexpected_error", failure.message);
+      } else {
+        log.error(failure.message);
       }
-      if (verbose && error.clerkTraceId) {
-        log.error(`       Trace: ${error.clerkTraceId}`);
-      }
-    }
-    return EXIT_CODE.GENERAL;
+      break;
   }
-
-  if (error instanceof Error) {
-    if (isAgent()) {
-      outputJsonError("unexpected_error", error.message);
-    } else {
-      log.error(error.message);
-    }
-    return EXIT_CODE.GENERAL;
-  }
-
-  if (isAgent()) {
-    outputJsonError("unexpected_error", "An unexpected error occurred");
-  } else {
-    log.error("An unexpected error occurred");
-  }
-  return EXIT_CODE.GENERAL;
+  return failureExitCode(failure);
 }
 
 interface ApiErrorEntry {
@@ -437,7 +426,7 @@ export function outputJsonError(
   message: string,
   docsUrl?: string,
   errors?: ApiErrorEntry[],
-  examples?: Example[],
+  examples?: readonly Example[],
 ): void {
   const payload: {
     error: {
@@ -447,7 +436,7 @@ export function outputJsonError(
       errors?: ApiErrorEntry[];
       // Raw {command, description} pairs (not the ANSI-formatted human block) so
       // an agent can read the runnable fix and retry.
-      examples?: Example[];
+      examples?: readonly Example[];
     };
   } = {
     error: { code, message },

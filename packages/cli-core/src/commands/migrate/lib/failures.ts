@@ -3,15 +3,19 @@
  * undo, and `runs`.
  */
 
-import type { BapiError } from "../../../lib/errors.ts";
-import { RateLimitExceededError } from "./retry.ts";
+import { BapiRequestError, failureMessage, RateLimitExceededError } from "../../../lib/errors.ts";
+import { parseApiBody } from "../../../startup/errors.ts";
 
 /** A failed request's message and code, as a run line records them. */
 export function failureOf(error: unknown): { message: string; code: string } {
-  if (error instanceof RateLimitExceededError) return { message: error.message, code: "429" };
-  const apiError = error as BapiError;
-  const code = String(apiError.status ?? "unknown");
-  const message = apiError.longMessage ?? apiError.message ?? "Unknown error";
+  if (error instanceof RateLimitExceededError)
+    return { message: failureMessage(error), code: "429" };
+  if (!(error instanceof BapiRequestError)) {
+    return { message: failureMessage(error) || "Unknown error", code: "unknown" };
+  }
+  const code = String(error.status);
+  const parsed = parseApiBody(error.status, error.body);
+  const message = parsed.longMessage ?? parsed.message ?? "Unknown error";
   // A proxy's or gateway's error page, not Clerk's JSON: its markup says
   // nothing a summary could use, and fills a terminal.
   if (/^\s*<(!doctype|html|head|body)\b/i.test(message)) {

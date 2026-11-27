@@ -5,18 +5,23 @@
  * bare `{ url }`.
  */
 
-import { makeJsonClient, urlField } from "./make-client.ts";
-import { pathExists, userPath } from "./paths.ts";
+import { urlField } from "./descriptors.ts";
+import { userPath } from "./paths.ts";
+import type { McpClient } from "./types.ts";
 
-export const cursorClient = makeJsonClient({
+export const cursorClient: McpClient = {
   id: "cursor",
   displayName: "Cursor",
   scope: "user",
   activation: () =>
     "Reload Cursor, then enable the server under `Settings → MCP` and sign in to Clerk when prompted.",
-  topKey: "mcpServers",
-  encode: (url) => ({ url }),
-  extractUrl: urlField("url"),
-  configPath: () => userPath(".cursor", "mcp.json"),
-  detect: async () => pathExists(userPath(".cursor")),
-});
+  config: {
+    format: "json",
+    path: (paths) => userPath(paths, ".cursor", "mcp.json"),
+    topKey: ["mcpServers"],
+    encode: (url) => ({ url }),
+    extractUrl: urlField("url"),
+    writable: true,
+  },
+  detectDir: (paths) => userPath(paths, ".cursor"),
+};

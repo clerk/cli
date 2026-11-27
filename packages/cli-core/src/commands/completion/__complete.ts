@@ -1,5 +1,5 @@
 import type { CommandUnknownOpts, Option } from "@commander-js/extra-typings";
-import { FEEDBACK_OUTCOME_CHOICES } from "../feedback/feedback.ts";
+import { FEEDBACK_OUTCOME_CHOICES } from "../feedback/options.ts";
 import { sources } from "../migrate/sources/registry.ts";
 import { CHECKS, findCheck } from "../security/catalog.ts";
 import { KNOWN_DASHBOARD_PATHS } from "../open/dashboard-paths.ts";

@@ -1,7 +1,9 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { CliError, ERROR_CODE, throwUsageError } from "../../lib/errors.ts";
-import { log } from "../../lib/log.ts";
-import { shouldOutputJson } from "./shared.ts";
+import { Clock, Effect, FileSystem, Stdio, Stream } from "effect";
+import { InputFileError, UsageError, WebhookSignatureError } from "../../lib/errors.ts";
+import { Log } from "../../lib/log.ts";
+import { MainLayer, runCliEffect } from "../../lib/runtime.ts";
+import { Mode } from "../../lib/mode.ts";
 
 export interface WebhooksVerifyOptions {
   secret?: string;
@@ -74,53 +76,61 @@ export interface DeliveryFields {
   payload?: string;
 }
 
+const usageError = (message: string) => Effect.fail(new UsageError({ message }));
+
 /**
  * Parse one `listen` event NDJSON line (`headers` + `body_b64`) into the four
  * verification inputs. Explicit flags override these at the call site.
  */
-export function parseDeliveryLine(raw: string): DeliveryFields {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throwUsageError("--delivery is not valid JSON. Expected one `listen` event NDJSON line.");
-  }
-  if (parsed === null || typeof parsed !== "object") {
-    throwUsageError("--delivery must be a JSON object (one `listen` event NDJSON line).");
-  }
+export const parseDeliveryLine = (raw: string): Effect.Effect<DeliveryFields, UsageError> =>
+  Effect.gen(function* () {
+    const parsed = yield* Effect.try({
+      try: (): unknown => JSON.parse(raw),
+      catch: () =>
+        new UsageError({
+          message: "--delivery is not valid JSON. Expected one `listen` event NDJSON line.",
+        }),
+    });
+    if (parsed === null || typeof parsed !== "object") {
+      return yield* usageError(
+        "--delivery must be a JSON object (one `listen` event NDJSON line).",
+      );
+    }
 
-  const record = parsed as { headers?: Record<string, string>; body_b64?: string };
-  const headers = record.headers ?? {};
-  const fields: DeliveryFields = {
-    id: headers["svix-id"],
-    timestamp: headers["svix-timestamp"],
-    signature: headers["svix-signature"],
-  };
-  if (typeof record.body_b64 === "string") {
-    fields.payload = Buffer.from(record.body_b64, "base64").toString("utf8");
-  }
-  return fields;
-}
+    const record = parsed as { headers?: Record<string, string>; body_b64?: string };
+    const headers = record.headers ?? {};
+    const fields: DeliveryFields = {
+      id: headers["svix-id"],
+      timestamp: headers["svix-timestamp"],
+      signature: headers["svix-signature"],
+    };
+    if (typeof record.body_b64 === "string") {
+      fields.payload = Buffer.from(record.body_b64, "base64").toString("utf8");
+    }
+    return fields;
+  });
 
-async function readFileOrStdin(value: string, flag: string): Promise<string> {
+const readFileOrStdin = Effect.fn("webhooks.verify.readInput")(function* (
+  value: string,
+  flag: string,
+) {
   if (value === "-") {
-    return Bun.stdin.text();
+    const stdio = yield* Stdio.Stdio;
+    return yield* Stream.mkString(Stream.decodeText(stdio.stdin)).pipe(Effect.orDie);
   }
   if (value.startsWith("@")) {
     const path = value.slice(1);
-    // Read directly rather than pre-checking exists(): Bun's stat-based exists()
-    // reports false for readable character devices like /dev/null.
-    try {
-      return await Bun.file(path).text();
-    } catch (err) {
-      const reason = err instanceof Error ? `: ${err.message}` : "";
-      throw new CliError(`Could not read ${path}${reason}`, { code: ERROR_CODE.FILE_NOT_FOUND });
-    }
+    const fs = yield* FileSystem.FileSystem;
+    // Read directly rather than pre-checking exists(), which stat-based
+    // implementations report false for readable character devices like /dev/null.
+    return yield* fs
+      .readFileString(path)
+      .pipe(Effect.mapError((cause) => new InputFileError({ path, cause })));
   }
-  return throwUsageError(
+  return yield* usageError(
     `${flag} takes @file or - for stdin (inline values get mangled by shells).`,
   );
-}
+});
 
 function humanizeSkew(deltaSeconds: number): string {
   const minutes = Math.round(Math.abs(deltaSeconds) / 60);
@@ -128,24 +138,33 @@ function humanizeSkew(deltaSeconds: number): string {
   return deltaSeconds > 0 ? `${span} in the past` : `${span} in the future`;
 }
 
-export async function webhooksVerify(options: WebhooksVerifyOptions = {}): Promise<void> {
+/**
+ * `clerk webhooks verify` as an Effect program. There is no intro/outro frame:
+ * the result is a single line.
+ */
+export const webhooksVerifyProgram = Effect.fn("webhooks.verify")(function* (
+  options: WebhooksVerifyOptions,
+) {
+  const log = yield* Log;
+  const mode = yield* Mode;
+
   if (!options.secret) {
-    throwUsageError("Missing required --secret whsec_...");
+    return yield* usageError("Missing required --secret whsec_...");
   }
   if (!decodeWebhookSecret(options.secret)) {
-    throwUsageError("Invalid --secret. Expected a whsec_-prefixed base64 signing secret.");
+    return yield* usageError("Invalid --secret. Expected a whsec_-prefixed base64 signing secret.");
   }
 
   // Both read stdin, which can only be consumed once.
   if (options.delivery === "-" && options.payload === "-") {
-    throwUsageError(
+    return yield* usageError(
       "Cannot use --delivery - and --payload - together: both read stdin, which can only be consumed once. Use --delivery - alone (its body_b64 provides the payload).",
     );
   }
 
   let fields: DeliveryFields = {};
   if (options.delivery) {
-    const raw = await readFileOrStdin(options.delivery, "--delivery");
+    const raw = yield* readFileOrStdin(options.delivery, "--delivery");
     // Accept the full `listen --json` stream: skip the `ready` line (and any
     // other non-event JSON) and use the first event line. Non-NDJSON input
     // falls through to the first non-empty line so error paths still fire.
@@ -160,9 +179,11 @@ export async function webhooksVerify(options: WebhooksVerifyOptions = {}): Promi
         }
       }) ?? lines[0];
     if (!firstLine) {
-      throwUsageError("--delivery input is empty. Expected one `listen` event NDJSON line.");
+      return yield* usageError(
+        "--delivery input is empty. Expected one `listen` event NDJSON line.",
+      );
     }
-    fields = parseDeliveryLine(firstLine);
+    fields = yield* parseDeliveryLine(firstLine);
   }
 
   // Explicit flags override --delivery fields.
@@ -171,20 +192,20 @@ export async function webhooksVerify(options: WebhooksVerifyOptions = {}): Promi
   const signature = options.signature ?? fields.signature;
   const hasPayload = options.payload !== undefined || fields.payload !== undefined;
 
-  const missing = [
-    !id && "--id",
-    !timestamp && "--timestamp",
-    !signature && "--signature",
-    !hasPayload && "--payload",
-  ].filter(Boolean);
-  if (missing.length > 0) {
-    throwUsageError(
+  if (!id || !timestamp || !signature || !hasPayload) {
+    const missing = [
+      !id && "--id",
+      !timestamp && "--timestamp",
+      !signature && "--signature",
+      !hasPayload && "--payload",
+    ].filter(Boolean);
+    return yield* usageError(
       `Missing ${missing.join(", ")}. Pass --delivery @event.json or all four explicit flags.`,
     );
   }
 
-  if (!/^\d+$/.test(timestamp!)) {
-    throwUsageError(
+  if (!/^\d+$/.test(timestamp)) {
+    return yield* usageError(
       `Invalid --timestamp "${timestamp}". Expected Unix epoch seconds (the raw svix-timestamp header value).`,
     );
   }
@@ -194,15 +215,15 @@ export async function webhooksVerify(options: WebhooksVerifyOptions = {}): Promi
   // silently falling through to the --delivery body or an `undefined` HMAC.
   const payload =
     options.payload !== undefined
-      ? await readFileOrStdin(options.payload, "--payload")
-      : fields.payload;
+      ? yield* readFileOrStdin(options.payload, "--payload")
+      : fields.payload!;
 
   const valid = verifyWebhookSignature({
     secret: options.secret,
-    id: id!,
-    timestamp: timestamp!,
-    payload: payload!,
-    signature: signature!,
+    id,
+    timestamp,
+    payload,
+    signature,
   });
 
   if (!valid) {
@@ -211,7 +232,7 @@ export async function webhooksVerify(options: WebhooksVerifyOptions = {}): Promi
     // plausible v1 HMAC-SHA256 (32 bytes) — otherwise the failure is a malformed
     // signature, not a timestamp problem, and a skew note would mislead.
     const HMAC_SHA256_BYTES = 32;
-    const hasStructuralCandidate = signature!
+    const hasStructuralCandidate = signature
       .split(/\s+/)
       .filter(Boolean)
       .some((entry) => {
@@ -219,21 +240,29 @@ export async function webhooksVerify(options: WebhooksVerifyOptions = {}): Promi
         if (comma === -1 || entry.slice(0, comma) !== "v1") return false;
         return Buffer.from(entry.slice(comma + 1), "base64").length === HMAC_SHA256_BYTES;
       });
-    const deltaSeconds = Math.floor(Date.now() / 1000) - Number(timestamp);
+    const deltaSeconds = Math.floor((yield* Clock.currentTimeMillis) / 1000) - Number(timestamp);
     if (hasStructuralCandidate && Math.abs(deltaSeconds) > SKEW_HINT_THRESHOLD_SECONDS) {
       message += ` Note: the timestamp is ${humanizeSkew(deltaSeconds)} — make sure it is the raw svix-timestamp header from the same delivery as the signature.`;
     }
     // Trailing-newline footgun: `echo` adds one, but the HMAC is byte-exact.
-    if (options.payload !== undefined && typeof payload === "string" && payload.endsWith("\n")) {
+    if (options.payload !== undefined && payload.endsWith("\n")) {
       message +=
         " Note: the --payload file ends with a trailing newline; the HMAC is byte-exact. Write the raw body with no trailing newline (use printf, not echo), or use --delivery from a captured listen event.";
     }
-    throw new CliError(message, { code: ERROR_CODE.INVALID_WEBHOOK_SIGNATURE });
+    return yield* new WebhookSignatureError({ message });
   }
 
-  if (shouldOutputJson(options)) {
-    log.data(JSON.stringify({ valid: true }));
+  // JSON on stdout when `--json` is set or we're in agent mode.
+  if (options.json || mode.isAgent) {
+    yield* log.data(JSON.stringify({ valid: true }));
   } else {
-    log.success("Signature verified.");
+    yield* log.success("Signature verified.");
   }
+});
+
+/**
+ * Commander action for `clerk webhooks verify`.
+ */
+export async function webhooksVerify(options: WebhooksVerifyOptions = {}): Promise<void> {
+  await runCliEffect(webhooksVerifyProgram(options), MainLayer);
 }

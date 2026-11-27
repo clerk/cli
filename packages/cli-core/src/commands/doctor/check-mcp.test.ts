@@ -1,152 +1,135 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { Exit } from "effect";
+import { _resetMode } from "../../startup/mode.ts";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import { homePath, mcpPlatform } from "../../test/lib/mcp-platform.ts";
+import { jsonResponse, type RecordedRequest } from "../../test/lib/platform.ts";
 import { useCaptureLog } from "../../test/lib/stubs.ts";
-import type { CollectResult } from "../mcp/collect.ts";
-import type { McpProbeResult } from "../mcp/probe.ts";
-import type { ListEntry } from "../mcp/clients/types.ts";
-
-let collected: CollectResult;
-let probes: Record<string, McpProbeResult>;
-let probedUrls: string[];
-
-// Registered at file top, before check-mcp.ts loads its imports (this file
-// runs in its own subprocess via scripts/run-tests.ts).
-mock.module("../mcp/collect.ts", () => ({
-  collectEntries: async () => collected,
-}));
-mock.module("../mcp/probe.ts", () => ({
-  probeMcp: async (url: string): Promise<McpProbeResult> => {
-    probedUrls.push(url);
-    return probes[url] ?? { ok: false, error: "unstubbed url" };
-  },
-}));
-
-const { checkMcp } = await import("./check-mcp.ts");
+import { checkMcp } from "./check-mcp.ts";
 
 const HOSTED = "https://mcp.clerk.com/mcp";
 const LOCAL = "http://localhost:9000/mcp";
+const CURSOR_CONFIG = homePath(".cursor", "mcp.json");
+const WINDSURF_CONFIG = homePath(".codeium", "windsurf", "mcp_config.json");
+const LEGACY_SHAPE = { command: "clerk", args: ["mcp", "run"] };
 
-function entry(client: ListEntry["client"], url: string, legacy = false): ListEntry {
-  return { client, configPath: `/tmp/${client}.json`, name: "clerk", url, legacy };
+const configWith = (path: string, clerk: unknown) => ({
+  [path]: JSON.stringify({ mcpServers: { clerk } }),
+});
+
+const initialized = () =>
+  jsonResponse({ jsonrpc: "2.0", id: 1, result: { serverInfo: { name: "Clerk MCP Server" } } });
+
+async function runCheckMcp(
+  files: Record<string, string>,
+  servers: Record<string, () => Response> = {},
+) {
+  const platform = mcpPlatform({
+    files,
+    respond: (request: RecordedRequest) => servers[request.url]?.(),
+  });
+  const exit = await runCommandEffect(checkMcp(), platform.layer, "human");
+  if (!Exit.isSuccess(exit)) throw new Error("checkMcp failed");
+  return { result: exit.value, probed: platform.requests.map((r) => r.url) };
 }
 
 describe("checkMcp", () => {
   useCaptureLog();
 
-  beforeEach(() => {
-    collected = { entries: [], failures: [] };
-    probes = {};
-    probedUrls = [];
+  afterEach(() => {
+    _resetMode();
   });
 
   test("passes as skipped when nothing is installed", async () => {
-    const result = await checkMcp();
+    const { result, probed } = await runCheckMcp({});
 
-    expect(result.status).toBe("pass");
-    expect(result.message).toContain("Skipped");
+    expect(result).toEqual({
+      name: "MCP server",
+      status: "pass",
+      message: "Skipped (no Clerk MCP entry installed)",
+    });
+    expect(probed).toEqual([]);
   });
 
   test("warns naming the client when a config is unreadable, instead of passing as skipped", async () => {
-    collected = {
-      entries: [],
-      failures: [
-        {
-          client: "claude",
-          displayName: "Claude Code",
-          message: "Could not parse ~/.claude.json as JSON",
-        },
-      ],
-    };
-
-    const result = await checkMcp();
+    const { result } = await runCheckMcp({ [CURSOR_CONFIG]: "{ not json" });
 
     expect(result.status).toBe("warn");
-    expect(result.message).toContain("Claude Code");
-    expect(result.detail).toContain("Could not parse");
+    expect(result.message).toBe("Could not read the MCP config for Cursor");
+    expect(result.detail).toContain("Cursor: ");
     expect(result.remedy).toContain("clerk mcp install");
   });
 
   test("still reports probe failures alongside an unreadable config", async () => {
-    collected = {
-      entries: [entry("cursor", LOCAL)],
-      failures: [{ client: "claude", displayName: "Claude Code", message: "unreadable" }],
-    };
-    probes = { [LOCAL]: { ok: false, status: 502 } };
-
-    const result = await checkMcp();
+    const { result } = await runCheckMcp(
+      { [CURSOR_CONFIG]: "{ not json", ...configWith(WINDSURF_CONFIG, { serverUrl: LOCAL }) },
+      { [LOCAL]: () => new Response("", { status: 502 }) },
+    );
 
     expect(result.status).toBe("warn");
-    expect(result.message).toContain("Claude Code");
+    expect(result.message).toContain("Cursor");
     expect(result.detail).toContain(`${LOCAL}: HTTP 502`);
   });
 
   test("passes with server names when every distinct URL is reachable, probing each once", async () => {
-    collected = {
-      entries: [entry("claude", HOSTED), entry("cursor", HOSTED)],
-      failures: [],
-    };
-    probes = { [HOSTED]: { ok: true, status: 200, serverName: "Clerk MCP Server" } };
-
-    const result = await checkMcp();
+    const { result, probed } = await runCheckMcp(
+      {
+        ...configWith(CURSOR_CONFIG, { url: HOSTED }),
+        ...configWith(WINDSURF_CONFIG, { serverUrl: HOSTED }),
+      },
+      { [HOSTED]: initialized },
+    );
 
     expect(result.status).toBe("pass");
     expect(result.message).toBe(`Reachable — Clerk MCP Server (${HOSTED})`);
-    expect(probedUrls).toEqual([HOSTED]);
+    expect(probed).toEqual([HOSTED]);
   });
 
   test("warns about legacy bridge entries, probing only the URL entries", async () => {
-    collected = {
-      entries: [entry("claude", HOSTED), entry("cursor", LOCAL, true)],
-      failures: [],
-    };
-    probes = { [HOSTED]: { ok: true, status: 200, serverName: "Clerk MCP Server" } };
-
-    const result = await checkMcp();
+    const { result, probed } = await runCheckMcp(
+      {
+        ...configWith(CURSOR_CONFIG, LEGACY_SHAPE),
+        ...configWith(WINDSURF_CONFIG, { serverUrl: HOSTED }),
+      },
+      { [HOSTED]: initialized },
+    );
 
     expect(result.status).toBe("warn");
-    expect(result.message).toContain("cursor");
+    expect(result.message).toBe("Legacy `clerk mcp run` entries no longer connect (cursor)");
     expect(result.remedy).toContain("clerk mcp install");
-    expect(probedUrls).toEqual([HOSTED]);
+    expect(probed).toEqual([HOSTED]);
   });
 
   test("passes as reachable (authentication required) when the probe answers 401", async () => {
-    // The hosted server currently accepts an unauthenticated initialize, but a
-    // server-side tightening to 401 must not flag a just-installed entry.
-    collected = { entries: [entry("claude", HOSTED)], failures: [] };
-    probes = { [HOSTED]: { ok: false, status: 401, authRequired: true } };
-
-    const result = await checkMcp();
+    // A server-side tightening to 401 must not flag a just-installed entry.
+    const { result } = await runCheckMcp(configWith(CURSOR_CONFIG, { url: HOSTED }), {
+      [HOSTED]: () => new Response("", { status: 401 }),
+    });
 
     expect(result.status).toBe("pass");
-    expect(result.message).toContain("authentication required");
-    expect(result.message).toContain(HOSTED);
+    expect(result.message).toBe(`Reachable — authentication required (${HOSTED})`);
   });
 
   test("warns with singular wording when the only configured server is unreachable", async () => {
-    collected = { entries: [entry("claude", LOCAL)], failures: [] };
-    probes = { [LOCAL]: { ok: false, error: "fetch failed" } };
-
-    const result = await checkMcp();
+    const { result } = await runCheckMcp(configWith(CURSOR_CONFIG, { url: LOCAL }), {
+      [LOCAL]: () => new Response("", { status: 500 }),
+    });
 
     expect(result.status).toBe("warn");
-    expect(result.message).toContain("Configured MCP server is not reachable");
-    expect(result.detail).toBe(`${LOCAL}: fetch failed`);
+    expect(result.message).toBe(`Configured MCP server is not reachable (${LOCAL})`);
+    expect(result.detail).toBe(`${LOCAL}: HTTP 500`);
   });
 
   test("a healthy first URL does not mask a broken second", async () => {
-    collected = {
-      entries: [entry("claude", HOSTED), entry("cursor", LOCAL)],
-      failures: [],
-    };
-    probes = {
-      [HOSTED]: { ok: true, status: 200, serverName: "Clerk MCP Server" },
-      [LOCAL]: { ok: false, error: "fetch failed" },
-    };
-
-    const result = await checkMcp();
+    const { result } = await runCheckMcp(
+      {
+        ...configWith(CURSOR_CONFIG, { url: HOSTED }),
+        ...configWith(WINDSURF_CONFIG, { serverUrl: LOCAL }),
+      },
+      { [HOSTED]: initialized },
+    );
 
     expect(result.status).toBe("warn");
-    expect(result.message).toContain("One or more configured MCP servers are not reachable");
-    expect(result.message).toContain(LOCAL);
-    expect(result.message).not.toContain(HOSTED);
+    expect(result.message).toBe(`One or more configured MCP servers are not reachable (${LOCAL})`);
   });
 });

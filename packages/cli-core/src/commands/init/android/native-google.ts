@@ -1,11 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
-import { CliError, ERROR_CODE } from "../../../lib/errors.ts";
-import {
-  fetchInstanceConfig,
-  fetchInstanceConfigSchema,
-  patchInstanceConfig,
-  type InstanceConfigSchema,
-} from "../../../lib/plapi.ts";
+import { Effect } from "effect";
+import { ERROR_CODE } from "../../../startup/errors.ts";
+import { AndroidSetupError } from "../../../lib/errors.ts";
+import { Plapi } from "../../../lib/plapi.ts";
 import { withNativeSpinner as withSpinner } from "../native/progress.ts";
 import { setupError } from "./types.ts";
 
@@ -59,31 +56,6 @@ export type GooglePlan = GoogleTarget &
     actions: string[];
   };
 
-export interface GoogleAPI {
-  fetchInstanceConfig(
-    applicationId: string,
-    instanceId: string,
-    keys?: string[],
-  ): Promise<Record<string, unknown>>;
-  fetchInstanceConfigSchema(
-    applicationId: string,
-    instanceId: string,
-    keys?: string[],
-  ): Promise<InstanceConfigSchema>;
-  patchInstanceConfig(
-    applicationId: string,
-    instanceId: string,
-    config: Record<string, unknown>,
-    options: { dryRun: boolean; ifMatch: string },
-  ): Promise<Record<string, unknown>>;
-}
-
-const defaultAPI: GoogleAPI = {
-  fetchInstanceConfig,
-  fetchInstanceConfigSchema,
-  patchInstanceConfig,
-};
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -134,28 +106,32 @@ function health(config: Record<string, unknown>): GoogleHealth {
 }
 
 /** Reads the Google connection without a spinner, prompt, or mutation. */
-export async function auditGoogleHealth(
+export const auditGoogleHealth = Effect.fn("android.auditGoogleHealth")(function* (
   target: GoogleTarget,
-  api: Pick<GoogleAPI, "fetchInstanceConfig"> = defaultAPI,
-): Promise<GoogleHealth> {
+) {
+  const plapi = yield* Plapi;
   return health(
-    await api.fetchInstanceConfig(target.applicationId, target.instanceId, [GOOGLE_CONNECTION_KEY]),
+    yield* plapi.fetchInstanceConfig(target.applicationId, target.instanceId, [
+      GOOGLE_CONNECTION_KEY,
+    ]),
   );
-}
+});
 
-export async function auditGoogleConnection(
+export const auditGoogleConnection = Effect.fn("android.auditGoogleConnection")(function* (
   target: GoogleTarget,
-  api: GoogleAPI = defaultAPI,
-): Promise<GooglePlan> {
-  const [config, schema] = await withSpinner(
+) {
+  const plapi = yield* Plapi;
+  const [config, schema] = yield* withSpinner(
     "Auditing Clerk Sign in with Google settings...",
-    async () =>
-      Promise.all([
-        api.fetchInstanceConfig(target.applicationId, target.instanceId, [GOOGLE_CONNECTION_KEY]),
-        api.fetchInstanceConfigSchema(target.applicationId, target.instanceId, [
+    Effect.all(
+      [
+        plapi.fetchInstanceConfig(target.applicationId, target.instanceId, [GOOGLE_CONNECTION_KEY]),
+        plapi.fetchInstanceConfigSchema(target.applicationId, target.instanceId, [
           GOOGLE_CONNECTION_KEY,
         ]),
-      ]),
+      ],
+      { concurrency: "unbounded" },
+    ),
   );
   const current = health(config);
   const blockers = [...current.blockers];
@@ -205,15 +181,15 @@ export async function auditGoogleConnection(
     ...(configVersion ? { configVersion } : {}),
     blockers,
     actions,
-  };
-}
+  } satisfies GooglePlan as GooglePlan;
+});
 
 /** Checks a PATCH projection: every other field survives the merge, and the owned ones took. */
-function checkProjection(
+const checkProjection = Effect.fnUntraced(function* (
   response: Record<string, unknown>,
   expectedClientId: string,
   dryRun: boolean,
-): void {
+) {
   const before = isRecord(response.before) ? response.before[GOOGLE_CONNECTION_KEY] : undefined;
   const after = isRecord(response.after) ? response.after[GOOGLE_CONNECTION_KEY] : undefined;
   const parsed = parseConnection(response.after);
@@ -230,11 +206,12 @@ function checkProjection(
     !parsed.authenticatable ||
     parsed.clientId !== expectedClientId
   )
-    throw new CliError(
-      "Clerk's Google configuration response did not match the approved change. No further Google changes were made.",
-      { code: ERROR_CODE.PLAPI_UNEXPECTED_RESPONSE },
-    );
-}
+    return yield* new AndroidSetupError({
+      message:
+        "Clerk's Google configuration response did not match the approved change. No further Google changes were made.",
+      code: ERROR_CODE.PLAPI_UNEXPECTED_RESPONSE,
+    });
+});
 
 /**
  * Enables Google for authentication and, when the connection has no custom Web client yet, sets
@@ -242,29 +219,30 @@ function checkProjection(
  * same `If-Match` write lands, then a final read verifies. A connection that already has a Web
  * client keeps it; the workflow refuses different credentials before a plan reaches here.
  */
-export async function applyGoogleConnection(
+export const applyGoogleConnection = Effect.fn("android.applyGoogleConnection")(function* <
+  E = never,
+  R = never,
+>(
   plan: GooglePlan,
   credentials: GoogleCredentials | undefined,
-  options: {
-    api?: GoogleAPI;
-    /** Rechecks caller-owned local state immediately before the remote write. */
-    revalidateLocalPreconditions?: () => Promise<void>;
-  } = {},
-): Promise<void> {
-  const { api = defaultAPI, revalidateLocalPreconditions } = options;
+  /** Rechecks caller-owned local state immediately before the remote write. */
+  revalidateLocalPreconditions?: Effect.Effect<void, E, R>,
+) {
+  const plapi = yield* Plapi;
+  const revalidate = revalidateLocalPreconditions ?? Effect.void;
   if (plan.status === "satisfied") {
-    await revalidateLocalPreconditions?.();
+    yield* revalidate;
     return;
   }
   const ifMatch = plan.configVersion;
   if (plan.status !== "ready" || !ifMatch)
-    throw setupError(
+    return yield* setupError(
       "The approved Sign in with Google plan can't be applied; rerun clerk init to review it.",
       true,
     );
   const needsCredentials = plan.credentials === "required";
   if (needsCredentials && !credentials)
-    throw setupError(
+    return yield* setupError(
       "Sign in with Google needs the Google Web client ID and secret; pass --google-client-id and --google-client-secret-file, or rerun clerk init at a terminal.",
     );
   const expectedClientId = needsCredentials ? credentials!.clientId : plan.current!.clientId!;
@@ -277,26 +255,24 @@ export async function applyGoogleConnection(
         : {}),
     },
   };
-  const send = async (dryRun: boolean) =>
-    api.patchInstanceConfig(plan.applicationId, plan.instanceId, patch, { dryRun, ifMatch });
+  const send = (dryRun: boolean) =>
+    plapi.patchInstanceConfig(plan.applicationId, plan.instanceId, patch, { dryRun, ifMatch });
 
-  const preview = await withSpinner("Validating the Sign in with Google change...", async () =>
-    send(true),
-  );
-  checkProjection(preview, expectedClientId, true);
-  await revalidateLocalPreconditions?.();
-  const written = await withSpinner("Enabling Sign in with Google in Clerk...", async () =>
-    send(false),
-  );
-  checkProjection(written, expectedClientId, false);
+  // The dry run proves the server's merge keeps every other field before anything is written.
+  const preview = yield* withSpinner("Validating the Sign in with Google change...", send(true));
+  yield* checkProjection(preview, expectedClientId, true);
+  yield* revalidate;
+  const written = yield* withSpinner("Enabling Sign in with Google in Clerk...", send(false));
+  yield* checkProjection(written, expectedClientId, false);
 
-  const verified = await auditGoogleConnection(plan, api);
+  const verified = yield* auditGoogleConnection(plan);
   if (verified.status !== "satisfied" || verified.current?.clientId !== expectedClientId)
-    throw new CliError(
-      "Sign in with Google did not pass final verification. Rerun clerk init to reconcile it.",
-      { code: ERROR_CODE.ANDROID_REMOTE_VERIFY_FAILED },
-    );
-}
+    return yield* new AndroidSetupError({
+      message:
+        "Sign in with Google did not pass final verification. Rerun clerk init to reconcile it.",
+      code: ERROR_CODE.ANDROID_REMOTE_VERIFY_FAILED,
+    });
+});
 
 /** The Clerk OAuth callback a Web client must list as an authorized redirect URI. */
 export function googleRedirectUri(frontendHost: string): string {

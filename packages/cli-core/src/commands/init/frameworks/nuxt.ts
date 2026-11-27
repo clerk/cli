@@ -1,21 +1,26 @@
 import { join } from "node:path";
-import { stat } from "node:fs/promises";
+import { Effect } from "effect";
 import { parseModule } from "magicast";
 import {
   authComponentName,
   authFileSpecs,
-  findFirstFile,
   hasTailwindStyles,
   headerHtmlBlock,
   htmlAuthComponentMarkup,
-  indentBlock,
   printModule,
+  indentBlock,
+  SIGN_ROUTE_ENV_VARS,
+} from "./templates.js";
+import {
+  dirExists,
+  fileExists,
+  findFirstFile,
+  readProjectFile,
   scaffoldAuthFiles,
   scaffoldConfigFile,
   scaffoldEnvVars,
-  SIGN_ROUTE_ENV_VARS,
 } from "./helpers.js";
-import type { FileAction, FrameworkScaffold, ProjectContext, ScaffoldPlan } from "./types.js";
+import type { FrameworkScaffold, FileAction, ProjectContext, ScaffoldPlan } from "./types.js";
 
 function authPageContent(kind: "sign-in" | "sign-up", tailwind: boolean): string {
   const component = authComponentName(kind);
@@ -32,12 +37,10 @@ ${content}
  * Nuxt 3 (and Nuxt 4 with explicit srcDir overrides) keeps pages at `pages/`.
  * We detect this by checking whether the `app/` directory itself exists.
  */
-async function pagesDir(cwd: string): Promise<"app/pages" | "pages"> {
-  const appDirExists = await stat(join(cwd, "app"))
-    .then((s) => s.isDirectory())
-    .catch(() => false);
-  return appDirExists ? "app/pages" : "pages";
-}
+const pagesDir = (cwd: string) =>
+  Effect.map(dirExists(join(cwd, "app")), (appDirExists): "app/pages" | "pages" =>
+    appDirExists ? "app/pages" : "pages",
+  );
 
 function addNuxtModule(content: string): string {
   try {
@@ -56,7 +59,7 @@ function addNuxtModule(content: string): string {
   }
 }
 
-async function scaffoldConfig(ctx: ProjectContext): Promise<FileAction> {
+function scaffoldConfig(ctx: ProjectContext) {
   return scaffoldConfigFile(ctx.cwd, {
     candidates: ["nuxt.config.ts", "nuxt.config.js"],
     existsCheck: "@clerk/nuxt",
@@ -67,7 +70,7 @@ async function scaffoldConfig(ctx: ProjectContext): Promise<FileAction> {
       type: "skip",
       path: "nuxt.config.ts",
       skipReason: "No Nuxt config file found — create one and add @clerk/nuxt to modules",
-    },
+    } satisfies FileAction,
   });
 }
 
@@ -76,14 +79,21 @@ async function scaffoldConfig(ctx: ProjectContext): Promise<FileAction> {
  * The minimal Nuxt template uses `<NuxtWelcome />` without a router
  * outlet, which means pages/ routes never render.
  */
-async function scaffoldAppVue(ctx: ProjectContext, tailwind: boolean): Promise<FileAction | null> {
-  const appPath = await findFirstFile(ctx.cwd, ["app/app.vue", "app.vue"]);
+const scaffoldAppVue = Effect.fn("nuxt.scaffoldAppVue")(function* (
+  ctx: ProjectContext,
+  tailwind: boolean,
+) {
+  const appPath = yield* findFirstFile(ctx.cwd, ["app/app.vue", "app.vue"]);
   if (!appPath) return null;
 
-  const content = await Bun.file(join(ctx.cwd, appPath)).text();
+  const content = yield* readProjectFile(ctx.cwd, appPath);
 
   if (content.includes("<NuxtPage")) {
-    return { type: "skip", path: appPath, skipReason: "Already has <NuxtPage />" };
+    return {
+      type: "skip",
+      path: appPath,
+      skipReason: "Already has <NuxtPage />",
+    } satisfies FileAction;
   }
 
   if (!content.includes("<NuxtWelcome")) return null;
@@ -99,7 +109,7 @@ ${header}
 </template>
 `,
       description: "Replace <NuxtWelcome /> with <NuxtPage /> and add auth header",
-    };
+    } satisfies FileAction;
   }
 
   const updated = content.replace(/<NuxtWelcome\s*\/?>/, "<NuxtPage />");
@@ -108,13 +118,20 @@ ${header}
     type: "modify",
     content: updated,
     description: "Replace <NuxtWelcome /> with <NuxtPage /> for file-based routing",
-  };
-}
+  } satisfies FileAction;
+});
 
-async function scaffoldIndexPage(cwd: string, pagesRoot: string): Promise<FileAction> {
+const scaffoldIndexPage = Effect.fn("nuxt.scaffoldIndexPage")(function* (
+  cwd: string,
+  pagesRoot: string,
+) {
   const indexPath = `${pagesRoot}/index.vue`;
-  if (await Bun.file(join(cwd, indexPath)).exists()) {
-    return { type: "skip", path: indexPath, skipReason: "Index page already exists" };
+  if (yield* fileExists(join(cwd, indexPath))) {
+    return {
+      type: "skip",
+      path: indexPath,
+      skipReason: "Index page already exists",
+    } satisfies FileAction;
   }
   return {
     type: "create",
@@ -127,8 +144,8 @@ async function scaffoldIndexPage(cwd: string, pagesRoot: string): Promise<FileAc
 </template>
 `,
     description: "Create index page so the root route renders",
-  };
-}
+  } satisfies FileAction;
+});
 
 export const nuxt: FrameworkScaffold = {
   name: "Nuxt",
@@ -137,25 +154,28 @@ export const nuxt: FrameworkScaffold = {
 
   matches: (ctx) => ctx.framework.dep === "nuxt",
 
-  async scaffold(ctx: ProjectContext): Promise<ScaffoldPlan> {
+  scaffold: Effect.fn("nuxt.scaffold")(function* (ctx: ProjectContext) {
     const tailwind = hasTailwindStyles(ctx);
-    const pagesRoot = await pagesDir(ctx.cwd);
-    const [configAction, appVueAction, authActions, envAction, indexAction] = await Promise.all([
-      scaffoldConfig(ctx),
-      scaffoldAppVue(ctx, tailwind),
-      scaffoldAuthFiles(
-        ctx.cwd,
-        authFileSpecs({
-          // Use catch-all routes so Clerk can handle sub-paths (e.g. /sign-in/factor-one).
-          // Place pages under app/pages/ for Nuxt 4's app/ directory layout, or pages/ for Nuxt 3.
-          path: (kind) => `${pagesRoot}/${kind}/[...slug].vue`,
-          content: (kind) => authPageContent(kind, tailwind),
-          surface: "page",
-        }),
-      ),
-      scaffoldEnvVars(ctx, SIGN_ROUTE_ENV_VARS.nuxt),
-      ctx.isBootstrap ? scaffoldIndexPage(ctx.cwd, pagesRoot) : Promise.resolve(null),
-    ]);
+    const pagesRoot = yield* pagesDir(ctx.cwd);
+    const [configAction, appVueAction, authActions, envAction, indexAction] = yield* Effect.all(
+      [
+        scaffoldConfig(ctx),
+        scaffoldAppVue(ctx, tailwind),
+        scaffoldAuthFiles(
+          ctx.cwd,
+          authFileSpecs({
+            // Use catch-all routes so Clerk can handle sub-paths (e.g. /sign-in/factor-one).
+            // Place pages under app/pages/ for Nuxt 4's app/ directory layout, or pages/ for Nuxt 3.
+            path: (kind) => `${pagesRoot}/${kind}/[...slug].vue`,
+            content: (kind) => authPageContent(kind, tailwind),
+            surface: "page",
+          }),
+        ),
+        scaffoldEnvVars(ctx, SIGN_ROUTE_ENV_VARS.nuxt),
+        ctx.isBootstrap ? scaffoldIndexPage(ctx.cwd, pagesRoot) : Effect.succeed(null),
+      ],
+      { concurrency: "unbounded" },
+    );
 
     const actions = [configAction, appVueAction, indexAction, ...authActions, envAction].filter(
       (action): action is FileAction => action !== null,
@@ -181,6 +201,6 @@ export const nuxt: FrameworkScaffold = {
       );
     }
 
-    return { actions, postInstructions };
-  },
+    return { actions, postInstructions } satisfies ScaffoldPlan;
+  }),
 };

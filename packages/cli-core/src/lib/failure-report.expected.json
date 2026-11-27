@@ -1,0 +1,969 @@
+{
+  "PlapiRequestError with a Clerk error body and context": {
+    "exit": 1,
+    "human": "\u001b[31merror: Failed to fetch applications (422): Missing param\n  Parameter: email\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "form_param_missing"
+    },
+    "verbose": "\u001b[31merror: Failed to fetch applications (422): \n{\n  \"errors\": [\n    {\n      \"code\": \"form_param_missing\",\n      \"message\": \"Missing param\",\n      \"long_message\": \"The email parameter is required.\",\n      \"meta\": {\n        \"param_name\": \"email\"\n      }\n    }\n  ],\n  \"clerk_trace_id\": \"trace_123\"\n}\u001b[0m\n\u001b[31merror:        URL: https://api.clerk.com/v1/platform/applications\u001b[0m\n\u001b[31merror:        Trace: trace_123\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"form_param_missing\",\"message\":\"Failed to fetch applications (422): Missing param\\n  Parameter: email\",\"errors\":[{\"code\":\"form_param_missing\",\"message\":\"Missing param\",\"meta\":{\"param_name\":\"email\"}}]}}"
+  },
+  "PlapiRequestError with a non-JSON body": {
+    "exit": 1,
+    "human": "\u001b[31merror: Request failed (502): upstream exploded\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "api_error"
+    },
+    "verbose": "\u001b[31merror: Request failed (502): \nupstream exploded\u001b[0m\n\u001b[31merror:        URL: https://api.clerk.com/x\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"api_error\",\"message\":\"Request failed (502): upstream exploded\"}}"
+  },
+  "PlapiRequestError with an empty body": {
+    "exit": 1,
+    "human": "\u001b[31merror: Request failed (401): \u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "api_error"
+    },
+    "verbose": "\u001b[31merror: Request failed (401): \n\u001b[0m\n\u001b[31merror:        URL: https://api.clerk.com/x\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"api_error\",\"message\":\"Request failed (401): \"}}"
+  },
+  "PlapiResponseError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Ctx: unexpected response from the Platform API (missing id)\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "unexpected_error"
+    },
+    "verbose": "\u001b[31merror: Ctx: unexpected response from the Platform API (missing id)\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Ctx: unexpected response from the Platform API (missing id)\"}}"
+  },
+  "PlapiUnexpectedResponseError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Clerk returned an unexpected domain response.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "plapi_unexpected_response"
+    },
+    "verbose": "\u001b[31merror: Clerk returned an unexpected domain response.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Clerk returned an unexpected domain response.\"}}"
+  },
+  "AuthRequiredError with the reason text, docs, and examples": {
+    "exit": 1,
+    "human": "\u001b[31merror: Not logged in. Run `clerk auth login` to authenticate\u001b[0m\n\n\u001b[1mExamples:\u001b[0m\n  $ clerk link  \u001b[2mLink this directory\u001b[0m\n\nFor more information, see: https://clerk.com/docs/guides/link",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "auth_required"
+    },
+    "verbose": "\u001b[31merror: Not logged in. Run `clerk auth login` to authenticate\u001b[0m\n\n\u001b[1mExamples:\u001b[0m\n  $ clerk link  \u001b[2mLink this directory\u001b[0m\n\nFor more information, see: https://clerk.com/docs/guides/link",
+    "agent": "{\"error\":{\"code\":\"auth_required\",\"message\":\"Not logged in. Run `clerk auth login` to authenticate\",\"docsUrl\":\"https://clerk.com/docs/guides/link.md\",\"examples\":[{\"command\":\"clerk link\",\"description\":\"Link this directory\"}]}}"
+  },
+  "AuthRequiredError with its own message": {
+    "exit": 1,
+    "human": "\u001b[31merror: Log in again.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "auth_required"
+    },
+    "verbose": "\u001b[31merror: Log in again.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"auth_required\",\"message\":\"Log in again.\"}}"
+  },
+  "InvalidKeyFormatError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Expected an ak_ key\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "invalid_key_format"
+    },
+    "verbose": "\u001b[31merror: Expected an ak_ key\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"invalid_key_format\",\"message\":\"Expected an ak_ key\"}}"
+  },
+  "CredentialStoreError": {
+    "exit": 1,
+    "human": "\u001b[31merror: EACCES: permission denied, open '/x/file'\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "unexpected_error"
+    },
+    "verbose": "\u001b[31merror: EACCES: permission denied, open '/x/file'\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"EACCES: permission denied, open '/x/file'\"}}"
+  },
+  "CredentialStoreError with a non-Error cause": {
+    "exit": 1,
+    "human": "\u001b[31merror: boom\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "unexpected_error"
+    },
+    "verbose": "\u001b[31merror: boom\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"boom\"}}"
+  },
+  "ConfigError": {
+    "exit": 1,
+    "human": "\u001b[31merror: EACCES: permission denied, open '/x/file'\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "unexpected_error"
+    },
+    "verbose": "\u001b[31merror: EACCES: permission denied, open '/x/file'\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"EACCES: permission denied, open '/x/file'\"}}"
+  },
+  "TokenExchangeError refused": {
+    "exit": 1,
+    "human": "\u001b[31merror: Token refresh failed (400): Missing param\n  Parameter: email\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "form_param_missing"
+    },
+    "verbose": "\u001b[31merror: Token refresh failed (400): \n{\n  \"errors\": [\n    {\n      \"code\": \"form_param_missing\",\n      \"message\": \"Missing param\",\n      \"long_message\": \"The email parameter is required.\",\n      \"meta\": {\n        \"param_name\": \"email\"\n      }\n    }\n  ],\n  \"clerk_trace_id\": \"trace_123\"\n}\u001b[0m\n\u001b[31merror:        Trace: trace_123\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"form_param_missing\",\"message\":\"Token refresh failed (400): Missing param\\n  Parameter: email\",\"errors\":[{\"code\":\"form_param_missing\",\"message\":\"Missing param\",\"meta\":{\"param_name\":\"email\"}}]}}"
+  },
+  "TokenExchangeError refused with 401": {
+    "exit": 1,
+    "human": "\u001b[31merror: Token exchange failed (401): \u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "api_error"
+    },
+    "verbose": "\u001b[31merror: Token exchange failed (401): \n\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"api_error\",\"message\":\"Token exchange failed (401): \"}}"
+  },
+  "TokenExchangeError without a refresh token": {
+    "exit": 1,
+    "human": "\u001b[31merror: Authentication response did not include a refresh token. Run `clerk auth login` to re-authenticate\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "auth_required"
+    },
+    "verbose": "\u001b[31merror: Authentication response did not include a refresh token. Run `clerk auth login` to re-authenticate\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"auth_required\",\"message\":\"Authentication response did not include a refresh token. Run `clerk auth login` to re-authenticate\"}}"
+  },
+  "TokenExchangeError failed": {
+    "exit": 1,
+    "human": "\u001b[31merror: fetch failed\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "unexpected_error"
+    },
+    "verbose": "\u001b[31merror: fetch failed\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"fetch failed\"}}"
+  },
+  "UserInfoError refused": {
+    "exit": 1,
+    "human": "\u001b[31merror: Failed to fetch user info (403): Missing param\n  Parameter: email\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "form_param_missing"
+    },
+    "verbose": "\u001b[31merror: Failed to fetch user info (403): \n{\n  \"errors\": [\n    {\n      \"code\": \"form_param_missing\",\n      \"message\": \"Missing param\",\n      \"long_message\": \"The email parameter is required.\",\n      \"meta\": {\n        \"param_name\": \"email\"\n      }\n    }\n  ],\n  \"clerk_trace_id\": \"trace_123\"\n}\u001b[0m\n\u001b[31merror:        Trace: trace_123\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"form_param_missing\",\"message\":\"Failed to fetch user info (403): Missing param\\n  Parameter: email\",\"errors\":[{\"code\":\"form_param_missing\",\"message\":\"Missing param\",\"meta\":{\"param_name\":\"email\"}}]}}"
+  },
+  "UserInfoError failed": {
+    "exit": 1,
+    "human": "\u001b[31merror: fetch failed\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "unexpected_error"
+    },
+    "verbose": "\u001b[31merror: fetch failed\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"fetch failed\"}}"
+  },
+  "AuthCallbackError timeout": {
+    "exit": 1,
+    "human": "\u001b[31merror: Authentication timed out. Run `clerk auth login` to try again — if your browser did not open, open the printed URL in any browser, and if that browser is on another device, paste the URL it lands on back into the terminal.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "auth_timeout"
+    },
+    "verbose": "\u001b[31merror: Authentication timed out. Run `clerk auth login` to try again — if your browser did not open, open the printed URL in any browser, and if that browser is on another device, paste the URL it lands on back into the terminal.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"auth_timeout\",\"message\":\"Authentication timed out. Run `clerk auth login` to try again — if your browser did not open, open the printed URL in any browser, and if that browser is on another device, paste the URL it lands on back into the terminal.\"}}"
+  },
+  "AuthCallbackError denied": {
+    "exit": 1,
+    "human": "\u001b[31merror: OAuth error: access_denied\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "oauth_provider_error"
+    },
+    "verbose": "\u001b[31merror: OAuth error: access_denied\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"oauth_provider_error\",\"message\":\"OAuth error: access_denied\"}}"
+  },
+  "AuthCallbackError state mismatch": {
+    "exit": 1,
+    "human": "\u001b[31merror: Invalid state parameter. Possible CSRF attack.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "oauth_state_mismatch"
+    },
+    "verbose": "\u001b[31merror: Invalid state parameter. Possible CSRF attack.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"oauth_state_mismatch\",\"message\":\"Invalid state parameter. Possible CSRF attack.\"}}"
+  },
+  "AuthCallbackError missing code": {
+    "exit": 1,
+    "human": "\u001b[31merror: No authorization code received.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "oauth_no_code"
+    },
+    "verbose": "\u001b[31merror: No authorization code received.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"oauth_no_code\",\"message\":\"No authorization code received.\"}}"
+  },
+  "AuthCallbackError listen failed": {
+    "exit": 1,
+    "human": "\u001b[31merror: Could not start the local sign-in callback server: EACCES: permission denied, open '/x/file'\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "callback_bind_failed"
+    },
+    "verbose": "\u001b[31merror: Could not start the local sign-in callback server: EACCES: permission denied, open '/x/file'\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"callback_bind_failed\",\"message\":\"Could not start the local sign-in callback server: EACCES: permission denied, open '/x/file'\"}}"
+  },
+  "BapiRequestError with a Clerk error body and context": {
+    "exit": 1,
+    "human": "\u001b[31merror: Failed to list users (422): Missing param\n  Parameter: email\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "form_param_missing"
+    },
+    "verbose": "\u001b[31merror: Failed to list users (422): \n{\n  \"errors\": [\n    {\n      \"code\": \"form_param_missing\",\n      \"message\": \"Missing param\",\n      \"long_message\": \"The email parameter is required.\",\n      \"meta\": {\n        \"param_name\": \"email\"\n      }\n    }\n  ],\n  \"clerk_trace_id\": \"trace_123\"\n}\u001b[0m\n\u001b[31merror:        Trace: trace_123\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"form_param_missing\",\"message\":\"Failed to list users (422): Missing param\\n  Parameter: email\",\"errors\":[{\"code\":\"form_param_missing\",\"message\":\"Missing param\",\"meta\":{\"param_name\":\"email\"}}]}}"
+  },
+  "BapiRequestError with a 403": {
+    "exit": 1,
+    "human": "\u001b[31merror: Request failed (403): \u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "api_error"
+    },
+    "verbose": "\u001b[31merror: Request failed (403): \n\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"api_error\",\"message\":\"Request failed (403): \"}}"
+  },
+  "BapiResponseError": {
+    "exit": 1,
+    "human": "\u001b[31merror: BAPI answered without an id\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "bapi_unexpected_response"
+    },
+    "verbose": "\u001b[31merror: BAPI answered without an id\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"bapi_unexpected_response\",\"message\":\"BAPI answered without an id\"}}"
+  },
+  "BapiTimeoutError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Could not reach https://api.clerk.com/v1/x within 30s.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "cli_error"
+    },
+    "verbose": "\u001b[31merror: Could not reach https://api.clerk.com/v1/x within 30s.\u001b[0m",
+    "agent": "error: Could not reach https://api.clerk.com/v1/x within 30s."
+  },
+  "FapiRequestError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Failed to load settings (400): Missing param\n  Parameter: email\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "form_param_missing"
+    },
+    "verbose": "\u001b[31merror: Failed to load settings (400): \n{\n  \"errors\": [\n    {\n      \"code\": \"form_param_missing\",\n      \"message\": \"Missing param\",\n      \"long_message\": \"The email parameter is required.\",\n      \"meta\": {\n        \"param_name\": \"email\"\n      }\n    }\n  ],\n  \"clerk_trace_id\": \"trace_123\"\n}\u001b[0m\n\u001b[31merror:        URL: https://x.clerk.accounts.dev/v1/client\u001b[0m\n\u001b[31merror:        Trace: trace_123\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"form_param_missing\",\"message\":\"Failed to load settings (400): Missing param\\n  Parameter: email\",\"errors\":[{\"code\":\"form_param_missing\",\"message\":\"Missing param\",\"meta\":{\"param_name\":\"email\"}}]}}"
+  },
+  "FapiResponseError": {
+    "exit": 1,
+    "human": "\u001b[31merror: FAPI answered nonsense\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "fapi_error"
+    },
+    "verbose": "\u001b[31merror: FAPI answered nonsense\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"fapi_error\",\"message\":\"FAPI answered nonsense\"}}"
+  },
+  "NotLinkedError": {
+    "exit": 1,
+    "human": "\u001b[31merror: No Clerk project linked.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "not_linked"
+    },
+    "verbose": "\u001b[31merror: No Clerk project linked.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"not_linked\",\"message\":\"No Clerk project linked.\"}}"
+  },
+  "NoSecretKeyError as a usage error": {
+    "exit": 2,
+    "human": "\u001b[31merror: No secret key.\u001b[0m\n\nFor more information, see: https://clerk.com/docs/guides/link",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 2,
+      "errorCode": "no_secret_key"
+    },
+    "verbose": "\u001b[31merror: No secret key.\u001b[0m\n\nFor more information, see: https://clerk.com/docs/guides/link",
+    "agent": "{\"error\":{\"code\":\"no_secret_key\",\"message\":\"No secret key.\",\"docsUrl\":\"https://clerk.com/docs/guides/link.md\"}}"
+  },
+  "NoSecretKeyError": {
+    "exit": 1,
+    "human": "\u001b[31merror: No secret key.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "no_secret_key"
+    },
+    "verbose": "\u001b[31merror: No secret key.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"no_secret_key\",\"message\":\"No secret key.\"}}"
+  },
+  "InstanceNotFoundError": {
+    "exit": 1,
+    "human": "\u001b[31merror: No such instance.\u001b[0m\n\nFor more information, see: https://example.com/d",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "instance_not_found"
+    },
+    "verbose": "\u001b[31merror: No such instance.\u001b[0m\n\nFor more information, see: https://example.com/d",
+    "agent": "{\"error\":{\"code\":\"instance_not_found\",\"message\":\"No such instance.\",\"docsUrl\":\"https://example.com/d\"}}"
+  },
+  "KeyPairMismatchError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Keys disagree.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "key_pair_mismatch"
+    },
+    "verbose": "\u001b[31merror: Keys disagree.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"key_pair_mismatch\",\"message\":\"Keys disagree.\"}}"
+  },
+  "ClaimRequiredError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Claim the app first.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "auth_required"
+    },
+    "verbose": "\u001b[31merror: Claim the app first.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"auth_required\",\"message\":\"Claim the app first.\"}}"
+  },
+  "DeployRequestError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Upgrade.\u001b[0m\n\nFor more information, see: https://clerk.com/docs/guides/link",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "plan_insufficient"
+    },
+    "verbose": "\u001b[31merror: Upgrade.\u001b[0m\n\nFor more information, see: https://clerk.com/docs/guides/link",
+    "agent": "{\"error\":{\"code\":\"plan_insufficient\",\"message\":\"Upgrade.\",\"docsUrl\":\"https://clerk.com/docs/guides/link.md\"}}"
+  },
+  "DeployPausedError cancelled": {
+    "exit": 130,
+    "human": "\u001b[31merror: Run it again.\u001b[0m",
+    "telemetry": {
+      "outcome": "abort",
+      "exitCode": 130,
+      "errorCode": "deploy_cancelled"
+    },
+    "verbose": "\u001b[31merror: Run it again.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"deploy_cancelled\",\"message\":\"Run it again.\"}}"
+  },
+  "DeployPausedError paused": {
+    "exit": 1,
+    "human": "\u001b[31merror: Paused.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "deploy_paused"
+    },
+    "verbose": "\u001b[31merror: Paused.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"deploy_paused\",\"message\":\"Paused.\"}}"
+  },
+  "UsageError": {
+    "exit": 2,
+    "human": "\u001b[31merror: --instance is not supported\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 2,
+      "errorCode": "usage_error"
+    },
+    "verbose": "\u001b[31merror: --instance is not supported\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"usage_error\",\"message\":\"--instance is not supported\"}}"
+  },
+  "UsageError with code, docs, and examples": {
+    "exit": 2,
+    "human": "\u001b[31merror: File missing.\u001b[0m\n\n\u001b[1mExamples:\u001b[0m\n  $ clerk link  \u001b[2mLink this directory\u001b[0m\n\nFor more information, see: https://clerk.com/docs/guides/link",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 2,
+      "errorCode": "file_not_found"
+    },
+    "verbose": "\u001b[31merror: File missing.\u001b[0m\n\n\u001b[1mExamples:\u001b[0m\n  $ clerk link  \u001b[2mLink this directory\u001b[0m\n\nFor more information, see: https://clerk.com/docs/guides/link",
+    "agent": "{\"error\":{\"code\":\"file_not_found\",\"message\":\"File missing.\",\"docsUrl\":\"https://clerk.com/docs/guides/link.md\",\"examples\":[{\"command\":\"clerk link\",\"description\":\"Link this directory\"}]}}"
+  },
+  "ProjectFileError": {
+    "exit": 1,
+    "human": "\u001b[31merror: EACCES: permission denied, open '/x/file'\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "unexpected_error"
+    },
+    "verbose": "\u001b[31merror: EACCES: permission denied, open '/x/file'\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"EACCES: permission denied, open '/x/file'\"}}"
+  },
+  "McpConfigFileError": {
+    "exit": 1,
+    "human": "\u001b[31merror: EACCES: permission denied, open '/x/file'\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "unexpected_error"
+    },
+    "verbose": "\u001b[31merror: EACCES: permission denied, open '/x/file'\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"EACCES: permission denied, open '/x/file'\"}}"
+  },
+  "InputFileError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Could not read /w/body.json: EACCES: permission denied, open '/x/file'\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "file_not_found"
+    },
+    "verbose": "\u001b[31merror: Could not read /w/body.json: EACCES: permission denied, open '/x/file'\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"file_not_found\",\"message\":\"Could not read /w/body.json: EACCES: permission denied, open '/x/file'\"}}"
+  },
+  "MissingInputFileError": {
+    "exit": 1,
+    "human": "\u001b[31merror: File not found: users.json\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "file_not_found"
+    },
+    "verbose": "\u001b[31merror: File not found: users.json\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"file_not_found\",\"message\":\"File not found: users.json\"}}"
+  },
+  "InvalidInputFileError": {
+    "exit": 1,
+    "human": "\u001b[31merror: users.json is not JSON\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "invalid_json"
+    },
+    "verbose": "\u001b[31merror: users.json is not JSON\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"invalid_json\",\"message\":\"users.json is not JSON\"}}"
+  },
+  "BillingError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Add-on required.\u001b[0m\n\nFor more information, see: https://dashboard.clerk.com/billing",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "impersonation_not_enabled"
+    },
+    "verbose": "\u001b[31merror: Add-on required.\u001b[0m\n\nFor more information, see: https://dashboard.clerk.com/billing",
+    "agent": "{\"error\":{\"code\":\"impersonation_not_enabled\",\"message\":\"Add-on required.\",\"docsUrl\":\"https://dashboard.clerk.com/billing\"}}"
+  },
+  "ImpersonationError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Already accepted.\u001b[0m\n\n\u001b[1mExamples:\u001b[0m\n  $ clerk link  \u001b[2mLink this directory\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "actor_token_already_accepted"
+    },
+    "verbose": "\u001b[31merror: Already accepted.\u001b[0m\n\n\u001b[1mExamples:\u001b[0m\n  $ clerk link  \u001b[2mLink this directory\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"actor_token_already_accepted\",\"message\":\"Already accepted.\",\"examples\":[{\"command\":\"clerk link\",\"description\":\"Link this directory\"}]}}"
+  },
+  "McpError": {
+    "exit": 1,
+    "human": "\u001b[31merror: No client.\u001b[0m\n\nFor more information, see: https://clerk.com/docs/guides/link",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "mcp_no_client_detected"
+    },
+    "verbose": "\u001b[31merror: No client.\u001b[0m\n\nFor more information, see: https://clerk.com/docs/guides/link",
+    "agent": "{\"error\":{\"code\":\"mcp_no_client_detected\",\"message\":\"No client.\",\"docsUrl\":\"https://clerk.com/docs/guides/link.md\"}}"
+  },
+  "AgentsMcpError": {
+    "exit": 1,
+    "human": "\u001b[31merror: The MCP server checks failed.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "mcp_check_failed"
+    },
+    "verbose": "\u001b[31merror: The MCP server checks failed.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"mcp_check_failed\",\"message\":\"The MCP server checks failed.\"}}"
+  },
+  "AgentsMcpError without a code": {
+    "exit": 1,
+    "human": "\u001b[31merror: Registration failed.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "cli_error"
+    },
+    "verbose": "\u001b[31merror: Registration failed.\u001b[0m",
+    "agent": "error: Registration failed."
+  },
+  "UpdateCheckError unreachable": {
+    "exit": 1,
+    "human": "\u001b[31merror: Could not reach npm registry. Check your network connection.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "registry_unreachable"
+    },
+    "verbose": "\u001b[31merror: Could not reach npm registry. Check your network connection.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"registry_unreachable\",\"message\":\"Could not reach npm registry. Check your network connection.\"}}"
+  },
+  "UpdateCheckError status": {
+    "exit": 1,
+    "human": "\u001b[31merror: Registry returned HTTP 503.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "update_failed"
+    },
+    "verbose": "\u001b[31merror: Registry returned HTTP 503.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"update_failed\",\"message\":\"Registry returned HTTP 503.\"}}"
+  },
+  "UpdateCheckError malformed": {
+    "exit": 1,
+    "human": "\u001b[31merror: Unexpected response shape from the npm registry.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "update_failed"
+    },
+    "verbose": "\u001b[31merror: Unexpected response shape from the npm registry.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"update_failed\",\"message\":\"Unexpected response shape from the npm registry.\"}}"
+  },
+  "UpdateInstallError permission denied": {
+    "exit": 1,
+    "human": "\u001b[31merror: Permission denied. Try: sudo npm i -g clerk\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "update_permission_denied"
+    },
+    "verbose": "\u001b[31merror: Permission denied. Try: sudo npm i -g clerk\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"update_permission_denied\",\"message\":\"Permission denied. Try: sudo npm i -g clerk\"}}"
+  },
+  "UpdateInstallError installer not found": {
+    "exit": 1,
+    "human": "\u001b[31merror: brew not found on PATH.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "installer_not_found"
+    },
+    "verbose": "\u001b[31merror: brew not found on PATH.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"installer_not_found\",\"message\":\"brew not found on PATH.\"}}"
+  },
+  "UpdateInstallError failed": {
+    "exit": 1,
+    "human": "\u001b[31merror: Update failed: unknown error\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "update_failed"
+    },
+    "verbose": "\u001b[31merror: Update failed: unknown error\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"update_failed\",\"message\":\"Update failed: unknown error\"}}"
+  },
+  "UpdateInstallError stale tap": {
+    "exit": 1,
+    "human": "\u001b[31merror: Homebrew tap is stale: installed 1.0.0, expected 1.1.0. Update via another installer (e.g. `npm install -g clerk@1.1.0`) or wait for the tap to catch up.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "update_failed"
+    },
+    "verbose": "\u001b[31merror: Homebrew tap is stale: installed 1.0.0, expected 1.1.0. Update via another installer (e.g. `npm install -g clerk@1.1.0`) or wait for the tap to catch up.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"update_failed\",\"message\":\"Homebrew tap is stale: installed 1.0.0, expected 1.1.0. Update via another installer (e.g. `npm install -g clerk@1.1.0`) or wait for the tap to catch up.\"}}"
+  },
+  "RateLimitExceededError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Rate limit exceeded after 5 retries\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "unexpected_error"
+    },
+    "verbose": "\u001b[31merror: Rate limit exceeded after 5 retries\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Rate limit exceeded after 5 retries\"}}"
+  },
+  "WebhookSignatureError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Bad signature.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "invalid_webhook_signature"
+    },
+    "verbose": "\u001b[31merror: Bad signature.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"invalid_webhook_signature\",\"message\":\"Bad signature.\"}}"
+  },
+  "RelayUnreachableError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Cannot reach the Svix relay — check your network and try again.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "unexpected_error"
+    },
+    "verbose": "\u001b[31merror: Cannot reach the Svix relay — check your network and try again.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Cannot reach the Svix relay — check your network and try again.\"}}"
+  },
+  "ApiCatalogError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Unable to fetch API catalog. Check your network connection.\n  URL: https://x/openapi\n  HTTP 500\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "catalog_error"
+    },
+    "verbose": "\u001b[31merror: Unable to fetch API catalog. Check your network connection.\n  URL: https://x/openapi\n  HTTP 500\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"catalog_error\",\"message\":\"Unable to fetch API catalog. Check your network connection.\\n  URL: https://x/openapi\\n  HTTP 500\"}}"
+  },
+  "UserAbortError": {
+    "exit": 0,
+    "human": "",
+    "telemetry": {
+      "outcome": "abort",
+      "exitCode": 0
+    },
+    "verbose": "",
+    "agent": ""
+  },
+  "NoInteractiveTerminalError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Needs a TTY.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "no_interactive_terminal"
+    },
+    "verbose": "\u001b[31merror: Needs a TTY.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"no_interactive_terminal\",\"message\":\"Needs a TTY.\"}}"
+  },
+  "InvalidEnvironmentError": {
+    "exit": 1,
+    "human": "\u001b[31merror: No such env.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "invalid_environment"
+    },
+    "verbose": "\u001b[31merror: No such env.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"invalid_environment\",\"message\":\"No such env.\"}}"
+  },
+  "DoctorFailedError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Doctor found issues\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "doctor_failed"
+    },
+    "verbose": "\u001b[31merror: Doctor found issues\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"doctor_failed\",\"message\":\"Doctor found issues\"}}"
+  },
+  "DoctorFailedError crashed": {
+    "exit": 1,
+    "human": "\u001b[31merror: Doctor found issues\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "doctor_check_crashed"
+    },
+    "verbose": "\u001b[31merror: Doctor found issues\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"doctor_check_crashed\",\"message\":\"Doctor found issues\"}}"
+  },
+  "InitError": {
+    "exit": 1,
+    "human": "\u001b[31merror: No framework.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "framework_undetected"
+    },
+    "verbose": "\u001b[31merror: No framework.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"framework_undetected\",\"message\":\"No framework.\"}}"
+  },
+  "InitStepError wrapping a CliError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Step said no.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "ios_setup_blocked"
+    },
+    "verbose": "\u001b[31merror: Step said no.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"ios_setup_blocked\",\"message\":\"Step said no.\"}}"
+  },
+  "InitStepError wrapping an Error": {
+    "exit": 1,
+    "human": "\u001b[31merror: generator crashed\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "unexpected_error"
+    },
+    "verbose": "\u001b[31merror: generator crashed\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"generator crashed\"}}"
+  },
+  "InitStepError wrapping a string": {
+    "exit": 1,
+    "human": "\u001b[31merror: exit 1\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "unexpected_error"
+    },
+    "verbose": "\u001b[31merror: exit 1\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"exit 1\"}}"
+  },
+  "IOSSetupError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Review a fresh plan.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "ios_setup_stale"
+    },
+    "verbose": "\u001b[31merror: Review a fresh plan.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"ios_setup_stale\",\"message\":\"Review a fresh plan.\"}}"
+  },
+  "AndroidSetupError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Review a fresh plan.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "android_setup_stale"
+    },
+    "verbose": "\u001b[31merror: Review a fresh plan.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"android_setup_stale\",\"message\":\"Review a fresh plan.\"}}"
+  },
+  "AndroidUnsupportedLayoutError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Gradle Groovy DSL needs manual setup. No Android project files were changed.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "android_setup_blocked"
+    },
+    "verbose": "\u001b[31merror: Gradle Groovy DSL needs manual setup. No Android project files were changed.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"android_setup_blocked\",\"message\":\"Gradle Groovy DSL needs manual setup. No Android project files were changed.\"}}"
+  },
+  "AndroidSelectionRequiredError": {
+    "exit": 2,
+    "human": "\u001b[31merror: Choose an Android application module with --android-module: app, wear.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 2,
+      "errorCode": "usage_error"
+    },
+    "verbose": "\u001b[31merror: Choose an Android application module with --android-module: app, wear.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"usage_error\",\"message\":\"Choose an Android application module with --android-module: app, wear.\"}}"
+  },
+  "AndroidIdentityRequiredError": {
+    "exit": 2,
+    "human": "\u001b[31merror: No signing certificate fingerprint is known for com.example.app, and Clerk serves assetlinks.json for passkeys from the registered fingerprints.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 2,
+      "errorCode": "usage_error"
+    },
+    "verbose": "\u001b[31merror: No signing certificate fingerprint is known for com.example.app, and Clerk serves assetlinks.json for passkeys from the registered fingerprints.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"usage_error\",\"message\":\"No signing certificate fingerprint is known for com.example.app, and Clerk serves assetlinks.json for passkeys from the registered fingerprints.\"}}"
+  },
+  "AndroidGoogleCredentialsRequiredError": {
+    "exit": 2,
+    "human": "\u001b[31merror: Native Sign in with Google needs the Google Web client ID and secret: pass --google-client-id and --google-client-secret-file (a path, or - for standard input), or rerun clerk init at a terminal to be asked for them.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 2,
+      "errorCode": "usage_error"
+    },
+    "verbose": "\u001b[31merror: Native Sign in with Google needs the Google Web client ID and secret: pass --google-client-id and --google-client-secret-file (a path, or - for standard input), or rerun clerk init at a terminal to be asked for them.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"usage_error\",\"message\":\"Native Sign in with Google needs the Google Web client ID and secret: pass --google-client-id and --google-client-secret-file (a path, or - for standard input), or rerun clerk init at a terminal to be asked for them.\"}}"
+  },
+  "NativeStarterInputError (usage)": {
+    "exit": 2,
+    "human": "\u001b[31merror: --name is required for a new app with --json.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 2,
+      "errorCode": "usage_error"
+    },
+    "verbose": "\u001b[31merror: --name is required for a new app with --json.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"usage_error\",\"message\":\"--name is required for a new app with --json.\"}}"
+  },
+  "NativeStarterInputError (folder exists)": {
+    "exit": 1,
+    "human": "\u001b[31merror: A folder named my-app already exists.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "project_dir_exists"
+    },
+    "verbose": "\u001b[31merror: A folder named my-app already exists.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"project_dir_exists\",\"message\":\"A folder named my-app already exists.\"}}"
+  },
+  "LogsError": {
+    "exit": 1,
+    "human": "\u001b[31merror: No log group.\u001b[0m\n\n\u001b[1mExamples:\u001b[0m\n  $ clerk logs list  \u001b[2mList log groups\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "log_group_not_found"
+    },
+    "verbose": "\u001b[31merror: No log group.\u001b[0m\n\n\u001b[1mExamples:\u001b[0m\n  $ clerk logs list  \u001b[2mList log groups\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"log_group_not_found\",\"message\":\"No log group.\",\"examples\":[{\"command\":\"clerk logs list\",\"description\":\"List log groups\"}]}}"
+  },
+  "MigrateError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Auth0 rejected the export job.\u001b[0m\n\nFor more information, see: https://clerk.com/docs/guides/development/migrating/auth0",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "cli_error"
+    },
+    "verbose": "\u001b[31merror: Auth0 rejected the export job.\u001b[0m\n\nFor more information, see: https://clerk.com/docs/guides/development/migrating/auth0",
+    "agent": "error: Auth0 rejected the export job.\n\nFor more information, see: https://clerk.com/docs/guides/development/migrating/auth0.md"
+  },
+  "PlanInsufficientError": {
+    "exit": 1,
+    "human": "\u001b[31merror: passkeys needs a plan that includes app:passkey.\u001b[0m\n\n\u001b[1mExamples:\u001b[0m\n  $ clerk security fix user-lockout  \u001b[2mApply the rest without the plan-gated checks\u001b[0m\n\nFor more information, see: https://clerk.com/pricing",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "plan_insufficient"
+    },
+    "verbose": "\u001b[31merror: passkeys needs a plan that includes app:passkey.\u001b[0m\n\n\u001b[1mExamples:\u001b[0m\n  $ clerk security fix user-lockout  \u001b[2mApply the rest without the plan-gated checks\u001b[0m\n\nFor more information, see: https://clerk.com/pricing",
+    "agent": "{\"error\":{\"code\":\"plan_insufficient\",\"message\":\"passkeys needs a plan that includes app:passkey.\",\"docsUrl\":\"https://clerk.com/pricing\",\"examples\":[{\"command\":\"clerk security fix user-lockout\",\"description\":\"Apply the rest without the plan-gated checks\"}]}}"
+  },
+  "XcodeCommandError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Xcode failed.\n\nXcode reported:\nerror: https://***@host/x\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "ios_setup_blocked"
+    },
+    "verbose": "\u001b[31merror: Xcode failed.\n\nXcode reported:\nerror: https://***@host/x\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"ios_setup_blocked\",\"message\":\"Xcode failed.\\n\\nXcode reported:\\nerror: https://***@host/x\"}}"
+  },
+  "IOSSelectionRequiredError": {
+    "exit": 2,
+    "human": "\u001b[31merror: Pick a target.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 2,
+      "errorCode": "usage_error"
+    },
+    "verbose": "\u001b[31merror: Pick a target.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"usage_error\",\"message\":\"Pick a target.\"}}"
+  },
+  "IOSIdentityRequiredError": {
+    "exit": 2,
+    "human": "\u001b[31merror: Pick a bundle id.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 2,
+      "errorCode": "usage_error"
+    },
+    "verbose": "\u001b[31merror: Pick a bundle id.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"usage_error\",\"message\":\"Pick a bundle id.\"}}"
+  },
+  "IOSPublishableKeyMismatchError": {
+    "exit": 2,
+    "human": "\u001b[31merror: The app's publishable key belongs to another application.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 2,
+      "errorCode": "usage_error"
+    },
+    "verbose": "\u001b[31merror: The app's publishable key belongs to another application.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"usage_error\",\"message\":\"The app's publishable key belongs to another application.\"}}"
+  },
+  "a foreign Error wrapping an Error cause": {
+    "exit": 1,
+    "human": "\u001b[31merror: socket hang up\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "unexpected_error"
+    },
+    "verbose": "\u001b[31merror: socket hang up\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"socket hang up\"}}"
+  },
+  "a foreign Error": {
+    "exit": 1,
+    "human": "\u001b[31merror: socket hang up\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "unexpected_error"
+    },
+    "verbose": "\u001b[31merror: socket hang up\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"socket hang up\"}}"
+  },
+  "a defect thrown as a CliError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Selected application not found\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "app_not_found"
+    },
+    "verbose": "\u001b[31merror: Selected application not found\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"app_not_found\",\"message\":\"Selected application not found\"}}"
+  },
+  "a defect thrown as an Error": {
+    "exit": 1,
+    "human": "\u001b[31merror: kaboom\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "unexpected_error"
+    },
+    "verbose": "\u001b[31merror: kaboom\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"kaboom\"}}"
+  }
+}

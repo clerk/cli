@@ -1,7 +1,16 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Effect, Exit } from "effect";
 import type { UserSettingsJSON } from "../../../lib/fapi.ts";
+import { _resetMode } from "../../../startup/mode.ts";
+import { fakePlatform, jsonResponse } from "../../../test/lib/platform.ts";
+import { driveEffect } from "../test-helpers.ts";
 import type { User } from "../types.ts";
-import { checkImport, hashShapeProblem, passwordIsOnlySignIn, type CheckInput } from "./checks.ts";
+import {
+  checkImport as checkImportEffect,
+  hashShapeProblem,
+  passwordIsOnlySignIn,
+  type CheckInput,
+} from "./checks.ts";
 
 const BCRYPT = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
 
@@ -21,37 +30,44 @@ const EMAIL_REQUIRED = settings({ email_address: { enabled: true, required: true
 const user = (userId: string, fields: Partial<User> = {}): User =>
   ({ userId, email: `${userId}@x.dev`, ...fields }) as User;
 
-let originalFetch: typeof globalThis.fetch;
 /** Users `GET /v1/users` finds, whatever the filter. */
 let existing: Record<string, unknown>[];
 
-beforeAll(() => {
-  originalFetch = globalThis.fetch;
-});
-
-afterAll(() => {
-  globalThis.fetch = originalFetch;
-});
-
 beforeEach(() => {
   existing = [];
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const url = new URL(input.toString());
-    // BAPI strips the `+` the lookup puts on each external_id.
-    const wanted = new Set([...url.searchParams.values()].map((value) => value.replace(/^\+/, "")));
-    return Response.json(
-      existing.filter((candidate) =>
-        [
-          candidate.external_id,
-          candidate.username,
-          ...((candidate.email_addresses as { email_address: string }[] | undefined) ?? []).map(
-            (email) => email.email_address,
-          ),
-        ].some((value) => wanted.has(value as string)),
-      ),
-    );
-  }) as typeof fetch;
 });
+
+afterEach(() => {
+  _resetMode();
+});
+
+/** Runs the checks against a fake instance holding `existing`. */
+async function checkImport(checkInput: CheckInput) {
+  const platform = fakePlatform({
+    env: { CLERK_BACKEND_API_URL: "https://api.clerk.test" },
+    respond: (request) => {
+      const url = new URL(request.url);
+      // BAPI strips the `+` the lookup puts on each external_id.
+      const wanted = new Set(
+        [...url.searchParams.values()].map((value) => value.replace(/^\+/, "")),
+      );
+      return jsonResponse(
+        existing.filter((candidate) =>
+          [
+            candidate.external_id,
+            candidate.username,
+            ...((candidate.email_addresses as { email_address: string }[] | undefined) ?? []).map(
+              (email) => email.email_address,
+            ),
+          ].some((value) => wanted.has(value as string)),
+        ),
+      );
+    },
+  });
+  const exit = await driveEffect(checkImportEffect(checkInput), platform.layer);
+  if (Exit.isFailure(exit)) throw new Error(`checks failed: ${String(exit.cause)}`);
+  return exit.value;
+}
 
 function input(overrides: Partial<CheckInput> = {}): CheckInput {
   return {
@@ -66,7 +82,11 @@ function input(overrides: Partial<CheckInput> = {}): CheckInput {
       keySource: "--secret-key",
     },
     secretKey: "sk_live_x",
-    schedule: Object.assign(async <T>(fn: () => Promise<T>) => fn(), { pause: () => {} }),
+    schedule: Object.assign(<A, E, R>(effect: Effect.Effect<A, E, R>) => effect, {
+      pause: () => Effect.void,
+      reserve: () => Effect.succeed([]),
+      cancel: () => Effect.void,
+    }),
     ...overrides,
   };
 }

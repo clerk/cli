@@ -1,16 +1,16 @@
 import type { Program } from "../../cli-program.ts";
-import { markMigrateRequests } from "../../lib/fetch.ts";
-import { parseIntegerOption } from "../../startup/option-parsers.ts";
+import { markMigrateRequests } from "../../startup/fetch.ts";
 import { setMode } from "../../startup/mode.ts";
+import { parseIntegerOption } from "../../startup/option-parsers.ts";
+import { setTelemetryTarget } from "../../startup/telemetry.ts";
 import { setAssumeYes } from "./lib/assume-yes.ts";
-import { recordMigrateTarget } from "./telemetry.ts";
 import { registerMigrateExport } from "./export/index.ts";
-import { RUNS_DIR_DESCRIPTION, RUNS_DIR_FLAG } from "./lib/run-store.ts";
-import { run } from "./run.ts";
-import { runs } from "./runs.ts";
-import { undo } from "./undo.ts";
-import { CUSTOM_SOURCES_URL } from "./sources/load-custom.ts";
-import { list as sources } from "./sources/list.ts";
+import { RUNS_DIR_DESCRIPTION, RUNS_DIR_FLAG } from "./lib/runs-dir.ts";
+import { CUSTOM_SOURCES_URL } from "./sources/registry.ts";
+import type { MigrateRunOptions } from "./run.ts";
+import type { RunsOptions } from "./runs.ts";
+import type { SourcesOptions } from "./sources/list.ts";
+import type { UndoOptions } from "./undo.ts";
 
 export function registerMigrate(program: Program): void {
   const migrateCommand = program
@@ -55,7 +55,7 @@ export function registerMigrate(program: Program): void {
     if (opts.json && !opts.mode) setMode("agent");
     // A hint, so a run that fails before its target resolves still names it.
     // Aliases like `--instance dev` and app labels are dropped.
-    recordMigrateTarget({
+    setTelemetryTarget({
       appId: typeof opts.app === "string" ? opts.app : undefined,
       instanceId: typeof opts.instance === "string" ? opts.instance : undefined,
     });
@@ -130,12 +130,14 @@ export function registerMigrate(program: Program): void {
         description: "Import with a source you wrote",
       },
     ])
-    .action(async (input, _opts, cmd) =>
-      run({
-        ...(cmd.optsWithGlobals() as Parameters<typeof run>[0]),
+    .action(async (input, _opts, cmd) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { run } = await import("./run.ts");
+      await run({
+        ...(cmd.optsWithGlobals() as MigrateRunOptions),
         ...(input ? { input } : {}),
-      }),
-    );
+      });
+    });
 
   registerMigrateExport(migrateCommand);
 
@@ -163,9 +165,10 @@ export function registerMigrate(program: Program): void {
         description: "Delete without prompting",
       },
     ])
-    .action(async (runId, _opts, cmd) =>
-      undo(runId, cmd.optsWithGlobals() as Parameters<typeof undo>[1]),
-    );
+    .action(async (runId, _opts, cmd) => {
+      const { undo } = await import("./undo.ts");
+      await undo(runId, cmd.optsWithGlobals() as UndoOptions);
+    });
 
   migrateCommand
     .command("runs")
@@ -181,9 +184,10 @@ export function registerMigrate(program: Program): void {
       },
       { command: "clerk migrate runs --json", description: "Machine-readable listing" },
     ])
-    .action(async (runId, _opts, cmd) =>
-      runs(runId, cmd.optsWithGlobals() as Parameters<typeof runs>[1]),
-    );
+    .action(async (runId, _opts, cmd) => {
+      const { runs } = await import("./runs.ts");
+      await runs(runId, cmd.optsWithGlobals() as RunsOptions);
+    });
 
   // A compiled binary has no source tree to grep, so the available mappings
   // need a command rather than only appearing in the interactive picker.
@@ -200,7 +204,8 @@ export function registerMigrate(program: Program): void {
       },
       { command: "clerk migrate sources ./my-source.ts", description: "Check a source you wrote" },
     ])
-    .action(async (source, _opts, cmd) =>
-      sources(source, cmd.optsWithGlobals() as Parameters<typeof sources>[1]),
-    );
+    .action(async (source, _opts, cmd) => {
+      const { list } = await import("./sources/list.ts");
+      await list(source, cmd.optsWithGlobals() as SourcesOptions);
+    });
 }

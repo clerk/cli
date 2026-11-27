@@ -1,15 +1,23 @@
-import { test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtemp, rm, mkdir } from "node:fs/promises";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { _resetMode } from "../../../startup/mode.ts";
+import {
+  ACCOUNTLESS_APP,
+  commandLines,
+  type InitScenario,
+  type InitWorld,
+  makeInitWorld,
+  runInit,
+} from "../../../test/lib/init-platform.ts";
+import { failureOf } from "../../../test/lib/platform.ts";
+import { PROJECT, planInProject, runInProject } from "../../../test/lib/scaffold-platform.ts";
+import { useCaptureLog } from "../../../test/lib/stubs.ts";
+import type { InitOptions } from "../init.ts";
 import { tanstackStart } from "./tanstack-start.ts";
-import type { ProjectContext } from "./types.ts";
-
-let tempDir: string;
+import type { FileAction, ProjectContext } from "./types.ts";
 
 function makeCtx(overrides?: Partial<ProjectContext>): ProjectContext {
   return {
-    cwd: tempDir,
+    cwd: PROJECT,
     framework: {
       dep: "@tanstack/react-start",
       name: "TanStack Start",
@@ -27,37 +35,341 @@ function makeCtx(overrides?: Partial<ProjectContext>): ProjectContext {
   };
 }
 
-beforeEach(async () => {
-  tempDir = await mkdtemp(join(tmpdir(), "clerk-tanstack-start-"));
+/** The plan for `ctx` over a project holding `files`. */
+const plan = async (ctx: ProjectContext, files: Record<string, string> = {}) =>
+  planInProject(tanstackStart.scaffold(ctx), files);
+
+const rootDocument = (props: string) => `import { createRootRoute } from "@tanstack/react-router";
+
+export const Route = createRootRoute({
+  shellComponent: RootDocument,
 });
 
-afterEach(async () => {
-  await rm(tempDir, { recursive: true, force: true });
+function RootDocument(${props}) {
+  return (
+    <html lang="en">
+      <body>
+        {children}
+      </body>
+    </html>
+  );
+}
+`;
+
+const ROOT_TSX = rootDocument("{ children }: { children: React.ReactNode }");
+
+const wrappedRoot = (props: string) => `import { ClerkProvider } from "@clerk/tanstack-react-start";
+import { createRootRoute } from "@tanstack/react-router";
+
+export const Route = createRootRoute({
+  shellComponent: RootDocument,
+});
+
+function RootDocument(${props}) {
+  return (
+    <html lang="en">
+      <body>
+        <ClerkProvider>
+          {children}
+        </ClerkProvider>
+      </body>
+    </html>
+  );
+}
+`;
+
+const START_FILE = `import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
+import { createCsrfMiddleware, createStart } from "@tanstack/react-start";
+
+const csrfMiddleware = createCsrfMiddleware({
+  filter: (ctx) => ctx.handlerType === "serverFn",
+});
+
+export const startInstance = createStart(() => {
+  return {
+    requestMiddleware: [csrfMiddleware, clerkMiddleware()],
+  };
+});
+`;
+
+const authRoute = (kind: "sign-in" | "sign-up", tailwind = false) => {
+  const component = kind === "sign-in" ? "SignIn" : "SignUp";
+  const wrapper = tailwind
+    ? `className="flex min-h-screen items-center justify-center"`
+    : `style={{ display: "flex", minHeight: "100vh", alignItems: "center", justifyContent: "center" }}`;
+  return `import { ${component} } from "@clerk/tanstack-react-start";
+import { createFileRoute } from "@tanstack/react-router";
+
+export const Route = createFileRoute("/${kind}/$")({
+  component: Page,
+});
+
+function Page() {
+  return (
+    <div ${wrapper}>
+      <${component} />
+    </div>
+  );
+}
+`;
+};
+
+const authRoutes = (base: string, ext: "tsx" | "jsx", tailwind = false): FileAction[] => [
+  {
+    path: `${base}/sign-in.$.${ext}`,
+    type: "create",
+    content: authRoute("sign-in", tailwind),
+    description: "Create sign-in route with <SignIn /> component",
+  },
+  {
+    path: `${base}/sign-up.$.${ext}`,
+    type: "create",
+    content: authRoute("sign-up", tailwind),
+    description: "Create sign-up route with <SignUp /> component",
+  },
+];
+
+const ROUTE_VARS = `VITE_CLERK_SIGN_IN_URL=/sign-in
+VITE_CLERK_SIGN_UP_URL=/sign-up
+VITE_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL=/
+VITE_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL=/
+`;
+
+const ENV_ACTION: FileAction = {
+  path: ".env",
+  type: "modify",
+  content: ROUTE_VARS,
+  description: "Add sign-in/sign-up route env vars",
+};
+
+describe("the whole plan", () => {
+  test("a create-start project gets a start file, the provider, routes, and route vars", async () => {
+    expect(await plan(makeCtx(), { "src/routes/__root.tsx": ROOT_TSX })).toEqual({
+      actions: [
+        {
+          path: "src/start.ts",
+          type: "create",
+          content: START_FILE,
+          description: "Create start.ts with CSRF and Clerk middleware",
+        },
+        {
+          path: "src/routes/__root.tsx",
+          type: "modify",
+          content: wrappedRoot("{ children }: { children: React.ReactNode }"),
+          description: "Add ClerkProvider import and wrap body contents",
+        },
+        ...authRoutes("src/routes", "tsx"),
+        ENV_ACTION,
+      ],
+      postInstructions: [],
+    });
+  });
+
+  test("a Clerk-only start file gains CSRF middleware before Clerk", async () => {
+    expect(
+      await plan(makeCtx(), {
+        "src/routes/__root.tsx": ROOT_TSX,
+        "src/start.ts": `import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
+import { createStart } from "@tanstack/react-start";
+
+export const startInstance = createStart(() => {
+  return {
+    requestMiddleware: [clerkMiddleware()],
+  };
+});
+`,
+      }),
+    ).toEqual({
+      actions: [
+        {
+          path: "src/start.ts",
+          type: "modify",
+          content: START_FILE,
+          description: "Add CSRF middleware before Clerk in requestMiddleware",
+        },
+        {
+          path: "src/routes/__root.tsx",
+          type: "modify",
+          content: wrappedRoot("{ children }: { children: React.ReactNode }"),
+          description: "Add ClerkProvider import and wrap body contents",
+        },
+        ...authRoutes("src/routes", "tsx"),
+        ENV_ACTION,
+      ],
+      postInstructions: [],
+    });
+  });
+
+  test("a project already set up with Clerk skips every file", async () => {
+    expect(
+      await plan(makeCtx({ existingClerk: true }), {
+        "src/routes/__root.tsx": `import { ClerkProvider } from "@clerk/tanstack-react-start";\n\nexport default function Root() {}\n`,
+        "src/start.ts": START_FILE,
+        "src/routes/sign-in.$.tsx": "export {};\n",
+        "src/routes/sign-up.$.tsx": "export {};\n",
+        ".env": ROUTE_VARS,
+      }),
+    ).toEqual({
+      actions: [
+        { type: "skip", path: "src/start.ts", skipReason: "Already has Clerk middleware" },
+        { type: "skip", path: "src/routes/__root.tsx", skipReason: "Already has ClerkProvider" },
+        {
+          type: "skip",
+          path: "src/routes/sign-in.$.tsx",
+          skipReason: "Sign-in route already exists",
+        },
+        {
+          type: "skip",
+          path: "src/routes/sign-up.$.tsx",
+          skipReason: "Sign-up route already exists",
+        },
+        { type: "skip", path: ".env", skipReason: "Sign-in/sign-up route vars already set" },
+      ],
+      postInstructions: [],
+    });
+  });
+
+  test("a bootstrap with Tailwind adds the auth header and Tailwind routes", async () => {
+    expect(
+      await plan(
+        makeCtx({
+          isBootstrap: true,
+          deps: { "@tanstack/react-start": "^1.168.10", tailwindcss: "^4.0.0" },
+        }),
+        { "src/routes/__root.tsx": ROOT_TSX },
+      ),
+    ).toEqual({
+      actions: [
+        {
+          path: "src/start.ts",
+          type: "create",
+          content: START_FILE,
+          description: "Create start.ts with CSRF and Clerk middleware",
+        },
+        {
+          path: "src/routes/__root.tsx",
+          type: "modify",
+          content: `import { ClerkProvider, Show, SignInButton, SignUpButton, UserButton } from "@clerk/tanstack-react-start";
+import { createRootRoute } from "@tanstack/react-router";
+
+export const Route = createRootRoute({
+  shellComponent: RootDocument,
+});
+
+function RootDocument({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en">
+      <body>
+        <ClerkProvider>
+          <header className="flex h-16 items-center justify-end gap-4 border-b px-4">
+            <Show when="signed-out">
+              <SignInButton />
+              <SignUpButton />
+            </Show>
+            <Show when="signed-in">
+              <UserButton />
+            </Show>
+          </header>
+          {children}
+        </ClerkProvider>
+      </body>
+    </html>
+  );
+}
+`,
+          description: "Add ClerkProvider, wrap body contents, and add auth header",
+        },
+        ...authRoutes("src/routes", "tsx", true),
+        ENV_ACTION,
+      ],
+      postInstructions: [],
+    });
+  });
+
+  test("a JavaScript app tree patches its start file and gets .jsx routes", async () => {
+    expect(
+      await plan(makeCtx({ typescript: false }), {
+        "app/routes/__root.jsx": rootDocument("{ children }"),
+        "app/start.js": `import { createStart } from "@tanstack/react-start";
+
+export const startInstance = createStart(() => ({}));
+`,
+      }),
+    ).toEqual({
+      actions: [
+        {
+          path: "app/start.js",
+          type: "modify",
+          content: `import { createCsrfMiddleware, createStart } from "@tanstack/react-start";
+import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
+
+const csrfMiddleware = createCsrfMiddleware({
+  filter: (ctx) => ctx.handlerType === "serverFn",
+});
+
+export const startInstance = createStart(() => ({ requestMiddleware: [csrfMiddleware, clerkMiddleware()] }));
+`,
+          description: "Add CSRF middleware before Clerk in requestMiddleware",
+        },
+        {
+          path: "app/routes/__root.jsx",
+          type: "modify",
+          content: wrappedRoot("{ children }"),
+          description: "Add ClerkProvider import and wrap body contents",
+        },
+        ...authRoutes("app/routes", "jsx"),
+        ENV_ACTION,
+      ],
+      postInstructions: [],
+    });
+  });
+
+  test("an installed Start too old for CSRF asks for an upgrade and the root by hand", async () => {
+    expect(
+      await plan(makeCtx({ deps: { "@tanstack/react-start": "catalog:" } }), {
+        "node_modules/@tanstack/react-start/package.json": JSON.stringify({
+          name: "@tanstack/react-start",
+          version: "1.160.0",
+        }),
+      }),
+    ).toEqual({
+      actions: [
+        {
+          type: "skip",
+          path: "src/start.ts",
+          skipReason: "Needs @tanstack/react-start ^1.168.10 for CSRF middleware",
+        },
+        ...authRoutes("src/routes", "tsx"),
+        ENV_ACTION,
+      ],
+      postInstructions: [
+        "Upgrade @tanstack/react-start to ^1.168.10 and @tanstack/react-router to ^1.170.7 before adding CSRF middleware",
+        'Then create src/start.ts that registers createCsrfMiddleware({ filter: (ctx) => ctx.handlerType === "serverFn" }) and clerkMiddleware() in requestMiddleware, in that order',
+        "Wrap your root route with <ClerkProvider> from @clerk/tanstack-react-start",
+      ],
+    });
+  });
 });
 
 test("uses app routes when an app tree is detected", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/start.tsx"),
-    `import { createStart } from "@tanstack/react-start";
+  const result = await plan(makeCtx(), {
+    "app/start.tsx": `import { createStart } from "@tanstack/react-start";
 
 export const start = createStart(() => {
   return {};
 });
 `,
-  );
+  });
 
-  const plan = await tanstackStart.scaffold(makeCtx());
-
-  expect(plan.actions.some((action) => action.path === "app/routes/sign-in.$.tsx")).toBe(true);
-  expect(plan.actions.some((action) => action.path === "app/routes/sign-up.$.tsx")).toBe(true);
-  expect(plan.actions.some((action) => action.path === "src/routes/sign-in.$.tsx")).toBe(false);
+  expect(result.actions.some((action) => action.path === "app/routes/sign-in.$.tsx")).toBe(true);
+  expect(result.actions.some((action) => action.path === "app/routes/sign-up.$.tsx")).toBe(true);
+  expect(result.actions.some((action) => action.path === "src/routes/sign-in.$.tsx")).toBe(false);
 });
 
 test("creates src/start.ts with clerkMiddleware when no start file exists", async () => {
-  const plan = await tanstackStart.scaffold(makeCtx());
+  const result = await plan(makeCtx());
 
-  const serverAction = plan.actions.find((action) => action.path === "src/start.ts");
+  const serverAction = result.actions.find((action) => action.path === "src/start.ts");
   expect(serverAction).toBeDefined();
   expect(serverAction?.type).toBe("create");
   if (serverAction?.type === "create") {
@@ -75,28 +387,24 @@ test("creates src/start.ts with clerkMiddleware when no start file exists", asyn
 });
 
 test("asks for an upgrade instead of creating start.ts for an older Start app", async () => {
-  const plan = await tanstackStart.scaffold(
-    makeCtx({ deps: { "@tanstack/react-start": "^1.168.0" } }),
-  );
+  const result = await plan(makeCtx({ deps: { "@tanstack/react-start": "^1.168.0" } }));
 
-  const serverAction = plan.actions.find((action) => action.path === "src/start.ts");
+  const serverAction = result.actions.find((action) => action.path === "src/start.ts");
   expect(serverAction?.type).toBe("skip");
-  expect(plan.postInstructions).toContain(
+  expect(result.postInstructions).toContain(
     "Upgrade @tanstack/react-start to ^1.168.10 and @tanstack/react-router to ^1.170.7 before adding CSRF middleware",
   );
-  expect(plan.postInstructions.some((msg) => msg.includes("create src/start.ts"))).toBe(true);
+  expect(result.postInstructions.some((msg) => msg.includes("create src/start.ts"))).toBe(true);
 });
 
 test.each(["latest", "catalog:", "workspace:*", "*"])(
   "asks to confirm the Start version instead of creating start.ts for %s",
   async (specifier) => {
-    const plan = await tanstackStart.scaffold(
-      makeCtx({ deps: { "@tanstack/react-start": specifier } }),
-    );
+    const result = await plan(makeCtx({ deps: { "@tanstack/react-start": specifier } }));
 
-    expect(plan.actions.find((action) => action.path === "src/start.ts")?.type).toBe("skip");
+    expect(result.actions.find((action) => action.path === "src/start.ts")?.type).toBe("skip");
     expect(
-      plan.postInstructions.some((msg) =>
+      result.postInstructions.some((msg) =>
         msg.startsWith(`Could not confirm @tanstack/react-start (${specifier})`),
       ),
     ).toBe(true);
@@ -104,24 +412,19 @@ test.each(["latest", "catalog:", "workspace:*", "*"])(
 );
 
 test("uses the installed Start version over the declared specifier", async () => {
-  await mkdir(join(tempDir, "node_modules/@tanstack/react-start"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "node_modules/@tanstack/react-start/package.json"),
-    JSON.stringify({ name: "@tanstack/react-start", version: "1.170.0" }),
-  );
+  const result = await plan(makeCtx({ deps: { "@tanstack/react-start": "catalog:" } }), {
+    "node_modules/@tanstack/react-start/package.json": JSON.stringify({
+      name: "@tanstack/react-start",
+      version: "1.170.0",
+    }),
+  });
 
-  const plan = await tanstackStart.scaffold(
-    makeCtx({ deps: { "@tanstack/react-start": "catalog:" } }),
-  );
-
-  expect(plan.actions.find((action) => action.path === "src/start.ts")?.type).toBe("create");
+  expect(result.actions.find((action) => action.path === "src/start.ts")?.type).toBe("create");
 });
 
 test("adds Clerk after existing CSRF middleware in an expression-body start callback", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/start.ts"),
-    `import { createStart, createCsrfMiddleware } from "@tanstack/react-start";
+  const result = await plan(makeCtx(), {
+    "src/start.ts": `import { createStart, createCsrfMiddleware } from "@tanstack/react-start";
 import { ClerkProvider } from "@clerk/tanstack-react-start";
 
 const csrfMiddleware = createCsrfMiddleware({ filter: (ctx) => ctx.handlerType === "serverFn" });
@@ -129,10 +432,8 @@ export const startInstance = createStart(() => ({
   requestMiddleware: [csrfMiddleware],
 }));
 `,
-  );
-
-  const plan = await tanstackStart.scaffold(makeCtx());
-  const action = plan.actions.find((item) => item.path === "src/start.ts");
+  });
+  const action = result.actions.find((item) => item.path === "src/start.ts");
   expect(action?.type).toBe("modify");
   if (action?.type !== "modify") throw new Error("Expected modify action");
   expect(action.content).toContain("requestMiddleware: [csrfMiddleware, clerkMiddleware()]");
@@ -143,30 +444,24 @@ export const startInstance = createStart(() => ({
 });
 
 test("does not duplicate Clerk middleware held in a variable", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/start.ts"),
-    `import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
+  const result = await plan(makeCtx(), {
+    "src/start.ts": `import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
 import { createCsrfMiddleware, createStart } from "@tanstack/react-start";
 
 const csrfMiddleware = createCsrfMiddleware({ filter: (ctx) => ctx.handlerType === "serverFn" });
 const clerk = clerkMiddleware();
 export const startInstance = createStart(() => ({ requestMiddleware: [csrfMiddleware, clerk] }));
 `,
-  );
-
-  const plan = await tanstackStart.scaffold(makeCtx());
-  const action = plan.actions.find((item) => item.path === "src/start.ts");
+  });
+  const action = result.actions.find((item) => item.path === "src/start.ts");
   expect(action?.type).toBe("skip");
   if (action?.type !== "skip") throw new Error("Expected skip action");
   expect(action.skipReason).toBe("Already has Clerk middleware");
 });
 
 test("adds CSRF before a callback-local Clerk middleware variable", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/start.ts"),
-    `import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
+  const result = await plan(makeCtx(), {
+    "src/start.ts": `import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
 import { createStart } from "@tanstack/react-start";
 
 export const startInstance = createStart(() => {
@@ -174,10 +469,8 @@ export const startInstance = createStart(() => {
   return { requestMiddleware: [clerk] };
 });
 `,
-  );
-
-  const plan = await tanstackStart.scaffold(makeCtx());
-  const action = plan.actions.find((item) => item.path === "src/start.ts");
+  });
+  const action = result.actions.find((item) => item.path === "src/start.ts");
   expect(action?.type).toBe("modify");
   if (action?.type !== "modify") throw new Error("Expected modify action");
   expect(action.content).toContain("requestMiddleware: [csrfMiddleware, clerk]");
@@ -217,27 +510,22 @@ export const startInstance = createStart(() => ({ requestMiddleware: [csrfMiddle
 `,
   ],
 ])("does not duplicate Clerk middleware registered through %s", async (_, source) => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(join(tempDir, "src/start.ts"), source);
-
-  const plan = await tanstackStart.scaffold(makeCtx());
-  const action = plan.actions.find((item) => item.path === "src/start.ts");
+  const result = await plan(makeCtx(), {
+    "src/start.ts": source,
+  });
+  const action = result.actions.find((item) => item.path === "src/start.ts");
   expect(action?.type).toBe("skip");
   if (action?.type !== "skip") throw new Error("Expected skip action");
   expect(action.skipReason).toBe("Already has Clerk middleware");
 });
 
 test("registers Clerk under its aliased import name", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/start.ts"),
-    `import { clerkMiddleware as clerk } from "@clerk/tanstack-react-start/server";
+  const result = await plan(makeCtx(), {
+    "src/start.ts": `import { clerkMiddleware as clerk } from "@clerk/tanstack-react-start/server";
 ${CSRF_SETUP}export const startInstance = createStart(() => ({ requestMiddleware: [csrfMiddleware] }));
 `,
-  );
-
-  const plan = await tanstackStart.scaffold(makeCtx());
-  const action = plan.actions.find((item) => item.path === "src/start.ts");
+  });
+  const action = result.actions.find((item) => item.path === "src/start.ts");
   expect(action?.type).toBe("modify");
   if (action?.type !== "modify") throw new Error("Expected modify action");
   expect(action.content).toContain("requestMiddleware: [csrfMiddleware, clerk()]");
@@ -246,39 +534,31 @@ ${CSRF_SETUP}export const startInstance = createStart(() => ({ requestMiddleware
 });
 
 test("resolves a middleware variable to its nearest declaration", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/start.ts"),
-    `import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
+  const result = await plan(makeCtx(), {
+    "src/start.ts": `import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
 ${CSRF_SETUP}const auth = clerkMiddleware();
 export const startInstance = createStart(() => {
   let auth = customMiddleware;
   return { requestMiddleware: [csrfMiddleware, auth] };
 });
 `,
-  );
-
-  const plan = await tanstackStart.scaffold(makeCtx());
-  const action = plan.actions.find((item) => item.path === "src/start.ts");
+  });
+  const action = result.actions.find((item) => item.path === "src/start.ts");
   expect(action?.type).toBe("modify");
   if (action?.type !== "modify") throw new Error("Expected modify action");
   expect(action.content).toContain("requestMiddleware: [csrfMiddleware, auth, clerkMiddleware()]");
 });
 
 test("preserves an existing requestMiddleware array in a block-body callback", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/start.ts"),
-    `import { createStart, createCsrfMiddleware } from "@tanstack/react-start";
+  const result = await plan(makeCtx(), {
+    "src/start.ts": `import { createStart, createCsrfMiddleware } from "@tanstack/react-start";
 const csrfMiddleware = createCsrfMiddleware({ filter: (ctx) => ctx.handlerType === "serverFn" });
 export const startInstance = createStart(() => {
   return { requestMiddleware: [csrfMiddleware, customMiddleware] };
 });
 `,
-  );
-
-  const plan = await tanstackStart.scaffold(makeCtx());
-  const action = plan.actions.find((item) => item.path === "src/start.ts");
+  });
+  const action = result.actions.find((item) => item.path === "src/start.ts");
   expect(action?.type).toBe("modify");
   if (action?.type !== "modify") throw new Error("Expected modify action");
   expect(action.content).toContain(
@@ -288,16 +568,12 @@ export const startInstance = createStart(() => {
 });
 
 test("adds a requestMiddleware property when the existing config has none", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/start.ts"),
-    `import { createStart } from "@tanstack/react-start";
+  const result = await plan(makeCtx(), {
+    "src/start.ts": `import { createStart } from "@tanstack/react-start";
 export const startInstance = createStart(() => ({ defaultSsr: false }));
 `,
-  );
-
-  const plan = await tanstackStart.scaffold(makeCtx());
-  const action = plan.actions.find((item) => item.path === "src/start.ts");
+  });
+  const action = result.actions.find((item) => item.path === "src/start.ts");
   expect(action?.type).toBe("modify");
   if (action?.type !== "modify") throw new Error("Expected modify action");
   expect(action.content).toContain("requestMiddleware: [csrfMiddleware, clerkMiddleware()]");
@@ -306,45 +582,35 @@ export const startInstance = createStart(() => ({ defaultSsr: false }));
 });
 
 test("reports unsupported start config without writing an unused import", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/start.ts"),
-    `import { createStart } from "@tanstack/react-start";
+  const result = await plan(makeCtx(), {
+    "src/start.ts": `import { createStart } from "@tanstack/react-start";
 export const startInstance = createStart(getConfig);
 `,
-  );
-
-  const plan = await tanstackStart.scaffold(makeCtx());
-  const action = plan.actions.find((item) => item.path === "src/start.ts");
+  });
+  const action = result.actions.find((item) => item.path === "src/start.ts");
   expect(action?.type).toBe("skip");
   if (action?.type !== "skip") throw new Error("Expected skip action");
   expect(action.skipReason).toContain("add clerkMiddleware() manually");
-  expect(plan.postInstructions).toContain(
+  expect(result.postInstructions).toContain(
     "Add clerkMiddleware() from @clerk/tanstack-react-start/server to requestMiddleware in src/start.ts, after any CSRF middleware",
   );
 });
 
 test("does not replace a requestMiddleware value it cannot safely extend", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/start.ts"),
-    `import { createStart } from "@tanstack/react-start";
+  const result = await plan(makeCtx(), {
+    "src/start.ts": `import { createStart } from "@tanstack/react-start";
 export const startInstance = createStart(() => ({ requestMiddleware: customMiddleware }));
 `,
-  );
-
-  const plan = await tanstackStart.scaffold(makeCtx());
-  const action = plan.actions.find((item) => item.path === "src/start.ts");
+  });
+  const action = result.actions.find((item) => item.path === "src/start.ts");
   expect(action?.type).toBe("skip");
   if (action?.type !== "skip") throw new Error("Expected skip action");
   expect(action.skipReason).toContain("add clerkMiddleware() manually");
 });
 
 test("asks for manual setup when an existing config has duplicate requestMiddleware keys", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/start.ts"),
-    `import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
+  const result = await plan(makeCtx(), {
+    "src/start.ts": `import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
 import { createStart } from "@tanstack/react-start";
 export const startInstance = createStart(() => {
   return {
@@ -353,19 +619,15 @@ export const startInstance = createStart(() => {
   };
 });
 `,
-  );
-
-  const plan = await tanstackStart.scaffold(makeCtx());
-  const action = plan.actions.find((item) => item.path === "src/start.ts");
+  });
+  const action = result.actions.find((item) => item.path === "src/start.ts");
   expect(action?.type).toBe("skip");
-  expect(plan.postInstructions.some((msg) => msg.includes("clerkMiddleware()"))).toBe(true);
+  expect(result.postInstructions.some((msg) => msg.includes("clerkMiddleware()"))).toBe(true);
 });
 
 test("adds CSRF before Clerk in an old Clerk-only start config", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/start.ts"),
-    `import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
+  const result = await plan(makeCtx(), {
+    "src/start.ts": `import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
 import { createStart } from "@tanstack/react-start";
 
 export const startInstance = createStart(() => {
@@ -374,10 +636,8 @@ export const startInstance = createStart(() => {
   };
 });
 `,
-  );
-
-  const plan = await tanstackStart.scaffold(makeCtx());
-  const action = plan.actions.find((item) => item.path === "src/start.ts");
+  });
+  const action = result.actions.find((item) => item.path === "src/start.ts");
   expect(action?.type).toBe("modify");
   if (action?.type !== "modify") throw new Error("Expected modify action");
   expect(action.content).toContain("requestMiddleware: [csrfMiddleware, clerkMiddleware()]");
@@ -386,57 +646,53 @@ export const startInstance = createStart(() => {
   );
   expect(action.content).toContain('ctx.handlerType === "serverFn"');
   expect(action.content.match(/clerkMiddleware\(\)/g)).toHaveLength(1);
-  expect(plan.postInstructions.some((msg) => msg.includes("CSRF"))).toBe(false);
+  expect(result.postInstructions.some((msg) => msg.includes("CSRF"))).toBe(false);
 
-  await Bun.write(join(tempDir, "src/start.ts"), action.content);
-  const rerun = await tanstackStart.scaffold(makeCtx());
+  const rerun = await plan(makeCtx(), {
+    "src/start.ts": action.content,
+  });
   expect(rerun.actions.find((item) => item.path === "src/start.ts")?.type).toBe("skip");
   expect(rerun.postInstructions.some((msg) => msg.includes("CSRF"))).toBe(false);
 });
 
 test("asks for an upgrade before adding CSRF to an older Start app", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
   const original = `import { createStart } from "@tanstack/react-start";
 import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
 export const startInstance = createStart(() => ({ requestMiddleware: [clerkMiddleware()] }));
 `;
-  await Bun.write(join(tempDir, "src/start.ts"), original);
 
-  const plan = await tanstackStart.scaffold(
-    makeCtx({ deps: { "@tanstack/react-start": "^1.167.17" } }),
-  );
-  expect(plan.actions.find((item) => item.path === "src/start.ts")?.type).toBe("skip");
-  expect(plan.postInstructions.some((msg) => msg.includes("Upgrade @tanstack/react-start"))).toBe(
+  const result = await plan(makeCtx({ deps: { "@tanstack/react-start": "^1.167.17" } }), {
+    "src/start.ts": original,
+  });
+  expect(result.actions.find((item) => item.path === "src/start.ts")?.type).toBe("skip");
+  expect(result.postInstructions.some((msg) => msg.includes("Upgrade @tanstack/react-start"))).toBe(
     true,
   );
-  expect(plan.postInstructions.some((msg) => msg.includes("createCsrfMiddleware"))).toBe(true);
-  expect(await Bun.file(join(tempDir, "src/start.ts")).text()).toBe(original);
+  expect(result.postInstructions.some((msg) => msg.includes("createCsrfMiddleware"))).toBe(true);
 });
 
 test("keeps registered Clerk middleware when the Start version can't be confirmed", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
   const original = `import { createStart } from "@tanstack/react-start";
 import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
 export const startInstance = createStart(() => ({ requestMiddleware: [clerkMiddleware()] }));
 `;
-  await Bun.write(join(tempDir, "src/start.ts"), original);
 
-  const plan = await tanstackStart.scaffold(
-    makeCtx({ deps: { "@tanstack/react-start": "workspace:*" } }),
-  );
-  const action = plan.actions.find((item) => item.path === "src/start.ts");
+  const result = await plan(makeCtx({ deps: { "@tanstack/react-start": "workspace:*" } }), {
+    "src/start.ts": original,
+  });
+  const action = result.actions.find((item) => item.path === "src/start.ts");
   expect(action?.type).toBe("skip");
   if (action?.type !== "skip") throw new Error("Expected skip action");
   expect(action.skipReason).toBe("Could not safely add CSRF middleware automatically");
-  expect(plan.postInstructions.some((msg) => msg.startsWith("Add clerkMiddleware()"))).toBe(false);
-  expect(plan.postInstructions.some((msg) => msg.startsWith("Could not confirm"))).toBe(true);
+  expect(result.postInstructions.some((msg) => msg.startsWith("Add clerkMiddleware()"))).toBe(
+    false,
+  );
+  expect(result.postInstructions.some((msg) => msg.startsWith("Could not confirm"))).toBe(true);
 });
 
 test("matches the existing file's quotes and semicolons when adding CSRF", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/start.ts"),
-    `import { createStart } from '@tanstack/react-start'
+  const result = await plan(makeCtx(), {
+    "src/start.ts": `import { createStart } from '@tanstack/react-start'
 import { clerkMiddleware } from '@clerk/tanstack-react-start/server'
 
 export const startInstance = createStart(() => {
@@ -445,10 +701,8 @@ export const startInstance = createStart(() => {
   }
 })
 `,
-  );
-
-  const plan = await tanstackStart.scaffold(makeCtx());
-  const action = plan.actions.find((item) => item.path === "src/start.ts");
+  });
+  const action = result.actions.find((item) => item.path === "src/start.ts");
   expect(action?.type).toBe("modify");
   if (action?.type !== "modify") throw new Error("Expected modify action");
   expect(action.content)
@@ -468,10 +722,8 @@ export const startInstance = createStart(() => {
 });
 
 test("adds Clerk on its own line in a multi-line middleware array", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/start.ts"),
-    `import { createCsrfMiddleware, createStart } from '@tanstack/react-start'
+  const result = await plan(makeCtx(), {
+    "src/start.ts": `import { createCsrfMiddleware, createStart } from '@tanstack/react-start'
 import { authkitMiddleware } from '@workos/authkit-tanstack-react-start'
 
 const csrfMiddleware = createCsrfMiddleware({
@@ -485,10 +737,8 @@ export const startInstance = createStart(() => ({
   ],
 }))
 `,
-  );
-
-  const plan = await tanstackStart.scaffold(makeCtx());
-  const action = plan.actions.find((item) => item.path === "src/start.ts");
+  });
+  const action = result.actions.find((item) => item.path === "src/start.ts");
   expect(action?.type).toBe("modify");
   if (action?.type !== "modify") throw new Error("Expected modify action");
   expect(action.content).toContain(`  requestMiddleware: [
@@ -502,19 +752,15 @@ export const startInstance = createStart(() => ({
 });
 
 test("only merges the CSRF import into an import from @tanstack/react-start itself", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/start.ts"),
-    `import { getRequest } from "@tanstack/react-start/server";
+  const result = await plan(makeCtx(), {
+    "src/start.ts": `import { getRequest } from "@tanstack/react-start/server";
 import { createStart } from "@tanstack/react-start";
 import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
 
 export const startInstance = createStart(() => ({ requestMiddleware: [clerkMiddleware()] }));
 `,
-  );
-
-  const plan = await tanstackStart.scaffold(makeCtx());
-  const action = plan.actions.find((item) => item.path === "src/start.ts");
+  });
+  const action = result.actions.find((item) => item.path === "src/start.ts");
   expect(action?.type).toBe("modify");
   if (action?.type !== "modify") throw new Error("Expected modify action");
   expect(action.content).toContain('import { getRequest } from "@tanstack/react-start/server";');
@@ -524,64 +770,51 @@ export const startInstance = createStart(() => ({ requestMiddleware: [clerkMiddl
 });
 
 test("asks for manual CSRF setup when existing middleware is not Clerk-only", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/start.ts"),
-    `import { createStart } from "@tanstack/react-start";
+  const result = await plan(makeCtx(), {
+    "src/start.ts": `import { createStart } from "@tanstack/react-start";
 import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
 export const startInstance = createStart(() => ({
   requestMiddleware: [customMiddleware, clerkMiddleware()],
 }));
 `,
-  );
-
-  const plan = await tanstackStart.scaffold(makeCtx());
-  expect(plan.actions.find((item) => item.path === "src/start.ts")?.type).toBe("skip");
-  expect(plan.postInstructions.some((msg) => msg.includes("createCsrfMiddleware"))).toBe(true);
+  });
+  expect(result.actions.find((item) => item.path === "src/start.ts")?.type).toBe("skip");
+  expect(result.postInstructions.some((msg) => msg.includes("createCsrfMiddleware"))).toBe(true);
 });
 
 test("leaves custom middleware without known CSRF for manual setup", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/start.ts"),
-    `import { createStart } from "@tanstack/react-start";
+  const result = await plan(makeCtx(), {
+    "src/start.ts": `import { createStart } from "@tanstack/react-start";
 export const startInstance = createStart(() => ({
   requestMiddleware: [customMiddleware],
 }));
 `,
-  );
-
-  const plan = await tanstackStart.scaffold(makeCtx());
-  expect(plan.actions.find((item) => item.path === "src/start.ts")?.type).toBe("skip");
-  expect(plan.postInstructions.some((msg) => msg.includes("Add clerkMiddleware()"))).toBe(true);
-  expect(plan.postInstructions.some((msg) => msg.includes("createCsrfMiddleware"))).toBe(true);
+  });
+  expect(result.actions.find((item) => item.path === "src/start.ts")?.type).toBe("skip");
+  expect(result.postInstructions.some((msg) => msg.includes("Add clerkMiddleware()"))).toBe(true);
+  expect(result.postInstructions.some((msg) => msg.includes("createCsrfMiddleware"))).toBe(true);
 });
 
 test("leaves an existing registered CSRF middleware in place", async () => {
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/start.ts"),
-    `import { createStart, createCsrfMiddleware } from "@tanstack/react-start";
+  const result = await plan(makeCtx(), {
+    "src/start.ts": `import { createStart, createCsrfMiddleware } from "@tanstack/react-start";
 import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
 const csrfMiddleware = createCsrfMiddleware({ filter: (ctx) => ctx.handlerType === "serverFn" });
 export const startInstance = createStart(() => ({
   requestMiddleware: [csrfMiddleware, clerkMiddleware()],
 }));
 `,
-  );
-
-  const plan = await tanstackStart.scaffold(makeCtx());
-  expect(plan.actions.find((item) => item.path === "src/start.ts")?.type).toBe("skip");
-  expect(plan.postInstructions.some((msg) => msg.includes("CSRF"))).toBe(false);
+  });
+  expect(result.actions.find((item) => item.path === "src/start.ts")?.type).toBe("skip");
+  expect(result.postInstructions.some((msg) => msg.includes("CSRF"))).toBe(false);
 });
 
 test("creates app/start.ts when no start file exists and app base dir is detected", async () => {
-  await mkdir(join(tempDir, "app/routes"), { recursive: true });
-  await Bun.write(join(tempDir, "app/routes/__root.tsx"), "export default function Root() {}");
+  const result = await plan(makeCtx(), {
+    "app/routes/__root.tsx": "export default function Root() {}",
+  });
 
-  const plan = await tanstackStart.scaffold(makeCtx());
-
-  const serverAction = plan.actions.find((action) => action.path === "app/start.ts");
+  const serverAction = result.actions.find((action) => action.path === "app/start.ts");
   expect(serverAction).toBeDefined();
   expect(serverAction?.type).toBe("create");
   if (serverAction?.type === "create") {
@@ -591,56 +824,53 @@ test("creates app/start.ts when no start file exists and app base dir is detecte
 });
 
 test("does not emit a post-instruction to add middleware when start file is missing", async () => {
-  const plan = await tanstackStart.scaffold(makeCtx());
+  const result = await plan(makeCtx());
 
-  expect(plan.postInstructions.some((msg) => msg.toLowerCase().includes("requestmiddleware"))).toBe(
-    false,
-  );
+  expect(
+    result.postInstructions.some((msg) => msg.toLowerCase().includes("requestmiddleware")),
+  ).toBe(false);
 });
 
 test("places auth routes inside {-$locale} when locale dir detected", async () => {
-  await mkdir(join(tempDir, "src/routes/{-$locale}"), { recursive: true });
-  await Bun.write(join(tempDir, "src/routes/{-$locale}/index.tsx"), "export default function() {}");
+  const result = await plan(makeCtx(), {
+    "src/routes/{-$locale}/index.tsx": "export default function() {}",
+  });
 
-  const plan = await tanstackStart.scaffold(makeCtx());
-
-  expect(plan.actions.some((action) => action.path === "src/routes/{-$locale}/sign-in.$.tsx")).toBe(
-    true,
-  );
-  expect(plan.actions.some((action) => action.path === "src/routes/{-$locale}/sign-up.$.tsx")).toBe(
-    true,
-  );
+  expect(
+    result.actions.some((action) => action.path === "src/routes/{-$locale}/sign-in.$.tsx"),
+  ).toBe(true);
+  expect(
+    result.actions.some((action) => action.path === "src/routes/{-$locale}/sign-up.$.tsx"),
+  ).toBe(true);
 });
 
 test("prefers start file in baseDir over other directories", async () => {
   // Both src/start.ts and app/routes/__root.tsx exist.
   // baseDir resolves to "app" from __root.tsx, so app/start.ts should be
   // patched (or created), not src/start.ts.
-  await mkdir(join(tempDir, "app/routes"), { recursive: true });
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(join(tempDir, "app/routes/__root.tsx"), "export default function Root() {}");
-  await Bun.write(
-    join(tempDir, "src/start.ts"),
-    `import { createStart } from "@tanstack/react-start";
+  const result = await plan(makeCtx(), {
+    "app/routes/__root.tsx": "export default function Root() {}",
+    "src/start.ts": `import { createStart } from "@tanstack/react-start";
 export const start = createStart(() => { return {}; });
 `,
-  );
-
-  const plan = await tanstackStart.scaffold(makeCtx());
+  });
 
   // Should create app/start.ts, not modify src/start.ts
-  const appStart = plan.actions.find((a) => a.path === "app/start.ts");
-  const srcStart = plan.actions.find((a) => a.path === "src/start.ts");
+  const appStart = result.actions.find((a) => a.path === "app/start.ts");
+  const srcStart = result.actions.find((a) => a.path === "src/start.ts");
   expect(appStart).toBeDefined();
   expect(appStart?.type).toBe("create");
   expect(srcStart).toBeUndefined();
 });
 
 test("adds auth header in root during bootstrap", async () => {
-  await mkdir(join(tempDir, "src/routes"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/routes/__root.tsx"),
-    `import { createRootRoute } from "@tanstack/react-router";
+  const result = await plan(
+    makeCtx({
+      isBootstrap: true,
+      deps: { "@tanstack/react-start": "1.0.0", tailwindcss: "4.0.0" },
+    }),
+    {
+      "src/routes/__root.tsx": `import { createRootRoute } from "@tanstack/react-router";
 
 export const Route = createRootRoute({
   shellComponent: RootDocument,
@@ -656,15 +886,9 @@ function RootDocument({ children }: { children: React.ReactNode }) {
   );
 }
 `,
+    },
   );
-
-  const plan = await tanstackStart.scaffold(
-    makeCtx({
-      isBootstrap: true,
-      deps: { "@tanstack/react-start": "1.0.0", tailwindcss: "4.0.0" },
-    }),
-  );
-  const rootAction = plan.actions.find((a) => a.path === "src/routes/__root.tsx");
+  const rootAction = result.actions.find((a) => a.path === "src/routes/__root.tsx");
 
   expect(rootAction?.type).toBe("modify");
   if (rootAction?.type !== "modify") throw new Error("Expected modify action");
@@ -679,10 +903,8 @@ function RootDocument({ children }: { children: React.ReactNode }) {
 });
 
 test("does not add auth header for non-bootstrap init", async () => {
-  await mkdir(join(tempDir, "src/routes"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/routes/__root.tsx"),
-    `import { createRootRoute } from "@tanstack/react-router";
+  const result = await plan(makeCtx(), {
+    "src/routes/__root.tsx": `import { createRootRoute } from "@tanstack/react-router";
 
 export const Route = createRootRoute({
   shellComponent: RootDocument,
@@ -698,10 +920,8 @@ function RootDocument({ children }: { children: React.ReactNode }) {
   );
 }
 `,
-  );
-
-  const plan = await tanstackStart.scaffold(makeCtx());
-  const rootAction = plan.actions.find((a) => a.path === "src/routes/__root.tsx");
+  });
+  const rootAction = result.actions.find((a) => a.path === "src/routes/__root.tsx");
 
   expect(rootAction?.type).toBe("modify");
   if (rootAction?.type !== "modify") throw new Error("Expected modify action");
@@ -712,11 +932,140 @@ function RootDocument({ children }: { children: React.ReactNode }) {
 });
 
 test("does not use locale dir when none detected", async () => {
-  await mkdir(join(tempDir, "src/routes"), { recursive: true });
-  await Bun.write(join(tempDir, "src/routes/index.tsx"), "export default function() {}");
+  const result = await plan(makeCtx(), {
+    "src/routes/index.tsx": "export default function() {}",
+  });
 
-  const plan = await tanstackStart.scaffold(makeCtx());
+  expect(result.actions.some((action) => action.path === "src/routes/sign-in.$.tsx")).toBe(true);
+  expect(result.actions.some((action) => action.path === "src/routes/sign-up.$.tsx")).toBe(true);
+});
 
-  expect(plan.actions.some((action) => action.path === "src/routes/sign-in.$.tsx")).toBe(true);
-  expect(plan.actions.some((action) => action.path === "src/routes/sign-up.$.tsx")).toBe(true);
+test("falls back to the declared specifier when the installed package.json can't be read", async () => {
+  const result = await plan(makeCtx({ deps: { "@tanstack/react-start": "^1.168.0" } }), {
+    "node_modules/@tanstack/react-start/package.json": JSON.stringify({ version: "1.170.0" }),
+  });
+  const unreadable = await planInProject(
+    tanstackStart.scaffold(makeCtx({ deps: { "@tanstack/react-start": "^1.168.0" } })),
+    { "node_modules/@tanstack/react-start/package.json": JSON.stringify({ version: "1.170.0" }) },
+    { unreadable: ["node_modules/@tanstack/react-start/package.json"] },
+  );
+
+  expect(result.actions.find((action) => action.path === "src/start.ts")?.type).toBe("create");
+  expect(unreadable.actions.find((action) => action.path === "src/start.ts")?.type).toBe("skip");
+});
+
+test.each(["src/start.ts", "src/routes/__root.tsx"])(
+  "an unreadable %s fails the plan with the file's error",
+  async (path) => {
+    const exit = await runInProject(
+      tanstackStart.scaffold(makeCtx()),
+      { "src/start.ts": START_FILE, "src/routes/__root.tsx": ROOT_TSX },
+      { unreadable: [path] },
+    );
+
+    expect(failureOf(exit)).toMatchObject({
+      _tag: "ProjectFileError",
+      path: `${PROJECT}/${path}`,
+    });
+  },
+);
+
+// `clerk init` in a TanStack Start project held in memory, over the real
+// service graph.
+describe("clerk init in an in-memory TanStack Start project", () => {
+  const captured = useCaptureLog();
+  let world: InitWorld;
+
+  beforeEach(() => {
+    world = makeInitWorld();
+  });
+
+  afterEach(() => {
+    _resetMode();
+  });
+
+  const PACKAGE_JSON = JSON.stringify({
+    name: "web",
+    dependencies: { "@tanstack/react-start": "^1.168.10", react: "19.0.0" },
+  });
+  const DETECTED = [
+    "",
+    "Detected TanStack Start",
+    "",
+    "Installing @clerk/tanstack-react-start for TanStack Start...",
+    "",
+  ];
+
+  const run = async (options: InitOptions = {}, scenario: InitScenario = {}) =>
+    runInit(world, options, { mode: "agent", onPath: ["npm"], ...scenario });
+  const err = () => Bun.stripANSI(captured.err);
+
+  test("an agent's run adds the start file, provider, and routes and writes accountless keys", async () => {
+    await world.write({
+      "package.json": PACKAGE_JSON,
+      "tsconfig.json": "{}",
+      "src/routes/__root.tsx": ROOT_TSX,
+    });
+
+    const result = await run();
+
+    expect(result.error).toBeUndefined();
+    expect(await world.read("src/start.ts")).toBe(START_FILE);
+    expect(await world.read("src/routes/__root.tsx")).toBe(
+      wrappedRoot("{ children }: { children: React.ReactNode }"),
+    );
+    expect(await world.read("src/routes/sign-in.$.tsx")).toBe(authRoute("sign-in"));
+    expect(await world.read("src/routes/sign-up.$.tsx")).toBe(authRoute("sign-up"));
+    expect(await world.read(".env.local")).toBe(
+      `${ROUTE_VARS}\n# Clerk\nVITE_CLERK_PUBLISHABLE_KEY=${ACCOUNTLESS_APP.publishable_key}\nCLERK_SECRET_KEY=${ACCOUNTLESS_APP.secret_key}\n`,
+    );
+    expect(captured.out).toBe("");
+    expect(err()).toBe(
+      [
+        ...DETECTED,
+        "clerk init will make the following changes:",
+        "",
+        "  CREATE  src/start.ts",
+        "  MODIFY  src/routes/__root.tsx — Add ClerkProvider import and wrap body contents",
+        "  CREATE  src/routes/sign-in.$.tsx",
+        "  CREATE  src/routes/sign-up.$.tsx",
+        "  MODIFY  .env.local — Add sign-in/sign-up route env vars",
+        "",
+        "",
+        "✓ Clerk has been set up in your project",
+        "",
+        "  + src/start.ts",
+        "  ~ src/routes/__root.tsx",
+        "  + src/routes/sign-in.$.tsx",
+        "  + src/routes/sign-up.$.tsx",
+        "  ~ .env.local",
+        "",
+        "Environment variables written to .env.local",
+        "",
+        "  Your app is ready with development keys in .env.local.",
+        "  When you're ready, run clerk auth login and your app will be claimed automatically.",
+        "",
+        "",
+        "No package runner found on PATH (looked for bunx, npx, pnpm, yarn). Install one and run `npx skills add <source>` manually.",
+      ].join("\n"),
+    );
+    expect(commandLines(result.spawned)).toEqual([
+      "npm install --ignore-scripts @clerk/tanstack-react-start",
+    ]);
+    expect(result.stage).toBe("done");
+  });
+
+  test("a root route that can't be read fails at the scaffold stage", async () => {
+    await world.write({ "package.json": PACKAGE_JSON, "src/routes/__root.tsx": ROOT_TSX });
+    const root = `${PROJECT}/src/routes/__root.tsx`;
+
+    const result = await run({}, { unreadable: [root] });
+
+    expect(result.error).toEqual({
+      kind: "unexpected",
+      message: `PermissionDenied: FileSystem.readFileString (${root})`,
+    });
+    expect(err()).toBe(DETECTED.slice(0, -1).join("\n"));
+    expect(result.stage).toBe("scaffold");
+  });
 });

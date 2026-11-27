@@ -1,7 +1,35 @@
 import { test, expect, describe } from "bun:test";
-import { CliError, ERROR_CODE, EXIT_CODE } from "../../lib/errors.ts";
+import { Effect } from "effect";
+import { Log } from "../../lib/log.ts";
+import { reportedFailureOf, asCliFailure } from "../../test/lib/platform.ts";
 import { captureLog } from "../../test/lib/stubs.ts";
-import { resolveFilters, type LogFilterOptions } from "./filters.ts";
+import { ERROR_CODE, EXIT_CODE } from "../../startup/errors.ts";
+import {
+  resolveFilters as resolveFiltersEffect,
+  resolveTimeRange,
+  type LogFilterOptions,
+} from "./filters.ts";
+import type { TimeRangeOptions } from "./time.ts";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+const resolveFilters = (options: LogFilterOptions) =>
+  Effect.runSync(resolveFiltersEffect(options).pipe(Effect.provide(Log.layer)));
+
+/** The message of the usage error `options` are rejected with. */
+const rejectedWith = (options: LogFilterOptions) =>
+  asCliFailure(
+    reportedFailureOf(
+      Effect.runSyncExit(resolveFiltersEffect(options).pipe(Effect.provide(Log.layer))),
+    ),
+  ).message;
+
+const resolve = (options: TimeRangeOptions, now: number) =>
+  Effect.runSync(resolveTimeRange(options, now));
+
+const rejection = (options: TimeRangeOptions, now: number) =>
+  asCliFailure(reportedFailureOf(Effect.runSyncExit(resolveTimeRange(options, now)))).message;
 
 describe("resolveFilters", () => {
   test("sends nothing without filter flags", () => {
@@ -152,26 +180,19 @@ describe("resolveFilters", () => {
       "--fields can't be combined with --match any",
     ],
   ])("rejects %s", (_name, options, message) => {
-    expect(() => resolveFilters(options)).toThrow(message);
+    expect(rejectedWith(options)).toContain(message);
   });
 
   test.each<[string, LogFilterOptions]>([
     ["--payload-filter", { payloadFilter: ["user_id=user_1"] }],
     ["--fields", { fields: "user_id" }],
   ])("%s without --type points at clerk logs schema", (_flag, options) => {
-    let error: unknown;
-    try {
-      resolveFilters(options);
-    } catch (caught) {
-      error = caught;
-    }
-
-    expect(error).toBeInstanceOf(CliError);
-    const cliError = error as CliError;
-    expect(cliError.code).toBe(ERROR_CODE.USAGE_ERROR);
-    expect(cliError.exitCode).toBe(EXIT_CODE.USAGE);
-    expect(cliError.message).toContain("Run `clerk logs schema` to list the event types");
-    expect(cliError.examples?.map((example) => example.command)).toEqual([
+    const exit = Effect.runSyncExit(resolveFiltersEffect(options).pipe(Effect.provide(Log.layer)));
+    const failure = asCliFailure(reportedFailureOf(exit));
+    expect(failure.code).toBe(ERROR_CODE.USAGE_ERROR);
+    expect(failure.exitCode).toBe(EXIT_CODE.USAGE);
+    expect(failure.message).toContain("Run `clerk logs schema` to list the event types");
+    expect(failure.examples?.map((example) => example.command)).toEqual([
       "clerk logs schema --json",
       "clerk logs list --type user.created --payload-filter user_id=user_123",
     ]);
@@ -189,8 +210,8 @@ describe("resolveFilters", () => {
     ["--trace", "trace"],
     ["--impersonator", "impersonator"],
   ] as const)("rejects an empty %s", (flag, key) => {
-    expect(() => resolveFilters({ [key]: "" })).toThrow(`${flag} needs a value`);
-    expect(() => resolveFilters({ [key]: "  " })).toThrow(`${flag} needs a value`);
+    expect(rejectedWith({ [key]: "" })).toContain(`${flag} needs a value`);
+    expect(rejectedWith({ [key]: "  " })).toContain(`${flag} needs a value`);
   });
 
   test("leaves payload path limits to the API", () => {
@@ -204,5 +225,47 @@ describe("resolveFilters", () => {
       ["payload_filter[a.b.c.d.e]", "y"],
       ["payload_fields", fields],
     ]);
+  });
+});
+
+describe("resolveTimeRange", () => {
+  const now = Date.UTC(2026, 10, 9, 18, 0);
+
+  test("sends no bounds without time flags", () => {
+    expect(resolve({}, now)).toEqual({ after: undefined, before: undefined });
+  });
+
+  test("turns --since into now minus the duration", () => {
+    expect(resolve({ since: HOUR }, now)).toEqual({
+      after: now - HOUR,
+      before: undefined,
+    });
+  });
+
+  test("passes --from and --to through", () => {
+    expect(resolve({ from: 1_000, to: 2_000 }, now)).toEqual({
+      after: 1_000,
+      before: 2_000,
+    });
+  });
+
+  test("combines --since with --to", () => {
+    expect(resolve({ since: HOUR, to: now }, now)).toEqual({
+      after: now - HOUR,
+      before: now,
+    });
+  });
+
+  test("rejects --since with --from", () => {
+    expect(rejection({ since: HOUR, from: 1_000 }, now)).toContain(
+      "Pass either --since or --from, not both.",
+    );
+  });
+
+  test.each([
+    ["--from", { from: 2_000, to: 1_000 }],
+    ["--since", { since: HOUR, to: now - 2 * HOUR }],
+  ])("rejects a %s that starts after --to", (flag, options) => {
+    expect(rejection(options, now)).toContain(`${flag} must start before --to.`);
   });
 });

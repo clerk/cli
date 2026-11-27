@@ -11,12 +11,13 @@
  * the user find out from a driver error.
  */
 
-import { withGutter, withSpinner } from "../../../lib/spinner.ts";
-import { log } from "../../../lib/log.ts";
+import { Effect } from "effect";
+import { Log } from "../../../lib/log.ts";
+import { Output } from "../../../lib/ui.ts";
 import type { UserLine } from "../lib/run-store.ts";
 import { printTarget } from "../lib/target.ts";
-import { exportValue, withDbClient, type DbClient } from "../lib/db.ts";
-import { finishExport, startExportRun, type ExportSection } from "./shared.ts";
+import { DbQueryError, exportValue, withDbClient, type DbClient } from "../lib/db.ts";
+import { finishExport, runExport, startExportRun, type ExportSection } from "./shared.ts";
 import {
   promptDbUrl,
   resolveDbUrl,
@@ -86,7 +87,11 @@ export function buildAuthJsQuery(
   );
 }
 
-const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+/** The driver's own message, from inside a {@link DbQueryError}. */
+const messageOf = (error: unknown) => {
+  const cause = error instanceof DbQueryError ? error.cause : error;
+  return cause instanceof Error ? cause.message : String(cause);
+};
 
 /** True for an error that means "no such column". Postgres says "does not exist" for both. */
 function isMissingColumn(error: unknown): boolean {
@@ -102,17 +107,17 @@ function isMissingTable(error: unknown): boolean {
  * The name a table really has. SQLite matches a quoted name without case, so
  * the first candidate, `User`, answers for a Drizzle `user` table too.
  */
-async function storedName(client: DbClient, table: string): Promise<string> {
-  if (client.dbType !== "sqlite") return table;
-  try {
-    const [row] = await client.query<{ name: unknown }>(
+function storedName(client: DbClient, table: string): Effect.Effect<string> {
+  if (client.dbType !== "sqlite") return Effect.succeed(table);
+  return client
+    .query<{ name: unknown }>(
       `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ${client.placeholder(1)} COLLATE NOCASE`,
       [table],
+    )
+    .pipe(
+      Effect.map(([row]) => (typeof row?.name === "string" ? row.name : table)),
+      Effect.orElseSucceed(() => table),
     );
-    return typeof row?.name === "string" ? row.name : table;
-  } catch {
-    return table;
-  }
 }
 
 /**
@@ -128,38 +133,39 @@ async function storedName(client: DbClient, table: string): Promise<string> {
  *   holds it, for the run to say which it read. They differ only in case, on
  *   SQLite.
  */
-export async function fetchAuthJsUsers(
-  client: DbClient,
-): Promise<{ rows: AuthJsRow[]; table: string; storedName: string }> {
-  let lastError: unknown;
-  let columnError: unknown;
+export const fetchAuthJsUsers = Effect.fn("migrate.fetchAuthJsUsers")(function* (client: DbClient) {
+  let lastError: DbQueryError | undefined;
+  let columnError: DbQueryError | undefined;
 
   const candidates = tableCandidates(client);
   for (const table of candidates) {
     for (const { verifiedColumn, createdAt } of ATTEMPTS) {
-      try {
-        const rows = await client.query<AuthJsRow>(
-          buildAuthJsQuery(client, table, verifiedColumn, createdAt),
-        );
-        return { rows, table, storedName: await storedName(client, table) };
-      } catch (error) {
-        // The table is there: try the next shape of it.
-        if (isMissingColumn(error)) {
-          columnError ??= error;
-          continue;
-        }
-        if (!isMissingTable(error)) throw error;
-        lastError = error;
-        break;
+      const attempt = yield* Effect.result(
+        client.query<AuthJsRow>(buildAuthJsQuery(client, table, verifiedColumn, createdAt)),
+      );
+      if (attempt._tag === "Success") {
+        return { rows: attempt.success, table, storedName: yield* storedName(client, table) };
       }
+      const error = attempt.failure;
+      // The table is there: try the next shape of it.
+      if (isMissingColumn(error)) {
+        columnError ??= error;
+        continue;
+      }
+      if (!isMissingTable(error)) return yield* error;
+      lastError = error;
+      break;
     }
   }
 
-  if (columnError) throw columnError;
-  throw lastError instanceof Error
-    ? new Error(`No Auth.js user table found. Tried ${candidates.join(", ")}. ${lastError.message}`)
-    : new Error(`No Auth.js user table found. Tried ${candidates.join(", ")}.`);
-}
+  if (columnError) return yield* columnError;
+  // A query failure like the rest, so it carries the missing-table hint.
+  return yield* new DbQueryError({
+    cause: new Error(
+      `No Auth.js user table found. Tried ${candidates.join(", ")}.${lastError ? ` ${messageOf(lastError)}` : ""}`,
+    ),
+  });
+});
 
 /**
  * The account table beside each user table: the same adapter names both, so
@@ -188,38 +194,40 @@ const OAUTH_TYPES = new Set(["oauth", "oidc"]);
  * @returns `undefined` when there is no account table to read: the export
  *   then says it could not tell who signed in with OAuth.
  */
-export async function fetchAuthJsAccounts(
+export const fetchAuthJsAccounts = Effect.fn("migrate.fetchAuthJsAccounts")(function* (
   client: DbClient,
   userTable: string,
-): Promise<Map<string, string[]> | undefined> {
+) {
   const table = ACCOUNT_TABLES[userTable];
   if (!table) return undefined;
   const q = (identifier: string) => client.quote(identifier);
   const from = table.split(".").map(q).join(".");
   for (const columns of ACCOUNT_COLUMNS) {
-    try {
-      // Qualified for the reason buildAuthJsQuery gives.
-      const rows = await client.query<{ user_id: unknown; provider: unknown; type: unknown }>(
+    // Qualified for the reason buildAuthJsQuery gives.
+    const attempt = yield* Effect.result(
+      client.query<{ user_id: unknown; provider: unknown; type: unknown }>(
         `SELECT a.${q(columns.userId)} AS ${q("user_id")}, a.${q(columns.provider)} AS ${q("provider")}, ` +
           `a.${q(columns.type)} AS ${q("type")} FROM ${from} a`,
-      );
-      const providers = new Map<string, string[]>();
-      for (const row of rows) {
-        if (typeof row.provider !== "string" || !OAUTH_TYPES.has(String(row.type))) continue;
-        const userId = String(row.user_id ?? "");
-        const own = providers.get(userId) ?? [];
-        if (!own.includes(row.provider)) own.push(row.provider);
-        providers.set(userId, own);
-      }
-      return providers;
-    } catch (error) {
+      ),
+    );
+    if (attempt._tag === "Failure") {
+      const error = attempt.failure;
       if (isMissingColumn(error)) continue;
       if (isMissingTable(error)) return undefined;
-      throw error;
+      return yield* error;
     }
+    const providers = new Map<string, string[]>();
+    for (const row of attempt.success) {
+      if (typeof row.provider !== "string" || !OAUTH_TYPES.has(String(row.type))) continue;
+      const userId = String(row.user_id ?? "");
+      const own = providers.get(userId) ?? [];
+      if (!own.includes(row.provider)) own.push(row.provider);
+      providers.set(userId, own);
+    }
+    return providers;
   }
   return undefined;
-}
+});
 
 export type AuthJsExportOptions = {
   /** Each user's OAuth providers; absent when the account table could not be read. */
@@ -318,63 +326,80 @@ const AUTHJS_DB = {
   hint: "Postgres, MySQL, libsql://… or a SQLite file — whichever your Auth.js adapter uses.",
 } as const satisfies ResolveConfig;
 
-export async function exportAuthJs(
-  options: DbExportOptions & { trustOauthEmails?: boolean },
-): Promise<void> {
-  const dbUrl = await resolveDbUrl(options, AUTHJS_DB);
+export type AuthJsDbExportOptions = DbExportOptions & { trustOauthEmails?: boolean };
 
-  await withGutter("Exporting users from Auth.js", async () => {
-    if (!options.json) printTarget({ platform: "authjs" });
-    const {
-      value: { rows, table, storedName: tableName, accounts },
-    } = await withInputRetry(
-      dbUrl,
-      async () => promptDbUrl(AUTHJS_DB),
-      async (connectionString) =>
-        withSpinner("Reading the user and account tables...", async () =>
-          withDbClient(connectionString, "authjs", async (client) => {
-            const found = await fetchAuthJsUsers(client);
-            return { ...found, accounts: await fetchAuthJsAccounts(client, found.table) };
-          }),
-        ),
-      options,
-    );
-    log.info(`Read ${rows.length} row${rows.length === 1 ? "" : "s"} from ${tableName}.`);
+export const exportAuthJsProgram = Effect.fn("migrate.export.authjs")(function* (
+  options: AuthJsDbExportOptions,
+) {
+  const log = yield* Log;
+  const output = yield* Output;
+  const dbUrl = yield* resolveDbUrl(options, AUTHJS_DB);
 
-    const run = await startExportRun(options, { platform: "authjs" });
-    const { users, coverage, sections, oauthUnverified, trusted } = buildAuthJsExport(
-      rows,
-      run.append,
-      { ...(accounts ? { accounts } : {}), trustOauthEmails: options.trustOauthEmails },
-    );
-    finishExport({ run, options, users, coverage, sections });
+  return yield* output.withGutter(
+    "Exporting users from Auth.js",
+    Effect.gen(function* () {
+      if (!options.json) yield* printTarget({ platform: "authjs" });
+      const {
+        value: { rows, storedName: tableName, accounts },
+      } = yield* withInputRetry(
+        dbUrl,
+        promptDbUrl(AUTHJS_DB),
+        (connectionString) =>
+          output.withSpinner(
+            "Reading the user and account tables...",
+            withDbClient(connectionString, "authjs", (client) =>
+              Effect.gen(function* () {
+                const found = yield* fetchAuthJsUsers(client);
+                return { ...found, accounts: yield* fetchAuthJsAccounts(client, found.table) };
+              }),
+            ),
+          ),
+        options,
+      );
+      yield* log.info(`Read ${rows.length} row${rows.length === 1 ? "" : "s"} from ${tableName}.`);
 
-    if (users.length > 0) {
-      log.warn(
-        "Auth.js core stores no passwords, so users arrive without one, as OAuth and email-link users never had one. " +
-          "If the app also uses the Credentials provider, its passwords live wherever the app stores them, which the export does not read: " +
-          "migrate them separately, or have those users reset their password.",
+      const run = yield* startExportRun(options, { platform: "authjs" });
+      const lines: UserLine[] = [];
+      const { users, coverage, sections, oauthUnverified, trusted } = buildAuthJsExport(
+        rows,
+        (line) => lines.push(line),
+        { ...(accounts ? { accounts } : {}), trustOauthEmails: options.trustOauthEmails },
       );
-    }
-    if (!accounts && users.length > 0) {
-      log.warn(
-        `No account table beside ${tableName}, so the export could not tell who signs in with OAuth. ` +
-          "Auth.js leaves an OAuth user's email unverified, and Clerk won't link a social sign-in to an unverified email.",
-      );
-    }
-    if (oauthUnverified > 0) {
-      log.warn(
-        `${oauthUnverified} user${oauthUnverified === 1 ? " signs" : "s sign"} in with OAuth and ${oauthUnverified === 1 ? "has" : "have"} an unverified email, ` +
-          "as Auth.js leaves it. An instance that requires an email rejects them, and on one that doesn't, Clerk won't link " +
-          "their social sign-in to the imported user, so it creates a second one. If every provider you use verifies " +
-          "addresses, export again with --trust-oauth-emails to mark them verified.",
-      );
-    }
-    if (trusted > 0) {
-      log.warn(
-        `Marked ${trusted} email${trusted === 1 ? "" : "s"} verified because the user signs in with OAuth (--trust-oauth-emails). ` +
-          "A provider that never verified an address lets whoever holds it claim that account in Clerk.",
-      );
-    }
-  });
+      for (const line of lines) yield* run.append(line);
+      const finished = yield* finishExport({ run, options, users, coverage, sections });
+
+      if (users.length > 0) {
+        yield* log.warn(
+          "Auth.js core stores no passwords, so users arrive without one, as OAuth and email-link users never had one. " +
+            "If the app also uses the Credentials provider, its passwords live wherever the app stores them, which the export does not read: " +
+            "migrate them separately, or have those users reset their password.",
+        );
+      }
+      if (!accounts && users.length > 0) {
+        yield* log.warn(
+          `No account table beside ${tableName}, so the export could not tell who signs in with OAuth. ` +
+            "Auth.js leaves an OAuth user's email unverified, and Clerk won't link a social sign-in to an unverified email.",
+        );
+      }
+      if (oauthUnverified > 0) {
+        yield* log.warn(
+          `${oauthUnverified} user${oauthUnverified === 1 ? " signs" : "s sign"} in with OAuth and ${oauthUnverified === 1 ? "has" : "have"} an unverified email, ` +
+            "as Auth.js leaves it. An instance that requires an email rejects them, and on one that doesn't, Clerk won't link " +
+            "their social sign-in to the imported user, so it creates a second one. If every provider you use verifies " +
+            "addresses, export again with --trust-oauth-emails to mark them verified.",
+        );
+      }
+      if (trusted > 0) {
+        yield* log.warn(
+          `Marked ${trusted} email${trusted === 1 ? "" : "s"} verified because the user signs in with OAuth (--trust-oauth-emails). ` +
+            "A provider that never verified an address lets whoever holds it claim that account in Clerk.",
+        );
+      }
+      return finished;
+    }),
+  );
+});
+
+export async function exportAuthJs(options: AuthJsDbExportOptions): Promise<void> {
+  await runExport(exportAuthJsProgram(options));
 }

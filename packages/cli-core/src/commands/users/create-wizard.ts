@@ -1,15 +1,14 @@
-import { password, text } from "../../lib/prompts.ts";
-import {
-  bootstrapDevBrowser,
-  decodePublishableKey,
-  fetchUserSettings,
-  type InstanceType,
-  type UserSettingsJSON,
-} from "../../lib/fapi.ts";
-import { log } from "../../lib/log.ts";
-import { withSpinner } from "../../lib/spinner.ts";
+import { Effect, Option } from "effect";
+import { failureMessage } from "../../lib/errors.ts";
+import { decodePublishableKey, Fapi, type UserSettingsJSON } from "../../lib/fapi.ts";
+import { Log } from "../../lib/log.ts";
+import { Prompts } from "../../lib/prompts.ts";
+import { Output } from "../../lib/ui.ts";
 import { isEnabled, isRequired, type AttributeName } from "./interactive/attributes.ts";
-import { resolveUsersInstanceContext } from "./interactive/instance-context.ts";
+import {
+  resolveUsersInstanceContext,
+  type UsersInstanceContext,
+} from "./interactive/instance-context.ts";
 
 export type CreateWizardFields = {
   email?: string;
@@ -35,6 +34,7 @@ type WizardOptions = {
   app?: string;
   instance?: string;
   secretKey?: string;
+  cwd: string;
 };
 
 type FieldDef = {
@@ -53,30 +53,71 @@ const ALL_FIELDS: FieldDef[] = [
   { attr: "last_name", key: "lastName", message: "Last name" },
 ];
 
-export async function runCreateWizard(options: WizardOptions): Promise<CreateWizardResult> {
-  const ctx = await resolveUsersInstanceContext(options);
-  let settings: UserSettingsJSON | undefined;
-  if (ctx.fapiHost && ctx.publishableKey) {
-    try {
-      settings = await loadSettings(
-        ctx.fapiHost,
-        decodePublishableKey(ctx.publishableKey).instanceType,
-      );
-    } catch (error) {
-      log.debug(
-        `create-wizard: failed to load FAPI user settings, prompting full curated set: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-    }
-  }
+/**
+ * The instance's user settings from FAPI, or `None` when they can't be read,
+ * in which case the wizard prompts the full curated set as optional.
+ */
+const loadSettings = Effect.fn("users.createWizard.loadSettings")(
+  function* (ctx: UsersInstanceContext) {
+    if (!ctx.fapiHost || !ctx.publishableKey) return Option.none<UserSettingsJSON>();
+    const fapiHost = ctx.fapiHost;
+    const publishableKey = ctx.publishableKey;
+    const { instanceType } = yield* decodePublishableKey(publishableKey);
+    const fapi = yield* Fapi;
+    return yield* (yield* Output).withSpinner(
+      "Loading instance settings...",
+      Effect.gen(function* () {
+        const jwt =
+          instanceType === "development" ? yield* fapi.bootstrapDevBrowser(fapiHost) : undefined;
+        return Option.some(yield* fapi.userSettings(fapiHost, jwt ? { jwt } : {}));
+      }),
+    );
+  },
+  (effect) =>
+    Effect.catch(effect, (error) =>
+      Effect.as(
+        Log.use((log) =>
+          log.debug(
+            `create-wizard: failed to load FAPI user settings, prompting full curated set: ${failureMessage(error)}`,
+          ),
+        ),
+        Option.none<UserSettingsJSON>(),
+      ),
+    ),
+);
+
+const promptField = Effect.fn("users.createWizard.promptField")(function* (
+  field: FieldDef,
+  required: boolean,
+) {
+  const prompts = yield* Prompts;
+  const message = required ? `${field.message} *` : `${field.message} (optional)`;
+  const validate = required
+    ? (value: string | undefined) => (value?.trim() ? undefined : `${field.message} is required`)
+    : undefined;
+  if (field.isPassword) return yield* prompts.password({ message, validate });
+  const value = yield* prompts.text({ message, validate });
+  return value.trim();
+});
+
+/**
+ * Ask for the fields of a new user, only those the instance accepts when its
+ * settings can be read, and answer them with the target they were resolved
+ * against.
+ */
+export const runCreateWizard = Effect.fn("users.createWizard")(function* (options: WizardOptions) {
+  const ctx = yield* resolveUsersInstanceContext(options);
+  const settings = yield* loadSettings(ctx);
 
   const fields: CreateWizardFields = {};
   for (const field of ALL_FIELDS) {
-    const enabled = settings ? isEnabled(settings, field.attr) : true;
+    const enabled = Option.match(settings, {
+      onNone: () => true,
+      onSome: (value) => isEnabled(value, field.attr),
+    });
     if (!enabled) continue;
-    const required = settings ? isRequired(settings, field.attr) : false;
-    const value = await promptField(field, required);
+    const required = Option.exists(settings, (value) => isRequired(value, field.attr));
+    const value = yield* promptField(field, required);
     if (value) fields[field.key] = value;
   }
 
@@ -85,27 +126,5 @@ export async function runCreateWizard(options: WizardOptions): Promise<CreateWiz
   if (ctx.instanceId) targeting.instance = ctx.instanceId;
   if (ctx.secretKey) targeting.secretKey = ctx.secretKey;
 
-  return { fields, targeting };
-}
-
-async function loadSettings(
-  fapiHost: string,
-  instanceType: InstanceType,
-): Promise<UserSettingsJSON> {
-  return withSpinner("Loading instance settings...", async () => {
-    const jwt = instanceType === "development" ? await bootstrapDevBrowser(fapiHost) : undefined;
-    return fetchUserSettings(fapiHost, jwt ? { jwt } : {});
-  });
-}
-
-async function promptField(field: FieldDef, required: boolean): Promise<string> {
-  const message = required ? `${field.message} *` : `${field.message} (optional)`;
-  const validate = required
-    ? (value: string | undefined) => (value?.trim() ? undefined : `${field.message} is required`)
-    : undefined;
-  if (field.isPassword) {
-    return password({ message, validate });
-  }
-  const value = await text({ message, validate });
-  return value.trim();
-}
+  return { fields, targeting } satisfies CreateWizardResult;
+});

@@ -1,355 +1,475 @@
-import { test, expect, describe, beforeEach, afterAll, mock, setDefaultTimeout } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { ApiError, AuthError } from "./errors.ts";
+import { join } from "node:path";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
+import { Effect, Exit, FileSystem, Layer, Option, PlatformError } from "effect";
+import { fakeHostCapability } from "../test/lib/host-capability.ts";
+import { fakeEnvironment } from "../test/lib/platform.ts";
+import { useCaptureLog } from "../test/lib/stubs.ts";
+import { CREDENTIALS_FILE } from "../startup/constants.ts";
+import { CredentialStore, type OAuthSession } from "./credential-store.ts";
+import { CredentialStoreError } from "./errors.ts";
+import { Keychain } from "./keychain.ts";
+import { setLogLevel } from "../startup/log.ts";
+import { Log } from "./log.ts";
 
-// Keyring initialization can be slow on first access (macOS Keychain, etc.)
-setDefaultTimeout(5_000);
+const CONFIG_DIR = "/fake-clerk";
 
-const tempDir = await mkdtemp(join(tmpdir(), "clerk-cred-test-"));
-process.env.CLERK_CONFIG_DIR = tempDir;
-
-const mockRefreshAccessToken = mock();
-const mockRevokeToken = mock();
-
-mock.module("@napi-rs/keyring", () => ({
-  Entry: class {
-    constructor() {
-      throw new Error("keyring unavailable");
-    }
-  },
-}));
-
-mock.module("../startup/version.ts", () => ({
-  CURRENT_VERSION: "0.0.0-dev",
-  IS_DEV_BUILD: true,
-}));
-
-mock.module("./token-exchange.ts", () => ({
-  refreshAccessToken: (...args: unknown[]) => mockRefreshAccessToken(...args),
-  revokeToken: (...args: unknown[]) => mockRevokeToken(...args),
-}));
-
-const {
-  createOAuthSession,
-  deleteToken,
-  getStoredSession,
-  getToken,
-  getValidToken,
-  revokeAndDeleteToken,
-  storeToken,
-} = await import("./credential-store.ts");
-
-async function writeLegacyToken(value: string): Promise<void> {
-  await writeFile(join(tempDir, "credentials"), value, { mode: 0o600 });
-}
-
-afterAll(async () => {
-  delete process.env.CLERK_CONFIG_DIR;
-  await rm(tempDir, { recursive: true, force: true });
+/**
+ * A session exactly as earlier CLI versions encode it.
+ */
+const LEGACY_SESSION = JSON.stringify({
+  accessToken: "oat_1",
+  refreshToken: "ort_1",
+  expiresAt: 1_900_000_000_000,
+  tokenType: "Bearer",
 });
 
-describe("credential-store", () => {
-  beforeEach(async () => {
-    mockRefreshAccessToken.mockReset();
-    mockRevokeToken.mockReset();
-    await deleteToken();
+/**
+ * A Keychain over a map of account to value, recording the accounts read.
+ * `set` stores into the map unless `refuseWrites`, which reads as an
+ * unavailable keyring.
+ */
+function fakeKeychain(entries: Record<string, string>, refuseWrites: boolean) {
+  const reads: string[] = [];
+  const deletes: string[] = [];
+  const layer = Layer.succeed(
+    Keychain,
+    Keychain.of({
+      get: (account) =>
+        Effect.sync(() => {
+          reads.push(account);
+          return Option.fromNullishOr(entries[account]);
+        }),
+      set: (account, value) =>
+        Effect.sync(() => {
+          if (refuseWrites) return false;
+          entries[account] = value;
+          return true;
+        }),
+      delete: (account) =>
+        Effect.sync(() => {
+          deletes.push(account);
+          return delete entries[account];
+        }),
+    }),
+  );
+  return { reads, deletes, entries, layer };
+}
+
+const notFound = (method: string, path: string) =>
+  PlatformError.systemError({
+    _tag: "NotFound",
+    module: "FileSystem",
+    method,
+    pathOrDescriptor: path,
   });
 
-  test("revokeAndDeleteToken revokes the stored refresh token before deleting it", async () => {
-    await storeToken({
-      accessToken: "access-token",
-      refreshToken: "refresh-token",
-      expiresAt: Date.now() + 60_000,
-      tokenType: "Bearer",
-    });
-    // Observed from inside the mock: by the time revokeToken is called the
-    // session must still be readable, which is what "before deleting" means.
-    // Asserting only the final state would pass for delete-then-revoke too.
-    let sessionVisibleDuringRevoke: unknown = "not-called";
-    mockRevokeToken.mockImplementation(async () => {
-      sessionVisibleDuringRevoke = await getStoredSession();
-      return "revoked";
-    });
+/**
+ * A FileSystem over the files given, keyed by path. Writes and removals
+ * update `files`, and every mutating call is recorded in `ops`.
+ */
+function fakeFs(files: Record<string, string>) {
+  const ops: string[] = [];
+  const fs = FileSystem.makeNoop({
+    exists: (path) => Effect.succeed(path in files),
+    readFileString: (path) => {
+      const contents = files[path];
+      return contents === undefined
+        ? Effect.fail(notFound("readFileString", path))
+        : Effect.succeed(contents);
+    },
+    makeDirectory: (path, options) =>
+      Effect.sync(() => {
+        ops.push(
+          `mkdir ${path} recursive=${options?.recursive} mode=${options?.mode?.toString(8)}`,
+        );
+      }),
+    writeFileString: (path, data, options) =>
+      Effect.sync(() => {
+        ops.push(`write ${path} mode=${options?.mode?.toString(8)}`);
+        files[path] = data;
+      }),
+    chmod: (path, mode) =>
+      Effect.sync(() => {
+        ops.push(`chmod ${path} mode=${mode.toString(8)}`);
+      }),
+    remove: (path) =>
+      Effect.suspend(() => {
+        ops.push(`remove ${path}`);
+        if (!(path in files)) return Effect.fail(notFound("remove", path));
+        delete files[path];
+        return Effect.void;
+      }),
+  });
+  return { fs, files, ops };
+}
 
-    const outcome = await revokeAndDeleteToken();
+function setup(options: {
+  keychain?: Record<string, string>;
+  refuseKeychainWrites?: boolean;
+  files?: Record<string, string>;
+  fs?: FileSystem.FileSystem;
+  envName?: string;
+  configDir?: Option.Option<string>;
+}) {
+  const keychain = fakeKeychain(options.keychain ?? {}, options.refuseKeychainWrites ?? false);
+  const files = fakeFs(options.files ?? {});
+  const hostCapability = fakeHostCapability();
+  const layer = CredentialStore.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        keychain.layer,
+        hostCapability.layer,
+        Layer.succeed(FileSystem.FileSystem, options.fs ?? files.fs),
+        fakeEnvironment({
+          envName: options.envName ?? "production",
+          configDir: options.configDir ?? Option.some(CONFIG_DIR),
+        }),
+        Log.layer,
+      ),
+    ),
+  );
+  const run = <A, E>(program: Effect.Effect<A, E, CredentialStore>) =>
+    Effect.runPromiseExit(program.pipe(Effect.provide(layer)));
+  return {
+    run,
+    keychain,
+    keychainReads: keychain.reads,
+    files: files.files,
+    fsOps: files.ops,
+    hostCapability,
+  };
+}
 
-    expect(mockRevokeToken).toHaveBeenCalledWith("refresh-token", "refresh_token");
-    expect(sessionVisibleDuringRevoke).not.toBeNull();
-    expect(sessionVisibleDuringRevoke).not.toBe("not-called");
-    expect(outcome).toBe("revoked");
-    expect(await getStoredSession()).toBeNull();
+const read = Effect.gen(function* () {
+  return yield* (yield* CredentialStore).read;
+});
+
+const session = Effect.gen(function* () {
+  return yield* (yield* CredentialStore).session;
+});
+
+describe("CredentialStore", () => {
+  const captured = useCaptureLog();
+
+  beforeEach(() => {
+    setLogLevel("debug");
   });
 
-  test("revokeAndDeleteToken reports nothing_to_revoke when nothing is stored", async () => {
-    const outcome = await revokeAndDeleteToken();
-
-    expect(mockRevokeToken).not.toHaveBeenCalled();
-    expect(outcome).toBe("nothing_to_revoke");
+  afterEach(() => {
+    setLogLevel("info");
   });
 
-  test("revokeAndDeleteToken propagates a failed revocation", async () => {
-    await storeToken({
-      accessToken: "access-token",
-      refreshToken: "refresh-token",
-      expiresAt: Date.now() + 60_000,
-      tokenType: "Bearer",
-    });
-    mockRevokeToken.mockResolvedValue("failed");
-
-    expect(await revokeAndDeleteToken()).toBe("failed");
-    expect(await getStoredSession()).toBeNull();
-  });
-
-  test("revokeAndDeleteToken reports failure for unrevocable legacy credentials", async () => {
-    await writeLegacyToken("raw-access-token-with-no-refresh-token");
-
-    const outcome = await revokeAndDeleteToken();
-
-    // Nothing to present to the revocation endpoint, but credentials existed —
-    // that is a failure to revoke, not an absence of anything to revoke.
-    expect(mockRevokeToken).not.toHaveBeenCalled();
-    expect(outcome).toBe("failed");
-    expect(await getToken()).toBeNull();
-  });
-
-  test("revokeAndDeleteToken deletes local credentials even if revocation throws", async () => {
-    await storeToken({
-      accessToken: "access-token",
-      refreshToken: "refresh-token",
-      expiresAt: Date.now() + 60_000,
-      tokenType: "Bearer",
-    });
-    mockRevokeToken.mockRejectedValue(new Error("network unreachable"));
-
-    await expect(revokeAndDeleteToken()).rejects.toThrow("network unreachable");
-    expect(await getStoredSession()).toBeNull();
-  });
-
-  test("getToken returns null when no token is stored", async () => {
-    expect(await getToken()).toBeNull();
-  });
-
-  test("getToken reads legacy token strings without a stored session", async () => {
-    await writeLegacyToken("my-access-token");
-
-    expect(await getToken()).toBe("my-access-token");
-    expect(await getStoredSession()).toBeNull();
-  });
-
-  test("storeToken and getStoredSession roundtrip for OAuth sessions", async () => {
-    const session = {
-      accessToken: "session-access-token",
-      refreshToken: "session-refresh-token",
-      expiresAt: Date.now() + 60_000,
-      tokenType: "Bearer",
-    };
-
-    await storeToken(session);
-
-    expect(await getToken()).toBe(session.accessToken);
-    expect(await getStoredSession()).toEqual(session);
-  });
-
-  test("getValidToken uses stored expiresAt before attempting refresh", async () => {
-    const session = {
-      accessToken: "opaque-access-token",
-      refreshToken: "refresh-token",
-      expiresAt: Date.now() + 60_000,
-      tokenType: "Bearer",
-    };
-
-    await storeToken(session);
-
-    expect(await getValidToken()).toBe("opaque-access-token");
-    expect(mockRefreshAccessToken).not.toHaveBeenCalled();
-  });
-
-  test("getValidToken refreshes expired sessions and persists the new access token", async () => {
-    const session = {
-      accessToken: "expired-access-token",
-      refreshToken: "refresh-token",
-      expiresAt: Date.now() - 60_000,
-      tokenType: "Bearer",
-    };
-    await storeToken(session);
-
-    mockRefreshAccessToken.mockResolvedValue({
-      access_token: "refreshed-access-token",
-      token_type: "Bearer",
-      expires_in: 3600,
-      refresh_token: "rotated-refresh-token",
-    });
-
-    expect(await getValidToken()).toBe("refreshed-access-token");
-    expect(mockRefreshAccessToken).toHaveBeenCalledWith("refresh-token");
-    expect(await getStoredSession()).toEqual({
-      accessToken: "refreshed-access-token",
-      refreshToken: "rotated-refresh-token",
-      expiresAt: expect.any(Number),
-      tokenType: "Bearer",
-    });
-  });
-
-  test("getValidToken coalesces concurrent refreshes in one process", async () => {
-    await storeToken({
-      accessToken: "expired-access-token",
-      refreshToken: "refresh-token",
-      expiresAt: Date.now() - 60_000,
-      tokenType: "Bearer",
-    });
-    const refresh = Promise.withResolvers<{
-      access_token: string;
-      token_type: string;
-      expires_in: number;
-      refresh_token: string;
-    }>();
-    mockRefreshAccessToken.mockImplementation(() => refresh.promise);
-
-    const tokens = Promise.all([getValidToken(), getValidToken()]);
-    refresh.resolve({
-      access_token: "refreshed-access-token",
-      token_type: "Bearer",
-      expires_in: 3600,
-      refresh_token: "rotated-refresh-token",
+  test("a keychain hit wins without reading the file", async () => {
+    const { run, hostCapability } = setup({
+      keychain: { "oauth-access-token": LEGACY_SESSION },
+      files: { [`${CONFIG_DIR}/credentials`]: "file-session" },
     });
 
-    expect(await tokens).toEqual(["refreshed-access-token", "refreshed-access-token"]);
-    expect(mockRefreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(await run(read)).toStrictEqual(Exit.succeed(Option.some(LEGACY_SESSION)));
+    expect(hostCapability.calls).toStrictEqual([]);
+    expect(captured.err).not.toContain("credentials: checking file");
   });
 
-  test("getValidToken retries after a shared refresh fails", async () => {
-    await storeToken({
-      accessToken: "expired-access-token",
-      refreshToken: "refresh-token",
-      expiresAt: Date.now() - 60_000,
-      tokenType: "Bearer",
-    });
-    mockRefreshAccessToken.mockRejectedValueOnce(new Error("network down"));
+  test("falls back to the credentials file, trimmed", async () => {
+    const path = `${CONFIG_DIR}/credentials`;
+    const { run, hostCapability } = setup({ files: { [path]: `${LEGACY_SESSION}\n` } });
 
-    await expect(getValidToken()).rejects.toThrow();
-    mockRefreshAccessToken.mockResolvedValueOnce({
-      access_token: "refreshed-access-token",
-      token_type: "Bearer",
-      expires_in: 3600,
-      refresh_token: "rotated-refresh-token",
-    });
-
-    expect(await getValidToken()).toBe("refreshed-access-token");
-    expect(mockRefreshAccessToken).toHaveBeenCalledTimes(2);
-  });
-
-  test("concurrent callers share invalid_grant recovery from another process", async () => {
-    const session = {
-      accessToken: "expired-access-token",
-      refreshToken: "refresh-token",
-      expiresAt: Date.now() - 60_000,
-      tokenType: "Bearer",
-    };
-    const refreshedSession = {
-      accessToken: "other-process-access-token",
-      refreshToken: "other-process-refresh-token",
-      expiresAt: Date.now() + 60_000,
-      tokenType: "Bearer",
-    };
-    await storeToken(session);
-
-    mockRefreshAccessToken.mockImplementation(async () => {
-      await storeToken(refreshedSession);
-      throw new ApiError(400, "invalid_grant");
-    });
-
-    expect(await Promise.all([getValidToken(), getValidToken()])).toEqual([
-      "other-process-access-token",
-      "other-process-access-token",
+    expect(await run(read)).toStrictEqual(Exit.succeed(Option.some(LEGACY_SESSION)));
+    expect(hostCapability.calls).toStrictEqual([
+      {
+        capability: "homeFs",
+        details: { operation: "read", target: path, label: "credential fallback directory" },
+        failure: undefined,
+      },
     ]);
-    expect(mockRefreshAccessToken).toHaveBeenCalledTimes(1);
-    expect(await getStoredSession()).toEqual(refreshedSession);
+    expect(captured.err).toContain(`credentials: checking file ${path}`);
+    expect(captured.err).toContain("credentials: found session in file");
   });
 
-  test("getValidToken recovers from a concurrent refresh race when another process completes the refresh first (invalid_grant)", async () => {
-    const session = {
-      accessToken: "expired-access-token",
-      refreshToken: "refresh-token",
-      expiresAt: Date.now() - 60_000,
-      tokenType: "Bearer",
-    };
-    const refreshedSession = {
-      accessToken: "other-process-access-token",
-      refreshToken: "other-process-refresh-token",
-      expiresAt: Date.now() + 60_000,
-      tokenType: "Bearer",
-    };
-    await storeToken(session);
+  test("no keychain entry and no file reads as none", async () => {
+    const { run } = setup({});
 
-    mockRefreshAccessToken.mockImplementation(async () => {
-      setTimeout(() => {
-        void storeToken(refreshedSession);
-      }, 5);
-      throw new ApiError(400, "invalid_grant");
+    expect(await run(read)).toStrictEqual(Exit.succeed(Option.none()));
+    expect(captured.err).toContain("credentials: credentials file not found");
+  });
+
+  test("a blank credentials file reads as none", async () => {
+    const { run } = setup({ files: { [`${CONFIG_DIR}/credentials`]: "  \n" } });
+
+    expect(await run(read)).toStrictEqual(Exit.succeed(Option.none()));
+    expect(captured.err).toContain("credentials: credentials file is empty");
+  });
+
+  test("a non-production environment uses its own account and file", async () => {
+    const path = `${CONFIG_DIR}/credentials.staging`;
+    const { run, keychainReads } = setup({
+      envName: "staging",
+      files: { [path]: LEGACY_SESSION },
     });
 
-    expect(await getValidToken()).toBe("other-process-access-token");
-    expect(await getStoredSession()).toEqual(refreshedSession);
+    expect(await run(read)).toStrictEqual(Exit.succeed(Option.some(LEGACY_SESSION)));
+    expect(keychainReads).toStrictEqual(["oauth-access-token:staging"]);
+    expect(captured.err).toContain(`credentials: checking file ${path}`);
   });
 
-  test("getValidToken deletes stored credentials when refresh returns invalid_grant", async () => {
-    const session = {
-      accessToken: "expired-access-token",
-      refreshToken: "refresh-token",
-      expiresAt: Date.now() - 60_000,
+  test("with no config dir the file is the default credentials file", async () => {
+    const { run } = setup({ configDir: Option.none() });
+
+    await run(read);
+
+    expect(captured.err).toContain(`credentials: checking file ${CREDENTIALS_FILE}`);
+  });
+
+  test("a file read failure is a CredentialStoreError", async () => {
+    const path = `${CONFIG_DIR}/credentials`;
+    const failure = PlatformError.systemError({
+      _tag: "PermissionDenied",
+      module: "FileSystem",
+      method: "readFileString",
+      pathOrDescriptor: path,
+    });
+    const { run, hostCapability } = setup({
+      fs: FileSystem.makeNoop({
+        exists: () => Effect.succeed(true),
+        readFileString: () => Effect.fail(failure),
+      }),
+    });
+
+    expect(Exit.findErrorOption(await run(read))).toStrictEqual(
+      Option.some(new CredentialStoreError({ path, cause: failure })),
+    );
+    expect(hostCapability.calls[0]?.failure).toBe(failure);
+  });
+
+  describe("session", () => {
+    test("decodes a session in the legacy encoding", async () => {
+      const { run } = setup({ keychain: { "oauth-access-token": LEGACY_SESSION } });
+
+      expect(await run(session)).toStrictEqual(
+        Exit.succeed(
+          Option.some({
+            accessToken: "oat_1",
+            refreshToken: "ort_1",
+            expiresAt: 1_900_000_000_000,
+            tokenType: "Bearer",
+          }),
+        ),
+      );
+    });
+
+    test.each([
+      ["a pre-JSON raw token", "oat_raw"],
+      ["JSON missing a field", JSON.stringify({ accessToken: "oat_1", refreshToken: "ort_1" })],
+    ])("%s is not a session", async (_, stored) => {
+      const { run } = setup({ keychain: { "oauth-access-token": stored } });
+
+      expect(await run(session)).toStrictEqual(Exit.succeed(Option.none()));
+    });
+
+    test("nothing stored is no session", async () => {
+      const { run } = setup({});
+
+      expect(await run(session)).toStrictEqual(Exit.succeed(Option.none()));
+    });
+  });
+
+  describe("store", () => {
+    // Deliberately not in the legacy key order: the encoding fixes it.
+    const SESSION: OAuthSession = {
       tokenType: "Bearer",
+      expiresAt: 1_900_000_000_000,
+      refreshToken: "ort_1",
+      accessToken: "oat_1",
     };
-    await storeToken(session);
+    const PATH = `${CONFIG_DIR}/credentials`;
 
-    mockRefreshAccessToken.mockRejectedValue(new ApiError(400, "invalid_grant"));
+    const store = (value: OAuthSession) =>
+      Effect.gen(function* () {
+        return yield* (yield* CredentialStore).store(value);
+      });
 
-    await expect(getValidToken()).rejects.toBeInstanceOf(AuthError);
-    expect(await getToken()).toBeNull();
-    expect(await getStoredSession()).toBeNull();
+    test("saves to the keychain in the legacy encoding and removes a stale file", async () => {
+      const { run, keychain, files, hostCapability } = setup({
+        files: { [PATH]: "stale-session" },
+      });
+
+      expect(await run(store(SESSION))).toStrictEqual(Exit.succeed(undefined));
+      expect(keychain.entries).toStrictEqual({ "oauth-access-token": LEGACY_SESSION });
+      expect(files).toStrictEqual({});
+      expect(hostCapability.calls).toStrictEqual([
+        {
+          capability: "homeFs",
+          details: { operation: "delete", target: PATH, label: "credential fallback directory" },
+          failure: undefined,
+        },
+      ]);
+      expect(captured.err).toContain(`credentials: deleting credentials file ${PATH}`);
+      expect(captured.err).not.toContain("credentials: storing session in file");
+    });
+
+    test("a non-finite expiry is saved as null, as the legacy JSON.stringify writes it", async () => {
+      const { run, keychain } = setup({});
+      const value = { ...SESSION, expiresAt: Number.NaN };
+
+      await run(store(value));
+
+      expect(keychain.entries).toStrictEqual({
+        "oauth-access-token":
+          '{"accessToken":"oat_1","refreshToken":"ort_1","expiresAt":null,"tokenType":"Bearer"}',
+      });
+    });
+
+    test("a missing stale file is not an error", async () => {
+      const { run, fsOps } = setup({});
+
+      expect(await run(store(SESSION))).toStrictEqual(Exit.succeed(undefined));
+      expect(fsOps).toStrictEqual([`remove ${PATH}`]);
+    });
+
+    test("falls back to a 0600 file in a 0700 directory when the keychain refuses", async () => {
+      const { run, keychain, files, fsOps, hostCapability } = setup({
+        refuseKeychainWrites: true,
+      });
+
+      expect(await run(store(SESSION))).toStrictEqual(Exit.succeed(undefined));
+      expect(keychain.entries).toStrictEqual({});
+      expect(files).toStrictEqual({ [PATH]: LEGACY_SESSION });
+      expect(fsOps).toStrictEqual([
+        `mkdir ${CONFIG_DIR} recursive=true mode=700`,
+        `write ${PATH} mode=600`,
+        `chmod ${PATH} mode=600`,
+      ]);
+      expect(hostCapability.calls).toStrictEqual([
+        {
+          capability: "homeFs",
+          details: { operation: "write", target: PATH, label: "credential fallback directory" },
+          failure: undefined,
+        },
+      ]);
+      expect(captured.err).toContain(`credentials: storing session in file ${PATH}`);
+    });
+
+    test("a non-production environment saves to its own account and file", async () => {
+      const path = `${CONFIG_DIR}/credentials.staging`;
+      const keychainRun = setup({ envName: "staging" });
+      const fileRun = setup({ envName: "staging", refuseKeychainWrites: true });
+
+      await keychainRun.run(store(SESSION));
+      await fileRun.run(store(SESSION));
+
+      expect(Object.keys(keychainRun.keychain.entries)).toStrictEqual([
+        "oauth-access-token:staging",
+      ]);
+      expect(keychainRun.fsOps).toStrictEqual([`remove ${path}`]);
+      expect(Object.keys(fileRun.files)).toStrictEqual([path]);
+    });
+
+    test("a file write failure is a CredentialStoreError", async () => {
+      const failure = PlatformError.systemError({
+        _tag: "PermissionDenied",
+        module: "FileSystem",
+        method: "writeFileString",
+        pathOrDescriptor: PATH,
+      });
+      const { run, hostCapability } = setup({
+        refuseKeychainWrites: true,
+        fs: FileSystem.makeNoop({
+          makeDirectory: () => Effect.void,
+          writeFileString: () => Effect.fail(failure),
+        }),
+      });
+
+      expect(Exit.findErrorOption(await run(store(SESSION)))).toStrictEqual(
+        Option.some(new CredentialStoreError({ path: PATH, cause: failure })),
+      );
+      expect(hostCapability.calls[0]?.failure).toBe(failure);
+    });
   });
 
-  test("getValidToken treats a 429 refresh failure as transient, not an expired session", async () => {
-    const session = {
-      accessToken: "expired-access-token",
-      refreshToken: "refresh-token",
-      expiresAt: Date.now() - 60_000,
-      tokenType: "Bearer",
-    };
-    await storeToken(session);
+  describe("delete", () => {
+    const PATH = `${CONFIG_DIR}/credentials`;
 
-    mockRefreshAccessToken.mockRejectedValue(new ApiError(429, "rate_limited"));
+    const remove = Effect.gen(function* () {
+      return yield* (yield* CredentialStore).delete;
+    });
 
-    await expect(getValidToken()).rejects.toBeInstanceOf(ApiError);
-    expect(await getStoredSession()).toEqual(session);
+    test("removes the keychain entry, then the file", async () => {
+      const { run, keychain, files, hostCapability } = setup({
+        keychain: { "oauth-access-token": LEGACY_SESSION },
+        files: { [PATH]: LEGACY_SESSION },
+      });
+
+      expect(await run(remove)).toStrictEqual(Exit.succeed(undefined));
+      expect(keychain.deletes).toStrictEqual(["oauth-access-token"]);
+      expect(keychain.entries).toStrictEqual({});
+      expect(files).toStrictEqual({});
+      expect(hostCapability.calls.map((call) => call.details)).toStrictEqual([
+        { operation: "delete", target: PATH, label: "credential fallback directory" },
+      ]);
+      expect(captured.err).toContain(`credentials: deleting credentials file ${PATH}`);
+    });
+
+    test("succeeds when nothing is stored, without observing a failure", async () => {
+      const { run, keychain, hostCapability } = setup({});
+
+      expect(await run(remove)).toStrictEqual(Exit.succeed(undefined));
+      expect(keychain.deletes).toStrictEqual(["oauth-access-token"]);
+      expect(hostCapability.calls[0]?.failure).toBeUndefined();
+    });
   });
 
-  test("getValidToken reads a non-429 4xx refusal as an expired session but keeps the credentials", async () => {
-    const session = {
-      accessToken: "expired-access-token",
-      refreshToken: "refresh-token",
-      expiresAt: Date.now() - 60_000,
-      tokenType: "Bearer",
-    };
-    await storeToken(session);
+  describe("compatibility with earlier CLI versions, through a real credentials file", () => {
+    let configDir: string;
 
-    mockRefreshAccessToken.mockRejectedValue(new ApiError(401, '{"error":"invalid_client"}'));
+    beforeEach(async () => {
+      configDir = await mkdtemp(join(tmpdir(), "clerk-credential-store-effect-"));
+    });
 
-    // Unlike the invalid_grant branch above, the credentials stay in place:
-    // the refusal names this client/request, not the refresh token itself, so
-    // deleting the session would destroy state a config fix could still save.
-    await expect(getValidToken()).rejects.toBeInstanceOf(AuthError);
-    expect(await getStoredSession()).toEqual(session);
-  });
+    afterEach(async () => {
+      await rm(configDir, { recursive: true, force: true });
+    });
 
-  test("createOAuthSession requires a refresh token in the auth response", () => {
-    expect(() =>
-      createOAuthSession({
-        access_token: "new-access-token",
-        token_type: "Bearer",
-        expires_in: 3600,
-      } as never),
-    ).toThrow("Authentication response did not include a refresh token");
+    const realFs = () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          return yield* FileSystem.FileSystem;
+        }).pipe(Effect.provide(BunFileSystem.layer)),
+      );
+
+    test("a session the store wrote is plain JSON, as earlier versions read it", async () => {
+      const value: OAuthSession = {
+        accessToken: "oat_effect",
+        refreshToken: "ort_effect",
+        expiresAt: 1_900_000_000_000,
+        tokenType: "Bearer",
+      };
+      const { run } = setup({
+        refuseKeychainWrites: true,
+        fs: await realFs(),
+        configDir: Option.some(configDir),
+      });
+
+      await run(
+        Effect.gen(function* () {
+          return yield* (yield* CredentialStore).store(value);
+        }),
+      );
+
+      const path = join(configDir, "credentials");
+      expect((await stat(path)).mode & 0o777).toBe(0o600);
+      expect(JSON.parse(await Bun.file(path).text())).toStrictEqual(value);
+    });
+
+    test("a session in the earlier encoding is read by the store", async () => {
+      await writeFile(join(configDir, "credentials"), LEGACY_SESSION, { mode: 0o600 });
+      const { run } = setup({ fs: await realFs(), configDir: Option.some(configDir) });
+
+      expect(await run(session)).toStrictEqual(
+        Exit.succeed(Option.some(JSON.parse(LEGACY_SESSION) as OAuthSession)),
+      );
+    });
   });
 });

@@ -1,38 +1,25 @@
-import { test, expect, describe, beforeEach, afterEach, mock } from "bun:test";
-import { BapiError, CliError, ERROR_CODE, EXIT_CODE } from "../../lib/errors.ts";
-import { useCaptureLog } from "../../test/lib/stubs.ts";
-
-const mockBapiRequest = mock();
-mock.module("../../lib/bapi.ts", () => ({
-  bapiRequest: (...args: unknown[]) => mockBapiRequest(...args),
-}));
-
-const mockResolveBapiSecretKey = mock();
-mock.module("../../lib/bapi-command.ts", () => ({
-  resolveBapiSecretKey: (...args: unknown[]) => mockResolveBapiSecretKey(...args),
-}));
-
-const mockWithSpinner = mock((_msg: string, fn: () => Promise<unknown>) => fn());
-mock.module("../../lib/spinner.ts", () => ({
-  intro: () => {},
-  outro: () => {},
-  pausedOutro: () => {},
-  bar: () => {},
-  withSpinner: (...args: Parameters<typeof mockWithSpinner>) => mockWithSpinner(...args),
-}));
-
-const mockIsAgent = mock();
-mock.module("../../startup/mode.ts", () => ({
-  isAgent: (...args: unknown[]) => mockIsAgent(...args),
-  isHuman: (...args: unknown[]) => !mockIsAgent(...args),
-  setMode: () => {},
-  getMode: () => "human",
-}));
-
-const { schema, compareByGroup } = await import("./schema.ts");
-
-const ANSI_ESCAPE_PATTERN = new RegExp(String.raw`\x1b\[[0-9;]*m`, "g");
-const plain = (value: string) => value.replace(ANSI_ESCAPE_PATTERN, "");
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Exit } from "effect";
+import { BapiRequestError, LogsError, UsageError } from "../../lib/errors.ts";
+import { _setConfigDir } from "../../startup/config.ts";
+import { ERROR_CODE, EXIT_CODE } from "../../startup/errors.ts";
+import { _resetMode } from "../../startup/mode.ts";
+import { asCliFailure, failureOf, reportedFailureOf } from "../../test/lib/platform.ts";
+import { captureUi, useCaptureLog } from "../../test/lib/stubs.ts";
+import { DEV_INSTANCE, PROD_INSTANCE } from "../../test/lib/users.ts";
+import { compareByGroup, logsSchemaProgram, type LogsSchemaOptions } from "./schema.ts";
+import {
+  type Answer,
+  apiError,
+  body,
+  LOGS_CONFIG_DIR,
+  LOGS_CWD,
+  logsPlatform,
+  type LogsPlatformOptions,
+  framedLines,
+  plain,
+  runLogs,
+} from "./test-helpers.ts";
 
 const CONCRETE_SCHEMA = {
   object: "log_schema",
@@ -54,56 +41,78 @@ const WILDCARD_SCHEMA = {
   fields: [{ path: "sign_in_id", type: "string", optional: false }],
 };
 
-function response(body: unknown) {
-  return { status: 200, headers: new Headers(), body, rawBody: "" };
+function setup(
+  fallback: unknown,
+  answers: Answer[] = [],
+  platformOptions: LogsPlatformOptions = {},
+) {
+  const platform = logsPlatform({ fallback: () => body(fallback), ...platformOptions, answers });
+  const run = (
+    eventType: string | undefined,
+    options: LogsSchemaOptions = {},
+    mode: "human" | "agent" = "human",
+  ) => runLogs(logsSchemaProgram(eventType, { cwd: LOGS_CWD, ...options }), platform, mode);
+  return { platform, run, requestedUrl: platform.requestedUrl, requests: platform.logsRequests };
 }
 
-function requestedUrl(): URL {
-  const request = mockBapiRequest.mock.calls[0]?.[0] as { path: string };
-  return new URL(request.path, "https://api.clerk.test");
-}
+const messageOf = (exit: Exit.Exit<unknown, unknown>) => reportedFailureOf(exit).message;
+
+const UNEXPECTED = "The Logs API returned an unexpected response.";
+
+let ui: ReturnType<typeof captureUi>;
+
+beforeEach(() => {
+  _setConfigDir(LOGS_CONFIG_DIR);
+  ui = captureUi();
+  ui.install();
+});
+
+afterEach(() => {
+  ui.teardown();
+  _setConfigDir(undefined);
+  _resetMode();
+});
 
 describe("logs schema", () => {
   const captured = useCaptureLog();
+  const setupSchema = (answers: Answer[] = [], platformOptions: LogsPlatformOptions = {}) =>
+    setup(CONCRETE_SCHEMA, answers, platformOptions);
 
-  beforeEach(() => {
-    mockIsAgent.mockReturnValue(false);
-    mockResolveBapiSecretKey.mockResolvedValue("sk_test_123");
-    mockBapiRequest.mockResolvedValue(response(CONCRETE_SCHEMA));
+  test("resolves the secret key from the targeting options", async () => {
+    const { run, requests } = setupSchema([], {
+      env: { CLERK_SECRET_KEY: "" },
+      apps: { app_123: [DEV_INSTANCE, PROD_INSTANCE] },
+    });
+
+    await run("sign_in.completed", { json: true, app: "app_123", instance: "prod" });
+
+    expect(requests()[0]!.headers.authorization).toBe("Bearer sk_live_prod");
   });
 
-  afterEach(() => {
-    mockBapiRequest.mockReset();
-    mockResolveBapiSecretKey.mockReset();
-    mockWithSpinner.mockClear();
-    mockIsAgent.mockReset();
-  });
+  test("prefers --secret-key over the other targeting options", async () => {
+    const { run, requests } = setupSchema();
 
-  test("forwards targeting options when resolving the secret key", async () => {
-    await schema("sign_in.completed", {
+    await run("sign_in.completed", {
       json: true,
       secretKey: "sk_test_override",
       app: "app_123",
       instance: "prod",
     });
 
-    expect(mockResolveBapiSecretKey).toHaveBeenCalledWith({
-      secretKey: "sk_test_override",
-      app: "app_123",
-      instance: "prod",
-    });
+    expect(requests()[0]!.headers.authorization).toBe("Bearer sk_test_override");
   });
 
   test("requests the schema with the pinned API version", async () => {
-    await schema("sign_in.completed", { json: true });
+    const { run, requests, requestedUrl } = setupSchema();
 
-    expect(mockBapiRequest).toHaveBeenCalledTimes(1);
-    expect(mockBapiRequest).toHaveBeenCalledWith({
-      method: "GET",
-      path: "/logs/schemas?type=sign_in.completed",
-      secretKey: "sk_test_123",
-      apiVersion: "2026-08-20",
-    });
+    await run("sign_in.completed", { json: true });
+
+    expect(requests()).toHaveLength(1);
+    expect(requests()[0]!.method).toBe("GET");
+    expect(requestedUrl().pathname).toBe("/v1/logs/schemas");
+    expect(requestedUrl().search).toBe("?type=sign_in.completed");
+    expect(requests()[0]!.headers.authorization).toBe("Bearer sk_test_123");
+    expect(requests()[0]!.headers["clerk-api-version"]).toBe("2026-08-20");
   });
 
   test.each([
@@ -111,18 +120,22 @@ describe("logs schema", () => {
     ["a wildcard", "sign_in.*", "type=sign_in.*"],
     ["a family name", "sign_in", "type=sign_in"],
   ])("passes %s through as-is", async (_label, eventType, query) => {
-    await schema(eventType, { json: true });
+    const { run, requestedUrl } = setupSchema();
+
+    await run(eventType, { json: true });
 
     const url = requestedUrl();
-    expect(url.pathname).toBe("/logs/schemas");
+    expect(url.pathname).toBe("/v1/logs/schemas");
     expect(url.search).toBe(`?${query}`);
     expect(url.searchParams.get("type")).toBe(eventType);
   });
 
   test("wraps the network read in a spinner", async () => {
-    await schema("sign_in.completed");
+    const { run } = setupSchema();
 
-    expect(mockWithSpinner).toHaveBeenCalledWith("Fetching schema...", expect.any(Function));
+    await run("sign_in.completed");
+
+    expect(ui.out).toContain("Fetching schema");
   });
 
   test.each([
@@ -132,28 +145,27 @@ describe("logs schema", () => {
   ])(
     "rejects %s with a usage error before resolving a key or calling the API",
     async (_label, eventType, message) => {
-      const error = await schema(eventType, { json: true }).catch((caught: unknown) => caught);
+      const { run, platform } = setupSchema();
 
-      expect(error).toBeInstanceOf(CliError);
-      expect((error as CliError).message).toContain(message);
-      expect((error as CliError).exitCode).toBe(EXIT_CODE.USAGE);
-      expect(mockResolveBapiSecretKey).not.toHaveBeenCalled();
-      expect(mockBapiRequest).not.toHaveBeenCalled();
+      const exit = await run(eventType, { json: true });
+
+      expect(failureOf(exit)).toBeInstanceOf(UsageError);
+      const failure = asCliFailure(reportedFailureOf(exit));
+      expect(failure.message).toContain(message);
+      expect(failure.exitCode).toBe(EXIT_CODE.USAGE);
+      expect(platform.requests).toHaveLength(0);
     },
   );
 
   test("propagates the API's 422 for an unknown type with the schema context", async () => {
-    const failure = new BapiError(
-      422,
-      JSON.stringify({
-        errors: [{ code: "form_param_value_invalid", message: "unknown event type nope.created" }],
-      }),
-      new Headers(),
-    );
-    mockBapiRequest.mockRejectedValueOnce(failure);
+    const { run } = setupSchema([apiError(422, {}, "unknown event type nope.created")]);
 
-    await expect(schema("nope.created", { json: true })).rejects.toBe(failure);
-    expect(failure.context).toBe("Failed to read the log schema");
+    const exit = await run("nope.created", { json: true });
+
+    const error = failureOf(exit);
+    expect(error).toBeInstanceOf(BapiRequestError);
+    expect((error as BapiRequestError).status).toBe(422);
+    expect((error as BapiRequestError).context).toBe("Failed to read the log schema");
     expect(captured.out).toBe("");
   });
 
@@ -161,21 +173,21 @@ describe("logs schema", () => {
     { label: "null", body: null },
     { label: "a string", body: "<html>" },
     { label: "an array", body: [] },
-  ])("fails when the response body is $label", async ({ body }) => {
-    mockBapiRequest.mockResolvedValueOnce(response(body));
+  ])("fails when the response body is $label", async ({ body: malformed }) => {
+    const { run } = setupSchema([body(malformed)]);
 
-    await expect(schema("sign_in.completed", { json: true })).rejects.toThrow(
-      "The Logs API returned an unexpected response.",
-    );
+    const exit = await run("sign_in.completed", { json: true });
+
+    expect(messageOf(exit)).toBe(UNEXPECTED);
     expect(captured.out).toBe("");
   });
 
   test("gives the unexpected-response error a code, so agent mode prints it as JSON", async () => {
-    mockBapiRequest.mockResolvedValueOnce(response(null));
+    const { run } = setupSchema([body(null)]);
 
-    const error = await schema("sign_in.completed", { json: true }).catch((caught) => caught);
+    const exit = await run("sign_in.completed", { json: true });
 
-    expect((error as CliError).code).toBe(ERROR_CODE.BAPI_UNEXPECTED_RESPONSE);
+    expect(asCliFailure(reportedFailureOf(exit)).code).toBe(ERROR_CODE.BAPI_UNEXPECTED_RESPONSE);
   });
 
   test.each([
@@ -193,29 +205,29 @@ describe("logs schema", () => {
       { ...WILDCARD_SCHEMA, matched_event_types: "sign_in.completed" },
     ],
     ["event_type is missing", { object: "log_schema", fields: [] }],
-  ])("fails with the unexpected-response error when %s", async (_label, body) => {
-    mockBapiRequest.mockResolvedValueOnce(response(body));
+  ])("fails with the unexpected-response error when %s", async (_label, malformed) => {
+    const { run } = setupSchema([body(malformed)]);
 
-    await expect(schema("sign_in.completed")).rejects.toThrow(
-      "The Logs API returned an unexpected response.",
-    );
+    const exit = await run("sign_in.completed");
+
+    expect(messageOf(exit)).toBe(UNEXPECTED);
     expect(plain(captured.err)).not.toContain("PATH");
   });
 
   test("prints a malformed object as-is with --json", async () => {
-    const body = { ...CONCRETE_SCHEMA, fields: "sign_in_id" };
-    mockBapiRequest.mockResolvedValueOnce(response(body));
+    const malformed = { ...CONCRETE_SCHEMA, fields: "sign_in_id" };
+    const { run } = setupSchema([body(malformed)]);
 
-    await schema("sign_in.completed", { json: true });
+    await run("sign_in.completed", { json: true });
 
-    expect(JSON.parse(captured.out)).toEqual(body);
+    expect(JSON.parse(captured.out)).toEqual(malformed);
   });
 
   test("treats missing fields as no fields", async () => {
-    const { fields: _fields, ...body } = CONCRETE_SCHEMA;
-    mockBapiRequest.mockResolvedValueOnce(response(body));
+    const { fields: _fields, ...withoutFields } = CONCRETE_SCHEMA;
+    const { run } = setupSchema([body(withoutFields)]);
 
-    await schema("sign_in.completed");
+    await run("sign_in.completed");
 
     expect(plain(captured.err)).toContain("This event type has no payload fields.");
   });
@@ -223,25 +235,27 @@ describe("logs schema", () => {
   test.each([
     ["a concrete type", CONCRETE_SCHEMA],
     ["a wildcard", WILDCARD_SCHEMA],
-  ])("prints the log_schema object as-is for %s with --json", async (_label, body) => {
-    mockBapiRequest.mockResolvedValueOnce(response(body));
+  ])("prints the log_schema object as-is for %s with --json", async (_label, schema) => {
+    const { run } = setupSchema([body(schema)]);
 
-    await schema(body.event_type, { json: true });
+    await run(schema.event_type, { json: true });
 
-    expect(JSON.parse(captured.out)).toEqual(body);
+    expect(JSON.parse(captured.out)).toEqual(schema);
   });
 
   test("prints JSON in agent mode without --json", async () => {
-    mockIsAgent.mockReturnValue(true);
+    const { run } = setupSchema();
 
-    await schema("sign_in.completed");
+    await run("sign_in.completed", {}, "agent");
 
     expect(JSON.parse(captured.out)).toEqual(CONCRETE_SCHEMA);
     expect(captured.err).not.toContain("PATH");
   });
 
   test("prints a header with the event type, description and severity", async () => {
-    await schema("sign_in.completed");
+    const { run } = setupSchema();
+
+    await run("sign_in.completed");
 
     expect(captured.out).toBe("");
     const err = plain(captured.err);
@@ -249,10 +263,13 @@ describe("logs schema", () => {
     expect(err).toContain("A user completed a sign-in.");
     expect(err).toContain("Severity: success");
     expect(err).not.toContain("Matches:");
+    expect(ui.out).toContain("Reading log schema");
   });
 
   test("prints a PATH / TYPE / OPTIONAL / ENUM table", async () => {
-    await schema("sign_in.completed");
+    const { run } = setupSchema();
+
+    await run("sign_in.completed");
 
     const err = plain(captured.err);
     expect(err).toMatch(/PATH\s+TYPE\s+OPTIONAL\s+ENUM/);
@@ -262,9 +279,9 @@ describe("logs schema", () => {
   });
 
   test("lists the matched event types for a wildcard", async () => {
-    mockBapiRequest.mockResolvedValueOnce(response(WILDCARD_SCHEMA));
+    const { run } = setupSchema([body(WILDCARD_SCHEMA)]);
 
-    await schema("sign_in.*");
+    await run("sign_in.*");
 
     const err = plain(captured.err);
     expect(err).toContain("Matches: sign_in.completed, sign_in.failed");
@@ -272,7 +289,9 @@ describe("logs schema", () => {
   });
 
   test("ends with a hint to filter on the first field", async () => {
-    await schema("sign_in.completed");
+    const { run } = setupSchema();
+
+    await run("sign_in.completed");
 
     expect(plain(captured.err)).toContain(
       "→ Filter on a field: clerk logs list --type sign_in.completed --payload-filter 'sign_in_id=<value>'",
@@ -280,9 +299,9 @@ describe("logs schema", () => {
   });
 
   test("quotes a wildcard event type in the hint", async () => {
-    mockBapiRequest.mockResolvedValueOnce(response(WILDCARD_SCHEMA));
+    const { run } = setupSchema([body(WILDCARD_SCHEMA)]);
 
-    await schema("sign_in.*");
+    await run("sign_in.*");
 
     expect(plain(captured.err)).toContain("clerk logs list --type 'sign_in.*' --payload-filter");
   });
@@ -298,10 +317,10 @@ describe("logs schema", () => {
       { ...WILDCARD_SCHEMA, fields: [] },
       "The matched event types share no payload fields.",
     ],
-  ])("says so when %s has no fields", async (_label, body, message) => {
-    mockBapiRequest.mockResolvedValueOnce(response(body));
+  ])("says so when %s has no fields", async (_label, schema, message) => {
+    const { run } = setupSchema([body(schema)]);
 
-    await schema(body.event_type);
+    await run(schema.event_type);
 
     const err = plain(captured.err);
     expect(err).toContain(message);
@@ -356,68 +375,73 @@ const CATALOG = {
 
 describe("logs schema (no event type)", () => {
   const captured = useCaptureLog();
-
-  beforeEach(() => {
-    mockIsAgent.mockReturnValue(false);
-    mockResolveBapiSecretKey.mockResolvedValue("sk_test_123");
-    mockBapiRequest.mockResolvedValue(response(CATALOG));
-  });
-
-  afterEach(() => {
-    mockBapiRequest.mockReset();
-    mockResolveBapiSecretKey.mockReset();
-    mockWithSpinner.mockClear();
-    mockIsAgent.mockReset();
-  });
+  const setupCatalog = (answers: Answer[] = [], platformOptions: LogsPlatformOptions = {}) =>
+    setup(CATALOG, answers, platformOptions);
 
   test("requests GET /logs/types with the pinned API version", async () => {
-    await schema(undefined, { json: true });
+    const { run, requests, requestedUrl } = setupCatalog();
 
-    expect(mockBapiRequest).toHaveBeenCalledTimes(1);
-    expect(mockBapiRequest).toHaveBeenCalledWith({
-      method: "GET",
-      path: "/logs/types",
-      secretKey: "sk_test_123",
-      apiVersion: "2026-08-20",
-    });
+    await run(undefined, { json: true });
+
+    expect(requests()).toHaveLength(1);
+    expect(requests()[0]!.method).toBe("GET");
+    expect(requestedUrl().pathname).toBe("/v1/logs/types");
+    expect(requestedUrl().search).toBe("");
+    expect(requests()[0]!.headers.authorization).toBe("Bearer sk_test_123");
+    expect(requests()[0]!.headers["clerk-api-version"]).toBe("2026-08-20");
   });
 
-  test("forwards targeting options when resolving the secret key", async () => {
-    await schema(undefined, { json: true, secretKey: "sk_live_1", app: "app_1", instance: "prod" });
-
-    expect(mockResolveBapiSecretKey).toHaveBeenCalledWith({
-      secretKey: "sk_live_1",
-      app: "app_1",
-      instance: "prod",
+  test("resolves the secret key from the targeting options", async () => {
+    const { run, requests } = setupCatalog([], {
+      env: { CLERK_SECRET_KEY: "" },
+      apps: { app_1: [DEV_INSTANCE, PROD_INSTANCE] },
     });
+
+    await run(undefined, { json: true, app: "app_1", instance: "prod" });
+
+    expect(requests()[0]!.headers.authorization).toBe("Bearer sk_live_prod");
+  });
+
+  test("prefers --secret-key over the other targeting options", async () => {
+    const { run, requests } = setupCatalog();
+
+    await run(undefined, { json: true, secretKey: "sk_live_1", app: "app_1", instance: "prod" });
+
+    expect(requests()[0]!.headers.authorization).toBe("Bearer sk_live_1");
   });
 
   test("wraps the network read in a spinner", async () => {
-    await schema(undefined);
+    const { run } = setupCatalog();
 
-    expect(mockWithSpinner).toHaveBeenCalledWith("Fetching event types...", expect.any(Function));
+    await run(undefined);
+
+    expect(ui.out).toContain("Fetching event types");
   });
 
   test("prints the catalog as-is with --json, fields included", async () => {
-    await schema(undefined, { json: true });
+    const { run } = setupCatalog();
+
+    await run(undefined, { json: true });
 
     expect(JSON.parse(captured.out)).toEqual(CATALOG);
     expect(captured.err).not.toContain("TYPE");
   });
 
   test("prints JSON in agent mode without --json", async () => {
-    mockIsAgent.mockReturnValue(true);
+    const { run } = setupCatalog();
 
-    await schema(undefined);
+    await run(undefined, {}, "agent");
 
     expect(JSON.parse(captured.out)).toEqual(CATALOG);
   });
 
   test("prints one section per group on stderr, without fields", async () => {
-    await schema(undefined);
+    const { run } = setupCatalog();
+
+    await run(undefined);
 
     expect(captured.out).toBe("");
-    const err = plain(captured.err);
+    const err = framedLines(captured.err).join("\n");
     expect(err).toContain(
       [
         "Authentication events",
@@ -438,6 +462,7 @@ describe("logs schema (no event type)", () => {
     expect(err).not.toContain("GROUP");
     expect(err).not.toContain("PATH");
     expect(err).not.toContain("session_id");
+    expect(ui.out).toContain("Listing log event types");
   });
 
   test.each([
@@ -471,7 +496,9 @@ describe("logs schema (no event type)", () => {
   });
 
   test("ends with the count and a hint to see a type's fields", async () => {
-    await schema(undefined);
+    const { run } = setupCatalog();
+
+    await run(undefined);
 
     const err = plain(captured.err);
     expect(err).toContain("5 event types");
@@ -479,19 +506,17 @@ describe("logs schema (no event type)", () => {
   });
 
   test("says event type, singular, for one", async () => {
-    mockBapiRequest.mockResolvedValueOnce(
-      response({ ...CATALOG, data: [CATALOG.data[0]], total_count: 1 }),
-    );
+    const { run } = setupCatalog([body({ ...CATALOG, data: [CATALOG.data[0]], total_count: 1 })]);
 
-    await schema(undefined);
+    await run(undefined);
 
     expect(plain(captured.err)).toContain("1 event type\n");
   });
 
   test("says so when the catalog is empty", async () => {
-    mockBapiRequest.mockResolvedValueOnce(response({ object: "list", data: [], total_count: 0 }));
+    const { run } = setupCatalog([body({ object: "list", data: [], total_count: 0 })]);
 
-    await schema(undefined);
+    await run(undefined);
 
     const err = plain(captured.err);
     expect(err).toContain("The instance has no event types to list.");
@@ -506,61 +531,57 @@ describe("logs schema (no event type)", () => {
     { label: "data that is not an array", body: { object: "list", data: {} } },
     { label: "data with a non-object item", body: { object: "list", data: ["user.created"] } },
     { label: "data with a null item", body: { object: "list", data: [null] } },
-  ])("fails in both modes when the response is $label", async ({ body }) => {
-    mockBapiRequest.mockResolvedValue(response(body));
+  ])("fails in both modes when the response is $label", async ({ body: malformed }) => {
+    const { run } = setup(malformed);
 
-    await expect(schema(undefined, { json: true })).rejects.toThrow(
-      "The Logs API returned an unexpected response.",
-    );
-    await expect(schema(undefined)).rejects.toThrow(
-      "The Logs API returned an unexpected response.",
-    );
+    expect(messageOf(await run(undefined, { json: true }))).toBe(UNEXPECTED);
+    expect(messageOf(await run(undefined))).toBe(UNEXPECTED);
     expect(captured.out).toBe("");
   });
 
   test("fails the table, but not --json, when an entry has no event_type", async () => {
-    const body = { object: "list", data: [{ object: "log_schema", fields: [] }], total_count: 1 };
-    mockBapiRequest.mockResolvedValue(response(body));
+    const catalog = {
+      object: "list",
+      data: [{ object: "log_schema", fields: [] }],
+      total_count: 1,
+    };
+    const { run } = setup(catalog);
 
-    await expect(schema(undefined)).rejects.toThrow(
-      "The Logs API returned an unexpected response.",
-    );
+    expect(messageOf(await run(undefined))).toBe(UNEXPECTED);
     expect(plain(captured.err)).not.toContain("TYPE");
 
-    await schema(undefined, { json: true });
-    expect(JSON.parse(captured.out)).toEqual(body);
+    await run(undefined, { json: true });
+    expect(JSON.parse(captured.out)).toEqual(catalog);
   });
 
   test("turns a 404 into an error saying the API can't list event types yet", async () => {
-    mockBapiRequest.mockRejectedValueOnce(
-      new BapiError(
-        404,
+    const { run } = setupCatalog([
+      new Response(
         JSON.stringify({ errors: [{ code: "resource_not_found", message: "not found" }] }),
-        new Headers(),
+        { status: 404 },
       ),
-    );
+    ]);
 
-    const error = await schema(undefined, { json: true }).catch((caught: unknown) => caught);
+    const exit = await run(undefined, { json: true });
 
-    expect(error).toBeInstanceOf(CliError);
-    expect(error).not.toBeInstanceOf(BapiError);
-    expect((error as CliError).message).toContain("can't list event types yet");
-    expect((error as CliError).message).toContain("clerk logs schema sign_in.completed");
+    expect(failureOf(exit)).toBeInstanceOf(LogsError);
+    const failure = asCliFailure(reportedFailureOf(exit));
+    expect(failure.message).toContain("can't list event types yet");
+    expect(failure.message).toContain("clerk logs schema sign_in.completed");
     // A code is what makes agent mode print the error as JSON.
-    expect((error as CliError).code).toBe(ERROR_CODE.LOG_TYPES_UNAVAILABLE);
+    expect(failure.code).toBe(ERROR_CODE.LOG_TYPES_UNAVAILABLE);
     expect(captured.out).toBe("");
   });
 
   test.each([401, 403, 429, 500])("propagates a %d with the list context", async (status) => {
-    const failure = new BapiError(
-      status,
-      JSON.stringify({ errors: [{ code: "x", message: `failed with ${status}` }] }),
-      new Headers(),
-    );
-    mockBapiRequest.mockRejectedValueOnce(failure);
+    const { run } = setupCatalog([apiError(status, {}, `failed with ${status}`)]);
 
-    await expect(schema(undefined, { json: true })).rejects.toBe(failure);
-    expect(failure.context).toBe("Failed to list the log event types");
+    const exit = await run(undefined, { json: true });
+
+    const error = failureOf(exit);
+    expect(error).toBeInstanceOf(BapiRequestError);
+    expect((error as BapiRequestError).status).toBe(status);
+    expect((error as BapiRequestError).context).toBe("Failed to list the log event types");
     expect(captured.out).toBe("");
   });
 });

@@ -3,21 +3,24 @@
  * project already has on disk.
  *
  * Commands that can operate on an instance directly (config, feature toggles,
- * whoami, env) resolve a target through here so the account and keyless paths
+ * open, doctor) resolve a target through here so the account and keyless paths
  * are decided once, the same way, everywhere.
  */
 
 import { join } from "node:path";
-import { bapiRequest } from "./bapi.ts";
-import { resolveAppContext, resolveProfile } from "./config.ts";
-import { getStoredSession, hasAccountCredentials, type OAuthSession } from "./credential-store.ts";
+import { Clock, Effect, FileSystem, Option, Schema } from "effect";
+import { type AppContextOptions, resolveAppContext } from "./app-context.ts";
+import { Bapi } from "./bapi.ts";
+import { CliConfig } from "./config.ts";
+import { Credentials } from "./credentials.ts";
 import { parseEnvFile } from "./dotenv.ts";
-import { CliError, ERROR_CODE, throwUsageError } from "./errors.ts";
-import { decodePublishableKey } from "./fapi.ts";
-import { detectPublishableKeyName, detectSecretKeyName } from "./framework.ts";
+import { Environment, optionalEnv } from "./environment.ts";
 import { keylessCopy, type KeyAccess } from "./copy.ts";
+import { InvalidKeyFormatError, UsageError } from "./errors.ts";
+import { decodePublishableKey } from "./fapi.ts";
 import { SDK_KEYLESS_FILE } from "./keyless.ts";
-import { log } from "./log.ts";
+import { Log } from "./log.ts";
+import { ProjectFiles } from "./project-files.ts";
 
 export interface KeylessTarget {
   secretKey: string;
@@ -43,52 +46,66 @@ export type InstanceTarget =
 const ENV_FILES = [".env", ".env.local"];
 
 /**
- * The `source` a key found in the SDK's own keyless file carries. Exported so
- * a caller can tell that source apart without restating the path.
+ * The `source` of a key read from the SDK's own keyless file, the one source
+ * that says the application is accountless.
  */
 export const SDK_KEYLESS_SOURCE = SDK_KEYLESS_FILE.join("/");
 
-/**
- * Reads the SDK's own keyless file, ignoring a partially-written one.
- * Exported for `init`, whose keep-the-existing-app guard must recognise an
- * application the SDK minted for itself just as readily as one `clerk init`
- * minted — the two files describe the same kind of unclaimed app.
- */
-export async function readSdkKeylessApp(
-  cwd: string,
-): Promise<{ secretKey?: string; publishableKey?: string } | undefined> {
-  const file = Bun.file(join(cwd, ...SDK_KEYLESS_FILE));
-  if (!(await file.exists())) return undefined;
-
-  try {
-    const parsed = (await file.json()) as { secretKey?: unknown; publishableKey?: unknown };
-    return {
-      secretKey: typeof parsed.secretKey === "string" ? parsed.secretKey : undefined,
-      publishableKey: typeof parsed.publishableKey === "string" ? parsed.publishableKey : undefined,
-    };
-  } catch {
-    // A half-written file during an SDK refresh isn't worth failing over.
-    return undefined;
-  }
-}
-
-interface LocatedKey {
-  value: string;
-  source: string;
-}
+// Shape: `{ publishableKey, secretKey, claimUrl, apiKeysUrl }`.
+const SdkKeylessApp = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown));
 
 /** How an exported variable is named as a key's source: `NUXT_CLERK_SECRET_KEY env var`. */
 export const ENV_VAR_SOURCE_SUFFIX = " env var";
+
+interface LocatedKey {
+  readonly value: string;
+  readonly source: string;
+}
+
+interface SdkKeys {
+  readonly secretKey: string | undefined;
+  readonly publishableKey: string | undefined;
+}
+
+/**
+ * The SDK's own keyless file, ignoring a missing or partially-written one.
+ */
+export const readSdkKeylessApp = Effect.fn("keyless.readSdkKeylessApp")(
+  function* (cwd: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = join(cwd, ...SDK_KEYLESS_FILE);
+    if (!(yield* fs.exists(path))) return Option.none<SdkKeys>();
+    const parsed = yield* fs
+      .readFileString(path)
+      .pipe(Effect.flatMap(Schema.decodeUnknownEffect(SdkKeylessApp)));
+    return Option.some<SdkKeys>({
+      secretKey: typeof parsed.secretKey === "string" ? parsed.secretKey : undefined,
+      publishableKey: typeof parsed.publishableKey === "string" ? parsed.publishableKey : undefined,
+    });
+  },
+  // A half-written file during an SDK refresh isn't worth failing over.
+  Effect.orElseSucceed(() => Option.none<SdkKeys>()),
+);
 
 /**
  * Looks for a key under any of `names`, in the order the app itself would
  * resolve one: the environment first, then env files with a later file
  * overriding an earlier one.
  */
-async function findKeyInProject(cwd: string, names: string[]): Promise<LocatedKey | undefined> {
+const findKeyInProject = Effect.fn("keyless.findKeyInProject")(function* (
+  cwd: string,
+  names: ReadonlyArray<string>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+
   for (const name of new Set(names)) {
-    const value = process.env[name];
-    if (value) return { value, source: `${name}${ENV_VAR_SOURCE_SUFFIX}` };
+    const value = yield* optionalEnv(name);
+    if (Option.isSome(value) && value.value) {
+      return Option.some<LocatedKey>({
+        value: value.value,
+        source: `${name}${ENV_VAR_SOURCE_SUFFIX}`,
+      });
+    }
   }
 
   // Priority is by name, not by position: the framework-specific name beats
@@ -96,10 +113,16 @@ async function findKeyInProject(cwd: string, names: string[]): Promise<LocatedKe
   // file. Within one name, a later file still overrides an earlier one.
   const foundByName = new Map<string, LocatedKey>();
   for (const envFile of ENV_FILES) {
-    const file = Bun.file(join(cwd, envFile));
-    if (!(await file.exists())) continue;
+    const path = join(cwd, envFile);
+    const contents = yield* fs.exists(path).pipe(
+      Effect.flatMap((exists) =>
+        exists ? Effect.asSome(fs.readFileString(path)) : Effect.succeedNone,
+      ),
+      Effect.orElseSucceed(() => Option.none<string>()),
+    );
+    if (Option.isNone(contents)) continue;
 
-    for (const line of parseEnvFile(await file.text())) {
+    for (const line of parseEnvFile(contents.value)) {
       if (line.type !== "entry" || !line.value) continue;
       if (names.includes(line.key)) {
         foundByName.set(line.key, { value: line.value, source: envFile });
@@ -107,47 +130,54 @@ async function findKeyInProject(cwd: string, names: string[]): Promise<LocatedKe
     }
   }
 
-  for (const name of names) {
-    const located = foundByName.get(name);
-    if (located) return located;
-  }
-  return undefined;
-}
+  return Option.fromNullishOr(names.map((name) => foundByName.get(name)).find(Boolean));
+});
+
+/**
+ * A key the project holds locally under any of `names`, falling back to the
+ * keys an SDK created for itself.
+ */
+const findLocalKey = Effect.fn("keyless.findLocalKey")(function* (
+  cwd: string,
+  names: ReadonlyArray<string>,
+  sdkKey: keyof SdkKeys,
+) {
+  const located = yield* findKeyInProject(cwd, names);
+  if (Option.isSome(located)) return located;
+
+  return Option.flatMap(yield* readSdkKeylessApp(cwd), (app) => {
+    const value = app[sdkKey];
+    return value ? Option.some<LocatedKey>({ value, source: SDK_KEYLESS_SOURCE }) : Option.none();
+  });
+});
 
 /**
  * The instance secret key a keyless project keeps locally. Falls back to the
  * keys an SDK created for itself, which it only does when nothing else supplies
  * them — so that file goes last.
  */
-export async function findLocalSecretKey(cwd: string): Promise<KeylessTarget | undefined> {
-  const names = [await detectSecretKeyName(cwd), "CLERK_SECRET_KEY"];
-  const located = await findKeyInProject(cwd, names);
+export const findLocalSecretKey = Effect.fn("keyless.findLocalSecretKey")(function* (cwd: string) {
+  const names = [yield* (yield* ProjectFiles).secretKeyName(cwd), "CLERK_SECRET_KEY"];
+  const found = yield* findLocalKey(cwd, names, "secretKey");
+  if (Option.isSome(found)) {
+    yield* (yield* Log).debug(`accountless: secret key from ${found.value.source}`);
+  }
+  return Option.map(found, ({ value, source }): KeylessTarget => ({ secretKey: value, source }));
+});
 
-  const found = located
-    ? { secretKey: located.value, source: located.source }
-    : await sdkKeylessTarget(cwd);
-
-  if (found) log.debug(`accountless: secret key from ${found.source}`);
-  return found;
-}
-
-async function sdkKeylessTarget(cwd: string): Promise<KeylessTarget | undefined> {
-  const sdkApp = await readSdkKeylessApp(cwd);
-  if (!sdkApp?.secretKey) return undefined;
-  return { secretKey: sdkApp.secretKey, source: SDK_KEYLESS_SOURCE };
-}
-
-/** The publishable key a keyless project holds locally, when one can be found. */
-export async function findLocalPublishableKey(cwd: string): Promise<string | undefined> {
-  const names = [await detectPublishableKeyName(cwd), "CLERK_PUBLISHABLE_KEY"];
-  const located = await findKeyInProject(cwd, names);
-
-  return located?.value ?? (await readSdkKeylessApp(cwd))?.publishableKey;
-}
+/**
+ * The publishable key a keyless project holds locally, when one can be found.
+ */
+export const findLocalPublishableKey = Effect.fn("keyless.findLocalPublishableKey")(function* (
+  cwd: string,
+) {
+  const names = [yield* (yield* ProjectFiles).publishableKeyName(cwd), "CLERK_PUBLISHABLE_KEY"];
+  return Option.map(yield* findLocalKey(cwd, names, "publishableKey"), (key) => key.value);
+});
 
 /**
  * Whether a publishable key found locally does NOT belong to the same
- * application as a secret key found locally. `findLocalSecretKey` and
+ * application as the keyless secret key. `findLocalSecretKey` and
  * `findLocalPublishableKey` search independently — nothing stops one from
  * returning app A's key and the other app B's, e.g. two keyless apps whose
  * keys both happen to sit in the same `.env.local`. Presenting or writing
@@ -164,26 +194,21 @@ export async function findLocalPublishableKey(cwd: string): Promise<string | und
  * application can never pass it, and a legitimately matched pair always will.
  *
  * A malformed publishable key isn't this check's problem to report — callers
- * that need `sk_`/`pk_` validation already do it elsewhere — so it resolves
- * to "no mismatch" rather than throwing.
+ * that need `sk_`/`pk_` validation already do it elsewhere — so it reads as
+ * no mismatch rather than failing.
  */
-export async function hasKeyPairMismatch(
+export const hasKeyPairMismatch = Effect.fn("keyless.hasKeyPairMismatch")(function* (
   keyless: KeylessTarget,
   publishableKey: string,
-): Promise<boolean> {
-  let fapiHost: string;
-  try {
-    fapiHost = decodePublishableKey(publishableKey).fapiHost;
-  } catch {
-    return false;
-  }
+) {
+  const decoded = yield* Effect.option(decodePublishableKey(publishableKey));
+  if (Option.isNone(decoded)) return false;
+  const fapiHost = decoded.value.fapiHost;
 
-  const response = await bapiRequest({
-    method: "GET",
-    path: "/v1/domains",
-    secretKey: keyless.secretKey,
-  });
-  const domains = (response.body as { data?: unknown }).data;
+  const bapi = yield* Bapi;
+  const body = yield* bapi.get("/v1/domains", keyless.secretKey);
+  // Read unchecked: a null body or domain throws here, as a defect.
+  const domains = (body as { data?: unknown }).data;
   if (!Array.isArray(domains)) return false;
 
   const matchesADomain = domains.some((domain) => {
@@ -197,7 +222,7 @@ export async function hasKeyPairMismatch(
   });
 
   return !matchesADomain;
-}
+});
 
 /**
  * Whether Clerk says the key's application belongs to an account: GET
@@ -206,29 +231,32 @@ export async function hasKeyPairMismatch(
  * calling the application unclaimed. `undefined` when Clerk can't be asked, or
  * doesn't say; callers keep the accountless wording then.
  */
-export async function isClaimedKeylessTarget(target: KeylessTarget): Promise<boolean | undefined> {
-  try {
-    const { body } = await bapiRequest({
-      method: "GET",
-      path: "/v1/instance",
-      secretKey: target.secretKey,
-    });
-    const workspaceId = (body as { workspace_id?: unknown } | undefined)?.workspace_id;
+export const isClaimedKeylessTarget = Effect.fn("keyless.isClaimedKeylessTarget")(
+  function* (target: KeylessTarget) {
+    const body = yield* (yield* Bapi).get("/v1/instance", target.secretKey);
+    const workspaceId =
+      typeof body === "object" && body !== null && "workspace_id" in body
+        ? body.workspace_id
+        : undefined;
     if (workspaceId === undefined) return undefined;
     return typeof workspaceId === "string" && workspaceId.length > 0;
-  } catch {
-    return undefined;
-  }
-}
-
-/** What a refusal needs to word itself for this key: see `KeyAccess`. */
-export async function keyAccess(target: KeylessTarget): Promise<KeyAccess> {
-  return { claimed: await isClaimedKeylessTarget(target), source: target.source };
-}
+  },
+  Effect.orElseSucceed((): boolean | undefined => undefined),
+);
 
 /**
- * Resolves the keyless target for a command, or `undefined` when the
- * account-authenticated path applies.
+ * What a refusal needs to word itself for this key: see `KeyAccess`.
+ */
+export const keyAccess = Effect.fn("keyless.keyAccess")(function* (target: KeylessTarget) {
+  const access: KeyAccess = {
+    claimed: yield* isClaimedKeylessTarget(target),
+    source: target.source,
+  };
+  return access;
+});
+
+/**
+ * The keyless target for a command, or `None` when the account path applies.
  *
  * Account credentials are deliberately NOT part of this decision: these
  * commands must work from the instance secret key alone, with or without a
@@ -236,104 +264,101 @@ export async function keyAccess(target: KeylessTarget): Promise<KeyAccess> {
  * destination — `--app` or a linked profile — because that names an application
  * the secret key on disk may not even belong to.
  */
-export async function resolveKeylessTarget(options: {
-  app?: string;
-  instance?: string;
-  cwd?: string;
-}): Promise<KeylessTarget | undefined> {
-  if (options.app) return undefined;
+export const resolveKeylessTarget = Effect.fn("keyless.resolveKeylessTarget")(function* (
+  options: AppContextOptions,
+) {
+  if (options.app) return Option.none<KeylessTarget>();
 
-  const cwd = options.cwd ?? process.cwd();
-  if (await resolveProfile(cwd)) return undefined;
+  const config = yield* CliConfig;
+  if (Option.isSome(yield* config.resolveProfile(options.cwd))) return Option.none<KeylessTarget>();
 
-  const target = await findLocalSecretKey(cwd);
-  if (!target) return undefined;
+  const target = yield* findLocalSecretKey(options.cwd);
+  if (Option.isNone(target)) return target;
 
-  if (!target.secretKey.startsWith("sk_")) {
-    throw new CliError(
-      `Expected a secret key starting with \`sk_\` in ${target.source}, found something else.`,
-      { code: ERROR_CODE.INVALID_KEY_FORMAT },
-    );
+  if (!target.value.secretKey.startsWith("sk_")) {
+    return yield* new InvalidKeyFormatError({
+      message: `Expected a secret key starting with \`sk_\` in ${target.value.source}, found something else.`,
+    });
   }
 
   // The secret key addresses exactly one instance — its own — so there is no
   // instance to choose between.
   if (options.instance) {
-    throwUsageError(keylessCopy.instanceFlagWithKey(target.source, await keyAccess(target)));
+    return yield* new UsageError({
+      message: keylessCopy.instanceFlagWithKey(target.value.source, yield* keyAccess(target.value)),
+    });
   }
 
   return target;
-}
+});
 
 /**
  * Says so when a signed-in user is getting the smaller, keyless view of an
- * instance they could be reaching in full.
+ * instance they could be reaching in full. Only the configuration surface
+ * warns, through `resolveInstanceTarget`: `clerk link` would widen what
+ * `config pull` and the feature toggles can see, but does nothing for
+ * `whoami`, `env pull`, `open` or `doctor`, which want the same keyless
+ * answer either way. A resolver that warns is also one no diagnostic tool can
+ * call without polluting its own report.
  *
- * This lives with `resolveInstanceTarget` rather than with the resolution
- * itself because it is only true of the configuration surface: `clerk link`
- * would widen what `config pull` and the feature toggles can see, but it does
- * nothing for `whoami`, `env pull`, `open` or `doctor`, which want the same
- * keyless answer either way. A resolver that warns is also a resolver no
- * diagnostic tool can call without polluting its own report.
- *
- * `hasAccountCredentials` only tests presence, so a stored session past its own
- * recorded expiry would otherwise be pointed at `clerk link`, which can't
- * succeed until the user logs in again. Checking the token's real validity
- * would mean a refresh round trip on every keyless command just to word a
- * warning, so this reads the expiry already cached alongside the session — no
- * network call, and right in the common case of a session stale by its own
- * clock rather than one the server revoked.
+ * The stored session's own recorded expiry stands in for "the account path
+ * is broken", so wording the warning costs no refresh round trip.
  */
-async function warnKeylessCoversLess(source: string): Promise<void> {
-  if (!(await hasAccountCredentials())) return;
+const warnKeylessCoversLess = Effect.fn("keyless.warnKeylessCoversLess")(function* (
+  source: string,
+) {
+  const credentials = yield* Credentials;
+  const log = yield* Log;
+  if (!(yield* credentials.hasAccountCredentials)) return;
+
+  const notLinked = `This directory isn't linked to an application — using the secret key from ${source}, which covers fewer settings.\n`;
+  const linkHint = "Run `clerk link` (or pass --app <app_id>) to use the full configuration.";
 
   // A platform API key never expires this way and is on its own enough to link,
   // so it always gets the plain wording.
-  if (process.env.CLERK_PLATFORM_API_KEY) {
-    log.warn(
-      `This directory isn't linked to an application — using the secret key from ${source}, which covers fewer settings.\n` +
-        "Run `clerk link` (or pass --app <app_id>) to use the full configuration.",
-    );
-    return;
+  if (Option.isSome((yield* Environment).platformApiKey)) {
+    return yield* log.warn(notLinked + linkHint);
   }
 
-  const session = await getStoredSession();
-  log.warn(
-    session && isLocallyExpired(session)
+  const session = yield* credentials.storedSession;
+  const now = yield* Clock.currentTimeMillis;
+  const locallyExpired = Option.exists(
+    session,
+    ({ expiresAt }) => Number.isFinite(expiresAt) && expiresAt <= now,
+  );
+  yield* log.warn(
+    locallyExpired
       ? `This directory isn't linked to an application, and the stored session has expired — using the secret key from ${source}, which covers fewer settings.\n` +
           "Run `clerk auth login` to re-authenticate, then `clerk link` (or pass --app <app_id>) to use the full configuration."
-      : `This directory isn't linked to an application — using the secret key from ${source}, which covers fewer settings.\n` +
-          "Run `clerk link` (or pass --app <app_id>) to use the full configuration.",
+      : notLinked + linkHint,
   );
-}
+});
 
 /**
- * A cheap, local-only proxy for "the account path is currently broken":
- * whether a stored session's own recorded expiry has already passed. This
- * can't see a session the *server* has revoked (that needs the refresh round
- * trip `getValidToken` performs), only one that's stale by its own clock —
- * but that's the common case, and it's the distinction the not-linked warning
- * needs without paying for a network call on every keyless command.
+ * Where an instance-config command sends its reads and writes: the keyless
+ * target when the directory holds an unclaimed application's secret key and
+ * names no application, else the account target from `--app`/`--instance` or
+ * the linked profile.
  */
-function isLocallyExpired(session: OAuthSession): boolean {
-  return Number.isFinite(session.expiresAt) && session.expiresAt <= Date.now();
-}
-
-export async function resolveInstanceTarget(options: {
-  app?: string;
-  instance?: string;
-  cwd?: string;
-}): Promise<InstanceTarget> {
-  const keyless = await resolveKeylessTarget(options);
-  if (keyless) {
-    await warnKeylessCoversLess(keyless.source);
-    return {
+export const resolveInstanceTarget = Effect.fn("keyless.resolveInstanceTarget")(function* (
+  options: AppContextOptions,
+) {
+  const keyless = yield* resolveKeylessTarget(options);
+  if (Option.isSome(keyless)) {
+    yield* warnKeylessCoversLess(keyless.value.source);
+    const target: InstanceTarget = {
       kind: "keyless",
-      keyless,
-      label: `this accountless application (secret key from ${keyless.source})`,
+      keyless: keyless.value,
+      label: `this accountless application (secret key from ${keyless.value.source})`,
     };
+    return target;
   }
 
-  const ctx = await resolveAppContext(options);
-  return { kind: "account", ctx, label: `${ctx.appLabel} (${ctx.instanceLabel})` };
-}
+  const ctx = yield* resolveAppContext(options);
+  const target: InstanceTarget = {
+    kind: "account",
+    ctx,
+    label: `${ctx.appLabel} (${ctx.instanceLabel})`,
+  };
+  return target;
+});

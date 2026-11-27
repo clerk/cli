@@ -8,6 +8,7 @@ import {
 } from "../../packages/cli-core/src/commands/init/ios/test-helpers.ts";
 import { planAllCapabilities } from "../../packages/cli-core/src/commands/init/ios/capabilities.ts";
 import { inspectSelectedProject } from "../../packages/cli-core/src/commands/init/ios/xcode.ts";
+import { runOnHost } from "../../packages/cli-core/src/commands/init/ios/native-platform-test-helpers.ts";
 
 // Real xcodebuild decides whether another target shares the app's entitlements,
 // however its value is set. A CocoaPods-style xcconfig without entitlements stays
@@ -97,18 +98,18 @@ for (const { name, xcconfig, manual, releaseOnly, configuration, macOSTarget } o
     }
     await writeFile(path, build(document));
     // Capability planning needs a Clerk Frontend API host; ownership is decided before any write.
-    const inspection = await inspectSelectedProject({
-      root,
-      target: "MyApp",
-      configuration,
-      products: "core",
-      minimumVersion: "1.0.0",
-      resolvePackages: false,
-    });
-    const capabilities = await planAllCapabilities(
-      inspection,
-      inspection.document.source,
-      "fixture.clerk.accounts.dev",
+    const inspection = await runOnHost(
+      inspectSelectedProject({
+        root,
+        target: "MyApp",
+        configuration,
+        products: "core",
+        minimumVersion: "1.0.0",
+        resolvePackages: false,
+      }),
+    );
+    const capabilities = await runOnHost(
+      planAllCapabilities(inspection, inspection.document.source, "fixture.clerk.accounts.dev"),
     );
     if ((capabilities.status === "manual") !== manual)
       throw new Error(

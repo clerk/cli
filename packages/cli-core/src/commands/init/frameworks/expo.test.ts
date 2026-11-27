@@ -1,15 +1,27 @@
-import { test, expect, beforeEach, afterEach } from "bun:test";
-import { join } from "node:path";
-import { mkdtemp, rm, mkdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { afterEach, beforeEach, describe, test, expect } from "bun:test";
+import { _resetMode } from "../../../startup/mode.ts";
+import {
+  commandLines,
+  type InitScenario,
+  type InitWorld,
+  makeInitWorld,
+  runInit,
+} from "../../../test/lib/init-platform.ts";
+import { failureOf } from "../../../test/lib/platform.ts";
+import {
+  findAction,
+  PROJECT,
+  planInProject,
+  runInProject,
+} from "../../../test/lib/scaffold-platform.ts";
+import { useCaptureLog } from "../../../test/lib/stubs.ts";
+import type { InitOptions } from "../init.ts";
 import { expo, wrapLastReturnWithProvider } from "./expo.ts";
-import type { FileAction, ProjectContext } from "./types.ts";
-
-let tempDir: string;
+import type { ProjectContext } from "./types.ts";
 
 function makeCtx(overrides?: Partial<ProjectContext>): ProjectContext {
   return {
-    cwd: tempDir,
+    cwd: PROJECT,
     framework: {
       dep: "expo",
       name: "Expo",
@@ -27,22 +39,9 @@ function makeCtx(overrides?: Partial<ProjectContext>): ProjectContext {
   };
 }
 
-function findAction(actions: FileAction[], path: string): FileAction {
-  const action = actions.find((a) => a.path === path);
-  if (!action) {
-    const paths = actions.map((a) => a.path).join(", ");
-    throw new Error(`No action found for path "${path}". Available: ${paths}`);
-  }
-  return action;
-}
-
-beforeEach(async () => {
-  tempDir = await mkdtemp(join(tmpdir(), "clerk-expo-"));
-});
-
-afterEach(async () => {
-  await rm(tempDir, { recursive: true, force: true });
-});
+/** The plan for `ctx` over a project holding `files`. */
+const scaffold = async (ctx: ProjectContext, files: Record<string, string> = {}) =>
+  planInProject(expo.scaffold(ctx), files);
 
 const ROUTER_LAYOUT = `import { Stack } from "expo-router";
 import { useFonts } from "expo-font";
@@ -62,8 +61,111 @@ export default function RootLayout() {
 }
 `;
 
+const KEY_BLOCK = [
+  'const publishableKey = process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY ?? "";',
+  "",
+  "if (!publishableKey) {",
+  '  throw new Error("Missing EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY. Add your key to .env.\\nRun: 1) clerk auth login  2) clerk link  3) clerk env pull — then restart the dev server.");',
+  "}",
+];
+const SECURE_STORE_STEP =
+  "Install the secure token store (required by the token cache): `npx expo install expo-secure-store`";
+const ENV_STEP =
+  "Ensure EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY is set in your .env (pulled via `clerk env pull`)";
+const SCREENS_STEP =
+  "Add sign-in and sign-up screens, and enable the Native API at https://dashboard.clerk.com/~/native-applications — see: https://clerk.com/docs/expo/getting-started/quickstart";
+
+test("plans a new root layout and the setup steps", async () => {
+  expect(await scaffold(makeCtx())).toEqual({
+    actions: [
+      {
+        type: "create",
+        path: "app/_layout.tsx",
+        content: [
+          'import { ClerkProvider } from "@clerk/expo";',
+          'import { tokenCache } from "@clerk/expo/token-cache";',
+          'import { Slot } from "expo-router";',
+          "",
+          ...KEY_BLOCK,
+          "",
+          "export default function RootLayout() {",
+          "  return (",
+          "    <ClerkProvider publishableKey={publishableKey} tokenCache={tokenCache}>",
+          "      <Slot />",
+          "    </ClerkProvider>",
+          "  );",
+          "}",
+          "",
+        ].join("\n"),
+        description: "Create root layout with ClerkProvider and token cache",
+      },
+    ],
+    postInstructions: [SECURE_STORE_STEP, ENV_STEP, SCREENS_STEP],
+  });
+});
+
+test("plans the existing root layout's wrap and the setup steps", async () => {
+  expect(await scaffold(makeCtx(), { "app/_layout.tsx": ROUTER_LAYOUT })).toEqual({
+    actions: [
+      {
+        path: "app/_layout.tsx",
+        type: "modify",
+        content: [
+          'import { ClerkProvider } from "@clerk/expo";',
+          'import { tokenCache } from "@clerk/expo/token-cache";',
+          'import { Stack } from "expo-router";',
+          'import { useFonts } from "expo-font";',
+          "",
+          ...KEY_BLOCK,
+          "",
+          "export default function RootLayout() {",
+          "  const [loaded] = useFonts({});",
+          "",
+          "  if (!loaded) {",
+          "    return null;",
+          "  }",
+          "",
+          "  return (",
+          "    <ClerkProvider publishableKey={publishableKey} tokenCache={tokenCache}>",
+          "      <Stack>",
+          '        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />',
+          "      </Stack>",
+          "    </ClerkProvider>",
+          "  );",
+          "}",
+          "",
+        ].join("\n"),
+        description: "Wrap root layout with ClerkProvider and token cache",
+      },
+    ],
+    postInstructions: [SECURE_STORE_STEP, ENV_STEP, SCREENS_STEP],
+  });
+});
+
+test("plans only the setup steps for a layout that already has ClerkProvider", async () => {
+  expect(
+    await scaffold(makeCtx(), {
+      "app/_layout.tsx": `import { ClerkProvider } from "@clerk/expo";\n<ClerkProvider />\n`,
+    }),
+  ).toEqual({
+    actions: [{ type: "skip", path: "app/_layout.tsx", skipReason: "Already has ClerkProvider" }],
+    postInstructions: [ENV_STEP, SCREENS_STEP],
+  });
+});
+
+test("plans the manual wrap without expo-router or a layout", async () => {
+  expect(await scaffold(makeCtx({ deps: { expo: "~52.0.0" } }))).toEqual({
+    actions: [],
+    postInstructions: [
+      "Wrap your app root with <ClerkProvider> from @clerk/expo (with tokenCache from @clerk/expo/token-cache). See: https://clerk.com/docs/expo/getting-started/quickstart",
+      ENV_STEP,
+      SCREENS_STEP,
+    ],
+  });
+});
+
 test("creates app/_layout.tsx when missing and expo-router is present", async () => {
-  const plan = await expo.scaffold(makeCtx());
+  const plan = await scaffold(makeCtx());
 
   const layout = findAction(plan.actions, "app/_layout.tsx");
   expect(layout.type).toBe("create");
@@ -78,7 +180,7 @@ test("creates app/_layout.tsx when missing and expo-router is present", async ()
 });
 
 test("guard message references the project's env file", async () => {
-  const plan = await expo.scaffold(makeCtx({ envFile: ".env.local" }));
+  const plan = await scaffold(makeCtx({ envFile: ".env.local" }));
 
   const layout = findAction(plan.actions, "app/_layout.tsx");
   if (layout.type === "create") {
@@ -87,29 +189,26 @@ test("guard message references the project's env file", async () => {
 });
 
 test("creates src/app/_layout.tsx when srcDir is true", async () => {
-  const plan = await expo.scaffold(makeCtx({ srcDir: true }));
+  const plan = await scaffold(makeCtx({ srcDir: true }));
 
   expect(findAction(plan.actions, "src/app/_layout.tsx").type).toBe("create");
 });
 
 test("creates _layout.jsx when typescript is false", async () => {
-  const plan = await expo.scaffold(makeCtx({ typescript: false }));
+  const plan = await scaffold(makeCtx({ typescript: false }));
 
   expect(findAction(plan.actions, "app/_layout.jsx").type).toBe("create");
 });
 
 test("does not create a layout without expo-router — prints post-instruction", async () => {
-  const plan = await expo.scaffold(makeCtx({ deps: { expo: "~52.0.0" } }));
+  const plan = await scaffold(makeCtx({ deps: { expo: "~52.0.0" } }));
 
   expect(plan.actions).toHaveLength(0);
   expect(plan.postInstructions.some((i) => i.includes("ClerkProvider"))).toBe(true);
 });
 
 test("wraps the main return of an existing layout, not the guard return", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/_layout.tsx"), ROUTER_LAYOUT);
-
-  const plan = await expo.scaffold(makeCtx());
+  const plan = await scaffold(makeCtx(), { "app/_layout.tsx": ROUTER_LAYOUT });
 
   const layout = findAction(plan.actions, "app/_layout.tsx");
   expect(layout.type).toBe("modify");
@@ -130,10 +229,7 @@ test("wraps the main return of an existing layout, not the guard return", async 
 });
 
 test("adds spaced, ordered imports when modifying an existing layout", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(join(tempDir, "app/_layout.tsx"), ROUTER_LAYOUT);
-
-  const plan = await expo.scaffold(makeCtx());
+  const plan = await scaffold(makeCtx(), { "app/_layout.tsx": ROUTER_LAYOUT });
 
   const layout = findAction(plan.actions, "app/_layout.tsx");
   expect(layout.type).toBe("modify");
@@ -148,18 +244,14 @@ test("adds spaced, ordered imports when modifying an existing layout", async () 
 });
 
 test("wraps a single-line return without parentheses", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/_layout.tsx"),
-    `import { Slot } from "expo-router";
+  const plan = await scaffold(makeCtx(), {
+    "app/_layout.tsx": `import { Slot } from "expo-router";
 
 export default function RootLayout() {
   return <Slot />;
 }
 `,
-  );
-
-  const plan = await expo.scaffold(makeCtx());
+  });
 
   const layout = findAction(plan.actions, "app/_layout.tsx");
   expect(layout.type).toBe("modify");
@@ -170,17 +262,13 @@ export default function RootLayout() {
 });
 
 test("skips when layout already has ClerkProvider", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/_layout.tsx"),
-    `import { ClerkProvider } from "@clerk/expo";
+  const plan = await scaffold(makeCtx(), {
+    "app/_layout.tsx": `import { ClerkProvider } from "@clerk/expo";
 export default function RootLayout() {
   return <ClerkProvider><Slot /></ClerkProvider>;
 }
 `,
-  );
-
-  const plan = await expo.scaffold(makeCtx());
+  });
 
   expect(findAction(plan.actions, "app/_layout.tsx")).toMatchObject({
     type: "skip",
@@ -189,23 +277,19 @@ export default function RootLayout() {
 });
 
 test("skips with reason when layout has no JSX return", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/_layout.tsx"),
-    `export default function RootLayout() {
+  const plan = await scaffold(makeCtx(), {
+    "app/_layout.tsx": `export default function RootLayout() {
   return null;
 }
 `,
-  );
-
-  const plan = await expo.scaffold(makeCtx());
+  });
 
   const layout = findAction(plan.actions, "app/_layout.tsx");
   expect(layout.type).toBe("skip");
 });
 
 test("recommends expo install for expo-secure-store when layout is written", async () => {
-  const plan = await expo.scaffold(makeCtx());
+  const plan = await scaffold(makeCtx());
 
   expect(plan.postInstructions.some((i) => i.includes("npx expo install expo-secure-store"))).toBe(
     true,
@@ -213,7 +297,7 @@ test("recommends expo install for expo-secure-store when layout is written", asy
 });
 
 test("does not recommend expo-secure-store when already installed", async () => {
-  const plan = await expo.scaffold(
+  const plan = await scaffold(
     makeCtx({
       deps: { expo: "~52.0.0", "expo-router": "~4.0.0", "expo-secure-store": "~14.0.0" },
     }),
@@ -223,7 +307,7 @@ test("does not recommend expo-secure-store when already installed", async () => 
 });
 
 test("includes env var and Native API post-instructions", async () => {
-  const plan = await expo.scaffold(makeCtx());
+  const plan = await scaffold(makeCtx());
 
   expect(plan.postInstructions.some((i) => i.includes("EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY"))).toBe(
     true,
@@ -336,10 +420,8 @@ export default function RootLayout() {
 });
 
 test("inserts the key block after a multi-line import, not inside it", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/_layout.tsx"),
-    `import { Slot } from "expo-router";
+  const plan = await scaffold(makeCtx(), {
+    "app/_layout.tsx": `import { Slot } from "expo-router";
 import {
   useFonts,
 } from "expo-font";
@@ -350,9 +432,7 @@ export default function RootLayout() {
   );
 }
 `,
-  );
-
-  const plan = await expo.scaffold(makeCtx());
+  });
 
   const layout = findAction(plan.actions, "app/_layout.tsx");
   expect(layout.type).toBe("modify");
@@ -483,10 +563,8 @@ test("wraps a single-line return that has a trailing comment, keeping the commen
 });
 
 test("does not skip a layout whose only ClerkProvider is in a comment", async () => {
-  await mkdir(join(tempDir, "app"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "app/_layout.tsx"),
-    `import { Slot } from "expo-router";
+  const plan = await scaffold(makeCtx(), {
+    "app/_layout.tsx": `import { Slot } from "expo-router";
 
 // TODO: wrap in <ClerkProvider>
 export default function RootLayout() {
@@ -495,13 +573,121 @@ export default function RootLayout() {
   );
 }
 `,
-  );
-
-  const plan = await expo.scaffold(makeCtx());
+  });
 
   const layout = findAction(plan.actions, "app/_layout.tsx");
   expect(layout.type).toBe("modify");
   if (layout.type === "modify") {
     expect(layout.content).toContain("<ClerkProvider publishableKey=");
   }
+});
+
+test("a root layout that can't be read fails the plan with the file's error", async () => {
+  const exit = await runInProject(
+    expo.scaffold(makeCtx()),
+    { "app/_layout.tsx": ROUTER_LAYOUT },
+    { unreadable: ["app/_layout.tsx"] },
+  );
+
+  expect(failureOf(exit)).toMatchObject({
+    _tag: "ProjectFileError",
+    path: `${PROJECT}/app/_layout.tsx`,
+  });
+});
+
+// `clerk init` in an Expo project held in memory, over the real service graph.
+describe("clerk init in an in-memory Expo project", () => {
+  const captured = useCaptureLog();
+  let world: InitWorld;
+
+  beforeEach(() => {
+    world = makeInitWorld();
+  });
+
+  afterEach(() => {
+    _resetMode();
+  });
+
+  const PACKAGE_JSON = JSON.stringify({
+    name: "app",
+    dependencies: { expo: "52.0.0", "expo-router": "4.0.0" },
+  });
+  const DETECTED = ["", "Detected Expo", "", "Installing @clerk/expo for Expo...", ""];
+
+  const run = async (options: InitOptions = {}, scenario: InitScenario = {}) =>
+    runInit(world, options, { mode: "agent", onPath: ["npm"], ...scenario });
+  const err = () => Bun.stripANSI(captured.err);
+
+  test("an agent's run wraps the root layout in ClerkProvider", async () => {
+    await world.write({
+      "package.json": PACKAGE_JSON,
+      "tsconfig.json": "{}",
+      "app/_layout.tsx": ROUTER_LAYOUT,
+    });
+
+    const result = await run();
+
+    expect(result.error).toBeUndefined();
+    const plan = await planInProject(expo.scaffold(makeCtx({ envFile: ".env.local" })), {
+      "app/_layout.tsx": ROUTER_LAYOUT,
+    });
+    expect(await world.read("app/_layout.tsx")).toBe(
+      plan.actions[0]?.type === "modify" ? plan.actions[0].content : undefined,
+    );
+    expect(captured.out).toBe("");
+    expect(err()).toBe(
+      [
+        ...DETECTED,
+        "clerk init will make the following changes:",
+        "",
+        "  MODIFY  app/_layout.tsx — Wrap root layout with ClerkProvider and token cache",
+        "",
+        "  After scaffolding, you'll need to:",
+        `  • ${SECURE_STORE_STEP}`,
+        "  • Ensure EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY is set in your .env.local (pulled via `clerk env pull`)",
+        `  • ${SCREENS_STEP}`,
+        "",
+        "",
+        "✓ Clerk has been set up in your project",
+        "",
+        "  ~ app/_layout.tsx",
+        "",
+        "",
+        "  Set up Clerk for Expo:",
+        "    Expo requires API keys — set them up manually:",
+        "    clerk init --app <app_id>",
+        "    clerk env pull",
+        "",
+        "No package runner found on PATH (looked for bunx, npx, pnpm, yarn). Install one and run `npx skills add <source>` manually.",
+      ].join("\n"),
+    );
+    expect(commandLines(result.spawned)).toEqual(["npm install --ignore-scripts @clerk/expo"]);
+    expect(result.stage).toBe("done");
+  });
+
+  test("a project without a root layout gets a new one", async () => {
+    await world.write({ "package.json": PACKAGE_JSON, "tsconfig.json": "{}" });
+
+    const result = await run();
+
+    expect(result.error).toBeUndefined();
+    expect(await world.read("app/_layout.tsx")).toContain(
+      "<ClerkProvider publishableKey={publishableKey} tokenCache={tokenCache}>",
+    );
+    expect(result.stage).toBe("done");
+  });
+
+  test("a root layout that can't be read fails at the scaffold stage", async () => {
+    await world.write({ "package.json": PACKAGE_JSON, "app/_layout.jsx": ROUTER_LAYOUT });
+    const layout = `${PROJECT}/app/_layout.jsx`;
+
+    const result = await run({}, { unreadable: [layout] });
+
+    expect(result.error).toEqual({
+      kind: "unexpected",
+      message: `PermissionDenied: FileSystem.readFileString (${layout})`,
+    });
+    expect(err()).toBe(DETECTED.slice(0, -1).join("\n"));
+    expect(result.stage).toBe("scaffold");
+  });
 });

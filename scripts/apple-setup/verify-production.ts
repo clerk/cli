@@ -21,10 +21,13 @@ import {
   configuredPublishableKey,
   scanSwiftSources,
 } from "../../packages/cli-core/src/commands/init/ios/publishable-key.ts";
-import type { NativeAPI } from "../../packages/cli-core/src/commands/init/ios/remote.ts";
 import { inspectSelectedProject } from "../../packages/cli-core/src/commands/init/ios/xcode.ts";
 import { convertFixtureToXCProj } from "../../packages/cli-core/src/commands/init/ios/setup-test-helpers.ts";
 import { applyXCProjValue } from "../../packages/cli-core/src/commands/init/ios/xcproj.ts";
+import {
+  type NativeAPI,
+  runOnHost,
+} from "../../packages/cli-core/src/commands/init/ios/native-platform-test-helpers.ts";
 
 const DEV = `pk_test_${btoa("clerk.example.test$")}`;
 const LIVE = `pk_live_${btoa("clerk.example.com$")}`;
@@ -178,18 +181,20 @@ for (const {
       await writeFile(path, build(document));
     }
 
-    const inspection = await inspectSelectedProject({
-      root,
-      target: "MyApp",
-      products: "core",
-      minimumVersion: "1.0.0",
-      resolvePackages: false,
-    });
-    const scan = await scanSwiftSources(inspection);
+    const inspection = await runOnHost(
+      inspectSelectedProject({
+        root,
+        target: "MyApp",
+        products: "core",
+        minimumVersion: "1.0.0",
+        resolvePackages: false,
+      }),
+    );
+    const scan = await runOnHost(scanSwiftSources(inspection));
     const debug = inspection.contexts.find(
       (context) => context.selection.configuration === "Debug",
     )!;
-    const debugKey = await configuredPublishableKey(debug, scan);
+    const debugKey = await runOnHost(configuredPublishableKey(debug, scan));
     if (
       debugExpected === "development"
         ? debugKey.status !== "resolved" || debugKey.key !== DEV
@@ -199,7 +204,9 @@ for (const {
         `${name}: Debug's key should be ${debugExpected}, got ${JSON.stringify(debugKey)}.`,
       );
 
-    const checks = await auditProduction(inspection, { applicationId: "app_probe" }, api);
+    const checks = await runOnHost(auditProduction(inspection, { applicationId: "app_probe" }), {
+      api,
+    });
     const status = (prefix: string) =>
       checks.find((check) => check.name.startsWith(prefix))?.status;
     const actual = {

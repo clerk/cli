@@ -1,281 +1,90 @@
 /**
- * Keyless config access — reading and updating an unclaimed keyless application
- * through Clerk's Backend API, using only its instance secret key.
- *
- * The account-authenticated path (`lib/plapi.ts`) addresses one config document
- * per instance. BAPI has no such document: it exposes independent resources.
- * Rather than guess a mapping between the two shapes, the keyless payload
- * mirrors BAPI directly — one top-level key per resource — so what you write is
- * exactly what gets sent.
- *
- * Finding and addressing the application itself lives in `lib/keyless-target.ts`,
- * which the feature-toggle, whoami, and env commands share.
+ * Keyless config reads and writes on the Effect service graph, for
+ * `config pull`, `config patch`, and the feature toggles. The groups and their
+ * routes stay defined in `keyless-groups.ts`; see that module for why the keyless
+ * payload mirrors BAPI's resources.
  */
 
-import { bapiRequest } from "../../lib/bapi.ts";
-import { CliError, ERROR_CODE, throwUsageError, withApiContext } from "../../lib/errors.ts";
+import { Effect } from "effect";
+import { Bapi } from "../../lib/bapi.ts";
+import { keylessCopy } from "../../lib/copy.ts";
+import { UsageError, withBapiContext } from "../../lib/errors.ts";
 import { keyAccess, type KeylessTarget } from "../../lib/keyless-target.ts";
-import { keylessCopy, type KeyAccess } from "../../lib/copy.ts";
-import { log } from "../../lib/log.ts";
+import { Log } from "../../lib/log.ts";
+import {
+  KEYLESS_GROUP_NAMES,
+  type KeylessGroup,
+  type KeylessPatchResult,
+  keylessPayloadProblem,
+  planKeylessPatch,
+  planKeylessPull,
+  readableGroupsOf,
+} from "./keyless-groups.ts";
 
 /**
- * BAPI resources reachable with an instance secret key, keyed by the name they
- * take in a keyless config payload. `readable: false` marks a resource BAPI
- * exposes for writes only (no GET route), so it never appears in a pull.
+ * Rejects a payload the Backend API can't take — see `keylessPayloadProblem` —
+ * before any diff is printed or anything is sent.
  *
- * Names follow the `object` field each endpoint returns, so what you write here
- * matches what the API calls it.
- */
-const KEYLESS_GROUPS = {
-  instance: { path: "/v1/instance", readable: true },
-  communication: { path: "/v1/instance/communication", readable: true },
-  restrictions: { path: "/v1/instance/restrictions", readable: false },
-  organization_settings: { path: "/v1/instance/organization_settings", readable: true },
-  protect: { path: "/v1/instance/protect", readable: true },
-  oauth_application_settings: { path: "/v1/instance/oauth_application_settings", readable: true },
-  // Backed by a beta route (`/v1/beta_features/instance_settings`) that updates
-  // the auth config: restricted_to_allowlist, from_email_address,
-  // progressive_sign_up, test_mode.
-  instance_settings: { path: "/v1/beta_features/instance_settings", readable: false },
-} as const;
-
-export type KeylessGroup = keyof typeof KEYLESS_GROUPS;
-
-export const KEYLESS_GROUP_NAMES = Object.keys(KEYLESS_GROUPS) as KeylessGroup[];
-
-function isGroupName(name: string): name is KeylessGroup {
-  return name in KEYLESS_GROUPS;
-}
-
-function isReadable(name: KeylessGroup): boolean {
-  return KEYLESS_GROUPS[name].readable;
-}
-
-/**
- * Top-level keys that aren't a config group but ARE reachable on an unclaimed
- * keyless application — BAPI resource collections with their own routes,
- * verified live (`clerk api /enterprise_connections` lists and creates them
- * with just an instance secret key). Naming these in the "claim the app"
- * advice would send someone on a detour they don't need: `clerk api` already
- * works, and claiming wouldn't add them to the config document either.
- */
-const API_REACHABLE_KEYLESS_KEYS = new Set([
-  "enterprise_connections",
-  "saml_connections",
-  "oauth_applications",
-  "domains",
-  "allowlist_identifiers",
-  "blocklist_identifiers",
-]);
-
-/**
- * Every field `PATCH /v1/instance` accepts, from the Backend API's own schema
- * (`additionalProperties: false`).
- *
- * This is the one group whose write can't be checked against anything: it
- * answers 204 with no body, so an unrecognised field name is indistinguishable
- * from an applied one — BAPI drops what it doesn't know rather than rejecting
- * it. Naming the fields here moves that failure forward to a usage error, and
- * is worth the maintenance precisely because the alternative is silent. Sending
- * `{"instance": {"password": "on"}}` used to report success and change nothing.
- *
- * Every other group echoes its new state back, so a typo there already surfaces
- * as a dropped field and needs no list.
- */
-const INSTANCE_FIELDS = new Set([
-  "test_mode",
-  "hibp",
-  "support_email",
-  "clerk_js_version",
-  "development_origin",
-  "allowed_origins",
-  "cookieless_dev",
-  "url_based_session_syncing",
-  "preferred_sign_in_strategy_when_password_required",
-]);
-
-/**
- * Auth settings people reach for on the `instance` group that BAPI has no route
- * for at all, mapped to the reason. Worth naming individually: "unsupported
- * field" reads like a typo, and someone who just tried to turn on GitHub sign-in
- * deserves to know no amount of retyping will do it.
- */
-const ACCOUNT_ONLY_INSTANCE_FIELDS: Record<string, string> = {
-  password: "which authentication strategies are enabled",
-  phone_number: "which authentication strategies are enabled",
-  username: "which authentication strategies are enabled",
-  email_address: "which authentication strategies are enabled",
-  passkey: "which authentication strategies are enabled",
-  social: "social sign-in providers",
-  oauth: "social sign-in providers",
-  second_factors: "multi-factor authentication policy",
-  application_name: "the application's name and branding",
-};
-
-/**
- * Rejects `instance` fields BAPI would silently discard, before the request is
- * sent. Runs only for that group — see `INSTANCE_FIELDS`.
- */
-function assertInstanceFields(fields: Record<string, unknown>, access?: KeyAccess): void {
-  const unknown = Object.keys(fields).filter((field) => !INSTANCE_FIELDS.has(field));
-  if (unknown.length === 0) return;
-
-  const lines = [
-    keylessCopy.unsupportedInstanceFieldsLine(unknown, access),
-    keylessCopy.supportedInstanceFieldsLine([...INSTANCE_FIELDS]),
-  ];
-
-  // Say why, once per distinct reason, for the fields people actually try.
-  const reasons = [
-    ...new Set(
-      unknown
-        .map((field) => ACCOUNT_ONLY_INSTANCE_FIELDS[field])
-        .filter((reason): reason is string => reason !== undefined),
-    ),
-  ];
-  for (const reason of reasons) {
-    lines.push(keylessCopy.noRouteForInstanceFieldLine(reason, access));
-  }
-  if (access && access.claimed !== false) {
-    lines.push(keylessCopy.secretKeyCantChangeLine(unknown, access));
-  }
-
-  throwUsageError(lines.join("\n"));
-}
-
-/**
- * Validates caller-supplied names once, at the boundary, so everything
- * downstream works with a known group instead of re-checking strings.
- */
-function asGroupNames(names: string[], access?: KeyAccess): KeylessGroup[] {
-  const unknown = names.filter((name) => !isGroupName(name));
-  if (unknown.length > 0) {
-    throwUsageError(keylessCopy.unsupportedConfigKeys(unknown, KEYLESS_GROUP_NAMES, access));
-  }
-  return names.filter(isGroupName);
-}
-
-/**
- * Rejects payload keys that don't name a BAPI resource, before anything is sent.
- *
- * @param access - Whether the key's application is claimed, and where the key
- *   came from, which only change how a refusal reads. See `KeyAccess`.
- */
-export function assertKeylessPayload(
-  payload: Record<string, unknown>,
-  access?: KeyAccess,
-): asserts payload is Record<KeylessGroup, Record<string, unknown>> {
-  const unknown = Object.keys(payload).filter((key) => !(key in KEYLESS_GROUPS));
-  if (unknown.length > 0) {
-    const apiReachable = unknown.filter((key) => API_REACHABLE_KEYLESS_KEYS.has(key));
-    const accountOnly = unknown.filter((key) => !API_REACHABLE_KEYLESS_KEYS.has(key));
-
-    const lines = [
-      keylessCopy.unsupportedPayloadKeysLine(unknown, access),
-      keylessCopy.supportedPayloadKeysLine(KEYLESS_GROUP_NAMES),
-    ];
-
-    // Point these at `clerk api` — they're reachable today, and claiming the
-    // application wouldn't move them into the config document anyway.
-    if (apiReachable.length > 0) {
-      lines.push(keylessCopy.apiReachableKeysLine(apiReachable, access));
-    }
-
-    // Everything left really is part of the account-mode config document.
-    if (accountOnly.length > 0) {
-      lines.push(keylessCopy.claimForFullConfigLine(accountOnly, access));
-    }
-
-    throwUsageError(lines.join("\n"));
-  }
-
-  for (const [key, value] of Object.entries(payload)) {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
-      throwUsageError(keylessCopy.configKeyMustBeObject(key), undefined, ERROR_CODE.INVALID_JSON);
-    }
-  }
-
-  if (payload.instance) {
-    assertInstanceFields(payload.instance as Record<string, unknown>, access);
-  }
-}
-
-/**
- * Runs a check worded for an unclaimed application, and when it refuses, asks
- * Clerk whether the application belongs to an account and runs it again
+ * The check is worded for an unclaimed application. When it refuses, Clerk is
+ * asked whether the application belongs to an account and the refusal is
  * worded for what Clerk said, or for either when it couldn't say. Only a
  * refusal costs the extra request.
  */
-export async function withClaimedWording<T>(
+export const assertKeylessPayloadEffect = Effect.fn("config.assertKeylessPayload")(function* (
   target: KeylessTarget,
-  check: (access?: KeyAccess) => T,
-): Promise<T> {
-  try {
-    return check();
-  } catch (error) {
-    if (!(error instanceof CliError)) throw error;
-    check(await keyAccess(target));
-    throw error;
-  }
-}
+  payload: Record<string, unknown>,
+) {
+  const problem = keylessPayloadProblem(payload);
+  if (!problem) return;
+  const access = yield* keyAccess(target);
+  return yield* new UsageError(keylessPayloadProblem(payload, access) ?? problem);
+});
 
 /**
- * Reads every readable group into a single envelope. Write-only groups are
- * skipped — a caller that asked for one by name is told rather than left to
- * wonder where it went.
+ * Reads every readable group (or the ones named in `keys`) into a single
+ * envelope. A named write-only group is omitted with a warning.
  */
-export async function pullKeylessConfig(
+export const pullKeylessConfig = Effect.fn("config.pullKeylessConfig")(function* (
   target: KeylessTarget,
-  keys?: string[],
-): Promise<Record<string, unknown>> {
-  const requested = keys?.length
-    ? await withClaimedWording(target, (access) => asGroupNames(keys, access))
-    : KEYLESS_GROUP_NAMES;
-
-  // Only worth saying when the caller named a write-only group. A default pull
-  // asks for everything, and reporting the same omission every time is noise.
-  const unreadable = keys?.length ? requested.filter((name) => !isReadable(name)) : [];
-  if (unreadable.length > 0) {
-    log.warn(
-      `Clerk's Backend API has no read route for ${unreadable.join(", ")} — omitted from the output.`,
-    );
+  keys?: ReadonlyArray<string>,
+) {
+  const plan = planKeylessPull(keys);
+  if (plan.unknown.length > 0) {
+    // Worded for what Clerk says of the application, as a payload refusal is.
+    const access = yield* keyAccess(target);
+    return yield* new UsageError({
+      message: keylessCopy.unsupportedConfigKeys(plan.unknown, KEYLESS_GROUP_NAMES, access),
+    });
   }
+  if (plan.unreadableWarning) yield* (yield* Log).warn(plan.unreadableWarning);
 
+  const bapi = yield* Bapi;
   const config: Record<string, unknown> = {};
-  for (const name of requested.filter(isReadable)) {
-    const response = await withApiContext(
-      bapiRequest({ method: "GET", path: KEYLESS_GROUPS[name].path, secretKey: target.secretKey }),
-      `Failed to fetch ${name}`,
-    );
-    config[name] = response.body;
+  for (const { name, path } of plan.reads) {
+    config[name] = yield* bapi
+      .get(path, target.secretKey)
+      .pipe(withBapiContext(`Failed to fetch ${name}`));
   }
-
   return config;
-}
+});
 
-export interface KeylessWriteVerification {
-  /** Dotted `group.field` paths confirmed to hold the value that was sent. */
-  verifiedFields: string[];
-  /**
-   * Dotted `group.field` paths the API's own response to the write doesn't
-   * reflect — a 200 there means "request accepted", not "field applied", and
-   * BAPI silently drops fields it doesn't recognize instead of rejecting them.
-   */
-  droppedFields: string[];
-  /** Groups whose write answered with no body, so it can't be confirmed either way. */
-  unverifiableGroups: KeylessGroup[];
-}
-
-export interface KeylessPatchResult {
-  /** Per-group state as reported back by the API — same envelope shape a pull returns. */
-  applied: Record<string, unknown>;
-  verification: KeylessWriteVerification;
-}
+/**
+ * Current state of the groups `scope` touches, for diffing before a write.
+ * Write-only groups have nothing to read and are left out.
+ */
+export const readKeylessGroups = Effect.fn("config.readKeylessGroups")(function* (
+  target: KeylessTarget,
+  scope: Record<string, unknown>,
+) {
+  const readable = readableGroupsOf(scope);
+  if (readable.length === 0) return {};
+  return yield* pullKeylessConfig(target, readable);
+});
 
 /**
  * Walks every leaf the caller sent and records whether the observed value
  * (the API's own read-back) matches it. `sent` is always an object — payload
- * groups are validated by `assertKeylessPayload` before this runs — so only
+ * groups are validated by `keylessPayloadProblem` before this runs — so only
  * `observed` needs a runtime check; a group BAPI dropped won't have it.
  */
 function collectVerifiedLeaves(
@@ -323,10 +132,11 @@ function collectVerifiedLeaves(
  * that group accepts are validated before the request goes out, so a 204 is
  * already good evidence the write landed.
  */
-export async function patchKeylessConfig(
+export const patchKeylessConfigEffect = Effect.fn("config.patchKeylessConfig")(function* (
   target: KeylessTarget,
   payload: Record<string, Record<string, unknown>>,
-): Promise<KeylessPatchResult> {
+) {
+  const bapi = yield* Bapi;
   const results: Record<string, unknown> = {};
   const verifiedFields: string[] = [];
   const droppedFields: string[] = [];
@@ -339,24 +149,15 @@ export async function patchKeylessConfig(
   // Each group is its own request and the Backend API has no transaction, so a
   // failure part-way through leaves earlier groups applied. Name them in the
   // error rather than letting the user guess how far it got.
-  for (const name of KEYLESS_GROUP_NAMES.filter((group) => group in payload)) {
-    const group = KEYLESS_GROUPS[name];
+  for (const { name, path } of planKeylessPatch(payload)) {
     const context =
       appliedGroups.length > 0
         ? `Failed to update ${name} (already applied: ${appliedGroups.join(", ")})`
         : `Failed to update ${name}`;
 
-    const response = await withApiContext(
-      bapiRequest({
-        method: "PATCH",
-        path: group.path,
-        secretKey: target.secretKey,
-        body: JSON.stringify(payload[name]),
-      }),
-      context,
-    );
-
-    const written = response.body ?? null;
+    const written = yield* bapi
+      .request("PATCH", path, target.secretKey, payload[name])
+      .pipe(withBapiContext(context));
     appliedGroups.push(name);
 
     if (!written) {
@@ -377,14 +178,9 @@ export async function patchKeylessConfig(
     }
   }
 
-  return { applied: results, verification: { verifiedFields, droppedFields, unverifiableGroups } };
-}
-
-/** Current state of the groups a payload touches, for diffing before a write. */
-export async function readCurrentGroups(
-  target: KeylessTarget,
-  payload: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
-  const readable = Object.keys(payload).filter(isGroupName).filter(isReadable);
-  return readable.length > 0 ? pullKeylessConfig(target, readable) : {};
-}
+  const result: KeylessPatchResult = {
+    applied: results,
+    verification: { verifiedFields, droppedFields, unverifiableGroups },
+  };
+  return result;
+});

@@ -1,16 +1,16 @@
-import { join } from "node:path";
+import { Effect } from "effect";
 import {
   addBootstrapHeader,
-  findFirstFile,
   hasTailwindStyles,
   jsxExt,
   safeAddImport,
   scriptExt,
   srcPrefix,
-} from "./helpers.js";
-import type { FileAction, FrameworkScaffold, ProjectContext, ScaffoldPlan } from "./types.js";
+} from "./templates.js";
+import { findFirstFile, readProjectFile } from "./helpers.js";
+import type { FrameworkScaffold, FileAction, ProjectContext, ScaffoldPlan } from "./types.js";
 
-async function findEntryFile(ctx: ProjectContext): Promise<string | null> {
+function findEntryFile(ctx: ProjectContext) {
   const base = srcPrefix(ctx);
   const jsx = jsxExt(ctx);
   const ext = scriptExt(ctx);
@@ -36,14 +36,18 @@ function wrapWithClerkProvider(content: string): string {
   return content;
 }
 
-async function scaffoldEntry(ctx: ProjectContext): Promise<FileAction | null> {
-  const entryPath = await findEntryFile(ctx);
+const scaffoldEntry = Effect.fn("react.scaffoldEntry")(function* (ctx: ProjectContext) {
+  const entryPath = yield* findEntryFile(ctx);
   if (!entryPath) return null;
 
-  const content = await Bun.file(join(ctx.cwd, entryPath)).text();
+  const content = yield* readProjectFile(ctx.cwd, entryPath);
 
   if (content.includes("ClerkProvider")) {
-    return { type: "skip", path: entryPath, skipReason: "Already has ClerkProvider" };
+    return {
+      type: "skip",
+      path: entryPath,
+      skipReason: "Already has ClerkProvider",
+    } satisfies FileAction;
   }
 
   const imported = safeAddImport(content, "@clerk/react", "ClerkProvider");
@@ -57,8 +61,8 @@ async function scaffoldEntry(ctx: ProjectContext): Promise<FileAction | null> {
     ? "Add ClerkProvider, wrap app root, and add auth header"
     : "Add ClerkProvider import and wrap app root";
 
-  return { path: entryPath, type: "modify", content: newContent, description };
-}
+  return { path: entryPath, type: "modify", content: newContent, description } satisfies FileAction;
+});
 
 export const reactVite: FrameworkScaffold = {
   name: "React (Vite)",
@@ -67,11 +71,11 @@ export const reactVite: FrameworkScaffold = {
 
   matches: (ctx) => ctx.framework.dep === "react",
 
-  async scaffold(ctx: ProjectContext): Promise<ScaffoldPlan> {
+  scaffold: Effect.fn("react.scaffold")(function* (ctx: ProjectContext) {
     const actions: FileAction[] = [];
     const postInstructions: string[] = [];
 
-    const entryAction = await scaffoldEntry(ctx);
+    const entryAction = yield* scaffoldEntry(ctx);
     if (entryAction) {
       actions.push(entryAction);
     } else {
@@ -84,6 +88,6 @@ export const reactVite: FrameworkScaffold = {
       `Ensure ${ctx.framework.envVar} is set in your ${ctx.envFile} (pulled via \`clerk env pull\`)`,
     );
 
-    return { actions, postInstructions };
-  },
+    return { actions, postInstructions } satisfies ScaffoldPlan;
+  }),
 };

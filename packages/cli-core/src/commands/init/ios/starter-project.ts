@@ -1,5 +1,5 @@
-import { mkdir, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { Effect, FileSystem } from "effect";
+import { InitStepError } from "../../../lib/errors.ts";
 import { createFile } from "./files.ts";
 import { STARTER_VIEW, starterApp } from "./starter.ts";
 
@@ -395,18 +395,17 @@ export function starterProjectFiles(project: StarterProject): Record<string, str
  * Writes a new starter into `directory`, which must not exist yet. A failure removes the
  * partly written directory, so a retry starts clean.
  */
-export async function writeStarterProject(
+export const writeStarterProject = Effect.fn("ios.writeStarterProject")(function* (
   directory: string,
   project: StarterProject,
-): Promise<void> {
-  await mkdir(directory);
-  try {
-    for (const [path, content] of Object.entries(starterProjectFiles(project))) {
-      await mkdir(join(directory, dirname(path)), { recursive: true });
-      await createFile(directory, path, content);
-    }
-  } catch (error) {
-    await rm(directory, { recursive: true, force: true });
-    throw error;
-  }
-}
+) {
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.makeDirectory(directory).pipe(Effect.mapError((cause) => new InitStepError({ cause })));
+  yield* Effect.forEach(
+    Object.entries(starterProjectFiles(project)),
+    ([path, content]) => createFile(directory, path, content),
+    { discard: true },
+  ).pipe(
+    Effect.onError(() => Effect.ignore(fs.remove(directory, { recursive: true, force: true }))),
+  );
+});

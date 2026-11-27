@@ -10,7 +10,7 @@
  * command logic.
  *
  * House style every entry carries: backticks highlight commands and
- * identifiers (`lib/log.ts` renders them cyan), and a refusal names the
+ * identifiers (`startup/log.ts` renders them cyan), and a refusal names the
  * reason and a working alternative rather than just saying no.
  */
 /**
@@ -48,7 +48,7 @@ const linkForDashboard = (userId: string): string =>
 const claimForConfig = "run `clerk auth login` to claim it and use the full config document.";
 
 export const keylessCopy = {
-  // --- config payload validation (config/keyless.ts) ---
+  // --- config payload validation (config/keyless-groups.ts) ---
 
   unsupportedConfigKeys: (
     unknown: string[],

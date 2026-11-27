@@ -1,277 +1,237 @@
-import { test, expect, describe, beforeEach, afterEach, spyOn, mock } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { _setConfigDir, setProfile } from "../../lib/config.ts";
-import { credentialStoreStubs, gitStubs, stubFetch, useCaptureLog } from "../../test/lib/stubs.ts";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Exit } from "effect";
+import { captureUi, useCaptureLog } from "../../test/lib/stubs.ts";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import {
+  failureOf,
+  fakePlatform,
+  jsonResponse,
+  notARepo,
+  type RecordedRequest,
+} from "../../test/lib/platform.ts";
+import { _resetMode } from "../../startup/mode.ts";
+import { _setConfigDir, type Profile } from "../../startup/config.ts";
+import { toFailure } from "../../lib/errors.ts";
+import { configSchemaProgram } from "./schema.ts";
 
-mock.module("../../lib/credential-store.ts", () => credentialStoreStubs);
-mock.module("../../lib/git.ts", () => gitStubs);
+const CONFIG_DIR = "/fake-clerk";
+const CONFIG_PATH = `${CONFIG_DIR}/config.json`;
+const CWD = "/project";
+const PLAPI_URL = "https://test-api.clerk.com";
 
-describe("config schema", () => {
-  const originalEnv = { ...process.env };
-  const originalFetch = globalThis.fetch;
-  let tempDir: string;
-  let logSpy: ReturnType<typeof spyOn>;
-  let errorSpy: ReturnType<typeof spyOn>;
-  let exitSpy: ReturnType<typeof spyOn>;
-  const captured = useCaptureLog();
+const SCHEMA = {
+  type: "object",
+  properties: {
+    session: { type: "object", properties: { lifetime: { type: "integer" } } },
+  },
+};
 
-  const mockSchema = {
-    type: "object",
-    properties: {
-      session: {
-        type: "object",
-        properties: { lifetime: { type: "integer" } },
-      },
+const devProfile: Profile = {
+  workspaceId: "org_1",
+  appId: "app_1",
+  instances: { development: "ins_dev", production: "ins_prod" },
+};
+
+const APPLICATION = {
+  application_id: "app_1",
+  instances: [
+    { instance_id: "ins_dev", environment_type: "development", publishable_key: "pk_test_1" },
+  ],
+};
+
+function respondDefault(request: RecordedRequest): Response | undefined {
+  const { pathname } = new URL(request.url);
+  if (pathname === "/v1/platform/applications/app_1") return jsonResponse(APPLICATION);
+  if (pathname.endsWith("/config/schema")) return jsonResponse(SCHEMA);
+  return undefined;
+}
+
+interface RunOptions {
+  readonly profiles?: Record<string, Profile>;
+  /** Contents of the project's `.env`. */
+  readonly envFile?: string;
+  /** Whether `CLERK_PLATFORM_API_KEY` is set. */
+  readonly apiKey?: boolean;
+  readonly respond?: (request: RecordedRequest) => Response | undefined;
+  readonly mode?: "human" | "agent";
+}
+
+async function runSchema(
+  options: { app?: string; instance?: string; output?: string; keys?: string[] } = {},
+  { profiles, envFile, apiKey = true, respond = respondDefault, mode = "human" }: RunOptions = {},
+) {
+  const platform = fakePlatform({
+    env: {
+      CLERK_PLATFORM_API_URL: PLAPI_URL,
+      ...(apiKey && { CLERK_PLATFORM_API_KEY: "ak_test_key" }),
     },
-  };
+    files: {
+      ...(profiles && { [CONFIG_PATH]: JSON.stringify({ profiles }) }),
+      ...(envFile !== undefined && { [`${CWD}/.env`]: envFile }),
+    },
+    respond,
+    spawn: notARepo,
+  });
+  const exit = await runCommandEffect(
+    configSchemaProgram({ ...options, cwd: CWD }),
+    platform.layer,
+    mode,
+  );
+  return { exit, files: platform.files, requests: platform.requests };
+}
 
-  beforeEach(async () => {
-    tempDir = await mkdtemp(join(tmpdir(), "clerk-config-schema-test-"));
-    _setConfigDir(tempDir);
-    process.env.CLERK_PLATFORM_API_KEY = "test_key";
-    process.env.CLERK_PLATFORM_API_URL = "https://test-api.clerk.com";
+const reportedFailureOf = <A, E>(exit: Exit.Exit<A, E>) => toFailure(failureOf(exit));
 
-    logSpy = spyOn(console, "log").mockImplementation(() => {});
-    errorSpy = spyOn(console, "error").mockImplementation(() => {});
-    exitSpy = spyOn(process, "exit").mockImplementation(() => {
-      throw new Error("process.exit");
-    });
-    stubFetch(async () => new Response(JSON.stringify(mockSchema), { status: 200 }));
+describe("config schema (Effect)", () => {
+  const captured = useCaptureLog();
+  let uiCapture: ReturnType<typeof captureUi>;
+
+  beforeEach(() => {
+    _setConfigDir(CONFIG_DIR);
+    uiCapture = captureUi();
+    uiCapture.install();
   });
 
-  afterEach(async () => {
+  afterEach(() => {
+    uiCapture.teardown();
     _setConfigDir(undefined);
-    process.env = { ...originalEnv };
-    globalThis.fetch = originalFetch;
-    logSpy.mockRestore();
-    errorSpy.mockRestore();
-    exitSpy.mockRestore();
-    await rm(tempDir, { recursive: true, force: true });
+    _resetMode();
   });
 
-  async function runConfigSchema(
-    options: { app?: string; instance?: string; output?: string; keys?: string[] } = {},
-  ) {
-    const { configSchema } = await import("./schema.ts");
-    return configSchema(options);
-  }
+  test("prints the schema JSON to stdout for the linked development instance", async () => {
+    const { exit, requests } = await runSchema({}, { profiles: { [CWD]: devProfile } });
 
-  test("errors when no profile is linked", async () => {
-    await expect(runConfigSchema()).rejects.toThrow("No Clerk project linked");
+    expect(Exit.isSuccess(exit)).toBe(true);
+    expect(captured.out).toBe(JSON.stringify(SCHEMA, null, 2));
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+      `GET ${PLAPI_URL}/v1/platform/applications/app_1/instances/ins_dev/config/schema`,
+    ]);
+    expect(uiCapture.out).toContain("Fetching configuration schema");
   });
 
-  test("errors when CLERK_PLATFORM_API_KEY is missing", async () => {
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-    delete process.env.CLERK_PLATFORM_API_KEY;
+  test("says which instance it is pulling from", async () => {
+    await runSchema({ instance: "prod" }, { profiles: { [CWD]: devProfile } });
 
-    await expect(runConfigSchema()).rejects.toThrow("Not authenticated");
-  });
-
-  test("prints schema JSON to stdout by default", async () => {
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await runConfigSchema();
-    expect(captured.out).toBe(JSON.stringify(mockSchema, null, 2));
-  });
-
-  test("supports --app without a linked profile", async () => {
-    const mockApp = {
-      application_id: "app_1",
-      instances: [{ instance_id: "ins_dev", environment_type: "development" }],
-    };
-
-    stubFetch(async (input) => {
-      const url = input.toString();
-      if (url.includes("/instances/") && url.includes("/config")) {
-        return new Response(JSON.stringify(mockSchema), { status: 200 });
-      }
-      if (url.includes("/v1/platform/applications/app_1")) {
-        return new Response(JSON.stringify(mockApp), { status: 200 });
-      }
-      throw new Error(`Unexpected fetch: ${url}`);
-    });
-
-    await runConfigSchema({ app: "app_1" });
-    expect(captured.out).toBe(JSON.stringify(mockSchema, null, 2));
-  });
-
-  test("writes schema to file with --output", async () => {
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-    const outFile = join(tempDir, "schema.json");
-
-    await runConfigSchema({ output: outFile });
-    const written = await Bun.file(outFile).json();
-    expect(written).toEqual(mockSchema);
-    expect(captured.err).toContain("Schema written to");
-  });
-
-  test("shows which environment is being pulled", async () => {
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await runConfigSchema();
-    expect(captured.err).toContain("Pulling config schema from app_1 (development)...");
-  });
-
-  test("shows production label when --instance prod", async () => {
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev", production: "ins_prod" },
-    });
-
-    await runConfigSchema({ instance: "prod" });
     expect(captured.err).toContain("Pulling config schema from app_1 (production)...");
   });
 
-  test("uses development instance by default", async () => {
-    let requestedUrl = "";
-    stubFetch(async (input) => {
-      requestedUrl = input.toString();
-      return new Response(JSON.stringify(mockSchema), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev", production: "ins_prod" },
-    });
-
-    await runConfigSchema();
-    expect(requestedUrl).toContain("/instances/ins_dev/");
-  });
-
-  test("--instance prod targets production instance", async () => {
-    let requestedUrl = "";
-    stubFetch(async (input) => {
-      requestedUrl = input.toString();
-      return new Response(JSON.stringify(mockSchema), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev", production: "ins_prod" },
-    });
-
-    await runConfigSchema({ instance: "prod" });
-    expect(requestedUrl).toContain("/instances/ins_prod/");
-  });
-
-  test("--instance with literal ID passes through", async () => {
-    let requestedUrl = "";
-    stubFetch(async (input) => {
-      requestedUrl = input.toString();
-      return new Response(JSON.stringify(mockSchema), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await runConfigSchema({ instance: "ins_custom_123" });
-    expect(requestedUrl).toContain("/instances/ins_custom_123/");
-  });
-
-  test("passes --keys to API as query params", async () => {
-    let requestedUrl = "";
-    stubFetch(async (input) => {
-      requestedUrl = input.toString();
-      return new Response(JSON.stringify(mockSchema), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await runConfigSchema({ keys: ["session", "auth_email"] });
-    expect(requestedUrl).toContain("keys=session");
-    expect(requestedUrl).toContain("keys=auth_email");
-    expect(requestedUrl).toContain("/config/schema");
-  });
-
-  test("splits comma-separated --keys into individual params", async () => {
-    let requestedUrl = "";
-    stubFetch(async (input) => {
-      requestedUrl = input.toString();
-      return new Response(JSON.stringify(mockSchema), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await runConfigSchema({ keys: ["session,auth_email"] });
-    expect(requestedUrl).toContain("/config/schema");
-    expect(requestedUrl).toContain("keys=session");
-    expect(requestedUrl).toContain("keys=auth_email");
-  });
-
-  test("trims whitespace from comma-separated --keys", async () => {
-    let requestedUrl = "";
-    stubFetch(async (input) => {
-      requestedUrl = input.toString();
-      return new Response(JSON.stringify(mockSchema), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await runConfigSchema({ keys: ["session, auth_email"] });
-    expect(requestedUrl).toContain("/config/schema");
-    expect(requestedUrl).toContain("keys=session");
-    expect(requestedUrl).toContain("keys=auth_email");
-    expect(requestedUrl).not.toContain("keys=+");
-    expect(requestedUrl).not.toContain("keys=%20");
-  });
-
-  test("errors when production instance not configured", async () => {
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await expect(runConfigSchema({ instance: "prod" })).rejects.toThrow(
-      "No production instance configured",
+  test("--instance with a literal ID passes through", async () => {
+    const { requests } = await runSchema(
+      { instance: "ins_custom_123" },
+      { profiles: { [CWD]: devProfile } },
     );
+
+    expect(requests[0]!.url).toContain("/instances/ins_custom_123/config/schema");
   });
 
-  test("handles API errors gracefully", async () => {
-    stubFetch(async () => new Response("Unauthorized", { status: 401 }));
+  test("--keys become repeated query params, split on commas and trimmed", async () => {
+    const { requests } = await runSchema(
+      { keys: ["session, auth_email"] },
+      { profiles: { [CWD]: devProfile } },
+    );
 
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
+    expect(new URL(requests[0]!.url).searchParams.getAll("keys")).toEqual([
+      "session",
+      "auth_email",
+    ]);
+  });
+
+  test("--app works without a linked profile", async () => {
+    const { requests } = await runSchema({ app: "app_1" });
+
+    expect(captured.out).toBe(JSON.stringify(SCHEMA, null, 2));
+    expect(requests.map((r) => new URL(r.url).pathname)).toEqual([
+      "/v1/platform/applications/app_1",
+      "/v1/platform/applications/app_1/instances/ins_dev/config/schema",
+    ]);
+  });
+
+  test("--output writes the schema to a file instead of stdout", async () => {
+    const { files } = await runSchema(
+      { output: "/out/schema.json" },
+      { profiles: { [CWD]: devProfile } },
+    );
+
+    expect(files["/out/schema.json"]).toBe(JSON.stringify(SCHEMA, null, 2) + "\n");
+    expect(captured.out).toBe("");
+    expect(captured.err).toContain("Schema written to /out/schema.json");
+  });
+
+  test("an API error fails with the fetch context", async () => {
+    const { exit } = await runSchema(
+      {},
+      {
+        profiles: { [CWD]: devProfile },
+        respond: () => new Response("Unauthorized", { status: 401 }),
+      },
+    );
+
+    expect(reportedFailureOf(exit)).toMatchObject({
+      status: 401,
+      context: "Failed to fetch config schema",
     });
+  });
 
-    await expect(runConfigSchema()).rejects.toThrow("Unauthorized");
+  test("errors when no profile is linked", async () => {
+    const { exit } = await runSchema();
+
+    expect(reportedFailureOf(exit)).toMatchObject({
+      message: expect.stringContaining("No Clerk project linked"),
+      code: "not_linked",
+    });
+  });
+
+  test("errors when not authenticated", async () => {
+    const { exit } = await runSchema({}, { profiles: { [CWD]: devProfile }, apiKey: false });
+
+    expect(reportedFailureOf(exit)).toMatchObject({
+      message: expect.stringContaining("Not authenticated"),
+    });
+  });
+
+  /** Answers GET /v1/instance with this `workspace_id`. */
+  const workspace =
+    (workspaceId: string | null) =>
+    (request: RecordedRequest): Response | undefined =>
+      new URL(request.url).pathname === "/v1/instance"
+        ? jsonResponse({ object: "instance", id: "ins_1", workspace_id: workspaceId })
+        : undefined;
+
+  test("a keyless project is told the schema needs a claimed application", async () => {
+    const { exit, requests } = await runSchema(
+      {},
+      { envFile: "CLERK_SECRET_KEY=sk_test_keyless\n", apiKey: false, respond: workspace(null) },
+    );
+
+    expect(reportedFailureOf(exit)).toMatchObject({
+      message: expect.stringContaining("Config schema is only available for a claimed application"),
+      code: "auth_required",
+    });
+    // The refusal reads the instance once, to word itself; nothing else is sent.
+    expect(requests.map((r) => `${r.method} ${new URL(r.url).pathname}`)).toEqual([
+      "GET /v1/instance",
+    ]);
+  });
+
+  test("a claimed application reached by its secret key is pointed at the account", async () => {
+    const { exit } = await runSchema(
+      {},
+      {
+        envFile: "CLERK_SECRET_KEY=sk_test_keyless\n",
+        apiKey: false,
+        respond: workspace("org_123"),
+      },
+    );
+
+    const { message } = reportedFailureOf(exit) as { message: string };
+    expect(message).toContain("a secret key can't read the config schema");
+    expect(message).not.toContain("unclaimed");
+  });
+
+  test("agent mode prints the JSON with no frame", async () => {
+    await runSchema({}, { profiles: { [CWD]: devProfile }, mode: "agent" });
+
+    expect(captured.out).toBe(JSON.stringify(SCHEMA, null, 2));
+    expect(uiCapture.out).toBe("");
   });
 });

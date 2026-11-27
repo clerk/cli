@@ -1,10 +1,8 @@
 import { test, expect, describe } from "bun:test";
-import { CliError, ERROR_CODE, EXIT_CODE } from "./errors.ts";
 import {
   buildCreateUserPayload,
-  buildUpdateUserPayload,
+  formatUserChoice,
   mergeUsersPayload,
-  parseUsersPayload,
   redactUsersDisplayPayload,
 } from "./users.ts";
 
@@ -23,13 +21,6 @@ describe("users helpers", () => {
     });
   });
 
-  test("buildUpdateUserPayload maps update flags to Clerk API fields", () => {
-    expect(buildUpdateUserPayload({ firstName: "Alice", externalId: "ext_123" })).toEqual({
-      first_name: "Alice",
-      external_id: "ext_123",
-    });
-  });
-
   test("mergeUsersPayload lets curated flags override JSON payload fields", () => {
     expect(
       mergeUsersPayload({ first_name: "Json" }, buildCreateUserPayload({ firstName: "Flag" })),
@@ -37,38 +28,6 @@ describe("users helpers", () => {
       first_name: "Flag",
     });
   });
-
-  test("parseUsersPayload returns the parsed object for a valid JSON string", () => {
-    expect(parseUsersPayload('{"email_address":["alice@example.com"]}')).toEqual({
-      email_address: ["alice@example.com"],
-    });
-  });
-
-  test("parseUsersPayload rejects invalid JSON with an invalid_json CliError", () => {
-    let error: unknown;
-    try {
-      parseUsersPayload("not json");
-    } catch (caught) {
-      error = caught;
-    }
-    expect(error).toBeInstanceOf(CliError);
-    expect((error as CliError).code).toBe(ERROR_CODE.INVALID_JSON);
-    expect((error as CliError).exitCode).toBe(EXIT_CODE.USAGE);
-  });
-
-  test.each(['["email@example.com"]', '"just a string"', "42", "null"])(
-    "parseUsersPayload rejects non-object JSON: %s",
-    (input) => {
-      let error: unknown;
-      try {
-        parseUsersPayload(input);
-      } catch (caught) {
-        error = caught;
-      }
-      expect(error).toBeInstanceOf(CliError);
-      expect((error as CliError).code).toBe(ERROR_CODE.INVALID_JSON);
-    },
-  );
 
   test("redactUsersDisplayPayload masks passwords, codes, and private/unsafe metadata", () => {
     expect(
@@ -98,5 +57,33 @@ describe("users helpers", () => {
     ).toEqual({
       users: [{ password: "[REDACTED]" }, { password: "[REDACTED]" }],
     });
+  });
+});
+
+describe("formatUserChoice", () => {
+  test.each([
+    [
+      "name + email + id",
+      {
+        id: "user_1",
+        first_name: "Alice",
+        last_name: "Smith",
+        email_addresses: [{ email_address: "a@example.com" }],
+      },
+      "Alice Smith (a@example.com) — user_1",
+    ],
+    [
+      "the username when there is no name",
+      { id: "user_4", username: "alice", email_addresses: [{ email_address: "a@example.com" }] },
+      "alice (a@example.com) — user_4",
+    ],
+    [
+      "the email when there is no name or username",
+      { id: "user_2", email_addresses: [{ email_address: "b@example.com" }] },
+      "b@example.com (b@example.com) — user_2",
+    ],
+    ["the user ID when there is no name or email", { id: "user_3" }, "user_3 (no email) — user_3"],
+  ])("renders %s", (_label, user, expected) => {
+    expect(formatUserChoice(user)).toBe(expected);
   });
 });

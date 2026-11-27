@@ -9,9 +9,9 @@
  * as the writes do.
  */
 
-import { bapiRequest } from "../../../lib/bapi.ts";
-import { CliError } from "../../../lib/errors.ts";
-import type { SpinnerControls } from "../../../lib/spinner.ts";
+import { Effect } from "effect";
+import { Bapi } from "../../../lib/bapi.ts";
+import { MigrateError } from "../../../lib/errors.ts";
 import { retryOn429 } from "./retry.ts";
 import type { ApiScheduler } from "./scheduler.ts";
 
@@ -44,70 +44,66 @@ export function batch<T>(items: T[], size: number): T[][] {
 }
 
 /** Every user matching any of `values` on `filter`. */
-export async function lookupUsers(options: {
+export const lookupUsers = Effect.fn("migrate.lookupUsers")(function* (options: {
   filter: LookupFilter;
   values: string[];
   secretKey: string;
   schedule: ApiScheduler;
-  spinner?: SpinnerControls;
+  /** Relabels the spinner the lookups run under. */
+  update?: (message: string) => Effect.Effect<void>;
   label?: string;
   /**
    * A count shared by lookups run at once, so the spinner only climbs. Each
    * adds its batches to `total` before its first request goes out.
    */
   progress?: { done: number; total: number };
-}): Promise<LookedUpUser[]> {
+}) {
+  const bapi = yield* Bapi;
   const batches = batch([...new Set(options.values)], LOOKUP_BATCH);
   const progress = options.progress ?? { done: 0, total: 0 };
   progress.total += batches.length;
 
-  const pages = await Promise.all(
-    batches.map(async (values) => {
-      const params = new URLSearchParams();
-      params.set("limit", String(LOOKUP_BATCH));
-      // BAPI reads a leading `-` on an `external_id` as "exclude" and strips a
-      // leading `+`, so an explicit `+` keeps a source ID like `-abc` literal.
-      for (const value of values) {
-        params.append(options.filter, options.filter === "external_id" ? `+${value}` : value);
-      }
+  const lookupBatch = Effect.fn("migrate.lookupBatch")(function* (values: string[]) {
+    const params = new URLSearchParams();
+    params.set("limit", String(LOOKUP_BATCH));
+    // BAPI reads a leading `-` on an `external_id` as "exclude" and strips a
+    // leading `+`, so an explicit `+` keeps a source ID like `-abc` literal.
+    for (const value of values) {
+      params.append(options.filter, options.filter === "external_id" ? `+${value}` : value);
+    }
 
-      const found: LookedUpUser[] = [];
-      for (;;) {
-        // A 429 pauses every lookup still queued, as on import.
-        const response = await retryOn429(
-          async () =>
-            options.schedule(async () =>
-              bapiRequest({
-                method: "GET",
-                path: `/v1/users?${params.toString()}`,
-                secretKey: options.secretKey,
-              }),
-            ),
-          { onRetry: ({ delaySeconds }) => options.schedule.pause(delaySeconds * 1000) },
-        );
-        const page = Array.isArray(response.body) ? (response.body as LookedUpUser[]) : [];
-        found.push(...page);
-        const last = page.at(-1)?.id;
-        if (page.length < LOOKUP_BATCH || typeof last !== "string") break;
-        // A cursor that does not move would page forever, and stopping there
-        // would pass a short lookup off as complete.
-        if (params.get("starting_after") === last) {
-          throw new CliError(
-            "Clerk returned the same page of users twice, so the lookup can't finish",
-          );
-        }
-        params.set("starting_after", last);
+    const found: LookedUpUser[] = [];
+    for (;;) {
+      const path = `/v1/users?${params.toString()}`;
+      // A 429 pauses every lookup still queued, as on import.
+      const body = yield* retryOn429(options.schedule(bapi.get(path, options.secretKey)), {
+        onRetry: ({ delaySeconds }) => options.schedule.pause(delaySeconds * 1000),
+      });
+      const page = Array.isArray(body) ? (body as LookedUpUser[]) : [];
+      found.push(...page);
+      const last = page.at(-1)?.id;
+      if (page.length < LOOKUP_BATCH || typeof last !== "string") break;
+      // A cursor that does not move would page forever, and stopping there
+      // would pass a short lookup off as complete.
+      if (params.get("starting_after") === last) {
+        return yield* new MigrateError({
+          message: "Clerk returned the same page of users twice, so the lookup can't finish",
+        });
       }
-      progress.done++;
-      options.spinner?.update(
+      params.set("starting_after", last);
+    }
+    progress.done++;
+    if (options.update) {
+      yield* options.update(
         `${options.label ?? "Looking up users"}: ${progress.done}/${progress.total}`,
       );
-      return found;
-    }),
-  );
+    }
+    return found;
+  });
 
+  const pages = yield* Effect.forEach(batches, lookupBatch, { concurrency: "unbounded" });
   return pages.flat().filter((user) => typeof user.id === "string");
-}
+});
 
 /**
  * The `private_metadata` key every import create carries: the ID of the run
@@ -127,14 +123,14 @@ export type SourceUser = { sourceId: string; clerkId: string };
  * instance, and `undo` leaves it alone. That includes a create from a run
  * recorded before the marker existed.
  */
-export async function findInFlight(options: {
+export const findInFlight = Effect.fn("migrate.findInFlight")(function* (options: {
   runId: string;
   sourceIds: string[];
   secretKey: string;
   schedule: ApiScheduler;
-}): Promise<SourceUser[]> {
-  if (options.sourceIds.length === 0) return [];
-  const found = await lookupUsers({
+}) {
+  if (options.sourceIds.length === 0) return [] as SourceUser[];
+  const found = yield* lookupUsers({
     filter: "external_id",
     values: options.sourceIds,
     secretKey: options.secretKey,
@@ -148,5 +144,5 @@ export async function findInFlight(options: {
         wanted.has(user.external_id) &&
         user.private_metadata?.[RUN_MARKER_KEY] === options.runId,
     )
-    .map((user) => ({ sourceId: user.external_id as string, clerkId: user.id }));
-}
+    .map((user): SourceUser => ({ sourceId: user.external_id as string, clerkId: user.id }));
+});

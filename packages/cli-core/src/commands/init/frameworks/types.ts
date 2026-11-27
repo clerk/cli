@@ -1,5 +1,7 @@
-import type { FrameworkInfo } from "../../../lib/framework.js";
-import type { PackageManager } from "../../../lib/package-manager.js";
+import type { Effect, FileSystem } from "effect";
+import type { ProjectFileError } from "../../../lib/errors.js";
+import type { FrameworkInfo } from "../../../startup/framework.js";
+import type { PackageManager } from "../../../startup/package-manager.js";
 
 export interface ProjectContext {
   cwd: string;
@@ -20,6 +22,8 @@ export interface ProjectContext {
   i18nLocaleDir?: string;
   /** When true, the project was created via bootstrap (empty repo). Scaffolders may add starter UI. */
   isBootstrap?: boolean;
+  /** When true, this is an iOS project on a host that can drive Xcode, so init sets it up natively. */
+  xcode?: boolean;
   /** The `clerk init` an agent runs after choosing an application, with this run's native setup options. */
   nativeContinuation?: string;
   /** Why native setup refused this project, when init fell back to the manual steps and the env file. */
@@ -38,6 +42,11 @@ export interface ScaffoldPlan {
   additionalDeps?: string[];
 }
 
+/**
+ * A framework scaffolder. Context enrichment and planning are Effect programs
+ * reading the project through the platform FileSystem; scaffolders only plan,
+ * and `clerk init` writes the plan.
+ */
 export interface FrameworkScaffold {
   name: string;
   /** The npm dependency name this scaffolder targets (e.g., "next", "react", "astro"). */
@@ -49,6 +58,8 @@ export interface FrameworkScaffold {
   /** Return true if this scaffolder handles the given project context. */
   matches(ctx: ProjectContext): boolean;
   /** Populate framework-specific fields on the context before scaffolding. */
-  enrichContext?(ctx: ProjectContext): Promise<void>;
-  scaffold(ctx: ProjectContext): Promise<ScaffoldPlan>;
+  enrichContext?(ctx: ProjectContext): Effect.Effect<void, ProjectFileError, FileSystem.FileSystem>;
+  scaffold(
+    ctx: ProjectContext,
+  ): Effect.Effect<ScaffoldPlan, ProjectFileError, FileSystem.FileSystem>;
 }

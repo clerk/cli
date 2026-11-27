@@ -9,11 +9,12 @@
  * usage error naming what to pass instead.
  */
 
-import { select } from "../../startup/listage.ts";
-import { log } from "../../lib/log.ts";
-import { password, text } from "../../lib/prompts.ts";
+import { existsSync } from "node:fs";
+import { Effect } from "effect";
+import { Log } from "../../lib/log.ts";
+import { Prompts } from "../../lib/prompts.ts";
 import { MAX_SCRYPT_COST } from "./lib/firebase-hash.ts";
-import { fileExists, getFileType } from "./lib/transform.ts";
+import { getFileType, resolveImportFilePath } from "./lib/transform.ts";
 import { sources } from "./sources/registry.ts";
 import type { FirebaseHashConfig } from "./types.ts";
 
@@ -24,8 +25,8 @@ function hint(description: string): string {
 }
 
 /** Asks which platform the file came from. Built from the registry. */
-export async function promptForSource(): Promise<string> {
-  return select<string>({
+export const promptForSource = Effect.fn("migrate.promptForSource")(function* () {
+  return yield* (yield* Prompts).select<string>({
     message: "Which platform did this file come from?",
     choices: sources.map((entry) => ({
       name: entry.label,
@@ -33,25 +34,27 @@ export async function promptForSource(): Promise<string> {
       description: hint(entry.description),
     })),
   });
-}
+});
 
-/** Asks for the file to import. */
-export async function promptForFile(): Promise<string> {
-  const answer = await text({
+/** Asks for the file to import, resolved against `cwd`. */
+export const promptForFile = Effect.fn("migrate.promptForFile")(function* (cwd: string) {
+  const answer = yield* (yield* Prompts).text({
     message: "Path to the exported user file (JSON or CSV)",
     validate: (value) => {
       const file = value?.trim();
       if (!file) return "A file path is required";
-      if (!fileExists(file)) return `File not found: ${file}`;
+      // The prompt validates as the user answers, which leaves no room for an
+      // effect; the file is read through the platform filesystem afterwards.
+      if (!existsSync(resolveImportFilePath(file, cwd))) return `File not found: ${file}`;
       if (!getFileType(file)) return "Provide a .json or .csv file";
       return undefined;
     },
   });
   return answer.trim();
-}
+});
 
-async function askNumber(label: string): Promise<number> {
-  const answer = await text({
+const askNumber = Effect.fn("migrate.askNumber")(function* (label: string) {
+  const answer = yield* (yield* Prompts).text({
     message: label,
     validate: (value) => {
       // Clerk refuses a cost above 16: caught here, not after all four answers.
@@ -62,7 +65,7 @@ async function askNumber(label: string): Promise<number> {
     },
   });
   return Number(answer.trim());
-}
+});
 
 /**
  * Collects Firebase's four hash parameters.
@@ -71,30 +74,33 @@ async function askNumber(label: string): Promise<number> {
  * nothing. Pressing enter at the first leaves the config unset, which is
  * correct for an export with no password hashes.
  */
-export async function promptForFirebaseHashConfig(): Promise<FirebaseHashConfig | undefined> {
-  log.info(
-    "Firebase password hashes need the project's hash parameters. Find them in the Firebase console under Authentication → Users → (⋮) → Password hash parameters.",
-  );
-  log.info("Pass the four --firebase-* flags to skip these prompts on the next run.");
+export const promptForFirebaseHashConfig = Effect.fn("migrate.promptForFirebaseHashConfig")(
+  function* () {
+    const log = yield* Log;
+    const prompts = yield* Prompts;
+    yield* log.info(
+      "Firebase password hashes need the project's hash parameters. Find them in the Firebase console under Authentication → Users → (⋮) → Password hash parameters.",
+    );
+    yield* log.info("Pass the four --firebase-* flags to skip these prompts on the next run.");
 
-  // Masked: with the exported hashes and salts, the signer key is what lets
-  // anyone verify, or crack, the passwords offline.
-  const signerKey = (
-    await password({
+    // Masked: with the exported hashes and salts, the signer key is what lets
+    // anyone verify, or crack, the passwords offline.
+    const signerKey = (yield* prompts.password({
       message: "base64 signer key (leave blank if this export has no passwords)",
-    })
-  ).trim();
-  if (!signerKey) return undefined;
+    })).trim();
+    if (!signerKey) return undefined;
 
-  // Blank is a valid separator: some projects have none.
-  const saltSeparator = (
-    await text({ message: "base64 salt separator (leave blank if the project has none)" })
-  ).trim();
+    // Blank is a valid separator: some projects have none.
+    const saltSeparator = (yield* prompts.text({
+      message: "base64 salt separator (leave blank if the project has none)",
+    })).trim();
 
-  return {
-    base64_signer_key: signerKey,
-    base64_salt_separator: saltSeparator,
-    rounds: await askNumber("rounds"),
-    mem_cost: await askNumber("mem cost"),
-  };
-}
+    const config: FirebaseHashConfig = {
+      base64_signer_key: signerKey,
+      base64_salt_separator: saltSeparator,
+      rounds: yield* askNumber("rounds"),
+      mem_cost: yield* askNumber("mem cost"),
+    };
+    return config;
+  },
+);

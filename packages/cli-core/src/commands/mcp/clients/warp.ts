@@ -6,18 +6,23 @@
  * dialect with a bare `{ url }`; Warp opens the OAuth sign-in itself.
  */
 
-import { makeJsonClient, urlField } from "./make-client.ts";
-import { pathExists, userPath } from "./paths.ts";
+import { urlField } from "./descriptors.ts";
+import { userPath } from "./paths.ts";
+import type { McpClient } from "./types.ts";
 
-export const warpClient = makeJsonClient({
+export const warpClient: McpClient = {
   id: "warp",
   displayName: "Warp",
   scope: "user",
   activation: () =>
     "Restart Warp, then enable the server under `Settings → Agents → MCP servers` and sign in to Clerk in the browser window it opens.",
-  topKey: "mcpServers",
-  encode: (url) => ({ url }),
-  extractUrl: urlField("url"),
-  configPath: () => userPath(".warp", ".mcp.json"),
-  detect: async () => pathExists(userPath(".warp")),
-});
+  config: {
+    format: "json",
+    path: (paths) => userPath(paths, ".warp", ".mcp.json"),
+    topKey: ["mcpServers"],
+    encode: (url) => ({ url }),
+    extractUrl: urlField("url"),
+    writable: true,
+  },
+  detectDir: (paths) => userPath(paths, ".warp"),
+};

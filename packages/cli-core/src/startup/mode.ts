@@ -1,4 +1,4 @@
-import { type EnvLike, isCodexEnv } from "../lib/env-signals.ts";
+import { type EnvLike, isCodexEnv } from "./env-signals.ts";
 
 export type Mode = "human" | "agent";
 

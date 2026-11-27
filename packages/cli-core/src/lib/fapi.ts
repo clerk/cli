@@ -1,13 +1,21 @@
 /**
- * Frontend API (FAPI) client.
- * Thin HTTP wrapper for Clerk's Frontend API endpoints used by the interactive
- * users wizard. Sibling to lib/plapi.ts.
+ * Frontend API (FAPI) client, and the publishable key decoding that names an
+ * instance's FAPI host.
  */
 
 import type { UserSettingsJSON } from "@clerk/shared/types";
-import { normalizeBapiPath } from "./bapi-command.ts";
-import { CliError, FapiError, ERROR_CODE } from "./errors.ts";
-import { loggedFetch, type ApiResponse } from "./fetch.ts";
+import { Context, Effect, Layer } from "effect";
+import { type HttpMethod, HttpClientRequest } from "effect/http";
+import { FapiRequestError, FapiResponseError, InvalidKeyFormatError } from "./errors.ts";
+import {
+  ClerkHttpClient,
+  isOkStatus,
+  normalizeApiPath,
+  parseJsonOrText,
+  type PassthroughResponse,
+} from "./fetch.ts";
+
+export type { UserSettingsJSON };
 
 const PK_TEST_PREFIX = "pk_test_";
 const PK_LIVE_PREFIX = "pk_live_";
@@ -16,16 +24,24 @@ const PK_LIVE_PREFIX = "pk_live_";
  * The clerk-js client version FAPI's `/v1/environment` payload is shaped for.
  * Bump when consuming response fields introduced in a later major version.
  */
-export const CLERK_JS_API_VERSION = "6";
+const CLERK_JS_API_VERSION = "6";
 
-export type InstanceType = "development" | "production";
+type InstanceType = "development" | "production";
 
-export type DecodedPublishableKey = {
+type DecodedPublishableKey = {
   fapiHost: string;
   instanceType: InstanceType;
 };
 
-export function decodePublishableKey(pk: string): DecodedPublishableKey {
+const invalidKey = (detail: string) =>
+  Effect.fail(new InvalidKeyFormatError({ message: `Invalid publishable key format: ${detail}` }));
+
+/**
+ * The FAPI host and instance type a publishable key encodes.
+ */
+export const decodePublishableKey = (
+  pk: string,
+): Effect.Effect<DecodedPublishableKey, InvalidKeyFormatError> => {
   let instanceType: InstanceType;
   let encoded: string;
 
@@ -36,130 +52,135 @@ export function decodePublishableKey(pk: string): DecodedPublishableKey {
     instanceType = "production";
     encoded = pk.slice(PK_LIVE_PREFIX.length);
   } else {
-    throw new CliError("Invalid publishable key format: missing pk_test_ or pk_live_ prefix.", {
-      code: ERROR_CODE.INVALID_KEY_FORMAT,
-    });
+    return invalidKey("missing pk_test_ or pk_live_ prefix.");
   }
 
   let decoded: string;
   try {
     decoded = atob(encoded);
   } catch {
-    throw new CliError("Invalid publishable key format: not valid base64.", {
-      code: ERROR_CODE.INVALID_KEY_FORMAT,
-    });
+    return invalidKey("not valid base64.");
   }
 
-  if (!decoded.endsWith("$")) {
-    throw new CliError("Invalid publishable key format: decoded host missing $ terminator.", {
-      code: ERROR_CODE.INVALID_KEY_FORMAT,
-    });
-  }
+  if (!decoded.endsWith("$")) return invalidKey("decoded host missing $ terminator.");
 
   const host = decoded.slice(0, -1);
+  if (!/^[a-zA-Z0-9.-]+$/.test(host))
+    return invalidKey("decoded host contains invalid characters.");
 
-  if (!/^[a-zA-Z0-9.-]+$/.test(host)) {
-    throw new CliError(
-      "Invalid publishable key format: decoded host contains invalid characters.",
-      { code: ERROR_CODE.INVALID_KEY_FORMAT },
-    );
-  }
+  return Effect.succeed({ fapiHost: host, instanceType });
+};
 
-  return {
-    fapiHost: host,
-    instanceType,
-  };
-}
-
-export type { UserSettingsJSON };
-
-async function fapiFetch(method: "GET" | "POST", url: URL): Promise<Response> {
-  const response = await loggedFetch(url, { tag: "fapi", method });
-  if (!response.ok) {
-    throw await FapiError.fromResponse(response);
-  }
-  return response;
-}
-
-async function fapiFetchJson<T>(method: "GET" | "POST", url: URL): Promise<T> {
-  const response = await fapiFetch(method, url);
-  const text = await response.text();
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    throw new CliError(`FAPI returned non-JSON response from ${url.pathname}.`, {
-      code: ERROR_CODE.FAPI_ERROR,
-    });
-  }
-}
-
-export async function bootstrapDevBrowser(fapiHost: string): Promise<string> {
-  const url = new URL(`https://${fapiHost}/v1/dev_browser`);
-  const body = await fapiFetchJson<{ token?: unknown }>("POST", url);
-  if (typeof body.token !== "string" || body.token.length === 0) {
-    throw new CliError("Dev browser response did not include a token.", {
-      code: ERROR_CODE.FAPI_ERROR,
-    });
-  }
-  return body.token;
-}
-
-export async function fetchUserSettings(
-  fapiHost: string,
-  opts: { jwt?: string },
-): Promise<UserSettingsJSON> {
-  const url = new URL(`https://${fapiHost}/v1/environment`);
-  url.searchParams.set("_clerk_js_version", CLERK_JS_API_VERSION);
-  if (opts.jwt) {
-    url.searchParams.set("__clerk_db_jwt", opts.jwt);
-  }
-  const body = await fapiFetchJson<{ user_settings?: UserSettingsJSON }>("GET", url);
-  if (!body.user_settings) {
-    throw new CliError("FAPI environment response did not include user_settings.", {
-      code: ERROR_CODE.FAPI_ERROR,
-    });
-  }
-  return body.user_settings;
+/**
+ * Options for {@link Fapi} `request`.
+ */
+export interface FapiRequestOptions {
+  readonly method: HttpMethod.HttpMethod;
+  /** The path on the FAPI host, normalized under `/v1`. */
+  readonly path: string;
+  readonly fapiHost: string;
+  /** A JSON request body. */
+  readonly body?: string | undefined;
 }
 
 /**
- * Passthrough request used by `clerk api --fapi`. Unlike the typed helpers
- * above, this issues an arbitrary request against the instance's FAPI host and
- * returns the normalized response untouched. FAPI endpoints exposed here are
- * public, so no auth header is sent.
+ * Requests against an instance's Frontend API host. The endpoints used here
+ * are public, so no auth header is sent.
  */
-export async function fapiRequest(options: {
-  method: string;
-  path: string;
-  fapiHost: string;
-  body?: string;
-}): Promise<ApiResponse> {
-  const url = new URL(`https://${options.fapiHost}${normalizeBapiPath(options.path)}`);
-  if (!url.searchParams.has("_clerk_js_version")) {
-    url.searchParams.set("_clerk_js_version", CLERK_JS_API_VERSION);
-  }
+export class Fapi extends Context.Service<Fapi>()("clerk-cli/lib/Fapi", {
+  make: Effect.gen(function* () {
+    const client = (yield* ClerkHttpClient).client("fapi");
 
-  const headers: Record<string, string> = { Accept: "application/json" };
-  if (options.body) headers["Content-Type"] = "application/json";
+    // Debug logging lives in ClerkHttpClient; don't add it here.
+    const send = Effect.fn("Fapi.send")(function* (request: HttpClientRequest.HttpClientRequest) {
+      const response = yield* client.execute(request);
+      const text = yield* response.text;
+      const headers = { ...response.headers };
+      if (!isOkStatus(response)) {
+        return yield* new FapiRequestError({
+          status: response.status,
+          body: text,
+          url: request.url,
+          headers,
+        });
+      }
+      return { status: response.status, headers, text };
+    });
 
-  const response = await loggedFetch(url, {
-    tag: "fapi",
-    method: options.method,
-    headers,
-    body: options.body,
-  });
+    const sendJson = Effect.fn("Fapi.sendJson")(function* (method: "GET" | "POST", url: URL) {
+      const { text } = yield* send(HttpClientRequest.make(method)(url.toString()));
+      try {
+        return JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        return yield* new FapiResponseError({
+          message: `FAPI returned non-JSON response from ${url.pathname}.`,
+        });
+      }
+    });
 
-  if (!response.ok) {
-    throw await FapiError.fromResponse(response);
-  }
+    const bootstrapDevBrowser = Effect.fn("Fapi.bootstrapDevBrowser")(function* (fapiHost: string) {
+      const body = yield* sendJson("POST", new URL(`https://${fapiHost}/v1/dev_browser`));
+      if (typeof body.token !== "string" || body.token.length === 0) {
+        return yield* new FapiResponseError({
+          message: "Dev browser response did not include a token.",
+        });
+      }
+      return body.token;
+    });
 
-  const rawBody = await response.text();
-  let body: unknown;
-  try {
-    body = JSON.parse(rawBody);
-  } catch {
-    body = rawBody;
-  }
+    const userSettings = Effect.fn("Fapi.userSettings")(function* (
+      fapiHost: string,
+      opts: { readonly jwt?: string | undefined } = {},
+    ) {
+      const url = new URL(`https://${fapiHost}/v1/environment`);
+      url.searchParams.set("_clerk_js_version", CLERK_JS_API_VERSION);
+      if (opts.jwt) url.searchParams.set("__clerk_db_jwt", opts.jwt);
+      const body = yield* sendJson("GET", url);
+      if (!body.user_settings) {
+        return yield* new FapiResponseError({
+          message: "FAPI environment response did not include user_settings.",
+        });
+      }
+      return body.user_settings as UserSettingsJSON;
+    });
 
-  return { status: response.status, headers: response.headers, body, rawBody };
+    const request = Effect.fn("Fapi.request")(function* (options: FapiRequestOptions) {
+      const url = new URL(`https://${options.fapiHost}${normalizeApiPath(options.path)}`);
+      if (!url.searchParams.has("_clerk_js_version")) {
+        url.searchParams.set("_clerk_js_version", CLERK_JS_API_VERSION);
+      }
+      const base = HttpClientRequest.make(options.method)(url.toString()).pipe(
+        HttpClientRequest.acceptJson,
+      );
+      const { status, headers, text } = yield* send(
+        options.body ? HttpClientRequest.bodyText(base, options.body, "application/json") : base,
+      );
+      return {
+        status,
+        headers,
+        body: parseJsonOrText(text),
+        rawBody: text,
+      } satisfies PassthroughResponse;
+    });
+
+    return {
+      /**
+       * Start a development browser session on a development instance and
+       * answer its JWT, which development FAPI calls need.
+       */
+      bootstrapDevBrowser,
+      /**
+       * The instance's user settings from `/v1/environment`, read with the
+       * dev browser `jwt` on a development instance.
+       */
+      userSettings,
+      /**
+       * `method` on `path` against `fapiHost`, pinned to the clerk-js API
+       * version unless the path names one, answering the whole response.
+       */
+      request,
+    } as const;
+  }),
+}) {
+  static readonly layer: Layer.Layer<Fapi, never, ClerkHttpClient> = Layer.effect(this, this.make);
 }

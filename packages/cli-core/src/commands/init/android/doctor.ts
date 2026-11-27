@@ -1,22 +1,13 @@
-import { CliError, ERROR_CODE, errorMessage } from "../../../lib/errors.ts";
+import { Effect, Result } from "effect";
+import { ERROR_CODE } from "../../../startup/errors.ts";
+import { AndroidSetupError, failureMessage } from "../../../lib/errors.ts";
 import { maskCode } from "./gradle.ts";
-import {
-  debugKeystoreNote,
-  describeIdentity,
-  discoverIdentity,
-  readDebugKeystore,
-} from "./identity.ts";
+import { debugKeystoreNote, describeIdentity, discoverIdentity } from "./identity.ts";
 import { auditGoogleHealth, GOOGLE_GUIDE } from "./native-google.ts";
-import { auditRemote, nativeAPI, resolveInstance } from "./remote.ts";
+import { auditRemote, resolveInstance, type RemotePlan } from "./remote.ts";
 import { CLERK_ANDROID_MIN_SDK, sdkInstalled, type Check } from "./sdk.ts";
 import { KEY_RESOURCE } from "./project.ts";
-import {
-  describePreview,
-  prepareSetup,
-  usesUiArtifact,
-  type Dependencies,
-  type SetupOptions,
-} from "./workflow.ts";
+import { describePreview, prepareSetup, usesUiArtifact, type SetupOptions } from "./workflow.ts";
 
 /** The key the app passes to `Clerk.initialize`, when it's the resource or a string literal. */
 function configuredKey(
@@ -42,9 +33,9 @@ function configuredKey(
   };
 }
 
-export async function doctor(options: SetupOptions, dependencies: Dependencies = {}) {
+export const doctor = Effect.fn("android.doctor")(function* (options: SetupOptions) {
   // Diagnosis is GET-only, and never blocks on what setup would refuse to edit.
-  const preview = await prepareSetup(
+  const preview = yield* prepareSetup(
     // Google is read below, on its own; prepareSetup would refuse it without a remote.
     {
       ...options,
@@ -53,29 +44,25 @@ export async function doctor(options: SetupOptions, dependencies: Dependencies =
       readDebugKeystore: false,
       signInWithGoogle: undefined,
     },
-    dependencies,
   );
-  const api = dependencies.api ?? nativeAPI;
   const { inspection } = preview;
-  const identity = await discoverIdentity(
+  const identity = yield* discoverIdentity(
     inspection.selection,
     options.fingerprints,
-    options.readDebugKeystore === false ? false : (dependencies.debugKeystore ?? readDebugKeystore),
-    options.signal,
+    options.readDebugKeystore !== false,
   );
   preview.identity = identity;
-  const instance = options.remote ? await resolveInstance(options.remote, api) : undefined;
+  const instance = options.remote ? yield* resolveInstance(options.remote) : undefined;
   let remoteError: unknown;
-  if (instance)
-    try {
-      preview.remote = await auditRemote(
-        { ...instance, packageName: identity.applicationId, fingerprints: identity.fingerprints },
-        api,
-      );
-    } catch (error) {
-      options.signal?.throwIfAborted();
-      remoteError = error;
-    }
+  if (instance) {
+    const audited = yield* auditRemote({
+      ...instance,
+      packageName: identity.applicationId,
+      fingerprints: identity.fingerprints,
+    }).pipe(Effect.result);
+    if (Result.isSuccess(audited)) preview.remote = audited.success as RemotePlan;
+    else remoteError = audited.failure;
+  }
   const sdk = preview.sdk;
   const installed = sdkInstalled(inspection.dependencies, inspection.sdk);
   const checks: Check[] = [
@@ -206,10 +193,11 @@ export async function doctor(options: SetupOptions, dependencies: Dependencies =
             : "Build once to create the debug keystore, or pass --android-fingerprint to check a specific certificate.",
       });
   } else if (remoteError) {
-    const message = errorMessage(remoteError);
+    const message = failureMessage(remoteError);
     // A registration without this machine's fingerprint is a finding, not a failure to check.
     const blocked =
-      remoteError instanceof CliError && remoteError.code === ERROR_CODE.ANDROID_SETUP_BLOCKED;
+      remoteError instanceof AndroidSetupError &&
+      remoteError.code === ERROR_CODE.ANDROID_SETUP_BLOCKED;
     checks.push({
       name: "Native registration",
       status: blocked ? "fail" : "warn",
@@ -226,8 +214,16 @@ export async function doctor(options: SetupOptions, dependencies: Dependencies =
       remedy: "Run clerk link, then clerk doctor again.",
     });
   if (instance) {
-    try {
-      const google = await auditGoogleHealth(instance, dependencies.googleAPI);
+    const audited = yield* auditGoogleHealth(instance).pipe(Effect.result);
+    if (Result.isFailure(audited))
+      checks.push({
+        name: "Google connection",
+        status: "warn",
+        message: `Google provider settings could not be read: ${failureMessage(audited.failure)}`,
+        remedy: "Review them in the Clerk Dashboard; no settings were changed.",
+      });
+    else {
+      const google = audited.success;
       const enabled = google.current?.enabled === true && google.current.authenticatable;
       // Like the Apple check: Google matters when it was asked for or the UI artifact (which
       // renders a Google button) is in use. Otherwise Google being off is fine, and Google on
@@ -273,14 +269,6 @@ export async function doctor(options: SetupOptions, dependencies: Dependencies =
           message: `Not verifiable from here: Google Cloud must have an Android OAuth client for ${identity.applicationId} with the SHA-1 of each signing certificate${identity.debug.sha1 ? ` (debug: ${identity.debug.sha1})` : ""}.`,
           remedy: `Check APIs & Services > Credentials in Google Cloud Console; see ${GOOGLE_GUIDE}.`,
         });
-    } catch (error) {
-      options.signal?.throwIfAborted();
-      checks.push({
-        name: "Google connection",
-        status: "warn",
-        message: `Google provider settings could not be read: ${errorMessage(error)}`,
-        remedy: "Review them in the Clerk Dashboard; no settings were changed.",
-      });
     }
   }
   return {
@@ -290,4 +278,4 @@ export async function doctor(options: SetupOptions, dependencies: Dependencies =
     appIntegrationComplete: false,
     checks,
   };
-}
+});

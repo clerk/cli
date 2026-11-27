@@ -1,6 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { createIOSFixture } from "./test-helpers.ts";
 import { applyXCProjValue, parseXCProjSource, xcprojTargets } from "./xcproj.ts";
@@ -8,18 +6,16 @@ import { convertFixtureToXCProj } from "./setup-test-helpers.ts";
 import { applySetup, prepareSetup } from "./workflow.ts";
 import { sdkHealth } from "./sdk-health.ts";
 import { scaffoldSDK } from "./sdk.ts";
-import { inspectSelectedProject, type CommandRunner } from "./xcode.ts";
+import { runNative, type CommandRunner } from "./native-platform-test-helpers.ts";
+import { nativeProject } from "./native-project-test-helpers.ts";
+import { inspectSelectedProject } from "./xcode.ts";
 import { planAllCapabilities } from "./capabilities.ts";
 
-const roots: string[] = [];
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
 async function fixture(platform: "ios" | "macos") {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "clerk-xcproj-candidate-")));
-  roots.push(root);
-  await createIOSFixture(root, { platform, clerkSDK: false, includeKey: false });
-  await convertFixtureToXCProj(root, platform);
+  const project = nativeProject();
+  const { root } = project;
+  await createIOSFixture(root, { platform, clerkSDK: false, includeKey: false }, project);
+  await convertFixtureToXCProj(root, platform, project);
   const path = join(root, "MyApp.xcodeproj/project.xcproj");
   // Deliberately synthetic settings; verify-capabilities.ts exercises real Xcode.
   const run: CommandRunner = async (command) =>
@@ -45,13 +41,13 @@ async function fixture(platform: "ios" | "macos") {
     minimumVersion: "1.0.0",
     resolvePackages: false,
   };
-  return { root, path, options, run };
+  return { root, path, options, run, project };
 }
 
 for (const platform of ["ios", "macos"] as const)
   test(`${platform}: .xcproj SDK linkage preserves comments, pins, other targets, and rerun bytes`, async () => {
     const f = await fixture(platform);
-    let source = await readFile(f.path, "utf8");
+    let source = await f.project.read(f.path);
     const original = parseXCProjSource(source).root;
     const other = structuredClone((original.targets as any[])[0]);
     other.id = "OTHER";
@@ -60,12 +56,15 @@ for (const platform of ["ios", "macos"] as const)
       '"default-configuration"',
       '// keep this comment\n"default-configuration"',
     );
-    await writeFile(f.path, source);
-    const preview = await prepareSetup({ ...f.options, target: "MyApp" }, { run: f.run });
-    const result = await applySetup(preview);
+    await f.project.write(f.path, source);
+    const preview = await runNative(prepareSetup({ ...f.options, target: "MyApp" }), {
+      project: f.project,
+      run: f.run,
+    });
+    const result = await runNative(applySetup(preview), { project: f.project });
     expect(result.local).toBe("updated");
     expect(result.handoff.appIntegrationComplete).toBe(false);
-    const next = await readFile(f.path, "utf8");
+    const next = await f.project.read(f.path);
     expect(next).toContain("// keep this comment");
     const root = parseXCProjSource(next).root;
     expect((root.targets as any[])[1]).toEqual(other);
@@ -74,17 +73,20 @@ for (const platform of ["ios", "macos"] as const)
       xcprojTargets(root)[0]!.packageProductMembers.map((member) => member["product-name"]),
     ).toEqual(["ClerkKit", "ClerkKitUI"]);
     const pinned = applyXCProjValue(next, ["packages", 0, "version"], { version: "1.2.0" });
-    await writeFile(f.path, pinned);
-    const rerun = await prepareSetup({ ...f.options, target: "MyApp" }, { run: f.run });
+    await f.project.write(f.path, pinned);
+    const rerun = await runNative(prepareSetup({ ...f.options, target: "MyApp" }), {
+      project: f.project,
+      run: f.run,
+    });
     expect(rerun.sdk.type).toBe("skip");
     expect(rerun.sdkCheck.status).toBe("pass");
-    expect((await applySetup(rerun)).local).toBe("unchanged");
-    expect(await readFile(f.path, "utf8")).toBe(pinned);
+    expect((await runNative(applySetup(rerun), { project: f.project })).local).toBe("unchanged");
+    expect(await f.project.read(f.path)).toBe(pinned);
   });
 
 test(".xcproj version diagnosis catches obsolete pins and ranges without rewriting them", async () => {
   const f = await fixture("ios");
-  const preview = await prepareSetup(f.options, { run: f.run });
+  const preview = await runNative(prepareSetup(f.options), { project: f.project, run: f.run });
   const action = preview.sdk;
   if (action.type !== "modify") throw new Error("Expected SDK plan");
   for (const [version, expected] of [
@@ -97,20 +99,22 @@ test(".xcproj version diagnosis catches obsolete pins and ranges without rewriti
     const source = applyXCProjValue(action.content, ["packages", 0, "version"], version);
     expect(sdkHealth({ ...preview.inspection.input, projectSource: source }).status).toBe(expected);
     if (expected === "fail") {
-      await writeFile(f.path, source);
-      const obsolete = await prepareSetup(f.options, { run: f.run });
+      await f.project.write(f.path, source);
+      const obsolete = await runNative(prepareSetup(f.options), { project: f.project, run: f.run });
       expect(obsolete.sdk.type).toBe("skip");
       expect(
-        (await applySetup(obsolete)).handoff.remaining.some((item) => item.id === "sdk-version"),
+        (await runNative(applySetup(obsolete), { project: f.project })).handoff.remaining.some(
+          (item) => item.id === "sdk-version",
+        ),
       ).toBe(true);
-      expect(await readFile(f.path, "utf8")).toBe(source);
+      expect(await f.project.read(f.path)).toBe(source);
     }
   }
 });
 
 test(".xcproj ambiguous ownership and conditional links receive manual guidance", async () => {
   const f = await fixture("ios");
-  const preview = await prepareSetup(f.options, { run: f.run });
+  const preview = await runNative(prepareSetup(f.options), { project: f.project, run: f.run });
   if (preview.sdk.type !== "modify") throw new Error("Expected SDK plan");
   const input = {
     path: "MyApp.xcodeproj/project.xcproj",
@@ -148,22 +152,25 @@ test.each([
   "%s: .xcproj puts new entitlements in the target's member folder",
   async (platform, path, key) => {
     const f = await fixture(platform);
-    await writeFile(
+    await f.project.write(
       f.path,
       applyXCProjValue(
-        await readFile(f.path, "utf8"),
+        await f.project.read(f.path),
         ["targets", 0, "build-settings", "CODE_SIGN_ENTITLEMENTS"],
         undefined,
       ),
     );
-    await rm(join(f.root, "MyApp/MyApp.entitlements"));
-    const run: CommandRunner = async (command, root, signal) =>
-      (await f.run(command, root, signal)).replace('"MyApp/MyApp.entitlements"', '""');
-    const inspection = await inspectSelectedProject({ ...f.options, configuration: "Debug" }, run);
-    const plan = await planAllCapabilities(
-      inspection,
-      inspection.document.source,
-      "fixture.clerk.accounts.dev",
+    await f.project.remove(join(f.root, "MyApp/MyApp.entitlements"));
+    const run: CommandRunner = async (command, root) =>
+      (await f.run(command, root)).replace('"MyApp/MyApp.entitlements"', '""');
+    const dependencies = { project: f.project, run };
+    const inspection = await runNative(
+      inspectSelectedProject({ ...f.options, configuration: "Debug" }),
+      dependencies,
+    );
+    const plan = await runNative(
+      planAllCapabilities(inspection, inspection.document.source, "fixture.clerk.accounts.dev"),
+      dependencies,
     );
     expect(plan.actions.map((action) => [action.type, action.path])).toEqual([["create", path]]);
     expect(xcprojTargets(parseXCProjSource(plan.projectSource).root)[0]!.buildSettings[key]).toBe(

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CliError, EXIT_CODE } from "../lib/errors.ts";
+import { CliError, EXIT_CODE } from "./errors.ts";
 import { isExperimentEnabled, requireExperiment } from "./experimental.ts";
 
 describe("isExperimentEnabled", () => {

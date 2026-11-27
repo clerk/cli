@@ -1,9 +1,13 @@
-import { log } from "../../../lib/log.ts";
-import { green, red } from "../../../startup/color.ts";
-import { CliError, ERROR_CODE, errorMessage, throwUsageError } from "../../../lib/errors.ts";
-import { loggedFetch } from "../../../lib/fetch.ts";
-import { withSpinner } from "../../../lib/spinner.ts";
+import { Effect, Option } from "effect";
+import { FetchHttpClient, HttpClientRequest } from "effect/http";
+import { AgentsMcpError, failureMessage, UsageError } from "../../../lib/errors.ts";
+import { ClerkHttpClient } from "../../../lib/fetch.ts";
+import { Log } from "../../../lib/log.ts";
 import type { OAuthResource } from "../../../lib/plapi.ts";
+import { MainLayer, runCliEffect } from "../../../lib/runtime.ts";
+import { Output } from "../../../lib/ui.ts";
+import { green, red } from "../../../startup/color.ts";
+import { ERROR_CODE } from "../../../startup/errors.ts";
 import { protectedResourceMetadataUrl, sameResource } from "./resource-url.ts";
 import {
   authorizationServer,
@@ -78,26 +82,30 @@ function uriList(resources: OAuthResource[]): string {
  * a usage error, and a requested URL that is neither a server nor a legacy
  * registration is refused, as the connector refuses both.
  */
-function targetUrl(
+const targetUrl = (
   requested: string | undefined,
   servers: OAuthResource[],
   legacy: OAuthResource[],
-): string | undefined {
+): Effect.Effect<string | undefined, AgentsMcpError | UsageError> => {
   if (requested) {
     const known = [...servers, ...legacy].some((s) => sameResource(s.uri, requested));
-    if (known) return requested;
-    throw new CliError(
-      `${requested} is not a registered MCP server URL on this instance. Registered: ${uriList(servers) || "none"}.${legacy.length ? ` Legacy Dashboard registrations: ${uriList(legacy)}.` : ""}`,
-      { code: ERROR_CODE.MCP_SERVER_NOT_REGISTERED },
+    if (known) return Effect.succeed(requested);
+    return Effect.fail(
+      new AgentsMcpError({
+        message: `${requested} is not a registered MCP server URL on this instance. Registered: ${uriList(servers) || "none"}.${legacy.length ? ` Legacy Dashboard registrations: ${uriList(legacy)}.` : ""}`,
+        code: ERROR_CODE.MCP_SERVER_NOT_REGISTERED,
+      }),
     );
   }
   if (servers.length > 1) {
-    throwUsageError(
-      `Pass the MCP server URL to check. Registered MCP server URLs: ${uriList(servers)}.`,
+    return Effect.fail(
+      new UsageError({
+        message: `Pass the MCP server URL to check. Registered MCP server URLs: ${uriList(servers)}.`,
+      }),
     );
   }
-  return servers[0]?.uri ?? (legacy.length === 1 ? legacy[0]!.uri : undefined);
-}
+  return Effect.succeed(servers[0]?.uri ?? (legacy.length === 1 ? legacy[0]!.uri : undefined));
+};
 
 function registrationCheck(
   server: OAuthResource | undefined,
@@ -152,10 +160,10 @@ function settingChecks(blockers: McpBlocker[]): McpCheck[] {
  * used. Redirects are not followed, so a redirect to the MCP endpoint is
  * reported rather than sent: no MCP request is sent.
  */
-async function metadataCheck(
+const metadataCheck = Effect.fn("agents.mcp.metadataCheck")(function* (
   uri: string | undefined,
   issuer: string | undefined,
-): Promise<McpCheck> {
+) {
   const name = "protected_resource_metadata";
   if (!uri) return fail(name, "No marked MCP server to read protected resource metadata for.");
   // Without the issuer the metadata can't be validated, so fail as the connector does.
@@ -168,24 +176,32 @@ async function metadataCheck(
   }
   const url = protectedResourceMetadataUrl(uri);
 
-  let response: Response;
-  try {
-    response = await loggedFetch(url, {
-      tag: "mcp",
-      headers: { Accept: "application/json" },
-      redirect: "manual",
-      signal: AbortSignal.timeout(METADATA_TIMEOUT_MS),
-    });
-  } catch (error) {
-    return fail(name, `Could not reach ${url}: ${errorMessage(error)}`);
+  // A failed connection to the user's server is a finding, not a sandbox
+  // problem, so it isn't observed for agent-mode hints.
+  const client = (yield* ClerkHttpClient).client("mcp", { bestEffort: true });
+  const sent = yield* client
+    .execute(HttpClientRequest.get(url).pipe(HttpClientRequest.acceptJson))
+    .pipe(
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+      Effect.timeoutOption(METADATA_TIMEOUT_MS),
+      Effect.result,
+    );
+  if (sent._tag === "Failure") {
+    return fail(name, `Could not reach ${url}: ${failureMessage(sent.failure)}`);
   }
+  if (Option.isNone(sent.success)) {
+    return fail(name, `Could not reach ${url}: The operation timed out.`);
+  }
+  const response = sent.success.value;
   if (response.status !== 200) {
     return fail(name, `${url} answered HTTP ${response.status}, not 200.`);
   }
 
+  const text = yield* response.text.pipe(Effect.option);
   let body: unknown;
   try {
-    body = await response.json();
+    if (Option.isNone(text)) throw new Error("unreadable body");
+    body = JSON.parse(text.value);
   } catch {
     return fail(name, `${url} did not return JSON.`);
   }
@@ -203,7 +219,7 @@ async function metadataCheck(
     return fail(name, `${url} does not list ${issuer} in authorization_servers.`);
   }
   return pass(name, `${url} names ${uri} and lists ${issuer}`);
-}
+});
 
 const SETTINGS_STEP =
   "Turn on the failing OAuth settings on the OAuth applications settings page of the Clerk Dashboard.";
@@ -244,16 +260,16 @@ function configurationStatus(
  * The connector reads a hosted discovery checker; this command has none, so it
  * reads the protected resource metadata itself and sends no MCP request.
  */
-async function checkMcpServer(
+const checkMcpServer = Effect.fn("agents.mcp.checkServer")(function* (
   target: McpInstance,
   requested: string | undefined,
   { settings, resources }: McpOAuthState,
-): Promise<CheckResult> {
+) {
   const servers = resources.filter((r) => r.mcp_server);
   const legacyServers = resources.filter(isLegacyMcpServer);
   const blockers = mcpBlockers(settings);
 
-  const wanted = targetUrl(requested, servers, legacyServers);
+  const wanted = yield* targetUrl(requested, servers, legacyServers);
   const server = wanted ? servers.find((s) => sameResource(s.uri, wanted)) : undefined;
   const legacy =
     wanted && !server ? legacyServers.find((s) => sameResource(s.uri, wanted)) : undefined;
@@ -266,7 +282,7 @@ async function checkMcpServer(
   const checks = [
     registrationCheck(server, legacy, legacyServers),
     ...settingChecks(blockers),
-    await metadataCheck(uri, target.issuer),
+    yield* metadataCheck(uri, target.issuer),
   ];
 
   return {
@@ -286,49 +302,70 @@ async function checkMcpServer(
     passed: checks.every((c) => c.status === "pass"),
     next_steps: nextSteps(checks, legacyServers),
     setup_prompt: parseable ? setupPrompt(target, uri) : null,
-  };
-}
+  } satisfies CheckResult;
+});
 
-function printHuman(result: CheckResult, target: McpInstance): void {
-  log.info(`Checking ${result.resource_url ?? "MCP server"} on ${target.label}`);
-  log.blank();
+const printHuman = Effect.fn("agents.mcp.check.printHuman")(function* (
+  result: CheckResult,
+  target: McpInstance,
+) {
+  const log = yield* Log;
+  yield* log.info(`Checking ${result.resource_url ?? "MCP server"} on ${target.label}`);
+  yield* log.blank;
   for (const check of result.checks) {
-    log.info(
+    yield* log.info(
       `  ${check.status === "pass" ? green("✓") : red("✗")} ${check.name}: ${check.message}`,
     );
   }
   for (const step of result.next_steps) {
-    log.blank();
-    log.warn(step);
+    yield* log.blank;
+    yield* log.warn(step);
   }
   if (!result.passed && result.setup_prompt) {
-    log.blank();
-    log.info("Setup prompt for your MCP server:");
-    log.info(result.setup_prompt);
+    yield* log.blank;
+    yield* log.info("Setup prompt for your MCP server:");
+    yield* log.info(result.setup_prompt);
   }
-}
+});
 
 /**
- * `clerk agents mcp check [url]`: reports whether a user's MCP server is
- * configured for Clerk, one pass or fail per check. Exits non-zero when any
- * check fails, like `clerk doctor`.
+ * `clerk agents mcp check [url]` as an Effect program: reports whether a
+ * user's MCP server is configured for Clerk, one pass or fail per check.
+ * Fails with `mcp_check_failed` when any check fails, like `clerk doctor`,
+ * after the result is printed.
  */
-export async function check(
+export const agentsMcpCheckProgram = Effect.fn("agents.mcp.check")(function* (
   url: string | undefined,
-  options: McpTargetOptions = {},
-): Promise<void> {
-  const result = await runMcpCommand(url, options, {
-    run: async (target, state) =>
-      withSpinner(`Checking MCP server setup on ${target.label}...`, async () =>
-        checkMcpServer(target, url, state),
+  options: McpTargetOptions,
+  cwd: string,
+) {
+  const result = yield* runMcpCommand(url, options, cwd, {
+    run: (target, state) =>
+      Output.use((output) =>
+        output.withSpinner(
+          `Checking MCP server setup on ${target.label}...`,
+          checkMcpServer(target, url, state),
+        ),
       ),
     printHuman,
   });
 
   if (!result.passed) {
     const failed = result.checks.filter((c) => c.status === "fail").map((c) => c.name);
-    throw new CliError(`MCP server checks failed: ${failed.join(", ")}`, {
+    return yield* new AgentsMcpError({
+      message: `MCP server checks failed: ${failed.join(", ")}`,
       code: ERROR_CODE.MCP_CHECK_FAILED,
     });
   }
+  return result;
+});
+
+/**
+ * Commander action for `clerk agents mcp check`.
+ */
+export async function check(
+  url: string | undefined,
+  options: McpTargetOptions = {},
+): Promise<void> {
+  await runCliEffect(agentsMcpCheckProgram(url, options, process.cwd()), MainLayer);
 }

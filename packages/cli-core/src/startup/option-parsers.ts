@@ -1,4 +1,4 @@
-import { throwUsageError } from "../lib/errors.ts";
+import { throwUsageError } from "./errors.ts";
 
 /** Commander option reducer: accumulate repeated `--flag value` occurrences into an array. */
 export function collectOptionValues(value: string, previous: string[] = []): string[] {

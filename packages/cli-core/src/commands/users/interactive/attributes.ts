@@ -15,11 +15,3 @@ export function isRequired(settings: UserSettingsJSON, name: AttributeName): boo
   const attr = attribute(settings, name);
   return attr?.enabled === true && attr.required === true;
 }
-
-export function enabledAttributes(settings: UserSettingsJSON): AttributeName[] {
-  return (
-    Object.entries(settings.attributes) as Array<[AttributeName, AttributeDataJSON | undefined]>
-  )
-    .filter(([, data]) => data?.enabled === true)
-    .map(([name]) => name);
-}

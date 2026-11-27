@@ -1,8 +1,7 @@
-import { join } from "node:path";
+import { Effect } from "effect";
 import {
   authComponentName,
   authFileSpecs,
-  findFirstFile,
   hasTailwindStyles,
   headerHtmlBlock,
   htmlAuthComponentMarkup,
@@ -10,15 +9,14 @@ import {
   insertAfterLastImport,
   MISSING_PUBLISHABLE_KEY_ERROR,
   safeAddImport,
-  scaffoldAuthFiles,
-  scaffoldEnvVars,
   scriptExt,
   SIGN_ROUTE_ENV_VARS,
   srcPrefix,
-} from "./helpers.js";
-import type { FileAction, FrameworkScaffold, ProjectContext, ScaffoldPlan } from "./types.js";
+} from "./templates.js";
+import { findFirstFile, readProjectFile, scaffoldAuthFiles, scaffoldEnvVars } from "./helpers.js";
+import type { FrameworkScaffold, FileAction, ProjectContext, ScaffoldPlan } from "./types.js";
 
-async function findEntryFile(ctx: ProjectContext): Promise<string | null> {
+function findEntryFile(ctx: ProjectContext) {
   const base = srcPrefix(ctx);
   return findFirstFile(ctx.cwd, [`${base}main.ts`, `${base}main.js`]);
 }
@@ -54,8 +52,11 @@ ${routerUse}app.mount("#app");
 `;
 }
 
-async function scaffoldEntry(ctx: ProjectContext, withRouter = false): Promise<FileAction> {
-  const entryPath = await findEntryFile(ctx);
+const scaffoldEntry = Effect.fn("vue.scaffoldEntry")(function* (
+  ctx: ProjectContext,
+  withRouter = false,
+) {
+  const entryPath = yield* findEntryFile(ctx);
 
   if (!entryPath) {
     const base = srcPrefix(ctx);
@@ -65,13 +66,17 @@ async function scaffoldEntry(ctx: ProjectContext, withRouter = false): Promise<F
       path: `${base}main.${ext}`,
       content: newEntryContent(withRouter),
       description: "Create entry file with clerkPlugin setup",
-    };
+    } satisfies FileAction;
   }
 
-  const content = await Bun.file(join(ctx.cwd, entryPath)).text();
+  const content = yield* readProjectFile(ctx.cwd, entryPath);
 
   if (content.includes("clerkPlugin") || content.includes("@clerk/vue")) {
-    return { type: "skip", path: entryPath, skipReason: "Already has Clerk plugin" };
+    return {
+      type: "skip",
+      path: entryPath,
+      skipReason: "Already has Clerk plugin",
+    } satisfies FileAction;
   }
 
   let newContent = safeAddImport(content, "@clerk/vue", "clerkPlugin");
@@ -90,8 +95,8 @@ async function scaffoldEntry(ctx: ProjectContext, withRouter = false): Promise<F
     ? "Add clerkPlugin with publishableKey and vue-router to Vue app"
     : "Add clerkPlugin with publishableKey to Vue app";
 
-  return { path: entryPath, type: "modify", content: newContent, description };
-}
+  return { path: entryPath, type: "modify", content: newContent, description } satisfies FileAction;
+});
 
 function authPageContent(kind: "sign-in" | "sign-up", tailwind: boolean): string {
   const component = authComponentName(kind);
@@ -106,7 +111,7 @@ ${content}
 `;
 }
 
-async function findRouterFile(ctx: ProjectContext): Promise<string | null> {
+function findRouterFile(ctx: ProjectContext) {
   const base = srcPrefix(ctx);
   const ext = scriptExt(ctx);
   return findFirstFile(ctx.cwd, [`${base}router/index.${ext}`, `${base}router.${ext}`]);
@@ -160,9 +165,12 @@ function scaffoldNewRouter(ctx: ProjectContext): FileAction {
   };
 }
 
-async function scaffoldAppVue(ctx: ProjectContext, tailwind: boolean): Promise<FileAction | null> {
+const scaffoldAppVue = Effect.fn("vue.scaffoldAppVue")(function* (
+  ctx: ProjectContext,
+  tailwind: boolean,
+) {
   const base = srcPrefix(ctx);
-  const appPath = await findFirstFile(ctx.cwd, [`${base}App.vue`]);
+  const appPath = yield* findFirstFile(ctx.cwd, [`${base}App.vue`]);
   if (!appPath) return null;
 
   if (!ctx.isBootstrap) {
@@ -171,7 +179,7 @@ async function scaffoldAppVue(ctx: ProjectContext, tailwind: boolean): Promise<F
       type: "modify",
       content: `<template>\n  <RouterView />\n</template>\n`,
       description: "Replace template with <RouterView /> for vue-router",
-    };
+    } satisfies FileAction;
   }
 
   const header = headerHtmlBlock("    ", tailwind);
@@ -180,17 +188,21 @@ async function scaffoldAppVue(ctx: ProjectContext, tailwind: boolean): Promise<F
     type: "modify",
     content: `<script setup>\nimport { Show, SignInButton, SignUpButton, UserButton } from "@clerk/vue";\n</script>\n\n<template>\n${header}\n    <RouterView />\n</template>\n`,
     description: "Replace template with <RouterView /> and add auth header",
-  };
-}
+  } satisfies FileAction;
+});
 
-async function scaffoldRouter(ctx: ProjectContext): Promise<FileAction | null> {
-  const routerPath = await findRouterFile(ctx);
+const scaffoldRouter = Effect.fn("vue.scaffoldRouter")(function* (ctx: ProjectContext) {
+  const routerPath = yield* findRouterFile(ctx);
   if (!routerPath) return null;
 
-  const content = await Bun.file(join(ctx.cwd, routerPath)).text();
+  const content = yield* readProjectFile(ctx.cwd, routerPath);
 
   if (hasSignRoutes(content)) {
-    return { type: "skip", path: routerPath, skipReason: "Already has sign-in/sign-up routes" };
+    return {
+      type: "skip",
+      path: routerPath,
+      skipReason: "Already has sign-in/sign-up routes",
+    } satisfies FileAction;
   }
 
   const newContent = addSignRoutes(content, routerPath.includes("router/") ? "../" : "./");
@@ -201,8 +213,8 @@ async function scaffoldRouter(ctx: ProjectContext): Promise<FileAction | null> {
     type: "modify",
     content: newContent,
     description: "Add sign-in and sign-up routes",
-  };
-}
+  } satisfies FileAction;
+});
 
 export const vue: FrameworkScaffold = {
   name: "Vue",
@@ -211,24 +223,27 @@ export const vue: FrameworkScaffold = {
 
   matches: (ctx) => ctx.framework.dep === "vue",
 
-  async scaffold(ctx: ProjectContext): Promise<ScaffoldPlan> {
+  scaffold: Effect.fn("vue.scaffold")(function* (ctx: ProjectContext) {
     const tailwind = hasTailwindStyles(ctx);
     const base = srcPrefix(ctx);
     const needsRouterBootstrap = ctx.isBootstrap && !ctx.deps["vue-router"];
 
-    const [entryAction, authActions, envAction, routerAction] = await Promise.all([
-      scaffoldEntry(ctx, needsRouterBootstrap),
-      scaffoldAuthFiles(
-        ctx.cwd,
-        authFileSpecs({
-          path: (kind) => `${base}views/${kind}.vue`,
-          content: (kind) => authPageContent(kind, tailwind),
-          surface: "page",
-        }),
-      ),
-      scaffoldEnvVars(ctx, SIGN_ROUTE_ENV_VARS.vite),
-      needsRouterBootstrap ? null : scaffoldRouter(ctx),
-    ]);
+    const [entryAction, authActions, envAction, routerAction] = yield* Effect.all(
+      [
+        scaffoldEntry(ctx, needsRouterBootstrap),
+        scaffoldAuthFiles(
+          ctx.cwd,
+          authFileSpecs({
+            path: (kind) => `${base}views/${kind}.vue`,
+            content: (kind) => authPageContent(kind, tailwind),
+            surface: "page",
+          }),
+        ),
+        scaffoldEnvVars(ctx, SIGN_ROUTE_ENV_VARS.vite),
+        needsRouterBootstrap ? Effect.succeed(null) : scaffoldRouter(ctx),
+      ],
+      { concurrency: "unbounded" },
+    );
 
     const actions: FileAction[] = [entryAction, ...authActions, envAction];
     const postInstructions: string[] = [];
@@ -236,7 +251,7 @@ export const vue: FrameworkScaffold = {
 
     if (needsRouterBootstrap) {
       actions.push(scaffoldNewRouter(ctx));
-      const appVueAction = await scaffoldAppVue(ctx, tailwind);
+      const appVueAction = yield* scaffoldAppVue(ctx, tailwind);
       if (appVueAction) actions.push(appVueAction);
       additionalDeps.push("vue-router");
     } else if (routerAction) {
@@ -247,6 +262,6 @@ export const vue: FrameworkScaffold = {
       );
     }
 
-    return { actions, postInstructions, additionalDeps };
-  },
+    return { actions, postInstructions, additionalDeps } satisfies ScaffoldPlan;
+  }),
 };

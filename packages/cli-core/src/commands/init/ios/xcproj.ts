@@ -7,7 +7,7 @@ import {
   type Node,
   type ParseError,
 } from "jsonc-parser";
-import { CliError, ERROR_CODE } from "../../../lib/errors.ts";
+import { CliError, ERROR_CODE } from "../../../startup/errors.ts";
 
 const MAX_XCPROJ_BYTES = 15_000_000;
 

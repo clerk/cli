@@ -1,85 +1,120 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
-import { createApiScheduler } from "./scheduler.ts";
+import { afterEach, expect, test } from "bun:test";
+import { Clock, Effect, Exit } from "effect";
+import { toFailure } from "../../../lib/errors.ts";
+import { _resetMode } from "../../../startup/mode.ts";
+import {
+  failureOf,
+  fakePlatform,
+  jsonResponse,
+  type RecordedRequest,
+} from "../../../test/lib/platform.ts";
+import { driveEffect } from "../test-helpers.ts";
+import { makeApiScheduler } from "./scheduler.ts";
 import { LOOKUP_BATCH, lookupUsers } from "./user-lookup.ts";
 
-let originalFetch: typeof globalThis.fetch;
-
-beforeEach(() => {
-  originalFetch = globalThis.fetch;
-});
+const BAPI_URL = "https://api.clerk.test";
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
+  _resetMode();
 });
+
+const platformWith = (respond: (request: RecordedRequest) => Response) =>
+  fakePlatform({ env: { CLERK_BACKEND_API_URL: BAPI_URL }, respond });
 
 // The instance is over its limit for every lookup, not just the one that hit it.
 test("holds every other lookup through a 429's wait", async () => {
-  const started = performance.now();
   const sentAt: number[] = [];
-  globalThis.fetch = (async () => {
-    sentAt.push(performance.now() - started);
-    return sentAt.length === 1
+  let answered = 0;
+  const platform = platformWith(() =>
+    answered++ === 0
       ? new Response(JSON.stringify({ errors: [{ code: "x", message: "slow down" }] }), {
           status: 429,
           headers: { "retry-after": "1" },
         })
-      : Response.json([]);
-  }) as unknown as typeof fetch;
+      : jsonResponse([]),
+  );
 
-  await lookupUsers({
-    filter: "external_id",
-    // Two batches, so a second lookup is waiting when the first hits the limit.
-    values: Array.from({ length: LOOKUP_BATCH + 1 }, (_, index) => `u${index}`),
-    secretKey: "sk_test_x",
-    schedule: createApiScheduler(1, 10_000),
-  });
+  const exit = await driveEffect(
+    Effect.gen(function* () {
+      const schedule = yield* makeApiScheduler(1, 10_000);
+      const stamped = Effect.tap(Clock.currentTimeMillis, (now) =>
+        Effect.sync(() => sentAt.push(now)),
+      );
+      return yield* lookupUsers({
+        filter: "external_id",
+        // Two batches, so a second lookup is waiting when the first hits the limit.
+        values: Array.from({ length: LOOKUP_BATCH + 1 }, (_, index) => `u${index}`),
+        secretKey: "sk_test_x",
+        schedule: Object.assign(
+          <A, E, R>(effect: Effect.Effect<A, E, R>, options?: Parameters<typeof schedule>[1]) =>
+            schedule(Effect.andThen(stamped, effect), options),
+          { pause: schedule.pause, reserve: schedule.reserve, cancel: schedule.cancel },
+        ),
+      });
+    }).pipe(Effect.map(() => undefined)),
+    platform.layer,
+  );
 
+  expect(exit).toEqual(Exit.succeed(undefined));
   expect(sentAt).toHaveLength(3);
-  for (const at of sentAt.slice(1)) expect(at).toBeGreaterThanOrEqual(900);
+  for (const at of sentAt.slice(1)) expect(at).toBeGreaterThanOrEqual(1000);
 });
 
 // Lookups run at once share one count, so the spinner only climbs.
 test("lookups sharing a count report one total that only climbs", async () => {
-  globalThis.fetch = (async () => Response.json([])) as unknown as typeof fetch;
   const updates: string[] = [];
-  const progress = { done: 0, total: 0 };
-  const lookup = async (filter: "external_id" | "email_address", count: number) =>
-    lookupUsers({
-      filter,
-      values: Array.from({ length: count }, (_, index) => `u${index}`),
-      secretKey: "sk_test_x",
-      schedule: createApiScheduler(4, 10_000),
-      spinner: { update: (message) => updates.push(message) },
-      label: "Checking",
-      progress,
-    });
+  const platform = platformWith(() => jsonResponse([]));
 
-  await Promise.all([lookup("external_id", LOOKUP_BATCH + 1), lookup("email_address", 1)]);
+  await driveEffect(
+    Effect.gen(function* () {
+      const schedule = yield* makeApiScheduler(4, 10_000);
+      const progress = { done: 0, total: 0 };
+      const lookup = (filter: "external_id" | "email_address", count: number) =>
+        lookupUsers({
+          filter,
+          values: Array.from({ length: count }, (_, index) => `u${index}`),
+          secretKey: "sk_test_x",
+          schedule,
+          update: (message) => Effect.sync(() => updates.push(message)),
+          label: "Checking",
+          progress,
+        });
+      yield* Effect.all([lookup("external_id", LOOKUP_BATCH + 1), lookup("email_address", 1)], {
+        concurrency: "unbounded",
+      });
+    }),
+    platform.layer,
+  );
 
   expect(updates).toEqual(["Checking: 1/3", "Checking: 2/3", "Checking: 3/3"]);
 });
 
 // External IDs are not unique: a batch can match more users than one page holds.
 test("reads every page of a batch that matches more than one page", async () => {
-  const urls: URL[] = [];
   const page = (from: number, count: number) =>
     Array.from({ length: count }, (_, index) => ({
       id: `user_${from + index}`,
       external_id: "-dup",
     }));
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    urls.push(new URL(input.toString()));
-    return Response.json(urls.length === 1 ? page(0, LOOKUP_BATCH) : page(LOOKUP_BATCH, 5));
-  }) as unknown as typeof fetch;
+  const platform = platformWith(() =>
+    jsonResponse(platform.requests.length === 1 ? page(0, LOOKUP_BATCH) : page(LOOKUP_BATCH, 5)),
+  );
 
-  const users = await lookupUsers({
-    filter: "external_id",
-    values: ["-dup"],
-    secretKey: "sk_test_x",
-    schedule: createApiScheduler(1, 10_000),
-  });
+  const exit = await driveEffect(
+    Effect.gen(function* () {
+      const schedule = yield* makeApiScheduler(1, 10_000);
+      return (yield* lookupUsers({
+        filter: "external_id",
+        values: ["-dup"],
+        secretKey: "sk_test_x",
+        schedule,
+      })).length;
+    }),
+    platform.layer,
+  );
 
-  expect(users).toHaveLength(LOOKUP_BATCH + 5);
+  const urls = platform.requests.map((request) => new URL(request.url));
+  expect(exit).toEqual(Exit.succeed(LOOKUP_BATCH + 5));
   expect(urls).toHaveLength(2);
   expect(urls[0]?.searchParams.has("starting_after")).toBe(false);
   expect(urls[1]?.searchParams.get("starting_after")).toBe(`user_${LOOKUP_BATCH - 1}`);
@@ -89,22 +124,29 @@ test("reads every page of a batch that matches more than one page", async () => 
 
 // Stopping quietly would pass a short lookup off as complete.
 test("fails, rather than looping or stopping short, when the cursor does not move", async () => {
-  let requests = 0;
   // A server that ignores `starting_after` serves the same full page again.
-  globalThis.fetch = (async () => {
-    requests++;
-    return Response.json(
-      Array.from({ length: LOOKUP_BATCH }, (_, index) => ({ id: `user_${index}` })),
-    );
-  }) as unknown as typeof fetch;
+  const platform = platformWith(() =>
+    jsonResponse(Array.from({ length: LOOKUP_BATCH }, (_, index) => ({ id: `user_${index}` }))),
+  );
 
-  await expect(
-    lookupUsers({
-      filter: "external_id",
-      values: ["a"],
-      secretKey: "sk_test_x",
-      schedule: createApiScheduler(1, 10_000),
+  const exit = await driveEffect(
+    Effect.gen(function* () {
+      const schedule = yield* makeApiScheduler(1, 10_000);
+      yield* lookupUsers({
+        filter: "external_id",
+        values: ["a"],
+        secretKey: "sk_test_x",
+        schedule,
+      });
     }),
-  ).rejects.toThrow(/same page of users twice/);
-  expect(requests).toBe(2);
+    platform.layer,
+  );
+
+  // As main's plain `CliError`: exit 1, no error code.
+  expect(toFailure(failureOf(exit))).toEqual({
+    kind: "cli",
+    exitCode: 1,
+    message: "Clerk returned the same page of users twice, so the lookup can't finish",
+  });
+  expect(platform.requests).toHaveLength(2);
 });

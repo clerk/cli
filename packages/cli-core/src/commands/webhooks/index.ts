@@ -1,7 +1,15 @@
 import type { Program } from "../../cli-program.ts";
-import { LISTEN_FORWARD_EXAMPLE, webhooksListen } from "./listen.ts";
-import { webhooksToken } from "./token.ts";
-import { webhooksVerify } from "./verify.ts";
+import type { Example } from "../../startup/help.ts";
+import type { WebhooksListenOptions } from "./listen.ts";
+import type { WebhooksTokenOptions } from "./token.ts";
+import type { WebhooksVerifyOptions } from "./verify.ts";
+
+// The canonical "right way" to run `listen`, where a concrete, runnable URL is
+// the most useful.
+const LISTEN_FORWARD_EXAMPLE: Example = {
+  command: "clerk webhooks listen --forward-to http://localhost:3000/api/webhooks",
+  description: "Forward webhook events to a local handler",
+};
 
 /**
  * V1 webhooks group: the PLAPI-free slice. `listen` is a standalone Svix relay
@@ -40,9 +48,11 @@ export function registerWebhooks(program: Program): void {
         description: "Generate and pin a token in one step",
       },
     ])
-    .action(async (_opts, cmd) =>
-      webhooksToken(cmd.optsWithGlobals() as Parameters<typeof webhooksToken>[0]),
-    );
+    .action(async (_opts, cmd) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { webhooksToken } = await import("./token.ts");
+      await webhooksToken(cmd.optsWithGlobals() as WebhooksTokenOptions);
+    });
 
   webhooks
     .command("listen")
@@ -70,9 +80,11 @@ export function registerWebhooks(program: Program): void {
         description: "Emit NDJSON event lines (pipe into a file for `webhooks verify --delivery`)",
       },
     ])
-    .action(async (_opts, cmd) =>
-      webhooksListen(cmd.optsWithGlobals() as Parameters<typeof webhooksListen>[0]),
-    );
+    .action(async (_opts, cmd) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { webhooksListen } = await import("./listen.ts");
+      await webhooksListen(cmd.optsWithGlobals() as WebhooksListenOptions);
+    });
 
   webhooks
     .command("verify")
@@ -98,7 +110,9 @@ export function registerWebhooks(program: Program): void {
         description: "Verify from the four header values",
       },
     ])
-    .action(async (_opts, cmd) =>
-      webhooksVerify(cmd.optsWithGlobals() as Parameters<typeof webhooksVerify>[0]),
-    );
+    .action(async (_opts, cmd) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { webhooksVerify } = await import("./verify.ts");
+      await webhooksVerify(cmd.optsWithGlobals() as WebhooksVerifyOptions);
+    });
 }

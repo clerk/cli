@@ -1,18 +1,23 @@
 import { join } from "node:path";
+import { Effect } from "effect";
 import {
   authFileSpecs,
   hasTailwindStyles,
   jsxAuthPageContent,
   jsxExt,
   safeAddImport,
+  SIGN_ROUTE_ENV_VARS,
+  srcPrefix,
+} from "./templates.js";
+import {
+  fileExists,
+  readProjectFile,
   scaffoldAuthFiles,
   scaffoldEnvVars,
   scaffoldNextjsMiddleware,
-  SIGN_ROUTE_ENV_VARS,
-  srcPrefix,
 } from "./helpers.js";
 import { enrichNextjsContext } from "./nextjs-context.js";
-import type { FileAction, FrameworkScaffold, ProjectContext, ScaffoldPlan } from "./types.js";
+import type { FrameworkScaffold, FileAction, ProjectContext, ScaffoldPlan } from "./types.js";
 
 function appWrapperContent(typescript: boolean): string {
   if (typescript) {
@@ -41,25 +46,24 @@ export default function MyApp({ Component, pageProps }) {
 `;
 }
 
-async function scaffoldApp(ctx: ProjectContext): Promise<FileAction> {
+const scaffoldApp = Effect.fn("nextjsPages.scaffoldApp")(function* (ctx: ProjectContext) {
   const base = srcPrefix(ctx);
   const ext = jsxExt(ctx);
   const path = `${base}pages/_app.${ext}`;
-  const file = Bun.file(join(ctx.cwd, path));
 
-  if (!(await file.exists())) {
+  if (!(yield* fileExists(join(ctx.cwd, path)))) {
     return {
       path,
       type: "create",
       content: appWrapperContent(ctx.typescript),
       description: "Create _app with ClerkProvider wrapper",
-    };
+    } satisfies FileAction;
   }
 
-  const content = await file.text();
+  const content = yield* readProjectFile(ctx.cwd, path);
 
   if (content.includes("ClerkProvider")) {
-    return { type: "skip", path, skipReason: "Already has ClerkProvider" };
+    return { type: "skip", path, skipReason: "Already has ClerkProvider" } satisfies FileAction;
   }
 
   let newContent = safeAddImport(content, "@clerk/nextjs", "ClerkProvider");
@@ -76,14 +80,14 @@ async function scaffoldApp(ctx: ProjectContext): Promise<FileAction> {
     type: "modify",
     content: newContent,
     description: "Add ClerkProvider import and wrap Component",
-  };
-}
+  } satisfies FileAction;
+});
 
 function authPagePath(ctx: ProjectContext, kind: "sign-in" | "sign-up"): string {
   return `${srcPrefix(ctx)}pages/${kind}/[[...${kind}]].${jsxExt(ctx)}`;
 }
 
-async function scaffoldAuthPages(ctx: ProjectContext): Promise<FileAction[]> {
+function scaffoldAuthPages(ctx: ProjectContext) {
   const tailwind = hasTailwindStyles(ctx);
   return scaffoldAuthFiles(
     ctx.cwd,
@@ -105,13 +109,16 @@ export const nextjsPages: FrameworkScaffold = {
 
   matches: (ctx) => ctx.framework.dep === "next" && ctx.variant === "pages-router",
 
-  async scaffold(ctx: ProjectContext): Promise<ScaffoldPlan> {
-    const [middlewareAction, appAction, authActions, envAction] = await Promise.all([
-      scaffoldNextjsMiddleware(ctx),
-      scaffoldApp(ctx),
-      scaffoldAuthPages(ctx),
-      scaffoldEnvVars(ctx, SIGN_ROUTE_ENV_VARS.nextjs),
-    ]);
+  scaffold: Effect.fn("nextjsPages.scaffold")(function* (ctx: ProjectContext) {
+    const [middlewareAction, appAction, authActions, envAction] = yield* Effect.all(
+      [
+        scaffoldNextjsMiddleware(ctx),
+        scaffoldApp(ctx),
+        scaffoldAuthPages(ctx),
+        scaffoldEnvVars(ctx, SIGN_ROUTE_ENV_VARS.nextjs),
+      ],
+      { concurrency: "unbounded" },
+    );
 
     const postInstructions: string[] = [
       "Routes are public by default — protect pages and API routes individually with `getAuth()`. See: https://clerk.com/docs/reference/nextjs/pages-router/get-auth",
@@ -127,6 +134,6 @@ export const nextjsPages: FrameworkScaffold = {
     return {
       actions: [middlewareAction, appAction, ...authActions, envAction],
       postInstructions,
-    };
-  },
+    } satisfies ScaffoldPlan;
+  }),
 };

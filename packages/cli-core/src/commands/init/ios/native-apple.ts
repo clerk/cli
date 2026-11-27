@@ -1,12 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
+import { Effect } from "effect";
 import { bundleIdentifiersEqual } from "../../../lib/apple-native-identity.ts";
-import { CliError, ERROR_CODE } from "../../../lib/errors.ts";
-import {
-  fetchInstanceConfig,
-  fetchInstanceConfigSchema,
-  patchInstanceConfig,
-  type InstanceConfigSchema,
-} from "../../../lib/plapi.ts";
+import { ERROR_CODE } from "../../../startup/errors.ts";
+import { IOSSetupError } from "../../../lib/errors.ts";
+import type { InstanceConfigSchema } from "../../../lib/plapi.ts";
+import { Plapi } from "../../../lib/plapi.ts";
 import { withNativeSpinner as withSpinner } from "../native/progress.ts";
 import type { IOSNativePlatform } from "./types.ts";
 
@@ -52,31 +50,6 @@ export type IOSNativeApplePlan = IOSNativeAppleTarget & {
   current?: AppleConnectionState;
   actions: string[];
   blockers: IOSNativeAppleBlocker[];
-};
-
-export interface IOSNativeAppleAPI {
-  fetchInstanceConfig(
-    applicationId: string,
-    instanceId: string,
-    keys?: string[],
-  ): Promise<Record<string, unknown>>;
-  fetchInstanceConfigSchema(
-    applicationId: string,
-    instanceId: string,
-    keys?: string[],
-  ): Promise<InstanceConfigSchema>;
-  patchInstanceConfig(
-    applicationId: string,
-    instanceId: string,
-    config: Record<string, unknown>,
-    options: { dryRun: boolean; ifMatch: string },
-  ): Promise<Record<string, unknown>>;
-}
-
-const defaultAPI: IOSNativeAppleAPI = {
-  fetchInstanceConfig,
-  fetchInstanceConfigSchema,
-  patchInstanceConfig,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -162,30 +135,42 @@ function runtimeHealth(
 }
 
 /** Reads the Apple connection without a spinner, prompt, or mutation. */
-export async function auditIOSNativeAppleHealth(
+export const auditIOSNativeAppleHealth = Effect.fn("ios.auditIOSNativeAppleHealth")(function* (
   target: IOSNativeAppleTarget,
-  api: Pick<IOSNativeAppleAPI, "fetchInstanceConfig"> = defaultAPI,
-): Promise<IOSNativeAppleHealthAudit> {
-  const config = await api.fetchInstanceConfig(target.applicationId, target.instanceId, [
+) {
+  const plapi = yield* Plapi;
+  const config = yield* plapi.fetchInstanceConfig(target.applicationId, target.instanceId, [
     APPLE_CONNECTION_KEY,
   ]);
-  return { runtime: runtimeHealth(target, config) };
-}
+  return { runtime: runtimeHealth(target, config) } satisfies IOSNativeAppleHealthAudit;
+});
 
-export async function auditIOSNativeAppleConnection(
+export const auditIOSNativeAppleConnection = Effect.fn("ios.auditIOSNativeAppleConnection")(
+  function* (target: IOSNativeAppleTarget) {
+    const plapi = yield* Plapi;
+    const [config, schema] = yield* withSpinner(
+      "Auditing Clerk Sign in with Apple settings...",
+      Effect.all(
+        [
+          plapi.fetchInstanceConfig(target.applicationId, target.instanceId, [
+            APPLE_CONNECTION_KEY,
+          ]),
+          plapi.fetchInstanceConfigSchema(target.applicationId, target.instanceId, [
+            APPLE_CONNECTION_KEY,
+          ]),
+        ],
+        { concurrency: "unbounded" },
+      ),
+    );
+    return planFrom(target, config, schema);
+  },
+);
+
+function planFrom(
   target: IOSNativeAppleTarget,
-  api: IOSNativeAppleAPI = defaultAPI,
-): Promise<IOSNativeApplePlan> {
-  const [config, schema] = await withSpinner(
-    "Auditing Clerk Sign in with Apple settings...",
-    async () =>
-      Promise.all([
-        api.fetchInstanceConfig(target.applicationId, target.instanceId, [APPLE_CONNECTION_KEY]),
-        api.fetchInstanceConfigSchema(target.applicationId, target.instanceId, [
-          APPLE_CONNECTION_KEY,
-        ]),
-      ]),
-  );
+  config: Record<string, unknown>,
+  schema: InstanceConfigSchema,
+): IOSNativeApplePlan {
   const runtime = runtimeHealth(target, config);
   const blockers = [...runtime.blockers];
   const configVersion =
@@ -240,11 +225,11 @@ export async function auditIOSNativeAppleConnection(
 }
 
 /** Checks a PATCH projection: every other field (web credentials included) survives the merge. */
-function checkProjection(
+const checkProjection = Effect.fnUntraced(function* (
   response: Record<string, unknown>,
   bundleIdentifier: string,
   dryRun: boolean,
-): void {
+) {
   const before = isRecord(response.before) ? response.before[APPLE_CONNECTION_KEY] : undefined;
   const after = isRecord(response.after) ? response.after[APPLE_CONNECTION_KEY] : undefined;
   const parsed = parseConnection(response.after);
@@ -261,55 +246,57 @@ function checkProjection(
     !parsed.current.authenticatable ||
     parsed.bundleIdentifier !== bundleIdentifier
   )
-    throw new CliError(
-      "Clerk's Apple configuration response did not match the approved change. No further Apple changes were made.",
-      { code: ERROR_CODE.PLAPI_UNEXPECTED_RESPONSE },
-    );
-}
+    return yield* new IOSSetupError({
+      message:
+        "Clerk's Apple configuration response did not match the approved change. No further Apple changes were made.",
+      code: ERROR_CODE.PLAPI_UNEXPECTED_RESPONSE,
+    });
+});
 
-export async function applyIOSNativeAppleConnection(
-  plan: IOSNativeApplePlan,
-  options: {
-    api?: IOSNativeAppleAPI;
+export const applyIOSNativeAppleConnection = Effect.fn("ios.applyIOSNativeAppleConnection")(
+  function* <E, R>(
+    plan: IOSNativeApplePlan,
     /** Rechecks caller-owned local state immediately before the remote write. */
-    revalidateLocalPreconditions?: () => Promise<void>;
-  } = {},
-): Promise<void> {
-  const { api = defaultAPI, revalidateLocalPreconditions } = options;
-  if (plan.status === "satisfied") {
-    await revalidateLocalPreconditions?.();
-    return;
-  }
-  const ifMatch = plan.configVersion;
-  if (plan.status !== "ready" || !ifMatch)
-    throw new CliError(
-      "The approved Sign in with Apple plan can't be applied; rerun clerk init to review it.",
-      { code: ERROR_CODE.IOS_SETUP_PLAN_INVALID },
-    );
-  const patch = {
-    [APPLE_CONNECTION_KEY]: {
-      enabled: true,
-      authenticatable: true,
-      bundle_id: plan.bundleIdentifier,
-    },
-  };
-  const send = async (dryRun: boolean) =>
-    api.patchInstanceConfig(plan.applicationId, plan.instanceId, patch, { dryRun, ifMatch });
+    revalidateLocalPreconditions?: Effect.Effect<void, E, R>,
+  ) {
+    const plapi = yield* Plapi;
+    const revalidate = revalidateLocalPreconditions ?? Effect.void;
+    if (plan.status === "satisfied") {
+      yield* revalidate;
+      return;
+    }
+    const ifMatch = plan.configVersion;
+    if (plan.status !== "ready" || !ifMatch)
+      return yield* new IOSSetupError({
+        message:
+          "The approved Sign in with Apple plan can't be applied; rerun clerk init to review it.",
+        code: ERROR_CODE.IOS_SETUP_PLAN_INVALID,
+      });
+    const patch = {
+      [APPLE_CONNECTION_KEY]: {
+        enabled: true,
+        authenticatable: true,
+        bundle_id: plan.bundleIdentifier,
+      },
+    };
+    const send = (dryRun: boolean) =>
+      plapi.patchInstanceConfig(plan.applicationId, plan.instanceId, patch, { dryRun, ifMatch });
 
-  // The dry run proves the server's merge keeps every other field before anything is written.
-  const preview = await withSpinner("Validating the Sign in with Apple change...", async () =>
-    send(true),
-  );
-  checkProjection(preview, plan.bundleIdentifier, true);
-  await revalidateLocalPreconditions?.();
-  const written = await withSpinner("Enabling native Sign in with Apple in Clerk...", async () =>
-    send(false),
-  );
-  checkProjection(written, plan.bundleIdentifier, false);
-
-  if ((await auditIOSNativeAppleConnection(plan, api)).status !== "satisfied")
-    throw new CliError(
-      "Native Sign in with Apple did not pass final verification. Rerun clerk init to reconcile it.",
-      { code: ERROR_CODE.IOS_REMOTE_VERIFY_FAILED },
+    // The dry run proves the server's merge keeps every other field before anything is written.
+    const preview = yield* withSpinner("Validating the Sign in with Apple change...", send(true));
+    yield* checkProjection(preview, plan.bundleIdentifier, true);
+    yield* revalidate;
+    const written = yield* withSpinner(
+      "Enabling native Sign in with Apple in Clerk...",
+      send(false),
     );
-}
+    yield* checkProjection(written, plan.bundleIdentifier, false);
+
+    if ((yield* auditIOSNativeAppleConnection(plan)).status !== "satisfied")
+      return yield* new IOSSetupError({
+        message:
+          "Native Sign in with Apple did not pass final verification. Rerun clerk init to reconcile it.",
+        code: ERROR_CODE.IOS_REMOTE_VERIFY_FAILED,
+      });
+  },
+);

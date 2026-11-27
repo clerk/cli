@@ -1,65 +1,108 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import type { UserLine } from "../lib/run-store.ts";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Exit } from "effect";
+import { toFailure } from "../../../lib/errors.ts";
+import { _setConfigDir } from "../../../startup/config.ts";
+import { _resetMode } from "../../../startup/mode.ts";
+import {
+  failureOf,
+  fakePlatform,
+  type FakePlatformOptions,
+  jsonResponse,
+  notARepo,
+  type RecordedRequest,
+} from "../../../test/lib/platform.ts";
 import { useCaptureLog } from "../../../test/lib/stubs.ts";
+import type { RunRecord, UserLine } from "../lib/run-store.ts";
+import { driveEffect } from "../test-helpers.ts";
 import {
   buildClerkExport,
-  exportClerk,
+  type ClerkExportOptions,
+  exportClerkProgram,
   fetchAllClerkUsers,
   mapClerkUserToExport,
 } from "./clerk.ts";
 
+const CWD = "/project";
+const CONFIG_DIR = "/fake-clerk";
+const BAPI_URL = "https://api.clerk.test";
+/** Where runs land for the project at `CWD`. */
+const RUNS_DIR = `${CWD}/.clerk/migrate`;
+
 const captured = useCaptureLog();
 
-let workDir: string;
-let originalCwd: string;
-let originalFetch: typeof globalThis.fetch;
-let requests: string[];
-
-let originalMode: string | undefined;
-
-beforeAll(() => {
-  originalMode = process.env.CLERK_MODE;
-  originalCwd = process.cwd();
-  originalFetch = globalThis.fetch;
-  workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "clerk-migrate-expclerk-")));
-  process.chdir(workDir);
-});
-
-afterAll(() => {
-  if (originalMode === undefined) delete process.env.CLERK_MODE;
-  else process.env.CLERK_MODE = originalMode;
-  globalThis.fetch = originalFetch;
-  process.chdir(originalCwd);
-  fs.rmSync(workDir, { recursive: true, force: true });
-});
-
 beforeEach(() => {
-  // Tests that need a prompt set human mode themselves; without this a
-  // leaked "human" from an earlier test stops a later one on the destination prompt.
-  process.env.CLERK_MODE = "agent";
-  requests = [];
-  fs.rmSync(path.join(workDir, ".clerk"), { recursive: true, force: true });
-  fs.rmSync(path.join(workDir, "exports"), { recursive: true, force: true });
+  _setConfigDir(CONFIG_DIR);
 });
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
+  _setConfigDir(undefined);
+  _resetMode();
 });
 
+const pathOf = (request: RecordedRequest) => new URL(request.url).pathname;
+
+/** The instance the export names before paging through it. */
+const instanceResponse = () =>
+  jsonResponse({ object: "instance", id: "ins_src", environment_type: "production" });
+
 /** Answers `GET /v1/users` from `pages`, one page per call. */
-function stubPages(pages: unknown[][]) {
+function pagesOf(pages: unknown[][]) {
   let call = 0;
-  globalThis.fetch = (async (input: string | URL | Request) => {
+  return (request: RecordedRequest): Response => {
     // The export names the instance it reads before paging through it.
-    if (new URL(input.toString()).pathname === "/v1/instance") {
-      return Response.json({ object: "instance", id: "ins_src", environment_type: "production" });
-    }
-    requests.push(input.toString());
-    return Response.json(pages[call++] ?? []);
-  }) as unknown as typeof fetch;
+    if (pathOf(request) === "/v1/instance") return instanceResponse();
+    return jsonResponse(pages[call++] ?? []);
+  };
+}
+
+/**
+ * The fake platform an export runs on: a fake Clerk answering `respond`, and
+ * an in-memory disk outside any git checkout.
+ */
+function setup(respond: FakePlatformOptions["respond"]) {
+  const platform = fakePlatform({
+    env: { CLERK_BACKEND_API_URL: BAPI_URL },
+    respond,
+    spawn: notARepo,
+  });
+
+  /** Every `GET /v1/users` URL, in order. */
+  const requests = () =>
+    platform.requests.filter((request) => pathOf(request) === "/v1/users").map((r) => r.url);
+
+  const fetchAll = () =>
+    driveEffect(fetchAllClerkUsers({ secretKey: "sk_test_x" }), platform.layer, { mode: "agent" });
+
+  // Tests that need a prompt or the human-only output say so; agent mode
+  // otherwise, so nothing stops at a question.
+  const run = (options: ClerkExportOptions, mode: "human" | "agent" = "agent") =>
+    driveEffect(exportClerkProgram({ cwd: CWD, ...options }), platform.layer, { mode });
+
+  /** The runs in the project, newest first. */
+  const runsIn = (): RunRecord[] =>
+    Object.entries(platform.files)
+      .filter(([file]) => file.startsWith(`${RUNS_DIR}/`) && file.endsWith("/run.json"))
+      .map(([, contents]) => JSON.parse(contents) as RunRecord)
+      .sort((a, b) => b.id.localeCompare(a.id));
+
+  /** The envelope the one export run in this project wrote. */
+  const onlyExportFile = () => {
+    const runs = runsIn();
+    expect(runs).toHaveLength(1);
+    return JSON.parse(platform.files[`${RUNS_DIR}/${runs[0]!.id}/export.json`]!) as {
+      source: string;
+      users: Record<string, unknown>[];
+    };
+  };
+
+  return { platform, requests, fetchAll, run, runsIn, onlyExportFile };
+}
+
+/** The value a successful exit carries; fails the test otherwise. */
+function valueOf<A, E>(exit: Exit.Exit<A, E>): A {
+  if (Exit.isFailure(exit))
+    throw new Error(`expected success, got ${toFailure(failureOf(exit)).message}`);
+  return exit.value;
 }
 
 const user = (overrides: Record<string, unknown> = {}) => ({
@@ -198,18 +241,20 @@ describe("mapClerkUserToExport", () => {
 
 describe("fetchAllClerkUsers", () => {
   test("pages until a short page arrives, each page from the last user of the one before", async () => {
-    stubPages([
-      Array.from({ length: 500 }, (_, i) => user({ id: `u${i}` })),
-      Array.from({ length: 12 }, (_, i) => user({ id: `v${i}` })),
-    ]);
+    const { fetchAll, requests } = setup(
+      pagesOf([
+        Array.from({ length: 500 }, (_, i) => user({ id: `u${i}` })),
+        Array.from({ length: 12 }, (_, i) => user({ id: `v${i}` })),
+      ]),
+    );
 
-    const all = await fetchAllClerkUsers({ secretKey: "sk_test_x" });
+    const all = valueOf(await fetchAll());
 
     expect(all).toHaveLength(512);
-    expect(requests).toHaveLength(2);
-    expect(requests[0]).toContain("order_by=%2Bcreated_at");
-    expect(requests[0]).not.toContain("starting_after");
-    expect(requests[1]).toContain("starting_after=u499");
+    expect(requests()).toHaveLength(2);
+    expect(requests()[0]).toContain("order_by=%2Bcreated_at");
+    expect(requests()[0]).not.toContain("starting_after");
+    expect(requests()[1]).toContain("starting_after=u499");
   });
 
   // An offset would slide u500 back onto the page already read and skip it.
@@ -217,18 +262,16 @@ describe("fetchAllClerkUsers", () => {
     const users = Array.from({ length: 600 }, (_, i) => user({ id: `u${i}` }));
     let pages = 0;
     // A server that answers by cursor, and loses u10 after the first page.
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      const url = new URL(input.toString());
-      if (url.pathname === "/v1/instance") {
-        return Response.json({ object: "instance", id: "ins_src", environment_type: "production" });
-      }
+    const { fetchAll } = setup((request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/v1/instance") return instanceResponse();
       const rows = pages++ === 0 ? users : users.filter((entry) => entry.id !== "u10");
       const after = url.searchParams.get("starting_after");
       const from = after ? rows.findIndex((entry) => entry.id === after) + 1 : 0;
-      return Response.json(rows.slice(from, from + 500));
-    }) as unknown as typeof fetch;
+      return jsonResponse(rows.slice(from, from + 500));
+    });
 
-    const all = await fetchAllClerkUsers({ secretKey: "sk_test_x" });
+    const all = valueOf(await fetchAll());
 
     expect(all.map((entry) => entry.id)).toContain("u500");
     expect(all).toHaveLength(600);
@@ -237,39 +280,43 @@ describe("fetchAllClerkUsers", () => {
   // Clerk refuses a cursor user that is gone; the export must not carry on as if complete.
   test("stops, saying so, when the user it continues from was deleted", async () => {
     let call = 0;
-    globalThis.fetch = (async () =>
+    const { fetchAll } = setup(() =>
       call++ === 0
-        ? Response.json(Array.from({ length: 500 }, (_, i) => user({ id: `u${i}` })))
-        : Response.json(
+        ? jsonResponse(Array.from({ length: 500 }, (_, i) => user({ id: `u${i}` })))
+        : jsonResponse(
             { errors: [{ code: "form_param_value_invalid", message: "invalid starting_after" }] },
-            { status: 422 },
-          )) as unknown as typeof fetch;
-
-    await expect(fetchAllClerkUsers({ secretKey: "sk_test_x" })).rejects.toThrow(
-      /Users changed during the export/,
+            422,
+          ),
     );
+
+    const exit = await fetchAll();
+
+    expect(toFailure(failureOf(exit)).message).toMatch(/Users changed during the export/);
+    expect((toFailure(failureOf(exit)) as { exitCode?: number }).exitCode).toBe(1);
   });
 
   // A full final page must still trigger one more request, or an instance whose
   // size is an exact multiple of the page size would look short by one page.
   test("makes one more request when the last page is exactly full", async () => {
-    stubPages([Array.from({ length: 500 }, (_, i) => user({ id: `u${i}` })), []]);
+    const { fetchAll, requests } = setup(
+      pagesOf([Array.from({ length: 500 }, (_, i) => user({ id: `u${i}` })), []]),
+    );
 
-    const all = await fetchAllClerkUsers({ secretKey: "sk_test_x" });
+    const all = valueOf(await fetchAll());
 
     expect(all).toHaveLength(500);
-    expect(requests).toHaveLength(2);
+    expect(requests()).toHaveLength(2);
   });
 
   test("asks for BAPI's maximum page size", async () => {
-    stubPages([[]]);
-    await fetchAllClerkUsers({ secretKey: "sk_test_x" });
-    expect(requests[0]).toContain("limit=500");
+    const { fetchAll, requests } = setup(pagesOf([[]]));
+    valueOf(await fetchAll());
+    expect(requests()[0]).toContain("limit=500");
   });
 
   test("copes with an instance that has no users", async () => {
-    stubPages([[]]);
-    expect(await fetchAllClerkUsers({ secretKey: "sk_test_x" })).toEqual([]);
+    const { fetchAll } = setup(pagesOf([[]]));
+    expect(valueOf(await fetchAll())).toEqual([]);
   });
 });
 
@@ -297,65 +344,48 @@ describe("buildClerkExport", () => {
   });
 });
 
-/** The envelope the one export run in this project wrote. */
-function onlyExportFile(): string {
-  const dir = path.join(workDir, ".clerk", "migrate");
-  const entries = fs.readdirSync(dir);
-  expect(entries).toHaveLength(1);
-  return path.join(dir, entries[0] as string, "export.json");
-}
-
-/** The users inside that envelope. */
-function exportedUsers(): Record<string, unknown>[] {
-  return (
-    JSON.parse(fs.readFileSync(onlyExportFile(), "utf-8")) as { users: Record<string, unknown>[] }
-  ).users;
-}
-
 describe("exportClerk", () => {
   test("writes the default path and reports coverage", async () => {
-    stubPages([[user({ id: "u1", first_name: "Ada" })], []]);
+    const { run, onlyExportFile } = setup(pagesOf([[user({ id: "u1", first_name: "Ada" })], []]));
 
-    await exportClerk({ secretKey: "sk_test_x" });
-    expect(JSON.parse(fs.readFileSync(onlyExportFile(), "utf-8"))).toMatchObject({
-      source: "clerk",
-    });
-    const written = exportedUsers();
-    expect(written).toHaveLength(1);
-    expect(written[0]?.id).toBe("u1");
+    valueOf(await run({ secretKey: "sk_test_x" }));
+
+    const written = onlyExportFile();
+    expect(written).toMatchObject({ source: "clerk" });
+    expect(written.users).toHaveLength(1);
+    expect(written.users[0]?.id).toBe("u1");
     expect(captured.err).toContain("Field coverage");
     expect(captured.err).toContain("Exported 1 user");
   });
 
   test("names the command that consumes the file", async () => {
-    stubPages([[user()], []]);
-    // The suggestion now rides the gutter's Next steps block, which only
-    // renders in human mode.
-    process.env.CLERK_MODE = "human";
-    await exportClerk({ secretKey: "sk_test_x", output: "exports/mine.json" });
+    const { run } = setup(pagesOf([[user()], []]));
+
+    valueOf(await run({ secretKey: "sk_test_x", output: "exports/mine.json" }, "human"));
+
     expect(captured.err).toMatch(/clerk migrate import \d{8}-\d{6}-[0-9a-f]{4}/);
   });
 
   // The key decides the instance; --instance naming a different one would
   // label a read of one user pool with another's name.
   test("refuses an --instance the key does not address, before reading any user", async () => {
-    stubPages([[user()], []]);
+    const { run, requests } = setup(pagesOf([[user()], []]));
 
-    await expect(exportClerk({ secretKey: "sk_test_x", instance: "dev" })).rejects.toThrow(
+    const exit = await run({ secretKey: "sk_test_x", instance: "dev" });
+
+    expect(toFailure(failureOf(exit)).message).toMatch(
       /--instance dev does not match the key from --secret-key/,
     );
-    expect(requests).toEqual([]);
+    expect(requests()).toEqual([]);
   });
 
   test("names the instance it reads from first, and records it on the run", async () => {
-    stubPages([[user()], []]);
+    const { run, runsIn } = setup(pagesOf([[user()], []]));
 
-    await exportClerk({ secretKey: "sk_test_x" });
+    valueOf(await run({ secretKey: "sk_test_x" }));
 
     expect(Bun.stripANSI(captured.err)).toContain("Source: Clerk, production instance ins_src");
-    expect(
-      JSON.parse(fs.readFileSync(onlyExportFile().replace("export.json", "run.json"), "utf-8")),
-    ).toMatchObject({
+    expect(runsIn()[0]).toMatchObject({
       target: {
         platform: "clerk",
         instanceId: "ins_src",
@@ -364,49 +394,53 @@ describe("exportClerk", () => {
   });
 
   test("--output controls the destination, relative to the working directory", async () => {
-    stubPages([[user()], []]);
+    const { run, platform } = setup(pagesOf([[user()], []]));
 
-    await exportClerk({ secretKey: "sk_test_x", output: "somewhere/mine.json" });
+    valueOf(await run({ secretKey: "sk_test_x", output: "somewhere/mine.json" }));
 
-    expect(fs.existsSync(path.join(workDir, "somewhere", "mine.json"))).toBe(true);
-    expect(fs.existsSync(path.join(workDir, "exports"))).toBe(false);
+    expect(platform.files[`${CWD}/somewhere/mine.json`]).toBeDefined();
+    expect(Object.keys(platform.files).some((file) => file.startsWith(`${CWD}/exports`))).toBe(
+      false,
+    );
   });
 
   // Silence here would be the worst outcome: the operator finds out when
   // nobody can sign in to the destination instance.
   test("says plainly that passwords are not in the file", async () => {
-    stubPages([[user({ password_enabled: true })], []]);
-    await exportClerk({ secretKey: "sk_test_x" });
+    const { run } = setup(pagesOf([[user({ password_enabled: true })], []]));
+    valueOf(await run({ secretKey: "sk_test_x" }));
     expect(captured.err).toContain("never returns password digests");
   });
 
   test("says nothing about passwords when nobody had one", async () => {
-    stubPages([[user({ password_enabled: false })], []]);
-    await exportClerk({ secretKey: "sk_test_x" });
+    const { run } = setup(pagesOf([[user({ password_enabled: false })], []]));
+    valueOf(await run({ secretKey: "sk_test_x" }));
     expect(captured.err).not.toContain("never returns password digests");
   });
 
   // An app keyed on external_id breaks after the move unless it knows.
   test("says an app's external_id moves to private metadata", async () => {
-    stubPages([[user({ id: "u1", external_id: "app-1" }), user({ id: "u2" })], []]);
-    await exportClerk({ secretKey: "sk_test_x" });
+    const { run } = setup(
+      pagesOf([[user({ id: "u1", external_id: "app-1" }), user({ id: "u2" })], []]),
+    );
+    valueOf(await run({ secretKey: "sk_test_x" }));
     expect(captured.err).toContain("1 user has an external_id");
     expect(captured.err).toContain("private_metadata.clerkExternalId");
   });
 
   test("writes an empty file and says so when the instance has no users", async () => {
-    stubPages([[]]);
+    const { run, onlyExportFile } = setup(pagesOf([[]]));
 
-    await exportClerk({ secretKey: "sk_test_x" });
+    valueOf(await run({ secretKey: "sk_test_x" }));
 
     expect(captured.err).toContain("No users found to export");
-    expect(exportedUsers()).toEqual([]);
+    expect(onlyExportFile().users).toEqual([]);
   });
 
   test("an empty export warns but does not suggest importing it", async () => {
-    stubPages([[]]);
-    process.env.CLERK_MODE = "human";
-    await exportClerk({ secretKey: "sk_test_x", output: "exports/mine.json" });
+    const { run } = setup(pagesOf([[]]));
+
+    valueOf(await run({ secretKey: "sk_test_x", output: "exports/mine.json" }, "human"));
 
     expect(captured.err).toContain("No users found to export");
     expect(captured.err).not.toContain("Next steps");
@@ -414,9 +448,9 @@ describe("exportClerk", () => {
   });
 
   test("agent mode suppresses the Next steps block", async () => {
-    stubPages([[user()], []]);
+    const { run } = setup(pagesOf([[user()], []]));
 
-    await exportClerk({ secretKey: "sk_test_x" });
+    valueOf(await run({ secretKey: "sk_test_x" }));
 
     expect(captured.err).toContain("Exported 1 user");
     expect(captured.err).not.toContain("Next steps");

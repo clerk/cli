@@ -2,7 +2,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CliError, ERROR_CODE, EXIT_CODE } from "../../../lib/errors.ts";
+import { Transform } from "node:stream";
+import type csvParser from "csv-parser";
+import { Effect, Exit } from "effect";
+import { CliError, ERROR_CODE, EXIT_CODE } from "../../../startup/errors.ts";
+import { InvalidInputFileError } from "../../../lib/errors.ts";
+import type { CommandFailure } from "../../../startup/failure.ts";
 import clerkSource from "../sources/clerk.ts";
 import type { SourceEntry } from "../types.ts";
 import { __resetCustomSourcesForTesting, registerCustomSource } from "../sources/registry.ts";
@@ -10,12 +15,13 @@ import {
   consolidateClerkIdentifiers,
   flattenObjectSelectively,
   getFileType,
-  loadUsersFromFile,
   normalizeUserData,
+  parseCsv,
   transformKeys,
   transformUsers,
   validatePreparedUsers,
 } from "./transform.ts";
+import { loadFromDisk as loadUsersFromFile } from "../test-helpers.ts";
 
 let workDir: string;
 let originalCwd: string;
@@ -29,6 +35,29 @@ beforeAll(() => {
 afterAll(() => {
   process.chdir(originalCwd);
   fs.rmSync(workDir, { recursive: true, force: true });
+});
+
+describe("parseCsv", () => {
+  // csv-parser only errors in modes the CLI does not use, so a stand-in
+  // parser errors instead.
+  const failingParser = (() =>
+    new Transform({
+      transform: (_chunk, _encoding, callback) => callback(new Error("unterminated quote")),
+    })) as unknown as typeof csvParser;
+
+  test("fails with an invalid input file error when the parser errors", async () => {
+    const exit = await Effect.runPromiseExit(
+      parseCsv("users.csv", "email\na@x.dev\n", undefined, failingParser),
+    );
+
+    expect(exit).toEqual(
+      Exit.fail(
+        new InvalidInputFileError({
+          message: "Could not parse users.csv as CSV: unterminated quote",
+        }),
+      ),
+    );
+  });
 });
 
 describe("getFileType", () => {
@@ -336,8 +365,8 @@ describe("loadUsersFromFile", () => {
     fs.writeFileSync(path.join(workDir, "broken.json"), "[{");
     const error = (await loadUsersFromFile("broken.json", "clerk").catch(
       (e: unknown) => e,
-    )) as CliError;
-    expect(error).toBeInstanceOf(CliError);
+    )) as CommandFailure;
+    expect(error.failure).toMatchObject({ kind: "cli" });
     expect(error.message).toContain("broken.json is not valid JSON");
   });
 
@@ -419,7 +448,9 @@ describe("loadUsersFromFile", () => {
 
   test("rejects a JSON file that is not an array of users", async () => {
     fs.writeFileSync(path.join(workDir, "wrapped.json"), JSON.stringify({ users: [] }));
-    await expect(loadUsersFromFile("wrapped.json", "clerk")).rejects.toThrow(CliError);
+    await expect(loadUsersFromFile("wrapped.json", "clerk")).rejects.toMatchObject({
+      failure: { kind: "cli" },
+    });
   });
 
   test("rejects a JSON row that is not a user object, naming the row", async () => {

@@ -41,7 +41,9 @@ test("invalid_key_format error includes code in agent mode", async () => {
 });
 
 test("usage_error code for invalid mode flag", async () => {
-  const result = await clerk.raw("--mode", "agent", "--mode", "banana", "env", "pull");
+  // The invalid flag is rejected before it could apply, so agent mode comes from the env.
+  process.env.CLERK_MODE = "agent";
+  const result = await clerk.raw("--mode", "banana", "env", "pull");
   expect(result.exitCode).toBe(2);
   const error = parseJsonError(result.stderr);
   expect(error.code).toBe("usage_error");

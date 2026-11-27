@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { describe, expect, test } from "bun:test";
+import { Effect } from "effect";
+import { useCaptureLog } from "../../../test/lib/stubs.ts";
 import { CLERK_ANDROID_MINIMUM_VERSION } from "./sdk.ts";
 import { doctor } from "./doctor.ts";
 import { applySetup, prepareSetup } from "./workflow.ts";
 import {
+  ApiAnswer,
   createAndroidFixture,
   DEBUG_FINGERPRINT,
   DEBUG_SHA1,
@@ -14,20 +15,21 @@ import {
   fakeGoogleAPI,
   fakeNativeAPI,
   keystore,
+  readProjectFile,
+  runAndroid,
+  writeProjectFile,
 } from "./test-helpers.ts";
 
-const roots: string[] = [];
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
+useCaptureLog();
+
 async function fixture(options: Parameters<typeof createAndroidFixture>[0] = {}) {
   const root = await createAndroidFixture(options);
-  roots.push(root);
   const { api, state } = fakeNativeAPI();
   return {
     root,
     state,
     dependencies: {
+      root,
       api,
       googleAPI: fakeGoogleAPI({ enabled: false }).api,
       debugKeystore: keystore(),
@@ -41,13 +43,14 @@ const options = (root: string, remote = true) => ({
   inspectOnly: true,
   remote: remote ? { applicationId: "app_test" } : undefined,
 });
-const status = (report: Awaited<ReturnType<typeof doctor>>) =>
+type Report = Effect.Success<ReturnType<typeof doctor>>;
+const status = (report: Report) =>
   Object.fromEntries(report.checks.map((check) => [check.name, check.status]));
 
 describe("Android doctor", () => {
   test("an unconfigured project fails the local checks with remedies", async () => {
     const f = await fixture({ minSdk: 21 });
-    const report = await doctor(options(f.root), f.dependencies);
+    const report = await runAndroid(doctor(options(f.root)), f.dependencies);
     expect(status(report)).toEqual({
       "Android module coverage": "pass",
       "SDK dependency": "warn",
@@ -62,17 +65,19 @@ describe("Android doctor", () => {
       "Google connection": "pass",
     });
     expect(report.status).toBe("failed");
-    for (const check of report.checks)
-      if (check.status !== "pass") expect(check.remedy).toBeTruthy();
+    const failing = report.checks.filter((check) => check.status !== "pass");
+    expect(failing.filter((check) => !check.remedy)).toEqual([]);
   });
 
   test("a project clerk init set up passes, including this machine's fingerprint", async () => {
     const f = await fixture();
-    await applySetup(
-      await prepareSetup({ ...options(f.root), inspectOnly: false }, f.dependencies),
+    const report = await runAndroid(
+      Effect.gen(function* () {
+        yield* applySetup(yield* prepareSetup({ ...options(f.root), inspectOnly: false }));
+        return yield* doctor(options(f.root));
+      }),
       f.dependencies,
     );
-    const report = await doctor(options(f.root), f.dependencies);
     expect(
       report.checks
         .filter((check) => !check.name.startsWith("Google"))
@@ -100,7 +105,7 @@ describe("Android doctor", () => {
       package_name: "com.example.myapp",
       fingerprints: [RELEASE_FINGERPRINT],
     });
-    const report = await doctor(options(f.root), f.dependencies);
+    const report = await runAndroid(doctor(options(f.root)), f.dependencies);
     const registration = report.checks.find((check) => check.name === "Native registration")!;
     expect(registration.status).toBe("fail");
     expect(registration.message).toContain(DEBUG_FINGERPRINT);
@@ -109,27 +114,33 @@ describe("Android doctor", () => {
 
   test("an unreadable minSdk is a warning, and the other checks still run", async () => {
     const f = await fixture();
-    const path = join(f.root, "app/build.gradle.kts");
-    await writeFile(
-      path,
-      (await Bun.file(path).text()).replace(
+    writeProjectFile(
+      f.root,
+      "app/build.gradle.kts",
+      readProjectFile(f.root, "app/build.gradle.kts")!.replace(
         "minSdk = 24",
         "minSdk = libs.versions.minSdk.get().toInt()",
       ),
     );
-    const report = await doctor(options(f.root), f.dependencies);
+    const report = await runAndroid(doctor(options(f.root)), f.dependencies);
     expect(status(report).minSdk).toBe("warn");
     expect(status(report)["Native registration"]).toBe("fail");
   });
 
   test("a literal key is compared with the linked instance's", async () => {
     const f = await fixture({ application: "custom-initialized", internetPermission: true });
-    const report = await doctor(options(f.root), f.dependencies);
+    const report = await runAndroid(doctor(options(f.root)), f.dependencies);
     expect(status(report)["Development publishable key"]).toBe("pass");
-    const path = join(f.root, "app/src/main/java/com/example/myapp/CustomApp.kt");
-    await writeFile(path, (await Bun.file(path).text()).replace(/pk_test_[^"]+/, "pk_test_other"));
+    const path = "app/src/main/java/com/example/myapp/CustomApp.kt";
+    writeProjectFile(
+      f.root,
+      path,
+      readProjectFile(f.root, path)!.replace(/pk_test_[^"]+/, "pk_test_other"),
+    );
     expect(
-      status(await doctor(options(f.root), f.dependencies))["Development publishable key"],
+      status(await runAndroid(doctor(options(f.root)), f.dependencies))[
+        "Development publishable key"
+      ],
     ).toBe("fail");
   });
 
@@ -143,9 +154,9 @@ describe("Android doctor", () => {
       package_name: "com.example.myapp",
       fingerprints: [RELEASE_FINGERPRINT],
     });
-    const report = await doctor(
-      { ...options(f.root), fingerprints: [RELEASE_FINGERPRINT] },
-      { api: f.dependencies.api, debugKeystore: keystore("no-keystore") },
+    const report = await runAndroid(
+      doctor({ ...options(f.root), fingerprints: [RELEASE_FINGERPRINT] }),
+      { root: f.root, api: f.dependencies.api, debugKeystore: keystore("no-keystore") },
     );
     const check = report.checks.find((item) => item.name === "Debug signing fingerprint")!;
     expect(check.status).toBe("warn");
@@ -155,7 +166,8 @@ describe("Android doctor", () => {
 
   test("without a linked application the remote checks become one warning", async () => {
     const f = await fixture();
-    const report = await doctor(options(f.root, false), {
+    const report = await runAndroid(doctor(options(f.root, false)), {
+      root: f.root,
       api: f.dependencies.api,
       debugKeystore: keystore("no-keystore"),
     });
@@ -165,7 +177,7 @@ describe("Android doctor", () => {
 
   test("never blocks on what setup would refuse to edit", async () => {
     const f = await fixture({ kotlin: "2.2.21" });
-    const report = await doctor(options(f.root), f.dependencies);
+    const report = await runAndroid(doctor(options(f.root)), f.dependencies);
     expect(status(report)["Kotlin compiler"]).toBe("fail");
   });
 });
@@ -174,7 +186,10 @@ describe("Android doctor: Sign in with Google", () => {
   test("Google off passes when nothing requires it", async () => {
     const f = await fixture();
     const google = fakeGoogleAPI({ enabled: false });
-    const report = await doctor(options(f.root), { ...f.dependencies, googleAPI: google.api });
+    const report = await runAndroid(doctor(options(f.root)), {
+      ...f.dependencies,
+      googleAPI: google.api,
+    });
     expect(status(report)["Google connection"]).toBe("pass");
     expect(status(report)["Google Web client ID"]).toBeUndefined();
     expect(status(report)["Google Cloud Android client"]).toBeUndefined();
@@ -188,10 +203,10 @@ describe("Android doctor: Sign in with Google", () => {
     async (_label, extra, fixtureOptions) => {
       const f = await fixture(fixtureOptions);
       const google = fakeGoogleAPI({ enabled: false });
-      const report = await doctor(
-        { ...options(f.root), ...extra },
-        { ...f.dependencies, googleAPI: google.api },
-      );
+      const report = await runAndroid(doctor({ ...options(f.root), ...extra }), {
+        ...f.dependencies,
+        googleAPI: google.api,
+      });
       expect(status(report)["Google connection"]).toBe("warn");
       expect(status(report)["Google Web client ID"]).toBe("warn");
       expect(report.checks.find((check) => check.name === "Google connection")?.remedy).toContain(
@@ -204,7 +219,10 @@ describe("Android doctor: Sign in with Google", () => {
   test("Google on shared credentials only warns for an app that doesn't ask for Google", async () => {
     const f = await fixture();
     const google = fakeGoogleAPI({ enabled: true });
-    const report = await doctor(options(f.root), { ...f.dependencies, googleAPI: google.api });
+    const report = await runAndroid(doctor(options(f.root)), {
+      ...f.dependencies,
+      googleAPI: google.api,
+    });
     expect(status(report)["Google connection"]).toBe("pass");
     expect(status(report)["Google Web client ID"]).toBe("warn");
     // Google is on by default for development instances; an app that never uses it natively
@@ -215,7 +233,10 @@ describe("Android doctor: Sign in with Google", () => {
   test("Google on without a Web client fails that check when the UI artifact is in use", async () => {
     const f = await fixture({ clerk: { product: "ui", version: "1.3.0" } });
     const google = fakeGoogleAPI({ enabled: true });
-    const report = await doctor(options(f.root), { ...f.dependencies, googleAPI: google.api });
+    const report = await runAndroid(doctor(options(f.root)), {
+      ...f.dependencies,
+      googleAPI: google.api,
+    });
     expect(status(report)["Google connection"]).toBe("pass");
     expect(status(report)["Google Web client ID"]).toBe("fail");
     expect(status(report)["Google Cloud Android client"]).toBe("warn");
@@ -231,7 +252,10 @@ describe("Android doctor: Sign in with Google", () => {
       client_id: FAKE_GOOGLE_CLIENT_ID,
       client_secret: FAKE_GOOGLE_CLIENT_SECRET,
     });
-    const report = await doctor(options(f.root), { ...f.dependencies, googleAPI: google.api });
+    const report = await runAndroid(doctor(options(f.root)), {
+      ...f.dependencies,
+      googleAPI: google.api,
+    });
     expect(status(report)["Google connection"]).toBe("pass");
     expect(status(report)["Google Web client ID"]).toBe("pass");
     expect(status(report)["Google Cloud Android client"]).toBe("warn");
@@ -241,13 +265,13 @@ describe("Android doctor: Sign in with Google", () => {
 
   test("an unreadable connection is a warning, not a crash", async () => {
     const f = await fixture();
-    const report = await doctor(options(f.root), {
+    const report = await runAndroid(doctor(options(f.root)), {
       ...f.dependencies,
       googleAPI: {
         fetchInstanceConfig: async () => {
-          throw new Error("forbidden");
+          throw new ApiAnswer(403, '{"errors":[{"message":"forbidden"}]}');
         },
-      } as never,
+      },
     });
     expect(report.checks.find((check) => check.name === "Google connection")).toMatchObject({
       status: "warn",

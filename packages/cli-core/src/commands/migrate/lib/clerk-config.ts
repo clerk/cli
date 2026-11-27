@@ -5,16 +5,16 @@
  * Ported from the standalone migration-tool's `src/lib/clerk.ts`, rewritten
  * onto the CLI's own primitives: the FAPI host comes from BAPI `/v1/domains`
  * — a secret key is all `migrate import` is given — and the settings come from
- * `lib/fapi.ts` rather than a bespoke fetch.
+ * the `Fapi` service rather than a bespoke fetch.
  */
 
-import { bapiRequest } from "../../../lib/bapi.ts";
-import {
-  bootstrapDevBrowser,
-  fetchUserSettings,
-  type UserSettingsJSON,
-} from "../../../lib/fapi.ts";
-import { log } from "../../../lib/log.ts";
+import { Effect } from "effect";
+import { Bapi } from "../../../lib/bapi.ts";
+import { failureMessage } from "../../../lib/errors.ts";
+import type { UserSettingsJSON } from "../../../lib/fapi.ts";
+import { Fapi } from "../../../lib/fapi.ts";
+import { Log } from "../../../lib/log.ts";
+import { errorMessage } from "../../../startup/errors.ts";
 import { detectInstanceType } from "./instance.ts";
 import { retryOn429 } from "./retry.ts";
 
@@ -109,9 +109,9 @@ export function providerLabel(provider: string): string {
  * domain; satellites share the primary's Frontend API, so ordering only
  * matters for tidiness.
  */
-async function fetchFapiHost(secretKey: string): Promise<string | null> {
-  const response = await bapiRequest({ method: "GET", path: "/v1/domains", secretKey });
-  const domains = (response.body as { data?: unknown })?.data;
+const fetchFapiHost = Effect.fn("migrate.fetchFapiHost")(function* (secretKey: string) {
+  const body = yield* (yield* Bapi).get("/v1/domains", secretKey);
+  const domains = (body as { data?: unknown })?.data;
   if (!Array.isArray(domains)) return null;
 
   const primary =
@@ -120,40 +120,44 @@ async function fetchFapiHost(secretKey: string): Promise<string | null> {
   if (typeof frontendApiUrl !== "string" || !frontendApiUrl) return null;
 
   return new URL(frontendApiUrl).host;
-}
+});
 
 /**
  * Fetches the user settings for the instance a secret key addresses.
  *
- * @returns The settings, or `null` when they could not be read. Callers must
- *   treat `null` as "unknown" rather than as "nothing is enabled" — the
- *   import checks say so and skip the checks that need them.
+ * Succeeds with `null` when they could not be read. Callers must treat `null`
+ * as "unknown" rather than as "nothing is enabled" — the import checks say so
+ * and skip the checks that need them.
  */
-export async function fetchInstanceSettings(secretKey: string): Promise<UserSettingsJSON | null> {
-  try {
+export const fetchInstanceSettings = Effect.fn("migrate.fetchInstanceSettings")(function* (
+  secretKey: string,
+) {
+  const fapi = yield* Fapi;
+  const log = yield* Log;
+  const unreadable = (message: string) =>
+    Effect.as(log.debug(`migrate: could not read instance settings: ${message}`), null);
+  return yield* Effect.gen(function* () {
     // A 429 is retried: under load, a missing settings read would let the
     // checks pass users the instance then refuses one create at a time.
-    const fapiHost = await retryOn429(async () => fetchFapiHost(secretKey));
+    const fapiHost = yield* retryOn429(fetchFapiHost(secretKey));
     if (!fapiHost) {
-      log.debug("migrate: no domain on this instance named a Frontend API URL");
+      yield* log.debug("migrate: no domain on this instance named a Frontend API URL");
       return null;
     }
 
     // Development FAPI rejects an environment request without a dev browser JWT.
     const jwt =
       detectInstanceType(secretKey) === "dev"
-        ? await retryOn429(async () => bootstrapDevBrowser(fapiHost))
+        ? yield* retryOn429(fapi.bootstrapDevBrowser(fapiHost))
         : undefined;
-    return await retryOn429(async () => fetchUserSettings(fapiHost, jwt ? { jwt } : {}));
-  } catch (error) {
-    log.debug(
-      `migrate: could not read instance settings: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
-    return null;
-  }
-}
+    return yield* retryOn429(fapi.userSettings(fapiHost, jwt ? { jwt } : {}));
+  }).pipe(
+    Effect.catch((error) => unreadable(failureMessage(error))),
+    // Defects too: a `/v1/domains` body with a null domain or a URL that
+    // doesn't parse throws reading it, and leaves the settings unknown.
+    Effect.catchDefect((defect) => unreadable(errorMessage(defect))),
+  );
+});
 
 /** The enabled social strategies (`oauth_google`, …) in a settings payload. */
 export function enabledSocialProviders(settings: UserSettingsJSON): string[] {
@@ -165,40 +169,29 @@ export function enabledSocialProviders(settings: UserSettingsJSON): string[] {
 }
 
 /**
- * Convenience wrapper for callers that only need the enabled strategies.
- *
- * @returns `null` when the instance settings could not be read.
- */
-export async function fetchEnabledSocialProviders(secretKey: string): Promise<string[] | null> {
-  const settings = await fetchInstanceSettings(secretKey);
-  return settings ? enabledSocialProviders(settings) : null;
-}
-
-/**
  * How many users the destination instance already holds.
  *
  * Measured against the instance's user limit for the headroom: unfiltered,
  * this is the count Clerk's own quota check reads, though from a replica, so
  * it can trail creates made a moment ago.
  *
- * @returns `null` when the count could not be read — an unknown count must not
- *   be reported as zero.
+ * Succeeds with `null` when the count could not be read — an unknown count
+ * must not be reported as zero.
  */
-export async function fetchUserCount(secretKey: string): Promise<number | null> {
-  try {
-    // A 429 is retried, as the settings read is: a missing count checks a dev
-    // instance's quota as if it were empty.
-    const response = await retryOn429(async () =>
-      bapiRequest({ method: "GET", path: "/v1/users/count", secretKey }),
-    );
-    const total = (response.body as { total_count?: unknown })?.total_count;
-    return typeof total === "number" ? total : null;
-  } catch (error) {
-    log.debug(
-      `migrate: could not read the instance's user count: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
-    return null;
-  }
-}
+export const fetchUserCount = Effect.fn("migrate.fetchUserCount")(function* (secretKey: string) {
+  const log = yield* Log;
+  // A 429 is retried, as the settings read is: a missing count checks a dev
+  // instance's quota as if it were empty.
+  return yield* retryOn429((yield* Bapi).get("/v1/users/count", secretKey)).pipe(
+    Effect.map((body) => {
+      const total = (body as { total_count?: unknown })?.total_count;
+      return typeof total === "number" ? total : null;
+    }),
+    Effect.catch((error) =>
+      Effect.as(
+        log.debug(`migrate: could not read the instance's user count: ${failureMessage(error)}`),
+        null,
+      ),
+    ),
+  );
+});

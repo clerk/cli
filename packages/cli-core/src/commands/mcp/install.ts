@@ -14,13 +14,18 @@
  * login) and the rest get their config file written directly.
  */
 
-import { log } from "../../lib/log.ts";
+import { Effect } from "effect";
+import { Mode } from "../../lib/mode.ts";
 import { cyan, dim, green } from "../../startup/color.ts";
-import { withGutter } from "../../lib/spinner.ts";
-import { isAgent } from "../../startup/mode.ts";
+import { Log } from "../../lib/log.ts";
+import { MainLayer, runCliEffect } from "../../lib/runtime.ts";
+import { Output } from "../../lib/ui.ts";
+import type { McpClient, McpServerEntry, UpsertResult } from "./clients/types.ts";
+import { McpClients } from "./mcp-clients.ts";
 import {
   failWhenAllFailed,
   legacyEntryNames,
+  type McpOptions,
   pickClients,
   removeLegacyEntries,
   resolveName,
@@ -28,101 +33,113 @@ import {
   settleClients,
   targetClients,
   wantsJson,
-  type McpOptions,
 } from "./shared.ts";
-import { detectInstalledClients } from "./clients/registry.ts";
-import type { McpClient, McpServerEntry, UpsertResult } from "./clients/types.ts";
 
-async function chooseClients(options: McpOptions, cwd: string): Promise<McpClient[]> {
+const chooseClients = Effect.fnUntraced(function* (options: McpOptions) {
   // Only agent mode implies "no picker" — `--json` is an output format, not a
   // targeting choice, so a human passing it still gets the interactive picker
   // rather than a surprise install into every detected client.
-  if (options.client?.length || options.all || isAgent()) {
-    return targetClients(options, cwd);
+  if (options.client?.length || options.all || (yield* Mode).isAgent) {
+    return yield* targetClients(options);
   }
-  const detected = await detectInstalledClients(cwd);
+  const detected = yield* (yield* McpClients).detectInstalled;
   // No clients on the system isn't a pickable state — defer to `targetClients`,
-  // which throws `MCP_NO_CLIENT_DETECTED` with the supported list and the
+  // which fails with `MCP_NO_CLIENT_DETECTED` with the supported list and the
   // `--client` escape hatch, instead of the picker's empty-selection message.
-  if (detected.length === 0) return targetClients(options, cwd);
-  return pickClients(detected, "Select MCP clients to install into:", {
+  if (detected.length === 0) return yield* targetClients(options);
+  return yield* pickClients(detected, "Select MCP clients to install into:", {
     autoSelectSingle: true,
   });
-}
+});
 
 /** An upsert result, flagged when it replaced a clerk 3.x bridge entry. */
 type InstallResult = UpsertResult & { migrated: boolean; legacyRemaining?: string[] };
 
-function printResult(client: McpClient, result: InstallResult): void {
-  const note = result.migrated ? dim(" (replaced the `clerk mcp run` bridge)") : "";
-  log.info(`${client.displayName} → ${dim(result.configPath)}: ${green(result.status)}${note}`);
-}
-
-async function install(
-  client: McpClient,
-  entry: McpServerEntry,
-  cwd: string,
-): Promise<InstallResult> {
-  const legacy = await legacyEntryNames(client, cwd);
-  const result = await client.upsert(entry, cwd);
+const install = Effect.fnUntraced(function* (client: McpClient, entry: McpServerEntry) {
+  const legacy = yield* legacyEntryNames(client);
+  const result = yield* (yield* McpClients).upsert(client, entry);
   // The upsert replaced a legacy entry under this name; one under another
   // name would otherwise linger, dead, and keep `doctor` warning.
-  const { removed, remaining } = await removeLegacyEntries(
+  const { removed, remaining } = yield* removeLegacyEntries(
     client,
     legacy.filter((n) => n !== entry.name),
-    cwd,
   );
   const migrated = legacy.includes(entry.name) || removed.length > 0;
-  return { ...result, migrated, ...(remaining.length > 0 && { legacyRemaining: remaining }) };
-}
+  return {
+    ...result,
+    migrated,
+    ...(remaining.length > 0 && { legacyRemaining: remaining }),
+  } satisfies InstallResult;
+});
 
-type ClientUpsert = { client: McpClient; result: InstallResult };
+function resultLine(client: McpClient, result: InstallResult): string {
+  const note = result.migrated ? dim(" (replaced the `clerk mcp run` bridge)") : "";
+  return `${client.displayName} → ${dim(result.configPath)}: ${green(result.status)}${note}`;
+}
 
 // Registering the entry isn't enough — the editor must reload before it
 // connects (and sign in, if the server requires it). Surface that for every
 // client we just installed into, so "installed" doesn't read as "done and
 // working".
-function installNextSteps(settled: ClientUpsert[], name: string): string[] {
-  return settled.map(({ client }) => `${client.displayName}: ${client.activation(name)}`);
+function installNextSteps(installed: readonly McpClient[], name: string): string[] {
+  return installed.map((client) => `${client.displayName}: ${client.activation(name)}`);
 }
 
-export async function mcpInstall(options: McpOptions = {}): Promise<void> {
-  const url = resolveUrl(options);
-  const name = resolveName(options);
-  const cwd = process.cwd();
-  const clients = await chooseClients(options, cwd);
-  const json = wantsJson(options);
+/**
+ * `clerk mcp install` as an Effect program.
+ */
+export const mcpInstallProgram = Effect.fn("mcp.install")(
+  function* (options: McpOptions) {
+    const url = yield* resolveUrl(options);
+    const name = yield* resolveName(options);
+    const clients = yield* chooseClients(options);
+    const json = yield* wantsJson(options);
+    const log = yield* Log;
+    const output = yield* Output;
 
-  if (clients.length === 0 && json) {
-    log.data(JSON.stringify({ url, name, results: [], failures: [] }, null, 2));
-    return;
-  }
-  if (clients.length === 0) {
-    log.warn("No MCP clients selected.");
-    return;
-  }
+    if (clients.length === 0 && json) {
+      yield* log.data(JSON.stringify({ url, name, results: [], failures: [] }, null, 2));
+      return;
+    }
+    if (clients.length === 0) {
+      yield* log.warn("No MCP clients selected.");
+      return;
+    }
 
-  await withGutter(
-    `Installing Clerk MCP (${cyan(url)})`,
-    async ({ setNextSteps }) => {
-      const outcome = await settleClients(clients, async (c) => install(c, { name, url }, cwd));
-      const { succeeded, failed } = outcome;
-      if (json) {
-        log.data(
-          JSON.stringify(
-            { url, name, results: succeeded.map((s) => s.result), failures: failed },
-            null,
-            2,
-          ),
+    yield* output.withGutter(
+      `Installing Clerk MCP (${cyan(url)})`,
+      Effect.gen(function* () {
+        const outcome = yield* settleClients(clients, (c) => install(c, { name, url }));
+        const { succeeded, failed } = outcome;
+        if (json) {
+          yield* log.data(
+            JSON.stringify(
+              { url, name, results: succeeded.map((s) => s.result), failures: failed },
+              null,
+              2,
+            ),
+          );
+          yield* failWhenAllFailed(outcome, json);
+          return [];
+        }
+        yield* failWhenAllFailed(outcome, json);
+        yield* Effect.forEach(succeeded, ({ client, result }) =>
+          log.info(resultLine(client, result)),
         );
-        failWhenAllFailed(outcome, json);
-        return;
-      }
-      failWhenAllFailed(outcome, json);
-      succeeded.forEach(({ client, result }) => printResult(client, result));
-      const steps = installNextSteps(succeeded, name);
-      if (steps.length > 0) setNextSteps(steps);
-    },
-    { skip: json },
-  );
+        return installNextSteps(
+          succeeded.map((s) => s.client),
+          name,
+        );
+      }),
+      { json, nextSteps: (steps) => (steps.length > 0 ? steps : undefined) },
+    );
+  },
+  (program) => Effect.provide(program, McpClients.layer),
+);
+
+/**
+ * Commander action for `clerk mcp install`.
+ */
+export async function mcpInstall(options: McpOptions = {}): Promise<void> {
+  await runCliEffect(mcpInstallProgram(options), MainLayer);
 }

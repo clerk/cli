@@ -1,9 +1,13 @@
 import { Writable } from "node:stream";
 import { afterEach, beforeEach, type spyOn } from "bun:test";
-import { type CapturedLogs, setActiveCapture } from "../../lib/log.ts";
-import { setUiOutput } from "../../lib/ui.ts";
-import type { TelemetryCommand, TelemetryResult } from "../../lib/telemetry.ts";
-import { MCP_CLIENT_ENV_VARS } from "./mcp-client-env.ts";
+import {
+  type CapturedLogs,
+  isInsideGutter,
+  popPrefix,
+  setActiveCapture,
+} from "../../startup/log.ts";
+import { setUiOutput } from "../../startup/ui.ts";
+import type { TelemetryCommand, TelemetryResult } from "../../startup/telemetry.ts";
 
 export function capturedOutput(spy: ReturnType<typeof spyOn>): string {
   return spy.mock.calls.map((c: unknown[]) => c[0]).join("\n");
@@ -13,7 +17,7 @@ export function capturedOutput(spy: ReturnType<typeof spyOn>): string {
  * Capture `log.*` output for every test in the enclosing scope.
  *
  * Registers `beforeEach`/`afterEach` hooks that install a fresh buffer
- * before each test and clear it after. The returned proxy exposes getters
+ * (with no frame open) before each test and clear it after. The returned proxy exposes getters
  * that always reflect the active test's buffer, plus a `clear()` helper
  * for ignoring setup noise mid-test.
  *
@@ -39,6 +43,9 @@ export function useCaptureLog() {
   beforeEach(() => {
     buf = { stdout: [], stderr: [] };
     setActiveCapture(buf);
+    // A failed human run leaves its frame open for the error that follows, as
+    // the process then exits. Start with none open, as a new process does.
+    while (isInsideGutter()) popPrefix();
   });
   afterEach(() => {
     setActiveCapture(null);
@@ -64,30 +71,6 @@ export function useCaptureLog() {
       buf.stderr.length = 0;
     },
   };
-}
-
-/**
- * Clear the env vars that relocate MCP client configs
- * ({@link MCP_CLIENT_ENV_VARS}) for every test in the enclosing scope,
- * restoring them after. Without this, a developer's own settings — or a
- * value an earlier test assigned — point the clients at real config files
- * instead of the redirected test homedir.
- */
-export function useCleanMcpClientEnv(): void {
-  const saved: Partial<Record<(typeof MCP_CLIENT_ENV_VARS)[number], string>> = {};
-  beforeEach(() => {
-    for (const key of MCP_CLIENT_ENV_VARS) {
-      saved[key] = process.env[key];
-      delete process.env[key];
-    }
-  });
-  afterEach(() => {
-    for (const key of MCP_CLIENT_ENV_VARS) {
-      const value = saved[key];
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  });
 }
 
 export function captureLog() {
@@ -131,6 +114,15 @@ class MockWritable extends Writable {
 }
 
 /**
+ * What closed the last frame in captured UI output: the text after its `└`
+ * ("Done", "Next steps", "Paused"), or `undefined` when the frame was left
+ * open.
+ */
+export function frameClose(out: string): string | undefined {
+  return Array.from(Bun.stripANSI(out).matchAll(/^└ {2}(.*)$/gm)).at(-1)?.[1];
+}
+
+/**
  * Route `ui.*` (clack-backed log helpers) output into an in-memory buffer.
  * Install in `beforeEach`, tear down in `afterEach`.
  */
@@ -149,133 +141,6 @@ export function captureUi() {
     },
   };
 }
-
-const noop = async () => {};
-
-// Mocking a module replaces it wholesale, so this must cover every export of
-// lib/config.ts — a missing name is an import error in any consumer, not just
-// the one under test.
-export const configStubs = {
-  _setConfigDir: () => {},
-  getConfigFile: () => "",
-  readConfig: noop,
-  writeConfig: noop,
-  getAuth: noop,
-  setAuth: noop,
-  clearAuth: noop,
-  getEnvironment: noop,
-  setEnvironment: noop,
-  getProfile: noop,
-  setProfile: noop,
-  removeProfile: noop,
-  moveProfile: noop,
-  listProfiles: noop,
-  getRelayEntry: noop,
-  setRelayEntry: noop,
-  resolveProfile: noop,
-  resolveProfileOrAutolink: noop,
-  resolveInstanceId: () => ({ id: "", label: "" }),
-  resolveFetchedApplicationInstance: () => ({
-    found: false,
-    instanceId: "",
-    instanceLabel: "",
-    instance: undefined,
-  }),
-  fetchApplicationInstance: noop,
-  resolveAppContext: async () => ({ appId: "", appLabel: "", instanceId: "", instanceLabel: "" }),
-  profileLabel: (profile: { appName?: string; appId: string }) =>
-    profile.appName ? `${profile.appName} (${profile.appId})` : profile.appId,
-  ensureMachineUuid: async () => "00000000-0000-4000-8000-000000000000",
-  peekMachineUuid: async () => "00000000-0000-4000-8000-000000000000",
-  markTelemetryNoticeShown: async () => false,
-  getTelemetryNoticeShown: async () => true,
-  getTelemetryDisabled: async () => false,
-  setTelemetryDisabled: noop,
-};
-
-// Same wholesale-replacement rule as configStubs: this must cover every
-// export of lib/keyless-target.ts, or importing it anywhere in the process
-// after the mock registers becomes an import error. Spread it into each
-// `mock.module("../../lib/keyless-target.ts", ...)` and override the exports
-// the file under test actually exercises.
-export const keylessTargetStubs = {
-  resolveKeylessTarget: noop,
-  resolveInstanceTarget: noop,
-  findLocalSecretKey: noop,
-  findLocalPublishableKey: noop,
-  hasKeyPairMismatch: async () => false,
-  readSdkKeylessApp: noop,
-  isClaimedKeylessTarget: async () => false,
-  keyAccess: async (target: { source: string }) => ({ claimed: false, source: target.source }),
-  SDK_KEYLESS_SOURCE: ".clerk/.tmp/keyless.json",
-};
-
-export const autolinkStubs = {
-  findClerkKeys: async () => [],
-  matchKeyToApp: () => undefined,
-  autolink: async () => undefined,
-  linkApp: async () => undefined,
-};
-
-export const credentialStoreStubs = {
-  getToken: async () => null,
-  getValidToken: async () => null,
-  getStoredSession: async () => null,
-  hasStoredCredentials: async () => false,
-  hasAccountCredentials: async () => Boolean(process.env.CLERK_PLATFORM_API_KEY),
-  storeToken: async () => {},
-  deleteToken: async () => {},
-  revokeAndDeleteToken: async () => "nothing_to_revoke" as const,
-  createOAuthSession: (tokenResponse: {
-    access_token: string;
-    refresh_token: string;
-    expires_in: number;
-    token_type: string;
-  }) => ({
-    accessToken: tokenResponse.access_token,
-    refreshToken: tokenResponse.refresh_token,
-    expiresAt: Date.now() + tokenResponse.expires_in * 1000,
-    tokenType: tokenResponse.token_type,
-  }),
-};
-
-export const gitStubs = {
-  getGitRepoRoot: async () => undefined,
-  getGitRepoIdentifier: async () => undefined,
-  getGitNormalizedRemote: async () => undefined,
-  normalizeGitRemoteUrl: (url: string) => url,
-  ensureGitignoreEntry: async () => {},
-};
-
-/**
- * Stubs for `lib/prompts.ts` — the @clack/prompts-backed wrapper. Default
- * responses return benign values so tests can mock the module without
- * configuring each prompt explicitly.
- *
- * Must cover every export of the real module: an omission is a module link
- * error at import time, which takes down the whole test file rather than
- * failing one prompt.
- */
-export const libPromptsStubs = {
-  confirm: async () => true,
-  text: async () => "",
-  password: async () => "",
-  editor: async () => "{}",
-  /** Accepts whatever the caller preselected. */
-  multiselect: async <T>(config: { initialValues?: T[] }): Promise<T[]> =>
-    config.initialValues ?? [],
-};
-
-export const promptsStubs = libPromptsStubs;
-
-export { listageStubs } from "./listage-stubs.ts";
-
-export const tokenExchangeStubs = {
-  exchangeCodeForToken: async () => ({}),
-  refreshAccessToken: async () => ({}),
-  revokeToken: async () => "revoked" as const,
-  fetchUserInfo: async () => ({}),
-};
 
 type FetchImpl = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
@@ -356,14 +221,14 @@ export async function captureTelemetryPayload(
 
   // Dynamic: a static import would load the real config module into every
   // test file that imports these stubs, including the ones that mock it.
-  const { markTelemetryNoticeShown } = await import("../../lib/config.ts");
+  const { markTelemetryNoticeShown } = await import("../../startup/config.ts");
   const {
     finalizeAndSendTelemetry,
     startCommandTelemetry,
     telemetryResultForError,
     telemetryResultForSoftExit,
-  } = await import("../../lib/telemetry.ts");
-  const { EXIT_CODE } = await import("../../lib/errors.ts");
+  } = await import("../../startup/telemetry.ts");
+  const { EXIT_CODE } = await import("../../startup/errors.ts");
 
   const savedEnv = {
     CLERK_TELEMETRY_URL: process.env.CLERK_TELEMETRY_URL,

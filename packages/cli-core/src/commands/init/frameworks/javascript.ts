@@ -1,8 +1,9 @@
-import { join } from "node:path";
-import { findFirstFile, MISSING_PUBLISHABLE_KEY_ERROR, scriptExt, srcPrefix } from "./helpers.js";
-import type { FileAction, FrameworkScaffold, ProjectContext, ScaffoldPlan } from "./types.js";
+import { Effect } from "effect";
+import { MISSING_PUBLISHABLE_KEY_ERROR, scriptExt, srcPrefix } from "./templates.js";
+import { findFirstFile, readProjectFile } from "./helpers.js";
+import type { FrameworkScaffold, FileAction, ProjectContext, ScaffoldPlan } from "./types.js";
 
-async function findEntryFile(ctx: ProjectContext): Promise<string | null> {
+function findEntryFile(ctx: ProjectContext) {
   const base = srcPrefix(ctx);
   const ext = scriptExt(ctx);
   return findFirstFile(ctx.cwd, [`${base}main.${ext}`]);
@@ -43,14 +44,18 @@ if (clerk.user) {
 `;
 }
 
-async function scaffoldEntry(ctx: ProjectContext): Promise<FileAction | null> {
-  const entryPath = await findEntryFile(ctx);
+const scaffoldEntry = Effect.fn("javascript.scaffoldEntry")(function* (ctx: ProjectContext) {
+  const entryPath = yield* findEntryFile(ctx);
   if (!entryPath) return null;
 
-  const content = await Bun.file(join(ctx.cwd, entryPath)).text();
+  const content = yield* readProjectFile(ctx.cwd, entryPath);
 
   if (content.includes("@clerk/clerk-js")) {
-    return { type: "skip", path: entryPath, skipReason: "Already has Clerk JS" };
+    return {
+      type: "skip",
+      path: entryPath,
+      skipReason: "Already has Clerk JS",
+    } satisfies FileAction;
   }
 
   return {
@@ -58,8 +63,8 @@ async function scaffoldEntry(ctx: ProjectContext): Promise<FileAction | null> {
     type: "modify",
     content: clerkInitContent(ctx.typescript),
     description: "Replace with Clerk JS initialization",
-  };
-}
+  } satisfies FileAction;
+});
 
 export const javascriptVite: FrameworkScaffold = {
   name: "JavaScript (Vite)",
@@ -67,11 +72,11 @@ export const javascriptVite: FrameworkScaffold = {
 
   matches: (ctx) => ctx.framework.dep === "vite",
 
-  async scaffold(ctx: ProjectContext): Promise<ScaffoldPlan> {
+  scaffold: Effect.fn("javascript.scaffold")(function* (ctx: ProjectContext) {
     const actions: FileAction[] = [];
     const postInstructions: string[] = [];
 
-    const entryAction = await scaffoldEntry(ctx);
+    const entryAction = yield* scaffoldEntry(ctx);
     if (entryAction) {
       actions.push(entryAction);
     } else {
@@ -84,6 +89,6 @@ export const javascriptVite: FrameworkScaffold = {
       `Ensure ${ctx.framework.envVar} is set in your ${ctx.envFile} (pulled via \`clerk env pull\`)`,
     );
 
-    return { actions, postInstructions };
-  },
+    return { actions, postInstructions } satisfies ScaffoldPlan;
+  }),
 };

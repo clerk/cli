@@ -13,8 +13,11 @@ import {
 } from "../../packages/cli-core/src/commands/init/ios/setup-test-helpers.ts";
 import { applyXCProjValue } from "../../packages/cli-core/src/commands/init/ios/xcproj.ts";
 import { createFile, replaceProject } from "../../packages/cli-core/src/commands/init/ios/files.ts";
-import { inspectSelectedProject } from "../../packages/cli-core/src/commands/init/ios/xcode.ts";
-import { compatibleXcode } from "../../packages/cli-core/src/commands/init/ios/xcode-tools.ts";
+import {
+  inspectSelectedProject,
+  Xcode,
+} from "../../packages/cli-core/src/commands/init/ios/xcode.ts";
+import { runOnHost } from "../../packages/cli-core/src/commands/init/ios/native-platform-test-helpers.ts";
 
 async function run(command: string[], env?: Record<string, string>): Promise<string> {
   const child = Bun.spawn(command, {
@@ -41,7 +44,9 @@ async function buildApp(
   platform: "ios" | "macos",
   synchronized: boolean,
 ): Promise<{ entitlements?: string; bundledEntitlementFiles: string[] }> {
-  const developerDir = await compatibleXcode(format === "xcproj" ? 27 : 1);
+  const developerDir = await runOnHost(
+    Xcode.use((xcode) => xcode.developerDirectory(format === "xcproj" ? 27 : 1)),
+  );
   const products = join(root, "build");
   const buildLog = `/tmp/clerk-capability-build-${platform}-${format}${synchronized ? "-synchronized" : ""}.log`;
   const child = Bun.spawn(
@@ -121,14 +126,16 @@ for (const { format, synchronized } of [
           await writeFile(document, source);
         }
         const options = { root, products: "ui" as const, minimumVersion: "1.0.0" };
-        const inspection = await inspectSelectedProject(options);
+        const inspection = await runOnHost(inspectSelectedProject(options));
         if (!inspection.settings.DEVELOPER_DIR?.startsWith("/"))
           throw new Error("Xcode did not report the developer directory needed by the handoff.");
-        const plan = await planAllCapabilities(
-          inspection,
-          inspection.document.source,
-          "fixture.clerk.accounts.dev",
-          true,
+        const plan = await runOnHost(
+          planAllCapabilities(
+            inspection,
+            inspection.document.source,
+            "fixture.clerk.accounts.dev",
+            true,
+          ),
         );
         if (plan.status !== "planned")
           throw new Error(`Capability plan unavailable: ${plan.reason}`);
@@ -137,17 +144,20 @@ for (const { format, synchronized } of [
         if (createEntitlements && plan.actions[0]!.path !== expected)
           throw new Error(`New entitlements went to ${plan.actions[0]!.path}, not ${expected}.`);
         for (const action of plan.actions) {
-          if (action.type === "create") await createFile(root, action.path, action.content);
+          if (action.type === "create")
+            await runOnHost(createFile(root, action.path, action.content));
           else if (action.type === "modify")
-            await replaceProject(
-              root,
-              plan.snapshots.find((snapshot) => snapshot.path === action.path)!,
-              action.content,
+            await runOnHost(
+              replaceProject(
+                root,
+                plan.snapshots.find((snapshot) => snapshot.path === action.path)!,
+                action.content,
+              ),
             );
         }
         if (plan.projectSource !== inspection.document.source)
-          await replaceProject(root, inspection.document, plan.projectSource);
-        const after = await inspectSelectedProject(options);
+          await runOnHost(replaceProject(root, inspection.document, plan.projectSource));
+        const after = await runOnHost(inspectSelectedProject(options));
         if (new Set(after.contexts.map((c) => c.settings.CODE_SIGN_ENTITLEMENTS)).size !== 1)
           throw new Error("Xcode did not resolve a shared entitlement file for Debug and Release.");
         for (const context of after.contexts) {
@@ -171,11 +181,8 @@ for (const { format, synchronized } of [
           ]);
           if (code !== 0) throw new Error("Edited entitlements did not pass plutil validation.");
         }
-        const next = await planAllCapabilities(
-          after,
-          after.document.source,
-          "fixture.clerk.accounts.dev",
-          true,
+        const next = await runOnHost(
+          planAllCapabilities(after, after.document.source, "fixture.clerk.accounts.dev", true),
         );
         if (next.status !== "satisfied" || next.actions.length)
           throw new Error("Capability setup was not idempotent.");

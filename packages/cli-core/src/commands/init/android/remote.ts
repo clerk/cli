@@ -1,5 +1,7 @@
-import * as plapi from "../../../lib/plapi.ts";
-import { CliError, ERROR_CODE, throwUsageError } from "../../../lib/errors.ts";
+import { Effect } from "effect";
+import { ERROR_CODE } from "../../../startup/errors.ts";
+import { AndroidSetupError, UsageError } from "../../../lib/errors.ts";
+import { Plapi, type AndroidApplication as PlapiAndroidApplication } from "../../../lib/plapi.ts";
 import {
   idempotencyKey,
   registerNativeApplication,
@@ -9,17 +11,12 @@ import {
 } from "../native/remote.ts";
 import { PACKAGE_NAME } from "./gradle.ts";
 import { missingFingerprintsMessage, normalizeFingerprints } from "./identity.ts";
-import { setupError } from "./types.ts";
+import { parse, setupError } from "./types.ts";
 
-export type NativeAPI = Pick<
-  typeof plapi,
-  | "fetchApplication"
-  | "getNativeSettings"
-  | "listAndroidApplications"
-  | "createAndroidApplication"
-  | "enableNativeApi"
->;
-export const nativeAPI: NativeAPI = plapi;
+/** A native Android registration, as the Platform API returns it. */
+export type AndroidApplication = Readonly<Omit<PlapiAndroidApplication, "fingerprints">> & {
+  readonly fingerprints: ReadonlyArray<string>;
+};
 
 export interface RemoteInput {
   applicationId: string;
@@ -35,7 +32,7 @@ export interface RemotePlan {
   context: RemoteContext;
   actions: RemoteAction[];
   /** The existing registration, when there is one. */
-  registration?: plapi.AndroidApplication;
+  registration?: AndroidApplication;
   /**
    * Why the registration can't be completed from here: it exists without a known fingerprint, and
    * the Platform API can't amend it yet. Local setup still proceeds; the remote side is manual.
@@ -43,29 +40,28 @@ export interface RemotePlan {
   blocker?: string;
 }
 
-export async function resolveInstance(
+export const resolveInstance = (
   input: Pick<RemoteInput, "applicationId" | "instanceId">,
-  api: NativeAPI,
   environment: InstanceEnvironment = "development",
-): Promise<InstanceContext> {
-  return resolveNativeInstance(input, api, environment, setupError);
-}
+) => resolveNativeInstance(input, environment, setupError);
 
-async function resolveRemote(input: RemoteInput, api: NativeAPI): Promise<RemoteContext> {
+const resolveRemote = Effect.fnUntraced(function* (input: RemoteInput) {
   if (!input.applicationId || !PACKAGE_NAME.test(input.packageName))
-    throwUsageError("Select a Clerk application and confirm the installed applicationId.");
-  return { ...input, ...(await resolveInstance(input, api)) };
-}
+    return yield* new UsageError({
+      message: "Select a Clerk application and confirm the installed applicationId.",
+    });
+  return { ...input, ...(yield* resolveInstance(input)) } satisfies RemoteContext;
+});
 
 /**
  * The registration for this package, when there is one. Clerk matches package names exactly.
  * A registration without every known fingerprint is returned with a `blocker`: there is no
- * update endpoint yet, so the Dashboard has to add it.
+ * update endpoint yet, so the Dashboard has to add it. Throws when registrations conflict.
  */
 export function matchingRegistration(
   context: RemoteInput,
-  registrations: plapi.AndroidApplication[],
-): { registration?: plapi.AndroidApplication; blocker?: string } {
+  registrations: ReadonlyArray<AndroidApplication>,
+): { registration?: AndroidApplication; blocker?: string } {
   const matches = registrations.filter((app) => app.package_name === context.packageName);
   if (matches.length > 1)
     throw setupError(
@@ -91,7 +87,7 @@ export function matchingRegistration(
 export function remoteActions(
   context: RemoteInput,
   nativeEnabled: boolean,
-  registrations: plapi.AndroidApplication[],
+  registrations: ReadonlyArray<AndroidApplication>,
 ): Pick<RemotePlan, "actions" | "registration" | "blocker"> {
   const actions: RemoteAction[] = [];
   const { registration, blocker } = matchingRegistration(context, registrations);
@@ -100,38 +96,42 @@ export function remoteActions(
   return { actions, registration, ...(blocker ? { blocker } : {}) };
 }
 
-export async function auditRemote(context: RemoteContext, api: NativeAPI): Promise<RemotePlan> {
-  const [native, registrations] = await Promise.all([
-    api.getNativeSettings(context.applicationId, context.instanceId),
-    api.listAndroidApplications(context.applicationId, context.instanceId),
-  ]);
-  return { context, ...remoteActions(context, native.api_enabled, registrations) };
-}
+export const auditRemote = Effect.fn("android.auditRemote")(function* (context: RemoteContext) {
+  const plapi = yield* Plapi;
+  const [native, registrations] = yield* Effect.all(
+    [
+      plapi.getNativeSettings(context.applicationId, context.instanceId),
+      plapi.listAndroidApplications(context.applicationId, context.instanceId),
+    ],
+    { concurrency: "unbounded" },
+  );
+  const actions = yield* parse(() => remoteActions(context, native.api_enabled, registrations));
+  return { context, ...actions } satisfies RemotePlan as RemotePlan;
+});
 
-export async function revalidateRemote(plan: RemotePlan, api: NativeAPI): Promise<RemotePlan> {
-  const context = await resolveRemote(plan.context, api);
+export const revalidateRemote = Effect.fn("android.revalidateRemote")(function* (plan: RemotePlan) {
+  const context = yield* resolveRemote(plan.context);
   if (context.publishableKey !== plan.context.publishableKey)
-    throw setupError("The instance key changed; review a fresh setup plan.", true);
-  const current = await auditRemote(context, api);
+    return yield* setupError("The instance key changed; review a fresh setup plan.", true);
+  const current = yield* auditRemote(context);
   if (current.actions.some((action) => !plan.actions.includes(action)))
-    throw setupError("Remote setup now requires an additional action; review a fresh plan.", true);
+    return yield* setupError(
+      "Remote setup now requires an additional action; review a fresh plan.",
+      true,
+    );
   return current;
-}
+});
 
 /**
  * Applies the plan. "manual" means Native API is on but the existing registration still lacks a
  * known fingerprint, which only the Dashboard can add; `plan.blocker` says which.
  */
-export async function applyRemote(
-  plan: RemotePlan,
-  api: NativeAPI,
-  signal?: AbortSignal,
-): Promise<"verified" | "manual"> {
-  signal?.throwIfAborted();
-  const { context, actions } = await revalidateRemote(plan, api);
+export const applyRemote = Effect.fn("android.applyRemote")(function* (plan: RemotePlan) {
+  const plapi = yield* Plapi;
+  const { context, actions } = yield* revalidateRemote(plan);
   if (actions.includes("register-application")) {
     if (!context.fingerprints.length)
-      throw setupError(
+      return yield* setupError(
         "A registration needs at least one signing certificate fingerprint; pass --android-fingerprint.",
       );
     const params = {
@@ -139,35 +139,37 @@ export async function applyRemote(
       package_name: context.packageName,
       fingerprints: context.fingerprints,
     };
-    await registerNativeApplication({
-      create: async () =>
-        api.createAndroidApplication(
-          context.applicationId,
-          context.instanceId,
-          params,
-          idempotencyKey("android-init", [context.applicationId, context.instanceId, params]),
-        ),
-      list: async () => api.listAndroidApplications(context.applicationId, context.instanceId),
-      matching: (registrations) => {
-        const { registration, blocker } = matchingRegistration(context, registrations);
-        if (blocker) throw setupError(blocker);
-        return registration;
-      },
+    yield* registerNativeApplication({
+      create: plapi.createAndroidApplication(
+        context.applicationId,
+        context.instanceId,
+        params,
+        idempotencyKey("android-init", [context.applicationId, context.instanceId, params]),
+      ),
+      list: plapi.listAndroidApplications(context.applicationId, context.instanceId),
+      matching: (registrations) =>
+        Effect.gen(function* () {
+          const { registration, blocker } = yield* parse(() =>
+            matchingRegistration(context, registrations),
+          );
+          if (blocker) return yield* setupError(blocker);
+          return registration;
+        }),
       mismatch: () =>
-        new CliError("Clerk did not confirm the requested native identity; retry setup.", {
+        new AndroidSetupError({
+          message: "Clerk did not confirm the requested native identity; retry setup.",
           code: ERROR_CODE.ANDROID_REMOTE_VERIFY_FAILED,
         }),
     });
   }
-  signal?.throwIfAborted();
   // Enable the instance-wide API only once the registration exists.
   if (actions.includes("enable-native-api"))
-    await api.enableNativeApi(context.applicationId, context.instanceId);
-  signal?.throwIfAborted();
-  const current = await auditRemote(context, api);
+    yield* plapi.enableNativeApi(context.applicationId, context.instanceId);
+  const current = yield* auditRemote(context);
   if (current.actions.length)
-    throw new CliError("Remote setup is not yet verified; retry setup to reconcile it.", {
+    return yield* new AndroidSetupError({
+      message: "Remote setup is not yet verified; retry setup to reconcile it.",
       code: ERROR_CODE.ANDROID_REMOTE_VERIFY_FAILED,
     });
-  return current.blocker ? "manual" : "verified";
-}
+  return current.blocker ? ("manual" as const) : ("verified" as const);
+});

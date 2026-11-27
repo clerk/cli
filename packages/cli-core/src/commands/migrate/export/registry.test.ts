@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { sourceKeys } from "../sources/registry.ts";
+import { programs } from "./picker.ts";
 import { exportPlatformKeys, exportPlatforms, getExportPlatform } from "./registry.ts";
 
 describe("export registry", () => {
@@ -27,7 +28,7 @@ describe("export registry", () => {
   });
 
   test.each([...exportPlatforms])("$key has something to run", (entry) => {
-    expect(typeof entry.run).toBe("function");
+    expect(typeof programs[entry.key as keyof typeof programs]).toBe("function");
   });
 
   test("looks a platform up by key", () => {

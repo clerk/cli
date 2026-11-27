@@ -1,15 +1,15 @@
-import { listApplications, type Application } from "../../lib/plapi.ts";
-import { withApiContext } from "../../lib/errors.ts";
+import { Effect } from "effect";
 import { dim, cyan } from "../../startup/color.ts";
-import { withSpinner, intro, outro, pausedOutro } from "../../lib/spinner.ts";
-import { closeStatusForError } from "../../lib/signals.ts";
-import { ui } from "../../lib/ui.ts";
-import { stripSecrets, displayName, printJson, type AppsOptions } from "./shared.ts";
-import { isAgent } from "../../startup/mode.ts";
+import { withApiContext } from "../../lib/errors.ts";
+import { Plapi } from "../../lib/plapi.ts";
+import type { Application } from "../../lib/plapi.ts";
+import { MainLayer, runCliEffect } from "../../lib/runtime.ts";
+import { Output } from "../../lib/ui.ts";
+import { stripSecrets, displayName, type AppsOptions } from "./shared.ts";
 
 const COLUMN_PADDING = 2;
 
-function formatAppsTable(apps: Application[]): void {
+function formatAppsTable(apps: ReadonlyArray<Application>): string[] {
   const nameWidth =
     Math.max("NAME".length, ...apps.map((a) => displayName(a).length)) + COLUMN_PADDING;
   const idWidth =
@@ -23,47 +23,40 @@ function formatAppsTable(apps: Application[]): void {
     return `${cyan(name)}${id}${envs}`;
   });
 
-  ui.message([dim(header), ...rows]);
+  return [dim(header), ...rows];
 }
 
+/**
+ * `clerk apps list` as an Effect program.
+ */
+export const appsListProgram = Effect.fn("apps.list")(
+  function* (options: AppsOptions) {
+    const output = yield* Output;
+    const plapi = yield* Plapi;
+
+    const fetchApps = plapi.listApplications.pipe(withApiContext("Failed to list applications"));
+    // `--json` lists without the spinner, as it opens no frame either.
+    const apps = yield* options.json
+      ? fetchApps
+      : output.withSpinner("Fetching applications...", fetchApps);
+
+    if (yield* output.printJson(apps.map(stripSecrets), options)) return;
+
+    if (apps.length === 0) {
+      yield* output.warn("No applications found. Create one at https://dashboard.clerk.com");
+      return;
+    }
+
+    yield* output.message(formatAppsTable(apps));
+    yield* output.message(`${apps.length} application${apps.length === 1 ? "" : "s"}`);
+  },
+  (program, options) =>
+    Output.use((output) => output.withGutter("Listing applications", program, options)),
+);
+
+/**
+ * Commander action for `clerk apps list`.
+ */
 export async function list(options: AppsOptions = {}): Promise<void> {
-  const shouldWrap = !options.json && !isAgent();
-  if (shouldWrap) intro("Listing applications");
-  let closeStatus: "success" | "failed" | "paused" | undefined;
-
-  try {
-    const fetchApps = async () => withApiContext(listApplications(), "Failed to list applications");
-    const result = shouldWrap
-      ? await withSpinner("Fetching applications...", fetchApps)
-      : await fetchApps();
-
-    if (printJson(result.map(stripSecrets), options)) {
-      return;
-    }
-
-    if (result.length === 0) {
-      ui.warn("No applications found. Create one at https://dashboard.clerk.com");
-      closeStatus = "success";
-      return;
-    }
-
-    formatAppsTable(result);
-
-    const count = result.length;
-    ui.message(`${count} application${count === 1 ? "" : "s"}`);
-    closeStatus = "success";
-  } catch (error) {
-    closeStatus = closeStatusForError(error);
-    throw error;
-  } finally {
-    if (shouldWrap) {
-      if (closeStatus === "paused") {
-        pausedOutro();
-      } else if (closeStatus === "failed") {
-        await outro("Failed");
-      } else if (closeStatus === "success") {
-        await outro();
-      }
-    }
-  }
+  await runCliEffect(appsListProgram(options), MainLayer);
 }

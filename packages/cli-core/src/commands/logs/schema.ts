@@ -11,21 +11,21 @@
  * `matched_event_types`.
  */
 
+import { Effect } from "effect";
 import { resolveBapiSecretKey } from "../../lib/bapi-command.ts";
+import { BapiRequestError, LogsError, UsageError, withBapiContext } from "../../lib/errors.ts";
+import { Log } from "../../lib/log.ts";
+import { MainLayer, runCliEffect } from "../../lib/runtime.ts";
+import { Output } from "../../lib/ui.ts";
 import { bold, cyan, dim } from "../../startup/color.ts";
+import { ERROR_CODE } from "../../startup/errors.ts";
 import {
-  BapiError,
-  CliError,
-  ERROR_CODE,
-  throwUsageError,
-  withApiContext,
-} from "../../lib/errors.ts";
-import type { ApiResponse } from "../../lib/fetch.ts";
-import { isInsideGutter, log } from "../../lib/log.ts";
-import { closeStatusForError } from "../../lib/signals.ts";
-import { intro, outro, pausedOutro, withSpinner } from "../../lib/spinner.ts";
-import { isAgent } from "../../startup/mode.ts";
-import { logsRequest, pad, type LogsTargetingOptions } from "./shared.ts";
+  isObject,
+  logsRequest,
+  pad,
+  unexpectedResponse,
+  type LogsTargetingOptions,
+} from "./shared.ts";
 
 export type LogsSchemaOptions = LogsTargetingOptions;
 
@@ -54,40 +54,36 @@ export type LogSchemaList = {
   total_count: number;
 };
 
-function unexpectedResponse(): CliError {
-  return new CliError("The Logs API returned an unexpected response.", {
-    code: ERROR_CODE.BAPI_UNEXPECTED_RESPONSE,
-  });
-}
-
 const EVENT_TYPE_EXAMPLES = [
   { command: "clerk logs schema", description: "Every event type" },
   { command: "clerk logs schema sign_in.completed", description: "Fields of one event type" },
   { command: "clerk logs schema 'sign_in.*'", description: "Fields every sign_in event shares" },
 ];
 
-function assertEventType(eventType: string): string {
+function assertEventType(eventType: string): Effect.Effect<string, UsageError> {
   const value = eventType.trim();
   // An empty argument is most likely an unset shell variable, not a request
   // for the whole catalog, so it isn't read as "no argument".
   if (!value) {
-    throwUsageError(
-      "The event type is empty. Pass one, like `clerk logs schema sign_in.completed`, or run `clerk logs schema` alone to list every event type.",
-      undefined,
-      undefined,
-      EVENT_TYPE_EXAMPLES,
+    return Effect.fail(
+      new UsageError({
+        message:
+          "The event type is empty. Pass one, like `clerk logs schema sign_in.completed`, or run `clerk logs schema` alone to list every event type.",
+        examples: EVENT_TYPE_EXAMPLES,
+      }),
     );
   }
   // The API rejects a bare `*`: it would match every event type.
   if (value === "*") {
-    throwUsageError(
-      "A wildcard needs an event type prefix, like `sign_in.*`. Run `clerk logs schema` alone to list every event type.",
-      undefined,
-      undefined,
-      EVENT_TYPE_EXAMPLES,
+    return Effect.fail(
+      new UsageError({
+        message:
+          "A wildcard needs an event type prefix, like `sign_in.*`. Run `clerk logs schema` alone to list every event type.",
+        examples: EVENT_TYPE_EXAMPLES,
+      }),
     );
   }
-  return value;
+  return Effect.succeed(value);
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -125,18 +121,19 @@ function shellArg(value: string): string {
   return /^[\w.\-=]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
-function printHuman(schema: LogSchema): void {
-  log.blank();
-  log.info(bold(schema.event_type));
-  if (schema.description) log.info(schema.description);
-  if (schema.severity) log.info(dim(`Severity: ${schema.severity}`));
+const printHuman = Effect.fn("logs.schema.printHuman")(function* (schema: LogSchema) {
+  const log = yield* Log;
+  yield* log.blank;
+  yield* log.info(bold(schema.event_type));
+  if (schema.description) yield* log.info(schema.description);
+  if (schema.severity) yield* log.info(dim(`Severity: ${schema.severity}`));
   if (schema.matched_event_types?.length) {
-    log.info(dim(`Matches: ${schema.matched_event_types.join(", ")}`));
+    yield* log.info(dim(`Matches: ${schema.matched_event_types.join(", ")}`));
   }
-  log.blank();
+  yield* log.blank;
 
   if (schema.fields.length === 0) {
-    log.warn(
+    yield* log.warn(
       schema.matched_event_types?.length
         ? "The matched event types share no payload fields."
         : "This event type has no payload fields.",
@@ -153,19 +150,15 @@ function printHuman(schema: LogSchema): void {
       field.enum?.length ? field.enum.join(", ") : dim("-"),
     ]),
   ];
-  for (const line of pad(rows)) log.info(line);
+  for (const line of pad(rows)) yield* log.info(line);
 
   const first = schema.fields[0]!.path;
-  log.info(
+  yield* log.info(
     dim(
       `\n→ Filter on a field: clerk logs list --type ${shellArg(schema.event_type)} --payload-filter ${shellArg(`${first}=<value>`)}`,
     ),
   );
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+});
 
 /** Whether a catalog entry has the fields the table reads. */
 function isRenderableListEntry(entry: Record<string, unknown>): boolean {
@@ -226,111 +219,112 @@ export function formatList(types: LogSchema[]): string[] {
   return lines;
 }
 
-function printList(types: LogSchema[]): void {
-  log.blank();
+const printList = Effect.fn("logs.schema.printList")(function* (types: LogSchema[]) {
+  const log = yield* Log;
+  yield* log.blank;
   if (types.length === 0) {
-    log.warn("The instance has no event types to list.");
-    return;
+    return yield* log.warn("The instance has no event types to list.");
   }
 
-  for (const line of formatList(types)) log.info(line);
+  for (const line of formatList(types)) yield* log.info(line);
 
-  log.info(dim(`\n${types.length} ${types.length === 1 ? "event type" : "event types"}`));
-  log.info(dim("→ See a type's fields: clerk logs schema <event-type>"));
-}
+  yield* log.info(dim(`\n${types.length} ${types.length === 1 ? "event type" : "event types"}`));
+  yield* log.info(dim("→ See a type's fields: clerk logs schema <event-type>"));
+});
 
 /**
  * Before `GET /v1/logs/types` is deployed, or against a Backend API that
  * predates it, the route answers 404. It has no other 404 (no path
  * parameter, nothing to look up), so a 404 always means the route is missing.
  */
-function typesRouteMissing(): CliError {
-  return new CliError(
-    "This Backend API can't list event types yet (GET /v1/logs/types returned 404). " +
+const typesRouteMissing = () =>
+  new LogsError({
+    message:
+      "This Backend API can't list event types yet (GET /v1/logs/types returned 404). " +
       "Pass an event type to see its fields, like `clerk logs schema sign_in.completed`.",
-    { code: ERROR_CODE.LOG_TYPES_UNAVAILABLE, examples: EVENT_TYPE_EXAMPLES.slice(1) },
-  );
-}
+    code: ERROR_CODE.LOG_TYPES_UNAVAILABLE,
+    examples: EVENT_TYPE_EXAMPLES.slice(1),
+  });
 
-async function fetchTypes(secretKey: string): Promise<LogSchemaList> {
-  let response: ApiResponse;
-  try {
-    response = await withSpinner("Fetching event types...", async () =>
-      withApiContext(logsRequest("/logs/types", secretKey), "Failed to list the log event types"),
-    );
-  } catch (error) {
-    if (error instanceof BapiError && error.status === 404) throw typesRouteMissing();
-    throw error;
-  }
-  const body = response.body;
-  if (!isObject(body) || !Array.isArray(body.data) || !body.data.every(isObject)) {
-    throw unexpectedResponse();
-  }
-  return body as LogSchemaList;
-}
-
-async function fetchSchema(secretKey: string, type: string): Promise<LogSchema> {
-  const response = await withSpinner("Fetching schema...", async () =>
-    withApiContext(
-      logsRequest(`/logs/schemas?${new URLSearchParams({ type })}`, secretKey),
-      "Failed to read the log schema",
+const fetchTypes = Effect.fn("logs.schema.fetchTypes")(function* (secretKey: string) {
+  const body = yield* Output.use((output) =>
+    output.withSpinner(
+      "Fetching event types...",
+      logsRequest("/logs/types", secretKey).pipe(
+        withBapiContext("Failed to list the log event types"),
+      ),
+    ),
+  ).pipe(
+    Effect.catchIf(
+      (error) => error instanceof BapiRequestError && error.status === 404,
+      () => Effect.fail(typesRouteMissing()),
     ),
   );
-  const body = response.body;
-  if (!isObject(body)) throw unexpectedResponse();
-  return body as LogSchema;
-}
+  if (!isObject(body) || !Array.isArray(body.data) || !body.data.every(isObject)) {
+    return yield* unexpectedResponse();
+  }
+  return body as LogSchemaList;
+});
 
+const fetchSchema = Effect.fn("logs.schema.fetchSchema")(function* (
+  secretKey: string,
+  type: string,
+) {
+  const body = yield* Output.use((output) =>
+    output.withSpinner(
+      "Fetching schema...",
+      logsRequest(`/logs/schemas?${new URLSearchParams({ type })}`, secretKey).pipe(
+        withBapiContext("Failed to read the log schema"),
+      ),
+    ),
+  );
+  if (!isObject(body)) return yield* unexpectedResponse();
+  return body as LogSchema;
+});
+
+/**
+ * `clerk logs schema [event-type]` as an Effect program.
+ */
+export const logsSchemaProgram = Effect.fn("logs.schema")(
+  function* (eventType: string | undefined, options: LogsSchemaOptions = {}) {
+    const output = yield* Output;
+    const type = eventType === undefined ? undefined : yield* assertEventType(eventType);
+    const secretKey = yield* resolveBapiSecretKey({
+      secretKey: options.secretKey,
+      app: options.app,
+      instance: options.instance,
+      cwd: options.cwd ?? process.cwd(),
+    });
+
+    if (type === undefined) {
+      const result = yield* fetchTypes(secretKey);
+      if (yield* output.printJson(result, options)) return;
+      if (!result.data.every((entry) => isRenderableListEntry(entry))) {
+        return yield* unexpectedResponse();
+      }
+      return yield* printList(result.data);
+    }
+    const result = yield* fetchSchema(secretKey, type);
+    if (yield* output.printJson(result, options)) return;
+    if (!isRenderableSchema(result)) return yield* unexpectedResponse();
+    yield* printHuman({ ...result, fields: result.fields ?? [] });
+  },
+  (program, eventType, options = {}) =>
+    Output.use((output) =>
+      output.withGutter(
+        eventType === undefined ? "Listing log event types" : "Reading log schema",
+        program,
+        options,
+      ),
+    ),
+);
+
+/**
+ * Commander action for `clerk logs schema [event-type]`.
+ */
 export async function schema(
   eventType: string | undefined,
   options: LogsSchemaOptions = {},
 ): Promise<void> {
-  const json = Boolean(options.json) || isAgent();
-  const shouldWrap = !isInsideGutter() && !json;
-  const listing = eventType === undefined;
-  if (shouldWrap) intro(listing ? "Listing log event types" : "Reading log schema");
-  let closeStatus: "success" | "failed" | "paused" | undefined;
-
-  try {
-    const type = listing ? undefined : assertEventType(eventType);
-    const secretKey = await resolveBapiSecretKey({
-      secretKey: options.secretKey,
-      app: options.app,
-      instance: options.instance,
-    });
-
-    if (type === undefined) {
-      const result = await fetchTypes(secretKey);
-      if (json) {
-        log.data(JSON.stringify(result, null, 2));
-      } else {
-        if (!result.data.every((entry) => isRenderableListEntry(entry))) {
-          throw unexpectedResponse();
-        }
-        printList(result.data);
-      }
-    } else {
-      const result = await fetchSchema(secretKey, type);
-      if (json) {
-        log.data(JSON.stringify(result, null, 2));
-      } else {
-        if (!isRenderableSchema(result)) throw unexpectedResponse();
-        printHuman({ ...result, fields: result.fields ?? [] });
-      }
-    }
-    closeStatus = "success";
-  } catch (error) {
-    closeStatus = closeStatusForError(error);
-    throw error;
-  } finally {
-    if (shouldWrap) {
-      if (closeStatus === "paused") {
-        pausedOutro();
-      } else if (closeStatus === "failed") {
-        await outro("Failed");
-      } else if (closeStatus === "success") {
-        await outro();
-      }
-    }
-  }
+  await runCliEffect(logsSchemaProgram(eventType, options), MainLayer);
 }

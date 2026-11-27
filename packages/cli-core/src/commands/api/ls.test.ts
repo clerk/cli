@@ -1,10 +1,11 @@
-import { test, expect, describe, beforeEach, afterEach, spyOn } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { parseSpec, _setCacheDir } from "./catalog.ts";
-import { useCaptureLog, stubFetch } from "../../test/lib/stubs.ts";
-import { apiLs } from "./ls.ts";
+import { afterEach, describe, expect, test } from "bun:test";
+import { Exit } from "effect";
+import { _resetMode } from "../../startup/mode.ts";
+import { OPENAPI_SPEC_URLS } from "../../startup/constants.ts";
+import { apiPlatform, cachedCatalog, catalogCachePath, MINIMAL_SPEC } from "../../test/lib/api.ts";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import { useCaptureLog } from "../../test/lib/stubs.ts";
+import { apiProgram } from "./api.ts";
 
 const LONG_PATH_SPEC = `
 openapi: "3.0.0"
@@ -19,10 +20,86 @@ paths:
       operationId: GetOrganizationMembership
 `;
 
-const MINIMAL_SPEC = `
+function runLs(
+  filter: string | undefined,
+  options: { platform?: boolean } = {},
+  files: Record<string, string> = cachedCatalog(),
+) {
+  const platform = apiPlatform({
+    files,
+    respond: () => {
+      throw new Error("Should not fetch");
+    },
+  });
+  return runCommandEffect(apiProgram("ls", filter, options), platform.layer, "agent");
+}
+
+describe("api ls", () => {
+  const captured = useCaptureLog();
+
+  afterEach(() => {
+    _resetMode();
+  });
+
+  test("prints all endpoints in table format", async () => {
+    const exit = await runLs(undefined);
+
+    expect(exit).toEqual(Exit.succeed("success"));
+    // Check that output contains method, path, and summary
+    expect(captured.out).toContain("GET");
+    expect(captured.out).toContain("/users");
+    expect(captured.out).toContain("List all users");
+
+    // Footer
+    expect(captured.err).toContain("4 endpoints");
+  });
+
+  test("filters endpoints by keyword", async () => {
+    await runLs("organizations");
+
+    expect(captured.out).toContain("/organizations");
+    expect(captured.err).toContain('1 endpoint matching "organizations"');
+  });
+
+  test("shows message when no matches", async () => {
+    await runLs("zzzzz");
+
+    expect(captured.out).toBe("");
+    expect(captured.err).toContain('No endpoints matching "zzzzz"');
+  });
+
+  test("uses platform catalog when --platform set", async () => {
+    await runLs(undefined, { platform: true }, cachedCatalog(LONG_PATH_SPEC, { platform: true }));
+
+    expect(captured.out).toContain("/organizations/{organization_id}/memberships/{user_id}");
+  });
+
+  test("a corrupt cache is a miss: the catalog is fetched again", async () => {
+    const platform = apiPlatform({
+      files: { [catalogCachePath()]: "{not json" },
+      respond: () => new Response(MINIMAL_SPEC),
+    });
+
+    const exit = await runCommandEffect(apiProgram("ls", undefined, {}), platform.layer, "agent");
+
+    expect(exit).toEqual(Exit.succeed("success"));
+    expect(platform.requests.map((r) => r.url)).toEqual([OPENAPI_SPEC_URLS.bapi]);
+    expect(captured.out).toContain("List all users");
+  });
+
+  test("long path (>=50 chars) is separated from summary by at least two spaces", async () => {
+    const longPath = "/organizations/{organization_id}/memberships/{user_id}";
+
+    await runLs(undefined, {}, cachedCatalog(LONG_PATH_SPEC));
+
+    expect(captured.out).toContain(`${longPath}  Get organization membership`);
+  });
+});
+
+const BAPI_SPEC = `
 openapi: "3.0.0"
 info:
-  title: Test API
+  title: Backend API
   version: "1.0"
 paths:
   /users:
@@ -35,10 +112,27 @@ paths:
       summary: Create a new user
       operationId: CreateUser
       requestBody:
+        required: true
         content:
           application/json:
             schema:
               type: object
+              properties:
+                email_address:
+                  type: array
+                  items:
+                    type: string
+                  description: Email addresses to add to the user.
+                first_name:
+                  type: string
+                  nullable: true
+                  description: The first name to assign to the user
+                password:
+                  type: string
+                  description: |-
+                    The plaintext password to give the user.
+                    Must be at least 8 characters long.
+              required: [password]
   /users/{user_id}:
     get:
       tags: [Users]
@@ -47,93 +141,225 @@ paths:
       parameters:
         - name: user_id
           in: path
-  /organizations:
-    get:
-      tags: [Organizations]
-      summary: List all organizations
-      operationId: ListOrganizations
+  /users/{user_id}/logout:
+    post:
+      tags: [Users]
+      summary: Log out a user
+      operationId: LogoutUser
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+  /invitations/bulk:
+    post:
+      tags: [Invitations]
+      summary: Create multiple invitations
+      operationId: CreateBulkInvitations
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                type: object
+                properties:
+                  email_address:
+                    type: string
+                  notify:
+                    type: boolean
+                required: [email_address]
 `;
 
-describe("apiLs", () => {
-  let tempDir: string;
-  let logSpy: ReturnType<typeof spyOn>;
-  let errorSpy: ReturnType<typeof spyOn>;
+const PLATFORM_SPEC = `
+openapi: "3.0.0"
+info:
+  title: Platform API
+  version: "1.0"
+paths:
+  /platform/applications/{applicationID}/instances/{envOrInsID}/oauth_resources:
+    get:
+      tags: [OAuth Resources]
+      summary: List OAuth resources
+      operationId: PlatformListOAuthResources
+    post:
+      tags: [OAuth Resources]
+      summary: Create an OAuth resource
+      operationId: PlatformCreateOAuthResource
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlatformCreateOAuthResourceRequest"
+components:
+  schemas:
+    PlatformCreateOAuthResourceRequest:
+      allOf:
+        - $ref: "#/components/schemas/OAuthResourceBase"
+        - type: object
+          properties:
+            mcp_server:
+              type: boolean
+              description: Whether the resource is an MCP server.
+            kind:
+              type: string
+              enum: [api, mcp]
+    OAuthResourceBase:
+      type: object
+      properties:
+        uri:
+          type: string
+          description: The resource URI.
+        name:
+          type: string
+      required: [uri]
+`;
+
+/** Output lines with trailing padding removed and runs of spaces collapsed. */
+function lines(stdout: string): string[] {
+  return stdout.split("\n").map((line) => line.trim().replace(/ {2,}/g, "  "));
+}
+
+/**
+ * `api ls` over the fixture specs served at their published URLs, with no
+ * cached catalog unless `files` has one.
+ */
+function runLsFetching(
+  filter: string,
+  options: { platform?: boolean; mode?: "human" | "agent"; files?: Record<string, string> } = {},
+) {
+  const platform = apiPlatform({
+    files: options.files,
+    respond: (request) => {
+      if (request.url === OPENAPI_SPEC_URLS.bapi) return new Response(BAPI_SPEC);
+      if (request.url === OPENAPI_SPEC_URLS.platform) return new Response(PLATFORM_SPEC);
+      throw new Error(`Unexpected fetch: ${request.url}`);
+    },
+  });
+  const run = runCommandEffect(
+    apiProgram("ls", filter, { platform: options.platform }),
+    platform.layer,
+    options.mode ?? "human",
+  );
+  return { platform, run };
+}
+
+describe("api ls <path> shows request body fields", () => {
   const captured = useCaptureLog();
-  const originalFetch = globalThis.fetch;
 
-  beforeEach(async () => {
-    tempDir = await mkdtemp(join(tmpdir(), "clerk-ls-test-"));
-    _setCacheDir(tempDir);
+  afterEach(() => {
+    _resetMode();
+  });
 
-    // Pre-populate fresh cache so no fetch needed
-    const cached = parseSpec(MINIMAL_SPEC);
-    cached.fetchedAt = Date.now();
-    await Bun.write(join(tempDir, "bapi-catalog.json"), JSON.stringify(cached));
+  test.each([{ mode: "human" as const }, { mode: "agent" as const }])(
+    "prints Backend body fields with types and required markers ($mode mode)",
+    async ({ mode }) => {
+      const { platform, run } = runLsFetching("/users", { mode });
+      expect(await run).toEqual(Exit.succeed("success"));
 
-    logSpy = spyOn(console, "log").mockImplementation(() => {});
-    errorSpy = spyOn(console, "error").mockImplementation(() => {});
-    stubFetch(async () => {
-      throw new Error("Should not fetch");
+      expect(platform.requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+        `GET ${OPENAPI_SPEC_URLS.bapi}`,
+      ]);
+      const out = lines(captured.out);
+      const post = out.indexOf("POST  /users  Create a new user");
+      expect(post).toBeGreaterThan(-1);
+      expect(out.slice(post + 1, post + 5)).toEqual([
+        "Body (application/json, required):",
+        "email_address  string[]  Email addresses to add to the user.",
+        "first_name  string | null  The first name to assign to the user",
+        "password  string  required  The plaintext password to give the user.",
+      ]);
+    },
+  );
+
+  test("leaves endpoints without a body as a single row", async () => {
+    await runLsFetching("/users").run;
+
+    const out = lines(captured.out);
+    const get = out.indexOf("GET  /users  List all users");
+    expect(get).toBeGreaterThan(-1);
+    expect(out[get + 1]).toBe("POST  /users  Create a new user");
+    expect(out).toContain("GET  /users/{user_id}  Retrieve a user");
+  });
+
+  test("keyword filters list rows only, without body fields", async () => {
+    await runLsFetching("users").run;
+
+    expect(captured.out).toContain("Create a new user");
+    expect(captured.out).not.toContain("Body (");
+  });
+
+  test("accepts a /v1-prefixed path", async () => {
+    await runLsFetching("/v1/users").run;
+
+    expect(lines(captured.out)).toContain("Body (application/json, required):");
+  });
+
+  test("refetches a fresh catalog cached before body fields were kept", async () => {
+    const legacy = {
+      endpoints: [
+        {
+          method: "POST",
+          path: "/users",
+          summary: "Create a new user",
+          tag: "Users",
+          operationId: "CreateUser",
+          pathParams: [],
+          hasRequestBody: true,
+        },
+      ],
+      tags: ["Users"],
+      fetchedAt: 0,
+    };
+    const { platform, run } = runLsFetching("/users", {
+      files: { [catalogCachePath()]: JSON.stringify(legacy) },
     });
+    await run;
+
+    expect(platform.requests.map((r) => r.url)).toEqual([OPENAPI_SPEC_URLS.bapi]);
+    expect(lines(captured.out)).toContain("Body (application/json, required):");
   });
 
-  afterEach(async () => {
-    _setCacheDir(undefined);
-    globalThis.fetch = originalFetch;
-    logSpy.mockRestore();
-    errorSpy.mockRestore();
-    await rm(tempDir, { recursive: true, force: true });
+  test("marks a body that declares no fields", async () => {
+    await runLsFetching("/users/{user_id}/logout").run;
+
+    const out = lines(captured.out);
+    const post = out.indexOf("POST  /users/{user_id}/logout  Log out a user");
+    expect(post).toBeGreaterThan(-1);
+    expect(out.slice(post + 1, post + 3)).toEqual(["Body (application/json):", "(no fields)"]);
   });
 
-  function runApiLs(filter: string | undefined, options: Parameters<typeof apiLs>[1]) {
-    return apiLs(filter, options);
-  }
+  test("describes the items of an array body", async () => {
+    await runLsFetching("/invitations/bulk").run;
 
-  test("prints all endpoints in table format", async () => {
-    await runApiLs(undefined, {});
-
-    // Check that output contains method, path, and summary
-    expect(captured.out).toContain("GET");
-    expect(captured.out).toContain("/users");
-    expect(captured.out).toContain("List all users");
-
-    // Footer
-    expect(captured.err).toContain("4 endpoints");
+    const out = lines(captured.out);
+    const post = out.indexOf("POST  /invitations/bulk  Create multiple invitations");
+    expect(post).toBeGreaterThan(-1);
+    expect(out.slice(post + 1, post + 4)).toEqual([
+      "Body (application/json, array of object):",
+      "email_address  string  required",
+      "notify  boolean",
+    ]);
   });
 
-  test("filters endpoints by keyword", async () => {
-    await runApiLs("organizations", {});
+  test("prints Platform body fields resolved through $ref and allOf", async () => {
+    const path = "/platform/applications/{applicationID}/instances/{envOrInsID}/oauth_resources";
+    const { platform, run } = runLsFetching(path, { platform: true });
+    await run;
 
-    expect(captured.out).toContain("/organizations");
-
-    expect(captured.err).toContain('1 endpoint matching "organizations"');
-  });
-
-  test("shows message when no matches", async () => {
-    await runApiLs("zzzzz", {});
-
-    expect(captured.out).toBe("");
-    expect(captured.err).toContain('No endpoints matching "zzzzz"');
-  });
-
-  test("uses platform catalog when --platform set", async () => {
-    // Pre-populate platform cache
-    const cached = parseSpec(MINIMAL_SPEC);
-    cached.fetchedAt = Date.now();
-    await Bun.write(join(tempDir, "plapi-catalog.json"), JSON.stringify(cached));
-
-    await runApiLs(undefined, { platform: true });
-    expect(captured.out).not.toBe("");
-  });
-
-  test("long path (>=50 chars) is separated from summary by at least two spaces", async () => {
-    const longPath = "/organizations/{organization_id}/memberships/{user_id}";
-    const cached = parseSpec(LONG_PATH_SPEC);
-    cached.fetchedAt = Date.now();
-    await Bun.write(join(tempDir, "bapi-catalog.json"), JSON.stringify(cached));
-
-    await runApiLs(undefined, {});
-
-    expect(captured.out).toContain(`${longPath}  Get organization membership`);
+    expect(platform.requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+      `GET ${OPENAPI_SPEC_URLS.platform}`,
+    ]);
+    const out = lines(captured.out);
+    const post = out.indexOf(`POST  ${path}  Create an OAuth resource`);
+    expect(post).toBeGreaterThan(-1);
+    expect(out.slice(post + 1, post + 6)).toEqual([
+      "Body (application/json, required):",
+      "uri  string  required  The resource URI.",
+      "name  string",
+      "mcp_server  boolean  Whether the resource is an MCP server.",
+      'kind  "api" | "mcp"',
+    ]);
   });
 });

@@ -232,7 +232,7 @@ describe("users commands", () => {
     // MOCK_APP's publishable key does not decode to a valid fapiHost (the
     // wizard skips the FAPI fetch and falls back to optional curated fields).
     mockPrompts.search("app_1");
-    mockPrompts.select("development");
+    mockPrompts.select(devInstance.instance_id);
     mockPrompts.input("alice@example.com"); // email
     mockPrompts.input(""); // phone
     mockPrompts.input(""); // username

@@ -2,8 +2,9 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CliError } from "../../../lib/errors.ts";
-import { loadUsersFromFile, normalizeUserData, transformUsers } from "../lib/transform.ts";
+import { CommandFailure } from "../../../startup/failure.ts";
+import { normalizeUserData, transformUsers } from "../lib/transform.ts";
+import { loadFromDisk as loadUsersFromFile } from "../test-helpers.ts";
 import type { FirebaseHashConfig, User } from "../types.ts";
 import { isAuthJsVerified } from "./authjs.ts";
 import { getSource, isSourcePath, sourceKeys, sources } from "./registry.ts";
@@ -596,7 +597,7 @@ describe("firebase", () => {
   });
 
   test("rejects a JSON export that is neither", async () => {
-    await expect(load("firebase", { records: [] })).rejects.toThrow(CliError);
+    await expect(load("firebase", { records: [] })).rejects.toThrow(CommandFailure);
   });
 
   test("rejects a wrapped row that is not a user object", async () => {

@@ -10,9 +10,9 @@
  * and fails before a key is resolved or a request is made.
  */
 
+import { Effect } from "effect";
+import { UsageError } from "../../lib/errors.ts";
 import { bold, dim, green, red } from "../../startup/color.ts";
-import { throwUsageError } from "../../lib/errors.ts";
-import { log } from "../../lib/log.ts";
 import type { LogFilters } from "./filters.ts";
 import {
   formatLogTime,
@@ -24,8 +24,7 @@ import {
   type LogListItem,
 } from "./shared.ts";
 
-export const GROUP_TYPE_CHOICES = ["sign_in", "sign_up"] as const;
-export const GROUP_STATUS_CHOICES = ["completed", "failed"] as const;
+export { collectChoice, GROUP_STATUS_CHOICES, GROUP_TYPE_CHOICES } from "./options.ts";
 
 /** The API's per-request maximum in the grouped view. */
 export const GROUPED_MAX_LIMIT = 100;
@@ -41,42 +40,26 @@ export type GroupedOptions = {
 export type ListView = { view: "flat" | "grouped"; groupFilters: LogFilters };
 
 /**
- * Commander reducer for a repeatable option with a fixed set of values. Commander's
- * own `.choices()` validation is replaced by `.argParser()`, so this checks the
- * value itself; `.choices()` still feeds help and shell completion.
- */
-export function collectChoice(
-  flag: string,
-  choices: readonly string[],
-): (value: string, previous?: string[]) => string[] {
-  return (value, previous = []) => {
-    if (!choices.includes(value)) {
-      throwUsageError(`Invalid ${flag} value "${value}". Use ${choices.join(" or ")}.`);
-    }
-    return [...previous, value];
-  };
-}
-
-/**
  * The view and group filters for `--grouped`, `--group-type` and `--status`,
  * or a usage error for a combination the API would reject.
  */
-export function resolveListView(options: GroupedOptions): ListView {
+export function resolveListView(options: GroupedOptions): Effect.Effect<ListView, UsageError> {
+  const usage = (message: string) => Effect.fail(new UsageError({ message }));
   if (!options.grouped) {
     // The flat list rejects the group filters rather than ignoring them.
-    if (options.groupType?.length) throwUsageError("--group-type requires --grouped.");
-    if (options.status?.length) throwUsageError("--status requires --grouped.");
-    return { view: "flat", groupFilters: [] };
+    if (options.groupType?.length) return usage("--group-type requires --grouped.");
+    if (options.status?.length) return usage("--status requires --grouped.");
+    return Effect.succeed({ view: "flat", groupFilters: [] });
   }
   if (options.limit !== undefined && options.limit > GROUPED_MAX_LIMIT) {
-    throwUsageError(
+    return usage(
       `--limit can be at most ${GROUPED_MAX_LIMIT} with --grouped, since every group brings its events along.`,
     );
   }
   const groupFilters: LogFilters = [];
   for (const groupType of new Set(options.groupType)) groupFilters.push(["group_type", groupType]);
   for (const status of new Set(options.status)) groupFilters.push(["status", status]);
-  return { view: "grouped", groupFilters };
+  return Effect.succeed({ view: "grouped", groupFilters });
 }
 
 export function isLogGroup(item: LogListItem): item is LogGroup {
@@ -174,10 +157,6 @@ export function formatGroupedTable(
     if (child.note) lines.push(`  ${dim(child.note)}`);
   });
   return lines;
-}
-
-export function printGroupedTable(items: LogListItem[], showPayload: boolean): void {
-  for (const line of formatGroupedTable(items, showPayload, new Date())) log.info(line);
 }
 
 /** `2 groups, 1 log outside a group`, leaving out a part that is zero. */

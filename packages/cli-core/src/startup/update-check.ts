@@ -8,9 +8,9 @@ import {
   UPDATE_PACKAGE_NAME,
   UPDATE_CACHE_FILE,
 } from "./constants.ts";
-import { CliError, ERROR_CODE, throwUsageError } from "../lib/errors.ts";
-import { loggedFetch } from "../lib/fetch.ts";
-import { log } from "../lib/log.ts";
+import { CliError, ERROR_CODE, throwUsageError } from "./errors.ts";
+import { loggedFetch } from "./fetch.ts";
+import { log } from "./log.ts";
 import { CURRENT_VERSION, IS_DEV_BUILD } from "./version.ts";
 
 // ── Types ─────────────────────────────────────────────────────────────────────

@@ -4,9 +4,9 @@
  * and the table helpers.
  */
 
-import { bapiRequest } from "../../lib/bapi.ts";
+import { Bapi } from "../../lib/bapi.ts";
+import { BapiResponseError } from "../../lib/errors.ts";
 import { cyan, dim } from "../../startup/color.ts";
-import type { ApiResponse } from "../../lib/fetch.ts";
 
 /** The BAPI version whose `/v1/logs` response shape the CLI is written against. */
 export const LOGS_API_VERSION = "2026-08-20";
@@ -16,6 +16,8 @@ export type LogsTargetingOptions = {
   secretKey?: string;
   app?: string;
   instance?: string;
+  /** The directory to resolve the target from; defaults to the process's. */
+  cwd?: string;
 };
 
 type LogLocation = { city?: string; country?: string; country_code?: string };
@@ -76,18 +78,16 @@ export type LogListItem = Log | LogGroup;
 
 export type LogListPage<T extends LogListItem = Log> = { data: T[]; cursor?: LogListCursor };
 
-export async function logsRequest(
-  path: string,
-  secretKey: string,
-  signal?: AbortSignal,
-): Promise<ApiResponse> {
-  return bapiRequest({
-    method: "GET",
-    path,
-    secretKey,
-    apiVersion: LOGS_API_VERSION,
-    ...(signal ? { signal } : {}),
-  });
+/** `GET path` on the Backend API at the pinned {@link LOGS_API_VERSION}, answering the parsed body. */
+export const logsRequest = (path: string, secretKey: string) =>
+  Bapi.use((bapi) => bapi.get(path, secretKey, { apiVersion: LOGS_API_VERSION }));
+
+/** A response body that doesn't have the shape the CLI reads. */
+export const unexpectedResponse = () =>
+  new BapiResponseError({ message: "The Logs API returned an unexpected response." });
+
+export function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** Pads every column but the last to its widest cell, two spaces apart. */

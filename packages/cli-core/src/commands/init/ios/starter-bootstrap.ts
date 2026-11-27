@@ -1,22 +1,21 @@
-import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { text } from "../../../lib/prompts.ts";
-import { select } from "../../../startup/listage.ts";
-import { log } from "../../../lib/log.ts";
-import { CliError, ERROR_CODE } from "../../../lib/errors.ts";
-import { StarterInputRequired } from "../native/starter-input.ts";
+import { Effect, FileSystem, Option } from "effect";
+import { ERROR_CODE } from "../../../startup/errors.ts";
+import { InitError, type NativeStarterInputError } from "../../../lib/errors.ts";
+import { HostCapability } from "../../../lib/host-execution.ts";
 import { quoteArg } from "../../../lib/json-body.ts";
-import { dirExists } from "../context.ts";
-import { canSetUpXcode } from "./coordinator.ts";
+import { Log } from "../../../lib/log.ts";
+import { type FlagAnswer, Prompts } from "../../../lib/prompts.ts";
+import { starterInputRequired } from "../native/starter-input.ts";
 import { validBundle } from "./identity.ts";
-import { compatibleXcode, selectedXcodeFailure } from "./xcode-tools.ts";
 import {
   SWIFT_TARGET_NAME,
   TEAM_ID,
   writeStarterProject,
   type ApplePlatform,
 } from "./starter-project.ts";
-import { readXcodeDefaults, type AppleTeam, type XcodeDefaults } from "./teams.ts";
+import type { AppleTeam, XcodeDefaults } from "./teams.ts";
+import { Xcode } from "./xcode.ts";
 
 export const APPLE_STARTERS: { label: string; platform: ApplePlatform }[] = [
   { label: "iOS (SwiftUI)", platform: "ios" },
@@ -31,9 +30,7 @@ export interface AppleStarter {
   personalTeam: boolean;
 }
 
-export { StarterInputRequired } from "../native/starter-input.ts";
-
-export interface AppleStarterOptions {
+export interface AppleStarterOptions<E = never, R = never> {
   /** Non-interactive: take every answer from flags or Xcode's settings. */
   skipConfirm: boolean;
   /** `--json`: the user names the app, so a missing `--name` is asked for instead of defaulted. */
@@ -42,8 +39,8 @@ export interface AppleStarterOptions {
   bundleId?: string;
   teamId?: string;
   signInWithApple?: boolean;
-  /** Runs once every answer is settled, right before the app is written; a throw writes nothing. */
-  beforeWrite?: (projectDir: string) => Promise<void>;
+  /** Runs once every answer is settled, right before the app is written; a failure writes nothing. */
+  beforeWrite?: (projectDir: string) => Effect.Effect<void, E, R>;
 }
 
 const DEFAULT_NAME = "MyClerkApp";
@@ -65,45 +62,76 @@ function nameProblem(name: string): string | undefined {
   return undefined;
 }
 
-async function availableName(cwd: string): Promise<string> {
-  if (!(await dirExists(join(cwd, DEFAULT_NAME)))) return DEFAULT_NAME;
+const dirExists = (path: string) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+    fs.stat(path).pipe(
+      Effect.map((info) => info.type === "Directory"),
+      Effect.orElseSucceed(() => false),
+    ),
+  );
+
+const availableName = Effect.fnUntraced(function* (cwd: string) {
+  if (!(yield* dirExists(join(cwd, DEFAULT_NAME)))) return DEFAULT_NAME;
   for (let i = 2; i < 1000; i++) {
     const candidate = `${DEFAULT_NAME}${i}`;
-    if (!(await dirExists(join(cwd, candidate)))) return candidate;
+    if (!(yield* dirExists(join(cwd, candidate)))) return candidate;
   }
-  throw new CliError(`Could not find an available app name based on '${DEFAULT_NAME}'.`, {
+  return yield* new InitError({
+    message: `Could not find an available app name based on '${DEFAULT_NAME}'.`,
     code: ERROR_CODE.PROJECT_DIR_EXISTS,
   });
-}
+});
 
-async function chooseName(cwd: string, options: AppleStarterOptions): Promise<string> {
-  if (options.name) {
-    const problem = nameProblem(options.name);
-    if (problem)
-      throw new StarterInputRequired(`Invalid --name "${options.name}": ${problem}`, "name");
-    return options.name;
-  }
-  const suggested = await availableName(cwd);
+/**
+ * The "App name:" prompt, answered by `name` (`--name`) when given. The flag's value is checked
+ * as given and typed text once trimmed. The prompt validates as the user types, so it checks
+ * against `existing`, what's there now.
+ */
+const askName = (
+  name: string | undefined,
+  suggested?: string,
+  existing: ReadonlySet<string> = new Set(),
+) =>
+  Effect.flatMap(Prompts, (prompts) =>
+    prompts.text({
+      message: "App name:",
+      default: suggested,
+      answeredBy: {
+        flag: "--name",
+        value: Option.fromNullishOr(name),
+        invalid: (problem) => starterInputRequired(`Invalid --name "${name}": ${problem}`, "name"),
+      },
+      validate: (value) => {
+        const candidate = name ?? value?.trim() ?? "";
+        return (
+          nameProblem(candidate) ??
+          (existing.has(candidate)
+            ? `Directory '${candidate}' already exists. Pick a different name.`
+            : undefined)
+        );
+      },
+    }),
+  ).pipe(Effect.map((answer) => answer.trim()));
+
+const chooseName = Effect.fnUntraced(function* (
+  cwd: string,
+  options: AppleStarterOptions<unknown, unknown>,
+) {
+  // A `--name` that is taken is left to the caller, which keeps its `project_dir_exists` code.
+  if (options.name) return yield* askName(options.name);
+  const suggested = yield* availableName(cwd);
   if (options.requireName)
-    throw new StarterInputRequired("--name is required for a new app with --json.", "name", {
+    return yield* starterInputRequired("--name is required for a new app with --json.", "name", {
       suggestion: suggested,
     });
   if (options.skipConfirm) return suggested;
-  const name = await text({
-    message: "App name:",
-    default: suggested,
-    validate: (value) => {
-      const trimmed = value?.trim() ?? "";
-      return (
-        nameProblem(trimmed) ??
-        (existsSync(join(cwd, trimmed))
-          ? `Directory '${trimmed}' already exists. Pick a different name.`
-          : undefined)
-      );
-    },
-  });
-  return name.trim();
-}
+  const existing = new Set(
+    yield* Effect.flatMap(FileSystem.FileSystem, (fs) =>
+      fs.readDirectory(cwd).pipe(Effect.orElseSucceed((): string[] => [])),
+    ),
+  );
+  return yield* askName(undefined, suggested, existing);
+});
 
 function bundleProblem(value: string): string | undefined {
   return validBundle(value)
@@ -111,41 +139,40 @@ function bundleProblem(value: string): string | undefined {
     : "Enter a reverse-DNS Bundle ID of up to 255 characters, like com.example.MyApp.";
 }
 
-async function chooseBundleIdentifier(
+const chooseBundleIdentifier = Effect.fnUntraced(function* (
   name: string,
-  options: AppleStarterOptions,
+  options: AppleStarterOptions<unknown, unknown>,
   defaults: XcodeDefaults,
-): Promise<string> {
-  if (options.bundleId) {
-    const problem = bundleProblem(options.bundleId);
-    if (problem)
-      throw new StarterInputRequired(
-        `Invalid --bundle-id "${options.bundleId}": ${problem}`,
-        "bundleId",
-      );
-    return options.bundleId;
-  }
+) {
+  const flag = options.bundleId || undefined;
   // A Bundle ID allows letters, digits, hyphens, and periods; like Xcode, turn a name's underscores into hyphens.
   const component = name.replace(/_/g, "-");
   const prefixed = defaults.bundleIdentifierPrefix
     ? `${defaults.bundleIdentifierPrefix}.${component}`
     : undefined;
   const suggested = prefixed && !bundleProblem(prefixed) ? prefixed : undefined;
-  if (options.skipConfirm) {
+  if (flag === undefined && options.skipConfirm) {
     if (suggested) return suggested;
-    throw new StarterInputRequired(
+    return yield* starterInputRequired(
       `--bundle-id is required for a new app when Xcode has no usable Organization Identifier. Example: --bundle-id com.example.${component}`,
       "bundleId",
     );
   }
-  const value = await text({
+  const value = yield* (yield* Prompts).text({
     message: "Bundle ID:",
     default: suggested,
     placeholder: suggested ? undefined : `com.example.${component}`,
-    validate: (input) => bundleProblem(input?.trim() ?? ""),
+    answeredBy: {
+      flag: "--bundle-id",
+      value: Option.fromNullishOr(flag),
+      invalid: (problem) =>
+        starterInputRequired(`Invalid --bundle-id "${flag}": ${problem}`, "bundleId"),
+    },
+    // The flag's value is checked as given, typed text once trimmed.
+    validate: (input) => bundleProblem(flag ?? input?.trim() ?? ""),
   });
   return value.trim();
-}
+});
 
 function teamLabel(team: AppleTeam, platform: ApplePlatform): string {
   // Xcode already names a free team like "Sean Perez (Personal Team)".
@@ -155,42 +182,54 @@ function teamLabel(team: AppleTeam, platform: ApplePlatform): string {
   return `${name} · ${team.id}${team.personal ? limit : ""}`;
 }
 
-async function enterTeamId(): Promise<string> {
-  const value = await text({
+/**
+ * The "Apple Developer Team ID:" prompt, answered by `answeredBy` (`--team-id`) when it has a
+ * value.
+ */
+const enterTeamId = Effect.fnUntraced(function* (
+  answeredBy: FlagAnswer<string, NativeStarterInputError>,
+) {
+  const value = yield* (yield* Prompts).text({
     message: "Apple Developer Team ID:",
     placeholder: "10 characters, from Xcode › Settings › Accounts",
+    answeredBy,
     validate: (input) =>
       TEAM_ID.test(input?.trim() ?? "")
         ? undefined
         : "Enter the 10-character Team ID from Xcode › Settings › Accounts.",
   });
   return value.trim();
-}
+});
 
 const NO_TEAM =
   "No Apple Developer team found in Xcode. Sign in to Xcode with your Apple Account (Xcode › Settings › Accounts), or pass --team-id.";
 
-async function chooseTeam(
-  options: AppleStarterOptions,
+const chooseTeam = Effect.fnUntraced(function* (
+  options: AppleStarterOptions<unknown, unknown>,
   teams: AppleTeam[],
   platform: ApplePlatform,
-): Promise<AppleTeam> {
-  if (options.teamId) {
-    const id = options.teamId.trim();
-    if (!TEAM_ID.test(id))
-      throw new StarterInputRequired(
-        `Invalid --team-id "${options.teamId}": use the 10-character Team ID from Xcode › Settings › Accounts.`,
+) {
+  const flag = options.teamId || undefined;
+  const answeredBy: FlagAnswer<string, NativeStarterInputError> = {
+    flag: "--team-id",
+    value: Option.fromNullishOr(flag),
+    invalid: () =>
+      starterInputRequired(
+        `Invalid --team-id "${flag}": use the 10-character Team ID from Xcode › Settings › Accounts.`,
         "teamId",
         // Sign in with Apple can't use a Personal Team, so only teams that could sign it are offered.
         { choices: options.signInWithApple ? teams.filter((team) => !team.personal) : teams },
-      );
+      ),
+  };
+  if (flag !== undefined) {
+    const id = yield* enterTeamId(answeredBy);
     return teams.find((team) => team.id === id) ?? { id, name: id, personal: false };
   }
   if (options.skipConfirm) {
     const paid = teams.filter((team) => !team.personal);
     const candidates = paid.length ? paid : teams;
     if (candidates.length === 1) return candidates[0]!;
-    throw new StarterInputRequired(
+    return yield* starterInputRequired(
       candidates.length
         ? `Choose the Apple Developer team with --team-id: ${candidates.map((team) => teamLabel(team, platform)).join(", ")}.`
         : NO_TEAM,
@@ -199,94 +238,92 @@ async function chooseTeam(
     );
   }
   if (!teams.length) {
-    log.info(NO_TEAM);
-    const id = await enterTeamId();
+    yield* Log.use((log) => log.info(NO_TEAM));
+    const id = yield* enterTeamId(answeredBy);
     return { id, name: id, personal: false };
   }
-  const choice = await select<AppleTeam | "enter">({
+  const choice = yield* (yield* Prompts).select<AppleTeam | "enter">({
     message: "Apple Developer team:",
     choices: [
       ...teams.map((team) => ({ name: teamLabel(team, platform), value: team })),
       { name: "Enter a Team ID", value: "enter" as const },
     ],
+    answeredBy: { flag: "--team-id", value: Option.none() },
   });
   if (choice !== "enter") return choice;
-  const id = await enterTeamId();
+  const id = yield* enterTeamId(answeredBy);
   return teams.find((team) => team.id === id) ?? { id, name: id, personal: false };
-}
+});
 
 // The Clerk SDK needs Swift 6.2, and setup builds the starter with the selected Xcode, so check
 // it before writing anything a too-old Xcode couldn't open.
 const MINIMUM_XCODE = 26;
 
-async function assertStarterXcode(): Promise<void> {
-  // compatibleXcode leaves a selected Xcode that can't run for setup's xcodebuild to explain,
-  // which would come after the starter is written. Only the Command Line Tools are its to handle.
-  const failure = await selectedXcodeFailure();
-  if (failure && !/command line tools/i.test(failure))
-    throw new CliError(
-      `The selected Xcode can't run yet: ${failure}\nFix that, then run clerk init --starter again.`,
-      { code: ERROR_CODE.BOOTSTRAP_UNSUPPORTED },
-    );
-  let developerDir: string | undefined;
-  try {
-    developerDir = await compatibleXcode(MINIMUM_XCODE);
-  } catch (error) {
-    // Keep the license fix it names for an installed Xcode; its other messages are about existing projects.
-    if (error instanceof CliError && /license/i.test(error.message)) throw error;
-    throw new CliError(
-      `A new iOS or macOS app needs Xcode ${MINIMUM_XCODE} or later. Install it, then run clerk init --starter again.`,
-      { code: ERROR_CODE.BOOTSTRAP_UNSUPPORTED },
-    );
-  }
-  if (developerDir)
-    throw new CliError(
-      `A new iOS or macOS app needs Xcode ${MINIMUM_XCODE} or later as the selected Xcode. Select it with \`sudo xcode-select -s ${quoteArg(developerDir)}\`, then run clerk init --starter again.`,
-      { code: ERROR_CODE.BOOTSTRAP_UNSUPPORTED },
-    );
-}
+const unsupported = (message: string) =>
+  new InitError({ message, code: ERROR_CODE.BOOTSTRAP_UNSUPPORTED });
 
-/**
- * Asks for the new app's name, Bundle ID, and Apple Developer team, then writes a SwiftUI
- * starter that native setup recognizes. Every answer is settled before anything is written.
- */
-export async function promptAppleStarter(
+const assertStarterXcode = Effect.gen(function* () {
+  const xcode = yield* Xcode;
+  // The Xcode lookup leaves a selected Xcode that can't run for setup's xcodebuild to explain,
+  // which would come after the starter is written. Only the Command Line Tools are its to handle.
+  const failure = yield* xcode.selectedFailure;
+  if (failure && !/command line tools/i.test(failure))
+    return yield* unsupported(
+      `The selected Xcode can't run yet: ${failure}\nFix that, then run clerk init --starter again.`,
+    );
+  const developerDir = yield* xcode.developerDirectory(MINIMUM_XCODE).pipe(
+    Effect.mapError((error) =>
+      // Keep the license fix it names for an installed Xcode; its other messages are about existing projects.
+      /license/i.test(error.message)
+        ? error
+        : unsupported(
+            `A new iOS or macOS app needs Xcode ${MINIMUM_XCODE} or later. Install it, then run clerk init --starter again.`,
+          ),
+    ),
+  );
+  if (developerDir)
+    return yield* unsupported(
+      `A new iOS or macOS app needs Xcode ${MINIMUM_XCODE} or later as the selected Xcode. Select it with \`sudo xcode-select -s ${quoteArg(developerDir)}\`, then run clerk init --starter again.`,
+    );
+});
+
+const writeAppleStarter = Effect.fnUntraced(function* <E, R>(
   cwd: string,
   platform: ApplePlatform,
-  options: AppleStarterOptions,
-): Promise<{ projectDir: string; projectName: string; apple: AppleStarter }> {
-  if (!canSetUpXcode())
-    throw new CliError(
+  options: AppleStarterOptions<E, R>,
+) {
+  const log = yield* Log;
+  if (!(yield* (yield* HostCapability).xcode))
+    return yield* unsupported(
       "A new iOS or macOS app needs Xcode on macOS. Install Xcode, then run clerk init --starter again.",
-      { code: ERROR_CODE.BOOTSTRAP_UNSUPPORTED },
     );
-  await assertStarterXcode();
-  const defaults = readXcodeDefaults();
-  const name = await chooseName(cwd, options);
+  yield* assertStarterXcode;
+  const defaults = yield* (yield* Xcode).defaults;
+  const name = yield* chooseName(cwd, options);
   const projectDir = join(cwd, name);
-  if (await dirExists(projectDir))
-    throw new StarterInputRequired(
+  if (yield* dirExists(projectDir))
+    return yield* starterInputRequired(
       `Directory '${name}' already exists. Pick a different name or remove it first.`,
       "name",
       {},
       ERROR_CODE.PROJECT_DIR_EXISTS,
     );
-  const bundleIdentifier = await chooseBundleIdentifier(name, options, defaults);
-  const team = await chooseTeam(options, defaults.teams, platform);
+  const bundleIdentifier = yield* chooseBundleIdentifier(name, options, defaults);
+  const team = yield* chooseTeam(options, defaults.teams, platform);
   if (team.personal) {
     if (options.signInWithApple)
-      throw new StarterInputRequired(
+      return yield* starterInputRequired(
         "Sign in with Apple needs a paid Apple Developer Program team. Choose a paid team with --team-id, or drop --sign-in-with-apple.",
         "teamId",
         { choices: defaults.teams.filter((candidate) => !candidate.personal) },
       );
-    log.info(PERSONAL_TEAM_NOTE[platform]);
+    yield* log.info(PERSONAL_TEAM_NOTE[platform]);
   }
-  await options.beforeWrite?.(projectDir);
+  if (options.beforeWrite) yield* options.beforeWrite(projectDir);
 
-  log.blank();
-  log.info(`Creating \`${name}\` ${platform === "ios" ? "iOS" : "macOS"} app...`);
-  await writeStarterProject(projectDir, {
+  yield* log.blank;
+  yield* log.info(`Creating \`${name}\` ${platform === "ios" ? "iOS" : "macOS"} app...`);
+  yield* writeStarterProject(projectDir, {
     name,
     bundleIdentifier,
     teamId: team.id,
@@ -295,6 +332,21 @@ export async function promptAppleStarter(
   return {
     projectDir,
     projectName: name,
-    apple: { platform, bundleIdentifier, teamId: team.id, personalTeam: team.personal },
+    apple: {
+      platform,
+      bundleIdentifier,
+      teamId: team.id,
+      personalTeam: team.personal,
+    } satisfies AppleStarter,
   };
-}
+});
+
+/**
+ * Asks for the new app's name, Bundle ID, and Apple Developer team, then writes a SwiftUI
+ * starter that native setup recognizes. Every answer is settled before anything is written.
+ */
+export const promptAppleStarter = <E = never, R = never>(
+  cwd: string,
+  platform: ApplePlatform,
+  options: AppleStarterOptions<E, R>,
+) => writeAppleStarter(cwd, platform, options).pipe(Effect.provide(Xcode.layer));

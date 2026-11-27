@@ -4,13 +4,15 @@
  * Performs the JSON-RPC `initialize` call every MCP client makes and confirms
  * the server answers with a result carrying `serverInfo` — the actual MCP
  * contract, independent of any OAuth-metadata side channel. Used by the
- * `clerk doctor` MCP health check. Returns a result rather than throwing so the
- * caller can fold it into a `CheckResult`.
+ * `clerk doctor` MCP health check. Never fails: the result says what went
+ * wrong, so the caller can fold it into a `CheckResult`.
  */
 
+import { Duration, Effect } from "effect";
+import { HttpClientRequest } from "effect/http";
 import { isRecord } from "../../startup/objects.ts";
-import { errorMessage } from "../../lib/errors.ts";
-import { loggedFetch } from "../../lib/fetch.ts";
+import { failureMessage } from "../../lib/errors.ts";
+import { ClerkHttpClient, isOkStatus } from "../../lib/fetch.ts";
 import { CURRENT_VERSION } from "../../startup/version.ts";
 // Type-only: erased at compile, so the SDK stays a devDependency and is never
 // bundled — it exists purely as a TS gate keeping this request spec-valid.
@@ -28,7 +30,7 @@ export type McpProbeResult =
 // A hostile or wrong URL shouldn't hang the CLI: cap the probe so a slow or
 // never-ending response surfaces as a failure instead of blocking forever.
 // 5s covers a cold-start server while keeping `clerk doctor` snappy on a dead one.
-const PROBE_TIMEOUT_MS = 5_000;
+const PROBE_TIMEOUT = Duration.seconds(5);
 
 const INITIALIZE_REQUEST = {
   jsonrpc: "2.0",
@@ -94,18 +96,18 @@ function readServerName(payload: unknown): string | undefined {
   return typeof name === "string" ? stripControl(name) : undefined;
 }
 
-export async function probeMcp(url: string): Promise<McpProbeResult> {
-  try {
-    const response = await loggedFetch(url, {
-      tag: "mcp",
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json, text/event-stream",
-      },
-      body: JSON.stringify(INITIALIZE_REQUEST),
-      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
-    });
+// What `AbortSignal.timeout` rejects with, so a timed-out probe reads the same.
+const timedOut = () => Effect.fail(new Error("The operation timed out."));
+
+export const probeMcp = Effect.fn("mcp.probe")(
+  function* (url: string): Effect.fn.Return<McpProbeResult, unknown, ClerkHttpClient> {
+    const client = (yield* ClerkHttpClient).client("mcp");
+    const response = yield* client.execute(
+      HttpClientRequest.post(url).pipe(
+        HttpClientRequest.setHeader("Accept", "application/json, text/event-stream"),
+        HttpClientRequest.bodyText(JSON.stringify(INITIALIZE_REQUEST), "application/json"),
+      ),
+    );
     // The hosted server answers an unauthenticated `initialize` with 401 and
     // a `WWW-Authenticate` pointing at its protected-resource metadata
     // (RFC 9728). That is reachable, not broken: `doctor` must not flag a
@@ -113,15 +115,17 @@ export async function probeMcp(url: string): Promise<McpProbeResult> {
     if (response.status === 401 || response.status === 403) {
       return { ok: false, status: response.status, authRequired: true };
     }
-    if (!response.ok) return { ok: false, status: response.status };
+    if (!isOkStatus(response)) return { ok: false, status: response.status };
 
-    const contentType = response.headers.get("content-type") ?? "";
-    const serverName = readServerName(parseHandshake(contentType, await response.text()));
+    const contentType = response.headers["content-type"] ?? "";
+    const serverName = readServerName(parseHandshake(contentType, yield* response.text));
     if (serverName === undefined) {
       return { ok: false, status: response.status, error: "no MCP initialize result" };
     }
     return { ok: true, status: response.status, serverName };
-  } catch (error) {
-    return { ok: false, error: errorMessage(error) };
-  }
-}
+  },
+  Effect.timeoutOrElse({ duration: PROBE_TIMEOUT, orElse: timedOut }),
+  Effect.catch((error) =>
+    Effect.succeed<McpProbeResult>({ ok: false, error: failureMessage(error) }),
+  ),
+);

@@ -1,7 +1,7 @@
-import { throwUsageError } from "../../lib/errors.ts";
-import { searchUsers } from "../../lib/users.ts";
-import { isAgent } from "../../startup/mode.ts";
-import { pickUser } from "../users/interactive/pick-user.ts";
+import { Effect } from "effect";
+import { UsageError } from "../../lib/errors.ts";
+import { Mode } from "../../lib/mode.ts";
+import { pickUser, searchUsers } from "../users/interactive/pick-user.ts";
 
 const USER_ID_PATTERN = /^user_[A-Za-z0-9]+$/;
 const CANDIDATE_LIMIT = 5;
@@ -32,16 +32,19 @@ function searchScope(ctx: ImpersonationSearchContext): string {
  * - no argument: human mode opens the picker; agent mode errors (agent mode
  *   never prompts).
  */
-export async function resolveImpersonationTarget(
+export const resolveImpersonationTarget = Effect.fn("impersonate.resolveTarget")(function* (
   user: string | undefined,
   ctx: ImpersonationSearchContext,
-): Promise<string> {
+) {
+  const { isAgent } = yield* Mode;
   const secretKey = ctx.secretKey;
   if (user === undefined) {
-    if (isAgent()) {
-      throwUsageError("A user is required in agent mode. Pass it as a positional argument.");
+    if (isAgent) {
+      return yield* new UsageError({
+        message: "A user is required in agent mode. Pass it as a positional argument.",
+      });
     }
-    return pickUser({ secretKey, message: "Pick a user to impersonate:" });
+    return yield* pickUser({ secretKey, message: "Pick a user to impersonate:" });
   }
 
   if (USER_ID_PATTERN.test(user)) {
@@ -49,28 +52,30 @@ export async function resolveImpersonationTarget(
   }
 
   const filter = user.includes("@") ? { email: user } : { query: user };
-  const users = await searchUsers(secretKey, filter, CANDIDATE_LIMIT + 1);
+  const users = yield* searchUsers(secretKey, filter, CANDIDATE_LIMIT + 1);
 
   if (users.length === 0) {
-    throwUsageError(`No user found matching "${user}"${searchScope(ctx)}.`);
+    return yield* new UsageError({
+      message: `No user found matching "${user}"${searchScope(ctx)}.`,
+    });
   }
 
   if (users.length === 1) {
     return users[0]!.id;
   }
 
-  if (isAgent()) {
+  if (isAgent) {
     const candidates = users
       .slice(0, CANDIDATE_LIMIT)
       .map((candidate) => candidate.id)
       .join(", ");
-    throwUsageError(
-      `Multiple users match "${user}": ${candidates}. Pass a specific user_id instead.`,
-    );
+    return yield* new UsageError({
+      message: `Multiple users match "${user}": ${candidates}. Pass a specific user_id instead.`,
+    });
   }
 
-  // pickUser has no prefilled/initial-query support (see pick-user.ts), so
-  // the picker re-opens with an empty search box rather than the original
+  // pickUser has no prefilled/initial-query support (see pick-user.ts),
+  // so the picker re-opens with an empty search box rather than the original
   // term.
-  return pickUser({ secretKey, message: `Multiple users match "${user}" — pick one:` });
-}
+  return yield* pickUser({ secretKey, message: `Multiple users match "${user}" — pick one:` });
+});

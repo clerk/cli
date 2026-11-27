@@ -1,86 +1,65 @@
-import { BapiError } from "../../lib/errors.ts";
-import { log } from "../../lib/log.ts";
-import { declareSoftExitError } from "../../lib/telemetry.ts";
-import { isAgent } from "../../startup/mode.ts";
+import { Effect } from "effect";
+import type { BapiRequestError } from "../../lib/errors.ts";
+import { Log } from "../../lib/log.ts";
+import { Telemetry } from "../../lib/telemetry.ts";
+import { Mode } from "../../lib/mode.ts";
 
 export type UsersOutputOptions = {
   json?: boolean;
 };
 
-export function shouldPrintUsersJson(options: UsersOutputOptions = {}): boolean {
-  return Boolean(options.json || isAgent());
-}
+/**
+ * Whether a users command prints machine-readable JSON: with `--json`, or
+ * in agent mode.
+ */
+const shouldPrintUsersJson = (options: UsersOutputOptions) =>
+  Mode.useSync(({ isAgent }) => Boolean(options.json || isAgent));
 
-export function printUsersResponseBody(body: unknown): void {
+const printUsersResponseBody = Effect.fn("users.printResponseBody")(function* (body: unknown) {
+  const log = yield* Log;
   if (typeof body === "string") {
-    if (body) {
-      log.data(body);
-    }
+    if (body) yield* log.data(body);
     return;
   }
+  if (typeof body === "undefined" || body === null) return;
+  yield* log.data(JSON.stringify(body, null, 2));
+});
 
-  if (typeof body === "undefined" || body === null) {
-    return;
-  }
-
-  log.data(JSON.stringify(body, null, 2));
-}
-
-export function printUsersJson(body: unknown, options: UsersOutputOptions = {}): boolean {
-  if (!shouldPrintUsersJson(options)) {
-    return false;
-  }
-
-  printUsersResponseBody(body);
-  return true;
-}
-
-export function printUsersMutationResult(
+/**
+ * Report a created or changed user: the response body as JSON for machines,
+ * else `action` and the user's ID.
+ */
+export const printUsersMutationResult = Effect.fn("users.printMutationResult")(function* (
   action: string,
   body: unknown,
   options: UsersOutputOptions = {},
-): void {
-  if (printUsersJson(body, options)) {
-    return;
-  }
+) {
+  if (yield* shouldPrintUsersJson(options)) return yield* printUsersResponseBody(body);
 
   const userId = getUserId(body);
-  log.success(userId ? `${action} ${userId}` : action);
-}
+  yield* (yield* Log).success(userId ? `${action} ${userId}` : action);
+});
 
-export function printUsersMutationSuccess(
-  message: string,
-  body: unknown,
-  options: UsersOutputOptions = {},
-): void {
-  if (printUsersJson(body, options)) {
-    return;
-  }
-
-  log.success(message);
-}
-
-export function handleUsersBapiError(
-  error: unknown,
+/**
+ * Report a BAPI failure the command handles itself: the response body for
+ * machines, else `context` and its error messages. The run still exits 1,
+ * and telemetry records the body's error code.
+ */
+export const reportUsersBapiError = Effect.fn("users.reportBapiError")(function* (
+  error: BapiRequestError,
   context: string,
   options: UsersOutputOptions = {},
-): boolean {
-  if (!(error instanceof BapiError)) {
-    return false;
-  }
-
-  if (shouldPrintUsersJson(options)) {
-    printUsersResponseBody(parseUsersErrorBody(error.body));
+) {
+  if (yield* shouldPrintUsersJson(options)) {
+    yield* printUsersResponseBody(parseUsersErrorBody(error.body));
   } else {
-    log.error(`${context}: ${formatUsersErrorBody(error.body)}`);
+    yield* (yield* Log).error(`${context}: ${formatUsersErrorBody(error.body)}`);
   }
 
-  declareSoftExitError(error, { userSuppliedPath: false });
-  process.exitCode = 1;
-  return true;
-}
+  yield* (yield* Telemetry).softFail(error, { userSuppliedPath: false });
+});
 
-function getUserId(body: unknown): string | undefined {
+export function getUserId(body: unknown): string | undefined {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return undefined;
   }

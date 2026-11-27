@@ -10,9 +10,8 @@ export const {
   createFile,
   snapshotFile,
   assertUnchanged,
-  gitStatus,
-  gitTracked,
   removeEmptyBackupFolders,
+  removeBackup,
   replaceProject,
   rollbackFiles,
 } = fileOperations(setupError);

@@ -1,10 +1,8 @@
-import { join } from "node:path";
+import { Effect } from "effect";
 import { parseModule } from "magicast";
 import {
   addBootstrapHeader,
   authFileSpecs,
-  findFirstDirMatch,
-  findFirstFile,
   hasTailwindStyles,
   insertAfterLastImport,
   jsxAuthPageContent,
@@ -12,12 +10,17 @@ import {
   parseMajorVersion,
   printModule,
   safeAddImport,
+  SIGN_ROUTE_ENV_VARS,
+} from "./templates.js";
+import {
+  findFirstDirMatch,
+  findFirstFile,
+  readProjectFile,
   scaffoldAuthFiles,
   scaffoldConfigFile,
   scaffoldEnvVars,
-  SIGN_ROUTE_ENV_VARS,
 } from "./helpers.js";
-import type { FileAction, FrameworkScaffold, ProjectContext, ScaffoldPlan } from "./types.js";
+import type { FrameworkScaffold, FileAction, ProjectContext, ScaffoldPlan } from "./types.js";
 
 type RootScaffoldResult = {
   action: FileAction | null;
@@ -129,7 +132,7 @@ function matchLocalePrefix(entry: string): string | null {
   return match?.[1] ?? null;
 }
 
-async function detectLocalePrefix(cwd: string): Promise<string | null> {
+function detectLocalePrefix(cwd: string) {
   return findFirstDirMatch(cwd, "app/routes", matchLocalePrefix);
 }
 
@@ -142,10 +145,7 @@ function authRoutePath(
   return `app/routes/${prefix}${kind}.${jsxExt(ctx)}`;
 }
 
-async function scaffoldAuthRoutes(
-  ctx: ProjectContext,
-  localePrefix: string | null,
-): Promise<FileAction[]> {
+function scaffoldAuthRoutes(ctx: ProjectContext, localePrefix: string | null) {
   const tailwind = hasTailwindStyles(ctx);
   return scaffoldAuthFiles(
     ctx.cwd,
@@ -157,19 +157,19 @@ async function scaffoldAuthRoutes(
   );
 }
 
-async function scaffoldRoot(ctx: ProjectContext): Promise<RootScaffoldResult> {
-  const rootPath = await findFirstFile(ctx.cwd, ["app/root.tsx", "app/root.jsx"]);
+const scaffoldRoot = Effect.fn("reactRouter.scaffoldRoot")(function* (ctx: ProjectContext) {
+  const rootPath = yield* findFirstFile(ctx.cwd, ["app/root.tsx", "app/root.jsx"]);
   if (!rootPath) {
-    return { action: null, needsManualLoaderMerge: false };
+    return { action: null, needsManualLoaderMerge: false } satisfies RootScaffoldResult;
   }
 
-  const content = await Bun.file(join(ctx.cwd, rootPath)).text();
+  const content = yield* readProjectFile(ctx.cwd, rootPath);
 
   if (content.includes("ClerkProvider")) {
     return {
       action: { type: "skip", path: rootPath, skipReason: "Already has ClerkProvider" },
       needsManualLoaderMerge: false,
-    };
+    } satisfies RootScaffoldResult;
   }
 
   const hasExistingLoader = hasLoaderExport(content);
@@ -200,8 +200,8 @@ async function scaffoldRoot(ctx: ProjectContext): Promise<RootScaffoldResult> {
       }),
     },
     needsManualLoaderMerge,
-  };
-}
+  } satisfies RootScaffoldResult;
+});
 
 /**
  * Enable the `future.v8_middleware` flag in react-router.config.
@@ -332,25 +332,27 @@ function injectRouteEntries(
   return null;
 }
 
-async function scaffoldRoutes(
+const scaffoldRoutes = Effect.fn("reactRouter.scaffoldRoutes")(function* (
   ctx: ProjectContext,
   localePrefix: string | null,
-): Promise<RoutesScaffoldResult> {
-  const routesPath = await findFirstFile(ctx.cwd, ["app/routes.ts", "app/routes.js"]);
-  if (!routesPath) return { action: null, needsManualRouteWire: false };
+) {
+  const routesPath = yield* findFirstFile(ctx.cwd, ["app/routes.ts", "app/routes.js"]);
+  if (!routesPath) {
+    return { action: null, needsManualRouteWire: false } satisfies RoutesScaffoldResult;
+  }
 
-  const content = await Bun.file(join(ctx.cwd, routesPath)).text();
+  const content = yield* readProjectFile(ctx.cwd, routesPath);
 
   const updated = injectRouteEntries(content, ctx, localePrefix);
   if (updated === null) {
-    return { action: null, needsManualRouteWire: true };
+    return { action: null, needsManualRouteWire: true } satisfies RoutesScaffoldResult;
   }
 
   if (updated === content) {
     return {
       action: { type: "skip", path: routesPath, skipReason: "Routes already wired" },
       needsManualRouteWire: false,
-    };
+    } satisfies RoutesScaffoldResult;
   }
 
   const withImport = ensureRouteImported(updated);
@@ -362,16 +364,16 @@ async function scaffoldRoutes(
       description: "Wire sign-in and sign-up routes into app/routes.ts",
     },
     needsManualRouteWire: false,
-  };
-}
+  } satisfies RoutesScaffoldResult;
+});
 
 function shouldEnableV8MiddlewareFlag(ctx: ProjectContext): boolean {
   const major = parseMajorVersion(ctx.deps["react-router"] ?? "");
   return major !== null && major < 8;
 }
 
-async function scaffoldConfig(ctx: ProjectContext): Promise<FileAction | null> {
-  if (!shouldEnableV8MiddlewareFlag(ctx)) return null;
+function scaffoldConfig(ctx: ProjectContext) {
+  if (!shouldEnableV8MiddlewareFlag(ctx)) return Effect.succeed(null);
 
   return scaffoldConfigFile(ctx.cwd, {
     candidates: ["react-router.config.ts", "react-router.config.js"],
@@ -422,19 +424,23 @@ function addClerkNoExternal(content: string): string {
   }
 }
 
-async function scaffoldViteConfig(ctx: ProjectContext): Promise<ViteScaffoldResult> {
+const scaffoldViteConfig = Effect.fn("reactRouter.scaffoldViteConfig")(function* (
+  ctx: ProjectContext,
+) {
   // The dual-instance issue only exists in v8's conditional exports; v7 doesn't need this.
-  if (shouldEnableV8MiddlewareFlag(ctx)) return { action: null, needsManualViteWire: false };
+  if (shouldEnableV8MiddlewareFlag(ctx)) {
+    return { action: null, needsManualViteWire: false } satisfies ViteScaffoldResult;
+  }
 
-  const configPath = await findFirstFile(ctx.cwd, [
+  const configPath = yield* findFirstFile(ctx.cwd, [
     "vite.config.ts",
     "vite.config.js",
     "vite.config.mts",
     "vite.config.mjs",
   ]);
-  if (!configPath) return { action: null, needsManualViteWire: true };
+  if (!configPath) return { action: null, needsManualViteWire: true } satisfies ViteScaffoldResult;
 
-  const content = await Bun.file(join(ctx.cwd, configPath)).text();
+  const content = yield* readProjectFile(ctx.cwd, configPath);
   if (content.includes("@clerk/react-router")) {
     return {
       action: {
@@ -443,11 +449,13 @@ async function scaffoldViteConfig(ctx: ProjectContext): Promise<ViteScaffoldResu
         skipReason: "Already references @clerk/react-router in vite config",
       },
       needsManualViteWire: false,
-    };
+    } satisfies ViteScaffoldResult;
   }
 
   const updated = addClerkNoExternal(content);
-  if (updated === content) return { action: null, needsManualViteWire: true };
+  if (updated === content) {
+    return { action: null, needsManualViteWire: true } satisfies ViteScaffoldResult;
+  }
 
   return {
     action: {
@@ -457,8 +465,8 @@ async function scaffoldViteConfig(ctx: ProjectContext): Promise<ViteScaffoldResu
       description: "Add @clerk/react-router to ssr.noExternal (React Router v8 dev SSR fix)",
     },
     needsManualViteWire: false,
-  };
-}
+  } satisfies ViteScaffoldResult;
+});
 
 export const reactRouter: FrameworkScaffold = {
   name: "React Router",
@@ -467,18 +475,21 @@ export const reactRouter: FrameworkScaffold = {
 
   matches: (ctx) => ctx.framework.dep === "react-router",
 
-  async scaffold(ctx: ProjectContext): Promise<ScaffoldPlan> {
-    const [configAction, viteResult, rootResult, localePrefix, envAction] = await Promise.all([
-      scaffoldConfig(ctx),
-      scaffoldViteConfig(ctx),
-      scaffoldRoot(ctx),
-      detectLocalePrefix(ctx.cwd),
-      scaffoldEnvVars(ctx, SIGN_ROUTE_ENV_VARS.vite),
-    ]);
-    const [authActions, routesResult] = await Promise.all([
-      scaffoldAuthRoutes(ctx, localePrefix),
-      scaffoldRoutes(ctx, localePrefix),
-    ]);
+  scaffold: Effect.fn("reactRouter.scaffold")(function* (ctx: ProjectContext) {
+    const [configAction, viteResult, rootResult, localePrefix, envAction] = yield* Effect.all(
+      [
+        scaffoldConfig(ctx),
+        scaffoldViteConfig(ctx),
+        scaffoldRoot(ctx),
+        detectLocalePrefix(ctx.cwd),
+        scaffoldEnvVars(ctx, SIGN_ROUTE_ENV_VARS.vite),
+      ],
+      { concurrency: "unbounded" },
+    );
+    const [authActions, routesResult] = yield* Effect.all(
+      [scaffoldAuthRoutes(ctx, localePrefix), scaffoldRoutes(ctx, localePrefix)],
+      { concurrency: "unbounded" },
+    );
 
     const rootAction = rootResult.action;
     const actions = [
@@ -516,6 +527,6 @@ export const reactRouter: FrameworkScaffold = {
       );
     }
 
-    return { actions, postInstructions };
-  },
+    return { actions, postInstructions } satisfies ScaffoldPlan;
+  }),
 };

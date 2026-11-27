@@ -1,107 +1,104 @@
-import { join, dirname } from "node:path";
-import { mkdir } from "node:fs/promises";
-import { dim, cyan, green, yellow, bold } from "../../startup/color.js";
-import { printNextSteps } from "../../lib/next-steps.js";
-import { log } from "../../lib/log.js";
-import { getValidToken, hasAccountCredentials } from "../../lib/credential-store.js";
-import { fetchUserInfo } from "../../lib/token-exchange.js";
-import { printFindings } from "./scan.js";
-import { pmInstallCommand } from "../../lib/package-manager.js";
-import { withSpinner } from "../../lib/spinner.js";
-import type { FileAction, ProjectContext, ScaffoldPlan } from "./frameworks/types.js";
-import type { ScanFinding } from "./scan.js";
+import { dirname, join } from "node:path";
+import { Effect, FileSystem, Option } from "effect";
+import { bold, cyan, dim, green, yellow } from "../../startup/color.ts";
+import { Credentials } from "../../lib/credentials.ts";
+import { ProjectFileError } from "../../lib/errors.ts";
+import { Git } from "../../lib/git.ts";
+import { Log } from "../../lib/log.ts";
+import { PackageManagers, spawnFailureMessage } from "../../lib/package-manager.ts";
+import { pmInstallCommand } from "../../startup/package-manager.ts";
+import { TokenExchange } from "../../lib/token-exchange.ts";
+import { Output } from "../../lib/ui.ts";
+import { printFindings } from "./scan.ts";
+import type { FileAction, ProjectContext, ScaffoldPlan } from "./frameworks/types.ts";
+import type { ScanFinding } from "./scan.ts";
 
-async function runPmInstall(
+const runPmInstall = Effect.fn("init.runPmInstall")(function* (
   cwd: string,
   addCmd: string,
   packages: string[],
   label: string,
   { fromLockfile = false }: { fromLockfile?: boolean } = {},
-): Promise<void> {
+) {
+  const pms = yield* PackageManagers;
+  const log = yield* Log;
   const pmBinary = addCmd.split(" ")[0]!;
   const manualCmd = `${addCmd} ${packages.join(" ")}`;
 
-  if (Bun.which(pmBinary) === null) {
+  if (!(yield* pms.onPath(pmBinary))) {
     const hint = fromLockfile
       ? ` (detected from lockfile — install ${pmBinary} or switch package managers)`
       : "";
-    log.warn(`${pmBinary} is not installed${hint}. Install manually: ${manualCmd}`);
+    yield* log.warn(`${pmBinary} is not installed${hint}. Install manually: ${manualCmd}`);
     return;
   }
 
-  log.info(`Installing ${label}...`);
+  yield* log.info(`Installing ${label}...`);
 
-  let exitCode: number;
-  try {
-    const proc = Bun.spawn(addCmd.split(" ").concat(packages), {
-      cwd,
-      stdout: "inherit",
-      stderr: "inherit",
-    });
-    exitCode = await proc.exited;
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    log.warn(`Failed to spawn ${addCmd}: ${message}. Install manually: ${manualCmd}`);
+  const exitCode = yield* pms
+    .run(addCmd.split(" ").concat(packages), { cwd, stdin: "ignore" })
+    .pipe(Effect.result);
+  if (exitCode._tag === "Failure") {
+    yield* log.warn(
+      `Failed to spawn ${addCmd}: ${spawnFailureMessage(pmBinary, exitCode.failure)}. Install manually: ${manualCmd}`,
+    );
     return;
   }
 
-  if (exitCode !== 0) {
-    log.warn(`Failed to install ${packages.join(", ")}. Install manually: ${manualCmd}`);
+  if (exitCode.success !== 0) {
+    yield* log.warn(`Failed to install ${packages.join(", ")}. Install manually: ${manualCmd}`);
   }
-}
+});
 
-export async function installDeps(ctx: ProjectContext, packages: string[]): Promise<void> {
-  const addCmd = pmInstallCommand(ctx.packageManager);
-  await runPmInstall(ctx.cwd, addCmd, packages, packages.map(cyan).join(", "));
-}
-
-export async function installSdk(ctx: ProjectContext): Promise<void> {
-  const addCmd = pmInstallCommand(ctx.packageManager);
-  const installPkg = ctx.framework.sdkInstall ?? ctx.framework.sdk;
-  await runPmInstall(
+export const installDeps = (ctx: ProjectContext, packages: string[]) =>
+  runPmInstall(
     ctx.cwd,
-    addCmd,
-    [installPkg],
+    pmInstallCommand(ctx.packageManager),
+    packages,
+    packages.map(cyan).join(", "),
+  );
+
+export const installSdk = (ctx: ProjectContext) =>
+  runPmInstall(
+    ctx.cwd,
+    pmInstallCommand(ctx.packageManager),
+    [ctx.framework.sdkInstall ?? ctx.framework.sdk],
     `${cyan(ctx.framework.sdk)} for ${ctx.framework.name}`,
     { fromLockfile: true },
   );
-}
 
-export async function writePlan(cwd: string, plan: ScaffoldPlan): Promise<string[]> {
-  return withSpinner("Writing files...", async () => {
+/**
+ * Write the plan's file changes under `cwd`, succeeding with the paths
+ * written.
+ */
+export const writePlan = Effect.fn("init.writePlan")(function* (cwd: string, plan: ScaffoldPlan) {
+  const fs = yield* FileSystem.FileSystem;
+  const write = Effect.gen(function* () {
     const written: string[] = [];
 
     for (const action of plan.actions) {
       if (action.type === "skip") continue;
 
       const fullPath = join(cwd, action.path);
-
-      if (action.type === "create") {
-        await mkdir(dirname(fullPath), { recursive: true });
-      }
-
-      await Bun.write(fullPath, action.content);
+      yield* Effect.gen(function* () {
+        if (action.type === "create") {
+          yield* fs.makeDirectory(dirname(fullPath), { recursive: true });
+        }
+        yield* fs.writeFileString(fullPath, action.content);
+      }).pipe(Effect.mapError((cause) => new ProjectFileError({ path: fullPath, cause })));
       written.push(action.path);
     }
 
     return written;
   });
-}
+  return yield* (yield* Output).withSpinner("Writing files...", write);
+});
 
-export async function checkGitDirty(cwd: string): Promise<boolean> {
-  try {
-    const proc = Bun.spawn(["git", "status", "--porcelain"], {
-      cwd,
-      stdout: "pipe",
-      stderr: "ignore",
-    });
-    const output = await new Response(proc.stdout).text();
-    await proc.exited;
-    return output.trim().length > 0;
-  } catch {
-    return false;
-  }
-}
+/**
+ * Whether the project has changes `git` hasn't committed.
+ */
+export const checkGitDirty = (cwd: string) =>
+  Effect.flatMap(Git, (git) => git.hasUncommittedChanges(cwd));
 
 function formatAction(action: FileAction): string {
   if (action.type === "create") return `  ${green("+")} ${action.path}`;
@@ -109,32 +106,37 @@ function formatAction(action: FileAction): string {
   return `  ${dim("-")} ${dim(action.path)} ${dim(`(${action.skipReason})`)}`;
 }
 
-export function printOutro(plan: ScaffoldPlan, findings: ScanFinding[]): void {
-  log.info(bold(green("\n✓ Clerk has been set up in your project\n")));
+export const printOutro = Effect.fn("init.printOutro")(function* (
+  plan: ScaffoldPlan,
+  findings: ScanFinding[],
+) {
+  const log = yield* Log;
+  yield* log.info(bold(green("\n✓ Clerk has been set up in your project\n")));
 
   for (const action of plan.actions) {
-    log.info(formatAction(action));
+    yield* log.info(formatAction(action));
   }
 
-  printNextSteps(plan.postInstructions);
-  printFindings(findings);
-  log.blank();
-}
+  yield* (yield* Output).nextSteps(plan.postInstructions);
+  yield* printFindings(findings);
+  yield* log.blank;
+});
 
 /**
- * Try to get the currently authenticated user's email without triggering login.
- * Returns null if not authenticated or token is expired.
+ * The signed-in user's email without triggering a login. `None` when not
+ * signed in, or when the token can't be refreshed or resolved to a user.
+ * `Some(undefined)` when signed in but the userinfo response had no email.
  */
-export async function getAuthenticatedEmail(): Promise<string | null> {
-  try {
-    const token = await getValidToken();
-    if (!token) return null;
-    const userInfo = await fetchUserInfo(token);
-    return userInfo.email;
-  } catch {
-    return null;
-  }
-}
+export const getAuthenticatedEmail = Effect.gen(function* () {
+  const credentials = yield* Credentials;
+  const exchange = yield* TokenExchange;
+  const token = yield* credentials.validToken;
+  if (Option.isNone(token)) return Option.none<string | undefined>();
+  return Option.some((yield* exchange.userInfo(token.value)).email);
+}).pipe(
+  Effect.orElseSucceed(() => Option.none<string | undefined>()),
+  Effect.catchDefect(() => Effect.succeedNone),
+);
 
 /**
  * True if the user has any form of credentials configured locally — either a
@@ -146,26 +148,35 @@ export async function getAuthenticatedEmail(): Promise<string | null> {
  * keyless. Token validity is resolved later by the actual auth/link/pull
  * calls, which surface real errors instead of swallowing them.
  */
-export async function isAuthenticated(): Promise<boolean> {
-  return hasAccountCredentials();
-}
+export const isAuthenticated = Effect.flatMap(
+  Credentials,
+  (credentials) => credentials.hasAccountCredentials,
+);
 
-export function printKeylessInfo(envFile: string): void {
-  const lines = [
-    `\n  Your app is ready with development keys in ${envFile}.`,
-    `  When you're ready, run ${bold("clerk auth login")} and your app will be claimed automatically.\n`,
-  ];
-  log.info(lines.map(dim).join("\n"));
-}
+export const printKeylessInfo = (envFile: string) =>
+  Effect.flatMap(Log, (log) =>
+    log.info(
+      [
+        `\n  Your app is ready with development keys in ${envFile}.`,
+        `  When you're ready, run ${bold("clerk auth login")} and your app will be claimed automatically.\n`,
+      ]
+        .map(dim)
+        .join("\n"),
+    ),
+  );
 
 /**
  * Printed instead of `printKeylessInfo` when init keeps an existing unclaimed
  * accountless app rather than minting a replacement (see `shouldKeepExistingKeyless`).
  */
-export function printExistingKeylessInfo(envFile: string): void {
-  const lines = [
-    `\n  This project already has an unclaimed accountless application (keys in ${envFile}).`,
-    `  Run ${bold("clerk auth login")} to claim it, or ${bold("clerk init --accountless --fresh")} to replace it with a new one.\n`,
-  ];
-  log.info(lines.map(dim).join("\n"));
-}
+export const printExistingKeylessInfo = (envFile: string) =>
+  Effect.flatMap(Log, (log) =>
+    log.info(
+      [
+        `\n  This project already has an unclaimed accountless application (keys in ${envFile}).`,
+        `  Run ${bold("clerk auth login")} to claim it, or ${bold("clerk init --accountless --fresh")} to replace it with a new one.\n`,
+      ]
+        .map(dim)
+        .join("\n"),
+    ),
+  );

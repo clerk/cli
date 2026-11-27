@@ -1,67 +1,30 @@
-import { test, expect, describe, beforeEach, afterEach, mock } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { ApiError, AuthError, CliError, ERROR_CODE, PlapiError } from "../../lib/errors.ts";
-import { _setConfigDir } from "../../lib/config.ts";
+import { Exit } from "effect";
+import { _setConfigDir, type Profile } from "../../startup/config.ts";
+import { ERROR_CODE } from "../../startup/errors.ts";
+import { toFailure } from "../../lib/errors.ts";
+import { _resetMode } from "../../startup/mode.ts";
+import { runCommandEffect } from "../../test/lib/command.ts";
 import {
-  credentialStoreStubs,
-  gitStubs,
-  tokenExchangeStubs,
-  stubFetch,
-} from "../../test/lib/stubs.ts";
-import type {
-  CheckResult,
-  CheckStatus,
-  DoctorContext,
-  KeylessInstanceInfo,
-  ResolvedProfile,
-} from "./types.ts";
-import type { Application } from "../../lib/plapi.ts";
-import type { KeylessTarget } from "../../lib/keyless-target.ts";
+  failureOf,
+  fakePlatform,
+  type FakePlatformOptions,
+  jsonResponse,
+  notARepo,
+  type RecordedRequest,
+} from "../../test/lib/platform.ts";
+import { captureUi, frameClose, useCaptureLog } from "../../test/lib/stubs.ts";
+import { doctorProgram } from "./doctor.ts";
+import { CHECK_NAME, type CheckResult, type DoctorOptions } from "./types.ts";
 
-let mockUserInfo: { userId: string; email: string } | null = null;
-let mockUserInfoError: Error | null = null;
-let mockHostStateProbe = {
-  ok: true,
-  failures: [] as Array<{ label: string; path: string; error: string }>,
-};
+const CONFIG_DIR = "/fake-clerk";
+const CONFIG_PATH = `${CONFIG_DIR}/config.json`;
+const CWD = "/project";
+const PLAPI_URL = "https://plapi.test";
+const APP_URL = `${PLAPI_URL}/v1/platform/applications/app_1`;
 
-mock.module("../../lib/token-exchange.ts", () => ({
-  ...tokenExchangeStubs,
-  fetchUserInfo: async () => {
-    if (mockUserInfoError) throw mockUserInfoError;
-    return mockUserInfo;
-  },
-}));
-
-mock.module("../../lib/credential-store.ts", () => credentialStoreStubs);
-mock.module("../../lib/git.ts", () => gitStubs);
-mock.module("../../lib/host-execution.ts", () => ({
-  getAgentHostStateProbe: async () => mockHostStateProbe,
-  formatHostStateProbeFailures: (failures: Array<{ label: string; path: string; error: string }>) =>
-    failures.map((failure) => `${failure.label}: ${failure.error} (${failure.path})`).join("\n"),
-}));
-
-const {
-  checkHostExecution,
-  checkLoggedIn,
-  checkTokenValid,
-  checkProjectLinked,
-  checkLinkedAppExists,
-  checkInstances,
-  checkEnvVars,
-  checkConfigFile,
-  checkShellCompletion,
-} = await import("./checks.ts");
-
-const originalCwd = process.cwd;
-const originalFetch = globalThis.fetch;
-const originalEnv = { ...process.env };
-
-let tempDir: string;
-
-const mockApplication: Application = {
+const application = {
   application_id: "app_1",
   name: "My App",
   instances: [
@@ -80,1048 +43,364 @@ const mockApplication: Application = {
   ],
 };
 
-type Profile = {
-  workspaceId: string;
-  appId: string;
-  instances: { development: string; production?: string };
+const profile: Profile = {
+  workspaceId: "org_1",
+  appId: "app_1",
+  instances: { development: "ins_dev", production: "ins_prod" },
 };
 
-const noopFix = () => ({ label: "noop", run: async () => {} });
+const ENV_FILE = "CLERK_PUBLISHABLE_KEY=pk_test\nCLERK_SECRET_KEY=sk_test\n";
 
-const mockProfile = {
-  path: "github.com/org/repo",
-  profile: { workspaceId: "org_1", appId: "app_1", instances: { development: "ins_dev" } },
-  resolvedVia: "remote" as const,
-};
-
-function createMockContext(
-  overrides: {
-    token?: string | null;
-    validToken?: string | null | Error;
-    profile?: {
-      path: string;
-      profile: Profile;
-      resolvedVia: "remote" | "git-common-dir" | "directory";
-    };
-    application?: Application | null;
-    applicationError?: Error;
-    accountAccess?: boolean;
-    accountAccessError?: Error;
-    keylessTarget?: KeylessTarget;
-    keylessInstance?: KeylessInstanceInfo | null;
-    claimBreadcrumb?: boolean;
-    keylessKeyError?: CliError;
-    accountCredentials?: boolean;
-    platformAPIKey?: boolean;
-    platformAPIKeyError?: Error;
-  } = {},
-): DoctorContext {
-  return {
-    hasPlatformAPIKey: () => overrides.platformAPIKey ?? false,
-    hasAccountCredentials: async () => overrides.accountCredentials ?? overrides.token != null,
-    verifyAccountAccess: async () => {
-      if (overrides.accountAccessError) throw overrides.accountAccessError;
-      if (overrides.platformAPIKeyError) throw overrides.platformAPIKeyError;
-      if (!overrides.platformAPIKey && !overrides.accountAccess) {
-        throw new ApiError(401, "Unauthorized");
-      }
-    },
-    getToken: async () => overrides.token ?? null,
-    getValidToken: async () => {
-      if (overrides.validToken instanceof Error) throw overrides.validToken;
-      return overrides.validToken !== undefined ? overrides.validToken : (overrides.token ?? null);
-    },
-    getProfile: async () => overrides.profile as ResolvedProfile | undefined,
-    getApplication: async () => {
-      if (overrides.applicationError) throw overrides.applicationError;
-      return overrides.application ?? null;
-    },
-    getKeylessTarget: async () => overrides.keylessTarget,
-    getKeylessInstance: async () => overrides.keylessInstance ?? null,
-    hasClaimBreadcrumb: async () => overrides.claimBreadcrumb ?? false,
-    getKeylessKeyError: async () => overrides.keylessKeyError,
-    fixes: {
-      login: noopFix,
-      link: noopFix,
-      envPull: noopFix,
-    },
-  };
+/** A Platform API that knows the linked application. */
+function plapi(request: RecordedRequest): Response | undefined {
+  if (request.url.startsWith(APP_URL)) return jsonResponse(application);
+  if (request.url === `${PLAPI_URL}/v1/platform/applications`) return jsonResponse([]);
+  return undefined;
 }
 
-const mockKeylessTarget: KeylessTarget = {
-  secretKey: "sk_test_keyless",
-  source: ".env.local",
-};
-
-const mockKeylessInstance: KeylessInstanceInfo = {
-  id: "ins_keyless_1",
-  environmentType: "development",
-};
-
-interface ExpectedCheck {
-  name: string;
-  status: CheckStatus;
-  message?: string | string[];
-  messageNot?: string | string[];
-  remedy?: string;
-  detail?: string;
-  fix?: boolean;
+interface Setup extends FakePlatformOptions {
+  /** Files keyed by path relative to the project directory. */
+  readonly project?: Record<string, string>;
+  readonly mode?: "human" | "agent";
 }
 
-function toArray(value: string | string[] | undefined): string[] {
-  if (!value) return [];
-  return Array.isArray(value) ? value : [value];
-}
-
-function expectCheck(result: CheckResult, expected: ExpectedCheck) {
-  expect(result.name).toBe(expected.name);
-  expect(result.status).toBe(expected.status);
-
-  for (const msg of toArray(expected.message)) {
-    expect(result.message).toContain(msg);
-  }
-  for (const msg of toArray(expected.messageNot)) {
-    expect(result.message).not.toContain(msg);
-  }
-
-  if (expected.remedy !== undefined) {
-    expect(result.remedy).toContain(expected.remedy);
-  }
-  if (expected.detail !== undefined) {
-    expect(result.detail).toContain(expected.detail);
-  }
-  if (expected.fix === true) {
-    expect(result.fix).toBeDefined();
-  } else if (expected.fix === false) {
-    expect(result.fix).toBeUndefined();
-  }
-}
-
-beforeEach(async () => {
-  tempDir = await mkdtemp(join(tmpdir(), "clerk-doctor-test-"));
-  process.cwd = () => tempDir;
-  process.env = { ...originalEnv };
-  delete process.env.FISH_VERSION;
-  process.env.CLERK_PLATFORM_API_KEY = "test_key";
-
-  mockUserInfo = null;
-  mockUserInfoError = null;
-  mockHostStateProbe = { ok: true, failures: [] };
-
-  stubFetch(async () => new Response(JSON.stringify(mockApplication), { status: 200 }));
-});
-
-afterEach(async () => {
-  process.cwd = originalCwd;
-  process.env = { ...originalEnv };
-  globalThis.fetch = originalFetch;
-  _setConfigDir(undefined);
-  await rm(tempDir, { recursive: true, force: true });
-});
-
-describe("checkLoggedIn", () => {
-  test("pass when token exists", async () => {
-    const ctx = createMockContext({ token: "test_token" });
-    const result = await checkLoggedIn(ctx);
-    expectCheck(result, { name: "Logged in", status: "pass", message: "Logged in" });
-  });
-
-  test("pass when a Platform API key is configured without an OAuth token", async () => {
-    const ctx = createMockContext({
-      token: null,
-      accountCredentials: true,
-      platformAPIKey: true,
-    });
-    const result = await checkLoggedIn(ctx);
-    expectCheck(result, {
-      name: "Logged in",
-      status: "pass",
-      message: "Platform API key configured",
-    });
-  });
-
-  test("does not read OAuth credentials when a Platform API key is configured", async () => {
-    const getToken = mock(async () => {
-      throw new Error("credential store is unavailable");
-    });
-    const ctx: DoctorContext = {
-      ...createMockContext({
-        platformAPIKey: true,
-        keylessKeyError: new CliError("not a secret key", {
-          code: ERROR_CODE.INVALID_KEY_FORMAT,
-        }),
-      }),
-      getToken,
-    };
-
-    const result = await checkLoggedIn(ctx);
-
-    expectCheck(result, {
-      name: "Logged in",
-      status: "warn",
-      message: ["Platform API key configured", "local secret key is unusable", "not a secret key"],
-      remedy: "Fix or remove the malformed secret key",
-    });
-    expect(getToken).not.toHaveBeenCalled();
-  });
-
-  test("fail when no token", async () => {
-    const ctx = createMockContext({ token: null });
-    const result = await checkLoggedIn(ctx);
-    expectCheck(result, {
-      name: "Logged in",
-      status: "fail",
-      remedy: "clerk auth login",
-      fix: true,
-    });
-  });
-
-  test("pass (not fail) when no token but an unclaimed keyless application is present", async () => {
-    const ctx = createMockContext({
-      token: null,
-      keylessTarget: mockKeylessTarget,
-      keylessInstance: mockKeylessInstance,
-    });
-    const result = await checkLoggedIn(ctx);
-    expectCheck(result, {
-      name: "Logged in",
-      status: "pass",
-      // The claim hint has to ride in the message: `detail` only renders
-      // under --verbose, and guidance nobody sees by default isn't guidance.
-      message: ["unclaimed accountless application", "ins_keyless_1", "Claim it"],
-    });
-  });
-
-  test("fail when no token and the local secret key is malformed", async () => {
-    const ctx = createMockContext({
-      token: null,
-      keylessKeyError: new CliError("not a secret key", { code: ERROR_CODE.INVALID_KEY_FORMAT }),
-    });
-    const result = await checkLoggedIn(ctx);
-    expectCheck(result, {
-      name: "Logged in",
-      status: "fail",
-      message: ["local secret key is unusable", "not a secret key"],
-      remedy: "Fix or remove the malformed key",
-    });
-  });
-
-  test("warn when a stored token exists but the local secret key is malformed", async () => {
-    const ctx = createMockContext({
-      token: "test_token",
-      keylessKeyError: new CliError("not a secret key", { code: ERROR_CODE.INVALID_KEY_FORMAT }),
-    });
-    const result = await checkLoggedIn(ctx);
-    expectCheck(result, {
-      name: "Logged in",
-      status: "warn",
-      message: ["Logged in", "local secret key is unusable", "not a secret key"],
-      remedy: "Fix or remove the malformed key",
-    });
-  });
-});
-
-describe("checkHostExecution", () => {
-  test("pass when not in agent mode", async () => {
-    process.env.CLERK_MODE = "human";
-    const result = await checkHostExecution();
-    expectCheck(result, {
-      name: "Host execution",
-      status: "pass",
-      message: "Skipped (human mode)",
-    });
-  });
-
-  test("pass when agent mode has writable host state", async () => {
-    process.env.CLERK_MODE = "agent";
-    mockHostStateProbe = { ok: true, failures: [] };
-
-    const result = await checkHostExecution();
-    expectCheck(result, {
-      name: "Host execution",
-      status: "pass",
-      message: "writable in agent mode",
-    });
-  });
-
-  test("warn when agent mode cannot write host state", async () => {
-    process.env.CLERK_MODE = "agent";
-    mockHostStateProbe = {
-      ok: false,
-      failures: [
-        {
-          label: "CLI config directory",
-          path: "/Users/test/Library/Preferences/clerk-cli/.clerk-write-probe-1",
-          error: "EPERM: operation not permitted",
-        },
-      ],
-    };
-
-    const result = await checkHostExecution();
-    expectCheck(result, {
-      name: "Host execution",
-      status: "warn",
-      message: "not writable in agent mode",
-      remedy: "Re-run the command on the host shell",
-      detail: "EPERM: operation not permitted",
-      fix: false,
-    });
-  });
-});
-
-describe("checkTokenValid", () => {
-  test("passes when a read-only request verifies the Platform API key", async () => {
-    const ctx = createMockContext({
-      token: null,
-      accountCredentials: true,
-      platformAPIKey: true,
-    });
-    const result = await checkTokenValid(ctx);
-    expectCheck(result, {
-      name: "Authentication valid",
-      status: "pass",
-      message: "Platform API key access verified",
-    });
-  });
-
-  test("does not validate stale OAuth when PLAPI will use a Platform API key", async () => {
-    const ctx = createMockContext({
-      token: "stale-oauth-token",
-      validToken: new AuthError({ reason: "session_expired" }),
-      accountCredentials: true,
-      platformAPIKey: true,
-    });
-    const result = await checkTokenValid(ctx);
-    expectCheck(result, {
-      name: "Authentication valid",
-      status: "pass",
-      message: "Platform API key access verified",
-    });
-  });
-
-  for (const status of [401, 403]) {
-    test(`fails when the Platform API rejects the key with ${status}`, async () => {
-      const ctx = createMockContext({
-        platformAPIKey: true,
-        platformAPIKeyError: new ApiError(status, "Unauthorized"),
-      });
-
-      const result = await checkTokenValid(ctx);
-
-      expectCheck(result, {
-        name: "Authentication valid",
-        status: "fail",
-        message: ["Platform API key", "invalid", "applications:read"],
-        remedy: "CLERK_PLATFORM_API_KEY",
-        fix: false,
-      });
-    });
-  }
-
-  test("warns when a network failure prevents Platform API key verification", async () => {
-    const ctx = createMockContext({
-      platformAPIKey: true,
-      platformAPIKeyError: new TypeError("fetch failed"),
-    });
-
-    const result = await checkTokenValid(ctx);
-
-    expectCheck(result, {
-      name: "Authentication valid",
-      status: "warn",
-      message: "Could not reach Clerk",
-      detail: "fetch failed",
-      remedy: "network connection",
-      fix: false,
-    });
-  });
-
-  test("warns when Clerk is unavailable during Platform API key verification", async () => {
-    const ctx = createMockContext({
-      platformAPIKey: true,
-      platformAPIKeyError: new ApiError(503, "Service unavailable"),
-    });
-
-    const result = await checkTokenValid(ctx);
-
-    expectCheck(result, {
-      name: "Authentication valid",
-      status: "warn",
-      message: "Could not reach Clerk",
-      detail: "Service unavailable",
-      fix: false,
-    });
-  });
-
-  test("pass with valid token", async () => {
-    mockUserInfo = { userId: "user_1", email: "dev@example.com" };
-    const ctx = createMockContext({ token: "test_token" });
-    const result = await checkTokenValid(ctx);
-    expectCheck(result, {
-      name: "Authentication valid",
-      status: "pass",
-      message: "dev@example.com",
-    });
-  });
-
-  test("fail when token is expired (401)", async () => {
-    mockUserInfoError = new ApiError(401, "Unauthorized");
-    const ctx = createMockContext({ token: "expired_token" });
-    const result = await checkTokenValid(ctx);
-    expectCheck(result, {
-      name: "Authentication valid",
-      status: "fail",
-      message: "expired or invalid",
-      remedy: "clerk auth login",
-      fix: true,
-    });
-  });
-
-  test("passes when userinfo rejects a credential that the account-scoped API accepts", async () => {
-    mockUserInfoError = new ApiError(401, "Unauthorized");
-    const ctx = createMockContext({ token: "local_token", accountAccess: true });
-    const result = await checkTokenValid(ctx);
-    expectCheck(result, {
-      name: "Authentication valid",
-      status: "pass",
-      message: "verified through the Clerk API",
-    });
-  });
-
-  test.each([
-    { name: "401", error: new ApiError(401, "Unauthorized") },
-    { name: "403", error: new ApiError(403, "Forbidden") },
-    { name: "an outage", error: PlapiError.fromBody(503, "Service unavailable") },
-    { name: "a network failure", error: new TypeError("fetch failed") },
-  ])(
-    "keeps the expired result when the account-scoped fallback fails with $name",
-    async ({ error }) => {
-      mockUserInfoError = new ApiError(401, "Unauthorized");
-      const ctx = createMockContext({ token: "expired_token", accountAccessError: error });
-      const result = await checkTokenValid(ctx);
-      expectCheck(result, {
-        name: "Authentication valid",
-        status: "fail",
-        message: "expired or invalid",
-        remedy: "clerk auth login",
-        fix: true,
-      });
+/**
+ * A linked project with a Platform API key and a complete env file: every
+ * check passes or only warns.
+ */
+async function runDoctor(options: DoctorOptions = {}, setup: Setup = {}) {
+  const { project = { ".env.local": ENV_FILE }, mode = "human", files, env, ...rest } = setup;
+  const platform = fakePlatform({
+    env: {
+      CLERK_PLATFORM_API_URL: PLAPI_URL,
+      CLERK_PLATFORM_API_KEY: "ak_test_key",
+      ...env,
     },
+    files: {
+      [CONFIG_PATH]: JSON.stringify({ profiles: { [CWD]: profile } }),
+      ...Object.fromEntries(Object.entries(project).map(([path, text]) => [join(CWD, path), text])),
+      ...files,
+    },
+    respond: plapi,
+    spawn: notARepo,
+    ...rest,
+  });
+  const exit = await runCommandEffect(
+    doctorProgram({ ...options, cwd: CWD }),
+    platform.layer,
+    mode,
   );
+  return { exit, platform };
+}
 
-  test("fail when refreshing the stored session requires re-authentication", async () => {
-    const ctx = createMockContext({
-      token: "expired_token",
-      validToken: new AuthError({ reason: "session_expired" }),
+const reportedFailureOf = (exit: Exit.Exit<unknown, unknown>) => {
+  const error = toFailure(failureOf(exit));
+  return { message: error.message, code: error.kind === "cli" ? error.code : undefined };
+};
+
+describe("doctor", () => {
+  const captured = useCaptureLog();
+  let uiCapture: ReturnType<typeof captureUi>;
+
+  beforeEach(() => {
+    _setConfigDir(CONFIG_DIR);
+    uiCapture = captureUi();
+    uiCapture.install();
+  });
+
+  afterEach(() => {
+    uiCapture.teardown();
+    _setConfigDir(undefined);
+    _resetMode();
+  });
+
+  const jsonResults = () => JSON.parse(captured.out) as CheckResult[];
+
+  test("a run with no failing check succeeds and closes the frame as passing", async () => {
+    const { exit } = await runDoctor();
+
+    expect(exit).toStrictEqual(Exit.succeed(undefined));
+    expect(uiCapture.out).toContain("Running diagnostics");
+    expect(frameClose(uiCapture.out)).toBe("All checks passing");
+    expect(captured.err).toContain("Linked via directory");
+  });
+
+  test("a check that found a problem fails with doctor_failed", async () => {
+    const { exit } = await runDoctor({}, { files: { [CONFIG_PATH]: "{}" }, project: {} });
+
+    expect(reportedFailureOf(exit)).toStrictEqual({
+      message: "Doctor found issues with your Clerk integration",
+      code: ERROR_CODE.DOCTOR_FAILED,
     });
-    const result = await checkTokenValid(ctx);
-    expectCheck(result, {
-      name: "Authentication valid",
+    expect(captured.err).toContain("Not linked to a Clerk application");
+    // The frame is left open for the error that lists the failing checks.
+    expect(uiCapture.out).toContain("Running diagnostics");
+    expect(frameClose(uiCapture.out)).toBeUndefined();
+  });
+
+  test("a crashed check is named on screen and fails with doctor_check_crashed", async () => {
+    const { exit } = await runDoctor({}, { unreadable: [CONFIG_PATH] });
+
+    const failure = reportedFailureOf(exit);
+    expect(failure.code).toBe(ERROR_CODE.DOCTOR_CHECK_CRASHED);
+    // The message must not send the reader to their project for a CLI bug.
+    expect(failure.message).toContain("bug in the Clerk CLI");
+    expect(captured.err).toContain(`${CHECK_NAME.configFile} check crashed:`);
+  });
+
+  test("other checks still answer when one crashes", async () => {
+    await runDoctor({ json: true }, { unreadable: [CONFIG_PATH] });
+
+    const results = jsonResults();
+    expect(results.find((r) => r.name === CHECK_NAME.configFile)).toMatchObject({
       status: "fail",
-      message: "expired or invalid",
-      remedy: "clerk auth login",
-      fix: true,
+      crashed: true,
     });
+    expect(results.find((r) => r.name === CHECK_NAME.shellCompletion)?.crashed).toBeUndefined();
   });
 
-  test("warn when network is unreachable", async () => {
-    mockUserInfoError = new TypeError("fetch failed");
-    const ctx = createMockContext({ token: "test_token" });
-    const result = await checkTokenValid(ctx);
-    expectCheck(result, {
-      name: "Authentication valid",
-      status: "warn",
-      message: ["Could not reach Clerk", "network issue"],
-      detail: "likely still valid",
-      fix: false,
-    });
+  test("an agent gets the host execution check first; a human does not get it", async () => {
+    await runDoctor({ json: true }, { mode: "agent" });
+    const agentNames = jsonResults().map((r) => r.name);
+    captured.clear();
+    await runDoctor({ json: true });
+    const humanNames = jsonResults().map((r) => r.name);
+
+    expect(agentNames[0]).toBe(CHECK_NAME.hostExecution);
+    expect(agentNames).toHaveLength(Object.keys(CHECK_NAME).length);
+    expect(humanNames).toEqual(agentNames.slice(1));
   });
 
-  test("warn+skip when no token", async () => {
-    const ctx = createMockContext({ token: null });
-    const result = await checkTokenValid(ctx);
-    expectCheck(result, { name: "Authentication valid", status: "warn", message: "Skipped" });
+  test("--json prints every result with fix labels, and no frame", async () => {
+    await runDoctor({ json: true }, { project: {} });
+
+    const envVars = jsonResults().find((r) => r.name === CHECK_NAME.envVars);
+    expect(envVars).toMatchObject({ status: "warn", fix: "Pull env vars with clerk env pull" });
+    expect(uiCapture.out).not.toContain("All checks passing");
   });
 
-  test("pass (not skip) when no token but an unclaimed keyless application is present", async () => {
-    const ctx = createMockContext({ token: null, keylessTarget: mockKeylessTarget });
-    const result = await checkTokenValid(ctx);
-    expectCheck(result, {
-      name: "Authentication valid",
-      status: "pass",
-      message: "No account session",
-    });
+  test("--spotlight leaves passing results out", async () => {
+    await runDoctor({ json: true, spotlight: true });
+
+    const results = jsonResults();
+    expect(results.length).toBeGreaterThan(0);
+    expect(results.every((r) => r.status !== "pass")).toBe(true);
   });
 
-  test("warn (not fail) when token is expired but a keyless application is present", async () => {
-    mockUserInfoError = new ApiError(401, "Unauthorized");
-    const ctx = createMockContext({ token: "expired_token", keylessTarget: mockKeylessTarget });
-    const result = await checkTokenValid(ctx);
-    expectCheck(result, {
-      name: "Authentication valid",
-      status: "warn",
-      message: ["Stored session is expired", "accountless application"],
-      remedy: "clerk auth login",
-      fix: false,
-    });
-  });
-});
+  test("--verbose shows each result's detail", async () => {
+    await runDoctor({ verbose: true });
 
-describe("checkProjectLinked", () => {
-  test("pass when profile exists", async () => {
-    const ctx = createMockContext({
-      profile: mockProfile,
-    });
-    const result = await checkProjectLinked(ctx);
-    expectCheck(result, {
-      name: "Project linked",
-      status: "pass",
-      message: ["Linked", "via git remote"],
-    });
+    expect(captured.err).toContain("Dev instance: ins_dev");
   });
 
-  test("fail when no profile", async () => {
-    const ctx = createMockContext();
-    const result = await checkProjectLinked(ctx);
-    expectCheck(result, {
-      name: "Project linked",
-      status: "fail",
-      remedy: "clerk link",
-      fix: true,
-    });
-  });
+  describe("native Apple projects", () => {
+    const names = () => jsonResults().map((r) => r.name);
 
-  test("pass (not fail) when unlinked but running an unclaimed keyless application", async () => {
-    delete process.env.CLERK_PLATFORM_API_KEY; // no account credentials at all
-    const ctx = createMockContext({
-      keylessTarget: mockKeylessTarget,
-      keylessInstance: mockKeylessInstance,
-    });
-    const result = await checkProjectLinked(ctx);
-    expectCheck(result, {
-      name: "Project linked",
-      status: "pass",
-      // The claim hint has to ride in the message: `detail` only renders
-      // under --verbose, and guidance nobody sees by default isn't guidance.
-      message: ["unclaimed accountless application", "ins_keyless_1", "Claim it"],
-    });
-  });
+    // `ios.test.ts` covers the Apple checks themselves; here the project
+    // directory has no Xcode project, so they answer with that failure.
+    const xcodeProject = () => jsonResults().find((r) => r.name === "Xcode project");
 
-  test("warn (not fail) when signed in but unlinked, falling back to a keyless application", async () => {
-    // The directory has account credentials, so it could reach the full
-    // account configuration by linking.
-    const ctx = createMockContext({
-      accountCredentials: true,
-      keylessTarget: mockKeylessTarget,
-      keylessInstance: mockKeylessInstance,
-    });
-    const result = await checkProjectLinked(ctx);
-    expectCheck(result, {
-      name: "Project linked",
-      status: "warn",
-      message: ["accountless application", "fewer settings"],
-      remedy: "clerk link",
-      fix: true,
-    });
-  });
-});
+    test("an Xcode selection adds the Apple checks and skips the env file check", async () => {
+      await runDoctor({ json: true, xcodeTarget: "MyApp" }, { xcode: true });
 
-describe("checkLinkedAppExists", () => {
-  test("pass when app is reachable", async () => {
-    const ctx = createMockContext({
-      token: "test_token",
-      profile: mockProfile,
-      application: mockApplication,
+      expect(xcodeProject()).toMatchObject({
+        status: "fail",
+        message: expect.stringContaining("could not be inspected"),
+      });
+      expect(names()).not.toContain(CHECK_NAME.envVars);
     });
-    const result = await checkLinkedAppExists(ctx);
-    expectCheck(result, {
-      name: "Application reachable",
-      status: "pass",
-      message: ["My App", "app_1", "is reachable"],
-    });
-  });
 
-  test("fail when app not found (404)", async () => {
-    const { PlapiError } = await import("../../lib/errors.ts");
-    const ctx = createMockContext({
-      token: "test_token",
-      profile: mockProfile,
-      applicationError: PlapiError.fromBody(404, "Not found"),
-    });
-    const result = await checkLinkedAppExists(ctx);
-    expectCheck(result, {
-      name: "Application reachable",
-      status: "fail",
-      message: "not found on Clerk",
-      remedy: "doesn't exist or may have been deleted",
-      fix: true,
-    });
-  });
+    test("an Xcode project in the directory is detected without a selection", async () => {
+      await runDoctor(
+        { json: true },
+        { xcode: true, files: { [`${CWD}/App.xcodeproj/project.pbxproj`]: "" } },
+      );
 
-  test("fail with generic error on non-404", async () => {
-    const ctx = createMockContext({
-      token: "test_token",
-      profile: mockProfile,
-      applicationError: new Error("Connection timeout"),
+      expect(xcodeProject()).toBeDefined();
+      expect(names()).not.toContain(CHECK_NAME.envVars);
     });
-    const result = await checkLinkedAppExists(ctx);
-    expectCheck(result, {
-      name: "Application reachable",
-      status: "fail",
-      message: "Could not reach Clerk to verify application",
-      fix: false,
+
+    test("without Xcode, an iOS project keeps the env file check init falls back to", async () => {
+      await runDoctor({ json: true, xcodeTarget: "MyApp" });
+
+      expect(names()).toContain(CHECK_NAME.envVars);
+      expect(xcodeProject()).toMatchObject({
+        status: "warn",
+        message: "Checking an Xcode project needs Xcode on macOS.",
+      });
     });
-  });
 
-  test("warn when not authenticated", async () => {
-    const ctx = createMockContext({ token: null });
-    const result = await checkLinkedAppExists(ctx);
-    expectCheck(result, { name: "Application reachable", status: "warn", message: "Skipped" });
-  });
-
-  test("warn when no project linked", async () => {
-    const ctx = createMockContext({ token: "test_token" });
-    const result = await checkLinkedAppExists(ctx);
-    expectCheck(result, { name: "Application reachable", status: "warn", message: "Skipped" });
-  });
-
-  test("skip reason names the keyless application instead of implying a problem", async () => {
-    const ctx = createMockContext({ token: null, keylessTarget: mockKeylessTarget });
-    const result = await checkLinkedAppExists(ctx);
-    expectCheck(result, {
-      name: "Application reachable",
-      status: "warn",
-      message: ["Skipped", "accountless application"],
-    });
-  });
-});
-
-describe("checkInstances", () => {
-  test("pass when dev and prod match API", async () => {
-    const ctx = createMockContext({
-      token: "test_token",
-      profile: {
-        path: "github.com/org/repo",
-        profile: {
-          workspaceId: "org_1",
-          appId: "app_1",
-          instances: { development: "ins_dev", production: "ins_prod" },
+    test("a native check that crashes is reported as the crashed Xcode check", async () => {
+      // The Apple checks resolve the linked profile through git first.
+      const { exit } = await runDoctor(
+        { json: true, xcodeTarget: "MyApp" },
+        {
+          xcode: true,
+          spawn: () => {
+            throw new Error("git blew up");
+          },
         },
-        resolvedVia: "remote",
-      },
-      application: mockApplication,
+      );
+
+      expect(jsonResults().at(-1)).toMatchObject({
+        name: "Xcode project",
+        message: "Xcode project check crashed: git blew up",
+        crashed: true,
+      });
+      expect(reportedFailureOf(exit).code).toBe(ERROR_CODE.DOCTOR_CHECK_CRASHED);
     });
-    const result = await checkInstances(ctx);
-    expectCheck(result, {
-      name: "Instance IDs",
-      status: "pass",
-      message: ["ins_dev", "ins_prod"],
+
+    test("--app-id-prefix selects the Apple checks like the Xcode flags", async () => {
+      await runDoctor({ json: true, appIdPrefix: "LEGACY1234" }, { xcode: true });
+
+      expect(xcodeProject()).toBeDefined();
+      expect(names()).not.toContain(CHECK_NAME.envVars);
+    });
+
+    test("--app-id-prefix must be a 10-character App ID Prefix", async () => {
+      const { exit } = await runDoctor(
+        { xcodeTarget: "MyApp", appIdPrefix: "short", json: true },
+        { xcode: true },
+      );
+
+      expect(reportedFailureOf(exit)).toStrictEqual({
+        message: "--app-id-prefix must be the 10-character App ID Prefix from Apple Developer.",
+        code: ERROR_CODE.USAGE_ERROR,
+      });
+    });
+
+    test("other projects keep the usual checks", async () => {
+      await runDoctor({ json: true }, { xcode: true });
+
+      expect(names()).toContain(CHECK_NAME.envVars);
+      expect(xcodeProject()).toBeUndefined();
     });
   });
 
-  test("warn when production not configured", async () => {
-    const ctx = createMockContext({
-      token: "test_token",
-      profile: mockProfile,
-      application: mockApplication,
+  describe("native Android projects", () => {
+    const names = () => jsonResults().map((r) => r.name);
+
+    // `android.test.ts` covers the Android checks themselves; here the project
+    // directory has no Gradle project, so they answer with that failure.
+    const androidProject = () => jsonResults().find((r) => r.name === "Android project");
+
+    test("an Android selection adds the Android checks and skips the env file check", async () => {
+      await runDoctor({ json: true, androidModule: "app", androidPackage: "com.example.app" });
+
+      expect(androidProject()).toMatchObject({ status: "fail" });
+      expect(names()).not.toContain(CHECK_NAME.envVars);
+      expect(names()).not.toContain("Xcode project");
     });
-    const result = await checkInstances(ctx);
-    expectCheck(result, {
-      name: "Instance IDs",
-      status: "warn",
-      message: "production not configured",
+
+    test("a detected Android project gets the same checks", async () => {
+      await runDoctor(
+        { json: true },
+        { files: { [`${CWD}/app/src/main/AndroidManifest.xml`]: "<manifest />" } },
+      );
+
+      expect(androidProject()).toBeDefined();
+      expect(names()).not.toContain(CHECK_NAME.envVars);
+    });
+
+    test("other projects keep the usual checks", async () => {
+      await runDoctor({ json: true });
+
+      expect(names()).toContain(CHECK_NAME.envVars);
+      expect(androidProject()).toBeUndefined();
     });
   });
 
-  test("fail when stored instance ID is stale", async () => {
-    const ctx = createMockContext({
-      token: "test_token",
-      profile: {
-        path: "github.com/org/repo",
-        profile: { workspaceId: "org_1", appId: "app_1", instances: { development: "ins_old" } },
-        resolvedVia: "remote",
-      },
-      application: mockApplication,
-    });
-    const result = await checkInstances(ctx);
-    expectCheck(result, {
-      name: "Instance IDs",
-      status: "fail",
-      message: ["mismatch", "ins_old", "not found in application"],
-      fix: true,
-    });
-  });
-
-  test("warn when not authenticated", async () => {
-    const ctx = createMockContext({ token: null });
-    const result = await checkInstances(ctx);
-    expectCheck(result, { name: "Instance IDs", status: "warn", message: "Skipped" });
-  });
-
-  test("warn when no project linked", async () => {
-    const ctx = createMockContext({ token: "test_token" });
-    const result = await checkInstances(ctx);
-    expectCheck(result, { name: "Instance IDs", status: "warn", message: "Skipped" });
-  });
-
-  test("skip reason names the keyless application instead of implying a problem", async () => {
-    const ctx = createMockContext({ token: null, keylessTarget: mockKeylessTarget });
-    const result = await checkInstances(ctx);
-    expectCheck(result, {
-      name: "Instance IDs",
-      status: "warn",
-      message: ["Skipped", "accountless application"],
-    });
-  });
-});
-
-describe("checkEnvVars", () => {
-  test("pass with environment label when keys match an instance", async () => {
-    await Bun.write(
-      join(tempDir, ".env.local"),
-      "CLERK_PUBLISHABLE_KEY=pk_test\nCLERK_SECRET_KEY=sk_test\n",
+  test("an agent without --json gets the report with no escape codes", async () => {
+    // A failing check (not linked) and a warning (no env file), both styled for a person.
+    const { exit } = await runDoctor(
+      {},
+      { mode: "agent", files: { [CONFIG_PATH]: "{}" }, project: {} },
     );
-    const ctx = createMockContext({
-      token: "test_token",
-      profile: mockProfile,
-      application: mockApplication,
-    });
-    const result = await checkEnvVars(ctx);
-    expectCheck(result, {
-      name: "Environment variables",
-      status: "pass",
-      message: ["CLERK_PUBLISHABLE_KEY", "development instance"],
-    });
+
+    expect(reportedFailureOf(exit).code).toBe(ERROR_CODE.DOCTOR_FAILED);
+    expect(captured.err).toContain("Not linked to a Clerk application");
+    expect(captured.err).toContain("No .env.local or .env file found");
+    expect(captured.err).not.toContain("\x1b");
   });
 
-  test("pass without environment label when app not available", async () => {
-    await Bun.write(
-      join(tempDir, ".env.local"),
-      "CLERK_PUBLISHABLE_KEY=pk_test\nCLERK_SECRET_KEY=sk_test\n",
-    );
-    const ctx = createMockContext();
-    const result = await checkEnvVars(ctx);
-    expectCheck(result, {
-      name: "Environment variables",
-      status: "pass",
-      message: ["CLERK_PUBLISHABLE_KEY", "CLERK_SECRET_KEY"],
-      messageNot: "instance",
-    });
-  });
+  describe("--fix", () => {
+    test("runs an accepted fix, then verifies with a fresh pass", async () => {
+      const { exit, platform } = await runDoctor({ fix: true }, { project: {}, confirms: [true] });
 
-  test("identifies environment via secret key when publishable key doesn't match", async () => {
-    await Bun.write(
-      join(tempDir, ".env.local"),
-      "CLERK_PUBLISHABLE_KEY=pk_test_unknown\nCLERK_SECRET_KEY=sk_test\n",
-    );
-    const ctx = createMockContext({
-      token: "test_token",
-      profile: mockProfile,
-      application: mockApplication,
+      expect(platform.prompted).toEqual([
+        'Fix "Environment variables"? (Pull env vars with clerk env pull)',
+      ]);
+      expect(platform.files[join(CWD, ".env.local")]).toContain("CLERK_PUBLISHABLE_KEY=pk_test");
+      expect(captured.err).toContain("Environment variables fixed");
+      expect(captured.err).toContain(
+        ".env.local contains CLERK_PUBLISHABLE_KEY and CLERK_SECRET_KEY",
+      );
+      expect(exit).toStrictEqual(Exit.succeed(undefined));
     });
-    const result = await checkEnvVars(ctx);
-    expectCheck(result, {
-      name: "Environment variables",
-      status: "pass",
-      message: "development instance",
-    });
-  });
 
-  test("pass without environment label when neither key matches any instance", async () => {
-    await Bun.write(
-      join(tempDir, ".env.local"),
-      "CLERK_PUBLISHABLE_KEY=pk_test_unknown\nCLERK_SECRET_KEY=sk_test_unknown\n",
-    );
-    const ctx = createMockContext({
-      token: "test_token",
-      profile: mockProfile,
-      application: mockApplication,
-    });
-    const result = await checkEnvVars(ctx);
-    expectCheck(result, {
-      name: "Environment variables",
-      status: "pass",
-      messageNot: "instance",
-    });
-  });
+    test("a declined fix is not run", async () => {
+      const { platform } = await runDoctor({ fix: true }, { project: {}, confirms: [false] });
 
-  test("detects framework-specific key name for Next.js", async () => {
-    await Bun.write(
-      join(tempDir, "package.json"),
-      JSON.stringify({ dependencies: { next: "14" } }),
-    );
-    await Bun.write(
-      join(tempDir, ".env.local"),
-      "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test\nCLERK_SECRET_KEY=sk_test\n",
-    );
-    const ctx = createMockContext({
-      token: "test_token",
-      profile: mockProfile,
-      application: mockApplication,
+      expect(platform.files[join(CWD, ".env.local")]).toBeUndefined();
+      expect(captured.err).not.toContain("fixed");
     });
-    const result = await checkEnvVars(ctx);
-    expectCheck(result, {
-      name: "Environment variables",
-      status: "pass",
-      message: ["NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY", "development instance"],
-    });
-  });
 
-  test("pass without environment label when getApplication throws", async () => {
-    await Bun.write(
-      join(tempDir, ".env.local"),
-      "CLERK_PUBLISHABLE_KEY=pk_test\nCLERK_SECRET_KEY=sk_test\n",
-    );
-    const ctx = createMockContext({
-      applicationError: new Error("Network timeout"),
-    });
-    const result = await checkEnvVars(ctx);
-    expectCheck(result, {
-      name: "Environment variables",
-      status: "pass",
-      messageNot: "instance",
-    });
-  });
+    test("a failed fix is reported, and the verify pass decides the outcome", async () => {
+      const { exit } = await runDoctor(
+        { fix: true },
+        {
+          project: {},
+          confirms: [true],
+          respond: (request) =>
+            request.url === `${APP_URL}?include_secret_keys=true`
+              ? new Response("boom", { status: 500 })
+              : plapi(request),
+        },
+      );
 
-  test("falls back to .env when .env.local does not exist", async () => {
-    await Bun.write(
-      join(tempDir, ".env"),
-      "CLERK_PUBLISHABLE_KEY=pk_test\nCLERK_SECRET_KEY=sk_test\n",
-    );
-    const ctx = createMockContext({ application: mockApplication });
-    const result = await checkEnvVars(ctx);
-    expectCheck(result, {
-      name: "Environment variables",
-      status: "pass",
-      message: ".env contains",
+      expect(captured.err).toContain("Fix failed: boom");
+      // The env file is still missing, but that only warns.
+      expect(exit).toStrictEqual(Exit.succeed(undefined));
     });
-  });
 
-  test("warn when keys missing", async () => {
-    await Bun.write(join(tempDir, ".env.local"), "OTHER=value\n");
-    const ctx = createMockContext();
-    const result = await checkEnvVars(ctx);
-    expectCheck(result, {
-      name: "Environment variables",
-      status: "warn",
-      message: "missing",
-      remedy: "clerk env pull",
-      fix: true,
+    test("fails when a check still fails after the fixes", async () => {
+      const { exit } = await runDoctor(
+        { fix: true },
+        { files: { [CONFIG_PATH]: "{}" }, project: {}, confirms: [false, false] },
+      );
+
+      expect(reportedFailureOf(exit)).toStrictEqual({
+        message: "Some checks still failing after auto-fix",
+        code: ERROR_CODE.DOCTOR_FAILED,
+      });
     });
-  });
 
-  test("warn when no env file", async () => {
-    const ctx = createMockContext();
-    const result = await checkEnvVars(ctx);
-    expectCheck(result, {
-      name: "Environment variables",
-      status: "warn",
-      message: "No .env.local or .env file found",
-      fix: true,
+    test("offers each distinct fix once", async () => {
+      const { platform } = await runDoctor(
+        { fix: true },
+        {
+          env: { CLERK_PLATFORM_API_KEY: "" },
+          files: { [CONFIG_PATH]: "" },
+          project: {},
+          confirms: [false, false, false],
+        },
+      );
+
+      // Not logged in and the unparseable config file both offer login.
+      expect(platform.prompted).toEqual([
+        'Fix "Logged in"? (Log in with clerk auth login)',
+        'Fix "Project linked"? (Link project with clerk link)',
+        'Fix "Environment variables"? (Pull env vars with clerk env pull)',
+      ]);
     });
-  });
-});
 
-describe("checkConfigFile", () => {
-  test("pass when config is valid", async () => {
-    _setConfigDir(tempDir);
-    await Bun.write(
-      join(tempDir, "config.json"),
-      JSON.stringify({ profiles: { "/a": {} }, auth: { userId: "u_1" } }),
-    );
-    const ctx = createMockContext();
-    const result = await checkConfigFile(ctx);
-    expectCheck(result, {
-      name: "CLI configuration",
-      status: "pass",
-      message: ["valid", "1 profile"],
+    test.each([
+      ["agent mode", {}, "agent"],
+      ["--json", { json: true }, "human"],
+    ] as const)("is ignored in %s", async (_label, options, mode) => {
+      const { platform } = await runDoctor({ fix: true, ...options }, { project: {}, mode });
+
+      expect(platform.prompted).toEqual([]);
     });
-  });
-
-  test("warn when config file does not exist", async () => {
-    _setConfigDir(join(tempDir, "nonexistent"));
-    const ctx = createMockContext();
-    const result = await checkConfigFile(ctx);
-    expectCheck(result, {
-      name: "CLI configuration",
-      status: "warn",
-      message: "does not exist",
-      fix: true,
-    });
-  });
-
-  test("fail when config has invalid JSON", async () => {
-    _setConfigDir(tempDir);
-    await Bun.write(join(tempDir, "config.json"), "{ invalid json }");
-    const ctx = createMockContext();
-    const result = await checkConfigFile(ctx);
-    expectCheck(result, {
-      name: "CLI configuration",
-      status: "fail",
-      message: "failed to parse",
-      fix: true,
-    });
-  });
-});
-
-describe("checkShellCompletion", () => {
-  test("pass when shell cannot be detected", async () => {
-    process.env.SHELL = "";
-    const result = await checkShellCompletion();
-    expectCheck(result, {
-      name: "Shell completion",
-      status: "pass",
-      message: "skipped",
-    });
-  });
-
-  test("warn when zsh completion not installed", async () => {
-    process.env.SHELL = "/bin/zsh";
-    process.env.HOME = tempDir;
-    const result = await checkShellCompletion();
-    expectCheck(result, {
-      name: "Shell completion",
-      status: "warn",
-      message: "zsh",
-      remedy: "clerk completion zsh",
-    });
-  });
-
-  test("pass when zsh completion is installed via zshrc", async () => {
-    process.env.SHELL = "/bin/zsh";
-    process.env.HOME = tempDir;
-    await Bun.write(join(tempDir, ".zshrc"), 'eval "$(clerk completion zsh)"\n');
-    const result = await checkShellCompletion();
-    expectCheck(result, {
-      name: "Shell completion",
-      status: "pass",
-      message: "zsh",
-    });
-  });
-
-  test("pass when zsh completion is installed via fpath", async () => {
-    process.env.SHELL = "/bin/zsh";
-    process.env.HOME = tempDir;
-    await Bun.write(join(tempDir, ".zfunc/_clerk"), "#compdef clerk\n");
-    const result = await checkShellCompletion();
-    expectCheck(result, {
-      name: "Shell completion",
-      status: "pass",
-      message: "zsh",
-    });
-  });
-
-  test("warn when bash completion not installed", async () => {
-    process.env.SHELL = "/bin/bash";
-    process.env.HOME = tempDir;
-    const result = await checkShellCompletion();
-    expectCheck(result, {
-      name: "Shell completion",
-      status: "warn",
-      message: "bash",
-      remedy: "clerk completion bash",
-    });
-  });
-
-  test("pass when bash completion is in bashrc", async () => {
-    process.env.SHELL = "/bin/bash";
-    process.env.HOME = tempDir;
-    await Bun.write(join(tempDir, ".bashrc"), 'eval "$(clerk completion bash)"\n');
-    const result = await checkShellCompletion();
-    expectCheck(result, {
-      name: "Shell completion",
-      status: "pass",
-      message: "bash",
-    });
-  });
-
-  test("warn when fish completion file missing", async () => {
-    process.env.SHELL = "/usr/bin/fish";
-    process.env.HOME = tempDir;
-    const result = await checkShellCompletion();
-    expectCheck(result, {
-      name: "Shell completion",
-      status: "warn",
-      message: "fish",
-      remedy: "clerk completion fish",
-    });
-  });
-
-  test("pass when fish completion file exists", async () => {
-    process.env.SHELL = "/usr/bin/fish";
-    process.env.HOME = tempDir;
-    const fishDir = join(tempDir, ".config/fish/completions");
-    await Bun.write(join(fishDir, "clerk.fish"), "# completion script\n");
-    const result = await checkShellCompletion();
-    expectCheck(result, {
-      name: "Shell completion",
-      status: "pass",
-      message: "fish",
-    });
-  });
-
-  test("detects fish via FISH_VERSION when SHELL is unset", async () => {
-    process.env.SHELL = "";
-    process.env.FISH_VERSION = "3.7.0";
-    process.env.HOME = tempDir;
-    const result = await checkShellCompletion();
-    expectCheck(result, {
-      name: "Shell completion",
-      status: "warn",
-      message: "fish",
-      remedy: "clerk completion fish",
-    });
-  });
-
-  test("prefers FISH_VERSION over SHELL when both are set", async () => {
-    process.env.SHELL = "/bin/zsh";
-    process.env.FISH_VERSION = "3.7.0";
-    process.env.HOME = tempDir;
-    const result = await checkShellCompletion();
-    expectCheck(result, {
-      name: "Shell completion",
-      status: "warn",
-      message: "fish",
-      remedy: "clerk completion fish",
-    });
-  });
-
-  test("skips when SHELL points to an unrecognized shell", async () => {
-    process.env.SHELL = "/bin/csh";
-    process.env.HOME = tempDir;
-    const result = await checkShellCompletion();
-    expectCheck(result, {
-      name: "Shell completion",
-      status: "pass",
-      message: "skipped",
-    });
-  });
-
-  test("no fix action attached (completions are not auto-fixable)", async () => {
-    process.env.SHELL = "/bin/zsh";
-    process.env.HOME = tempDir;
-    const result = await checkShellCompletion();
-    expectCheck(result, {
-      name: "Shell completion",
-      status: "warn",
-      fix: false,
-    });
-  });
-
-  test("zsh remedy leads with the eval form (safe on fresh systems)", async () => {
-    process.env.SHELL = "/bin/zsh";
-    process.env.HOME = tempDir;
-    const result = await checkShellCompletion();
-    expect(result.remedy).toContain('eval "$(clerk completion zsh)"');
-    // The raw fpath one-liner was unsafe — it fails when ~/.zfunc doesn't exist
-    // and silently no-ops without fpath/compinit setup in ~/.zshrc.
-    expect(result.remedy).not.toMatch(/clerk completion zsh > ~\/\.zfunc\/_clerk/);
-  });
-
-  test("fish remedy creates the completions directory before writing", async () => {
-    process.env.SHELL = "/usr/bin/fish";
-    process.env.HOME = tempDir;
-    const result = await checkShellCompletion();
-    expect(result.remedy).toContain("mkdir -p ~/.config/fish/completions");
   });
 });

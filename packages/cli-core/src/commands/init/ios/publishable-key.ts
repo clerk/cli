@@ -1,7 +1,9 @@
 import { dirname, relative, resolve } from "node:path";
 import { DOMParser } from "@xmldom/xmldom";
+import { Effect, FileSystem } from "effect";
 import { snapshotFile } from "./files.ts";
 import { excludedFromConfiguration, targetSwiftSources } from "./target-sources.ts";
+import type { SafeFiles } from "../../../lib/safe-files.ts";
 import type { Inspection } from "./xcode.ts";
 
 /**
@@ -114,24 +116,29 @@ function scanFile(path: string, absolute: string, source: string): SwiftFile {
 }
 
 /** Reads the target's Swift sources once; every configuration is evaluated against the same scan. */
-export async function scanSwiftSources(inspection: Inspection): Promise<SwiftScan> {
-  const sources = await targetSwiftSources(inspection);
-  if ("reason" in sources) return { files: [], incomplete: sources.reason };
+export const scanSwiftSources = Effect.fn("ios.scanSwiftSources")(function* (
+  inspection: Inspection,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const sources = yield* targetSwiftSources(inspection);
+  if ("reason" in sources) return { files: [], incomplete: sources.reason } satisfies SwiftScan;
   const root = inspection.contexts[0]!.selection.root;
   const files: SwiftFile[] = [];
-  try {
+  const unreadable = () =>
+    Effect.succeed<SwiftScan>({
+      files,
+      incomplete: "the target's Swift sources could not be read",
+    });
+  return yield* Effect.gen(function* () {
     for (const absolute of sources.files) {
-      const file = Bun.file(absolute);
       // A file left unread could hold the call, so the key is reported as not verified.
-      if (file.size > MAX_FILE_SIZE)
+      if (Number((yield* fs.stat(absolute)).size) > MAX_FILE_SIZE)
         return { files, incomplete: `${relative(root, absolute)} is too large to scan` };
-      files.push(scanFile(relative(root, absolute), absolute, await file.text()));
+      files.push(scanFile(relative(root, absolute), absolute, yield* fs.readFileString(absolute)));
     }
-    return { files };
-  } catch {
-    return { files, incomplete: "the target's Swift sources could not be read" };
-  }
-}
+    return { files } satisfies SwiftScan;
+  }).pipe(Effect.catch(unreadable), Effect.catchDefect(unreadable));
+});
 
 /** Top-level string entries of an XML property list; undefined when it isn't one ordinary dictionary. */
 function plistStrings(source: string): Map<string, string> | undefined {
@@ -162,28 +169,26 @@ function plistStrings(source: string): Map<string, string> | undefined {
 }
 
 /** The value an Info.plist entry has in this configuration, through a `$(BUILD_SETTING)` when it names one. */
-async function plistValue(
+const plistValue = Effect.fnUntraced(function* (
   context: Context,
   name: string,
-): Promise<{ value?: string; setting?: string; reason?: string }> {
+): Effect.fn.Return<{ value?: string; setting?: string; reason?: string }, never, SafeFiles> {
   const { settings, selection } = context;
   const path = settings.INFOPLIST_FILE;
   if (!path) return { reason: `the target has no Info.plist file for its ${name} entry` };
   if (settings.INFOPLIST_PREPROCESS === "YES") return { reason: "the Info.plist is preprocessed" };
-  let strings: Map<string, string> | undefined;
-  try {
-    const sourceRoot = settings.SRCROOT ?? resolve(selection.root, dirname(selection.project));
-    strings = plistStrings((await snapshotFile(selection.root, resolve(sourceRoot, path))).source);
-  } catch {
-    strings = undefined;
-  }
+  const sourceRoot = settings.SRCROOT ?? resolve(selection.root, dirname(selection.project));
+  const strings = yield* snapshotFile(selection.root, resolve(sourceRoot, path)).pipe(
+    Effect.map((snapshot) => plistStrings(snapshot.source)),
+    Effect.orElseSucceed(() => undefined),
+  );
   if (!strings) return { reason: "the Info.plist could not be read" };
   const raw = strings.get(name)?.trim();
   if (raw === undefined) return { reason: `the Info.plist has no ${name} string entry` };
   const reference = /^\$(?:\(([A-Za-z_]\w*)\)|\{([A-Za-z_]\w*)\})$/.exec(raw);
   const setting = reference ? (reference[1] ?? reference[2]) : undefined;
   return { value: setting ? settings[setting] : raw, setting };
-}
+});
 
 const LITERAL = /^(#*)"([^"\\\n]*)"\1$/;
 // An Info.plist read whose only fallback, if any, is an empty string (not a key).
@@ -209,10 +214,10 @@ function conditional(code: string, position: number): boolean {
   return depth > 0;
 }
 
-export async function configuredPublishableKey(
+export const configuredPublishableKey = Effect.fn("ios.configuredPublishableKey")(function* (
   context: Context,
   scan: SwiftScan,
-): Promise<ConfiguredKey> {
+): Effect.fn.Return<ConfiguredKey, never, SafeFiles> {
   const configuration = context.selection.configuration;
   if (scan.incomplete) return { status: "unresolved", reason: scan.incomplete };
   const files = scan.files.filter(
@@ -251,7 +256,7 @@ export async function configuredPublishableKey(
       reason: `Clerk.configure in ${call!.file.path} gets its key from code the CLI doesn't read without building the app (for example a constant, a fallback, the environment, or a bundled file)`,
     };
   const name = (plist[1] ?? plist[2])!;
-  const entry = await plistValue(context, name);
+  const entry = yield* plistValue(context, name);
   if (entry.reason) return { status: "unresolved", reason: entry.reason };
   if (!entry.value || !PUBLISHABLE_KEY.test(entry.value))
     return {
@@ -267,4 +272,4 @@ export async function configuredPublishableKey(
       ? `the Info.plist entry ${name}, set by the ${entry.setting} build setting`
       : `the Info.plist entry ${name}`,
   };
-}
+});

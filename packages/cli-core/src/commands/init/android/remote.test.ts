@@ -1,17 +1,21 @@
 import { describe, expect, test } from "bun:test";
-import { PlapiError } from "../../../lib/errors.ts";
+import { PlapiRequestError } from "../../../lib/errors.ts";
 import {
   applyRemote,
   auditRemote,
   matchingRegistration,
   remoteActions,
   type RemoteContext,
+  type RemotePlan,
 } from "./remote.ts";
 import {
+  ApiAnswer,
   DEBUG_FINGERPRINT,
   FIXTURE_KEY,
   RELEASE_FINGERPRINT,
   fakeNativeAPI,
+  runAndroid,
+  type NativeAndroidAPI,
 } from "./test-helpers.ts";
 
 const context: RemoteContext = {
@@ -33,6 +37,10 @@ const registration = (
   package_name: packageName,
   fingerprints,
 });
+
+const audit = (api: NativeAndroidAPI, remote: RemoteContext = context) =>
+  runAndroid(auditRemote(remote), { api });
+const apply = (api: NativeAndroidAPI, plan: RemotePlan) => runAndroid(applyRemote(plan), { api });
 
 describe("registrations", () => {
   test("matches the package exactly and accepts extra fingerprints", () => {
@@ -61,11 +69,11 @@ describe("registrations", () => {
   test("applying a blocked plan enables Native API and reports the registration as manual", async () => {
     const { api, state } = fakeNativeAPI();
     state.registrations.push(registration([RELEASE_FINGERPRINT]));
-    const plan = await auditRemote(context, api);
-    expect(await applyRemote(plan, api)).toBe("manual");
+    const plan = await audit(api);
+    expect(await apply(api, plan)).toBe("manual");
     expect(state.enabled).toBe(true);
     expect(state.registrations).toHaveLength(1);
-    expect(await applyRemote(await auditRemote(context, api), api)).toBe("manual");
+    expect(await apply(api, await audit(api))).toBe("manual");
   });
 
   test("refuses duplicate or foreign-namespace registrations", () => {
@@ -92,9 +100,9 @@ describe("registrations", () => {
 describe("applying remote setup", () => {
   test("registers with a deterministic idempotency key, then enables Native API, then verifies", async () => {
     const { api, state } = fakeNativeAPI();
-    const plan = await auditRemote(context, api);
+    const plan = await audit(api);
     expect(plan.actions).toEqual(["register-application", "enable-native-api"]);
-    expect(await applyRemote(plan, api)).toBe("verified");
+    expect(await apply(api, plan)).toBe("verified");
     expect(state.events).toEqual(["register", "enable-native"]);
     expect(state.registrations[0]).toMatchObject({
       namespace: "android_app",
@@ -103,48 +111,49 @@ describe("applying remote setup", () => {
     });
     expect(state.keys[0]).toMatch(/^android-init-[a-f0-9]{64}$/);
     const { api: again, state: second } = fakeNativeAPI();
-    await applyRemote(await auditRemote(context, again), again);
+    await apply(again, await audit(again));
     expect(second.keys).toEqual(state.keys);
   });
 
   test("a rerun changes nothing", async () => {
     const { api, state } = fakeNativeAPI();
-    await applyRemote(await auditRemote(context, api), api);
+    await apply(api, await audit(api));
     state.events.length = 0;
-    const plan = await auditRemote(context, api);
+    const plan = await audit(api);
     expect(plan.actions).toEqual([]);
-    await applyRemote(plan, api);
+    await apply(api, plan);
     expect(state.events).toEqual([]);
   });
 
   test("reconciles a registration whose response was lost", async () => {
     const { api, state } = fakeNativeAPI();
     state.lostCreate = true;
-    await applyRemote(await auditRemote(context, api), api);
+    await apply(api, await audit(api));
     expect(state.registrations).toHaveLength(1);
   });
 
   test("reports a failed registration and never registers twice", async () => {
     const { api, state } = fakeNativeAPI();
-    state.createError = new PlapiError(500, "{}", "native_applications/android");
-    await expect(applyRemote(await auditRemote(context, api), api)).rejects.toThrow(PlapiError);
+    state.createError = new ApiAnswer(500, "{}");
+    const plan = await audit(api);
+    await expect(apply(api, plan)).rejects.toBeInstanceOf(PlapiRequestError);
     expect(state.events).toEqual(["register"]);
     expect(state.enabled).toBe(false);
   });
 
   test("needs a fingerprint to register", async () => {
     const { api } = fakeNativeAPI();
-    const plan = await auditRemote({ ...context, fingerprints: [] }, api);
-    await expect(applyRemote(plan, api)).rejects.toThrow("--android-fingerprint");
+    const plan = await audit(api, { ...context, fingerprints: [] });
+    await expect(apply(api, plan)).rejects.toThrow("--android-fingerprint");
   });
 
   test("refuses a stale plan", async () => {
     const { api, state } = fakeNativeAPI();
-    const plan = await auditRemote(context, api);
+    const plan = await audit(api);
     state.changedKey = true;
-    await expect(applyRemote(plan, api)).rejects.toThrow("instance key changed");
+    await expect(apply(api, plan)).rejects.toThrow("instance key changed");
     state.changedKey = false;
     state.production = true;
-    await expect(applyRemote(plan, api)).rejects.toThrow("exactly one development instance");
+    await expect(apply(api, plan)).rejects.toThrow("exactly one development instance");
   });
 });

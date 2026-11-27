@@ -26,7 +26,7 @@
  * or stdin never went through argument parsing, so they get no shell blame.
  */
 
-import { ERROR_CODE, errorMessage, throwUsageError } from "./errors.ts";
+import { ERROR_CODE, errorMessage } from "../startup/errors.ts";
 import type { Example } from "../startup/help.ts";
 
 /** Where a raw body came from. Only `data` crossed the shell as an argument. */
@@ -44,6 +44,16 @@ export interface JsonBodyRequest {
   platform?: boolean;
   app?: string;
   instance?: string;
+}
+
+/**
+ * Why a body was rejected, as a usage error: the message, the code agents see,
+ * and runnable examples when the shell mangled a `-d` value.
+ */
+export interface JsonBodyRejection {
+  message: string;
+  code: typeof ERROR_CODE.INVALID_JSON | typeof ERROR_CODE.INVALID_JSON_SHELL_QUOTING;
+  examples?: Example[];
 }
 
 interface ShellQuotingDiagnosis {
@@ -175,11 +185,12 @@ function diagnoseShellQuoting(
 }
 
 /**
- * Parse-check a raw request body before it goes out on the wire, throwing a
- * usage error instead of letting the API reject it.
+ * Parse-check a raw request body before it goes out on the wire, answering why
+ * it would be rejected, or `undefined` when it parses. The caller reports the
+ * rejection as a usage error instead of letting the API reject the body.
  *
- * Returns the body unchanged — callers keep forwarding the exact bytes the user
- * supplied, so a valid payload is never reformatted on its way through.
+ * Callers keep forwarding the exact bytes the user supplied, so a valid
+ * payload is never reformatted on its way through.
  *
  * Accepts any syntactically valid JSON, including top-level primitives: the
  * goal is to catch what the API's decoder would report as a syntax error, not
@@ -189,24 +200,23 @@ function diagnoseShellQuoting(
  * `INVALID_JSON_SHELL_QUOTING`, with the cause and a runnable way around it,
  * so those rejections can be counted apart from ordinary typos.
  */
-export function validateJsonBody(
+export function checkJsonBody(
   raw: string,
   source: JsonBodySource,
   request: JsonBodyRequest,
-): string {
+): JsonBodyRejection | undefined {
   const label = sourceLabel(source);
 
   if (!raw.trim()) {
-    throwUsageError(
-      `Invalid JSON in ${label}: the body is empty.`,
-      undefined,
-      ERROR_CODE.INVALID_JSON,
-    );
+    return {
+      message: `Invalid JSON in ${label}: the body is empty.`,
+      code: ERROR_CODE.INVALID_JSON,
+    };
   }
 
   try {
     JSON.parse(raw);
-    return raw;
+    return undefined;
   } catch (error) {
     const detail =
       `Invalid JSON in ${label}: ${errorMessage(error)}\n\n` + `  Received: ${preview(raw)}`;
@@ -215,15 +225,12 @@ export function validateJsonBody(
     // message and the echo above already say what to change, and suggesting a
     // different way to pass the same broken body would only be noise.
     const diagnosis = source.kind === "data" ? diagnoseShellQuoting(raw, request) : undefined;
-    if (!diagnosis) {
-      throwUsageError(detail, undefined, ERROR_CODE.INVALID_JSON);
-    }
+    if (!diagnosis) return { message: detail, code: ERROR_CODE.INVALID_JSON };
 
-    throwUsageError(
-      `${detail}\n\n${diagnosis.cause}\n\n${diagnosis.remedy}`,
-      undefined,
-      ERROR_CODE.INVALID_JSON_SHELL_QUOTING,
-      diagnosis.examples,
-    );
+    return {
+      message: `${detail}\n\n${diagnosis.cause}\n\n${diagnosis.remedy}`,
+      code: ERROR_CODE.INVALID_JSON_SHELL_QUOTING,
+      examples: diagnosis.examples,
+    };
   }
 }

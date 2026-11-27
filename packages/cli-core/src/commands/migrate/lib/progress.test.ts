@@ -1,9 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { getMode, setMode, type Mode } from "../../../startup/mode.ts";
-import { useCaptureLog } from "../../../test/lib/stubs.ts";
-import { formatProgress, formatRemaining, withProgress } from "./progress.ts";
-
-const captured = useCaptureLog();
+import { describe, expect, test } from "bun:test";
+import { formatProgress, formatRemaining, progressDisplay } from "./progress.ts";
 
 describe("formatRemaining", () => {
   test.each([
@@ -69,40 +65,36 @@ describe("formatProgress", () => {
   });
 });
 
-describe("withProgress", () => {
-  let mode: Mode;
-  let isTTY: boolean | undefined;
+describe("progressDisplay", () => {
+  const display = progressDisplay({ total: 100, verb: "created" });
+  const counts = { done: 30, ok: 29, failed: 1 };
 
-  beforeEach(() => {
-    mode = getMode();
-    isTTY = process.stderr.isTTY;
-  });
-
-  afterEach(() => {
-    setMode(mode);
-    process.stderr.isTTY = isTTY as boolean;
-  });
-
-  test("prints nothing for an agent", async () => {
-    setMode("agent");
-    await withProgress({ total: 10, verb: "created" }, async (update) => {
-      update({ done: 10, ok: 10, failed: 0 });
-    });
-    expect(captured.err).toBe("");
+  test("starts at zero", () => {
+    expect(display.initial).toEqual({ done: 0, ok: 0, failed: 0 });
   });
 
   // A log file gets a line per 10%, not a redraw per user.
-  test("without a terminal, prints the report at each tenth", async () => {
-    setMode("human");
-    process.stderr.isTTY = false;
+  test.each([
+    [0, 0],
+    [9, 0],
+    [10, 1],
+    [99, 9],
+    [100, 10],
+  ])("%i of 100 done is milestone %i", (done, milestone) => {
+    expect(display.milestone({ done, ok: done, failed: 0 })).toBe(milestone);
+  });
 
-    await withProgress({ total: 100, verb: "created" }, async (update) => {
-      for (let done = 1; done <= 100; done++) update({ done, ok: done, failed: 0 });
-    });
+  test("draws the gutter dim at a terminal", () => {
+    const lines = display.render(counts, { elapsedMs: 0, tty: true });
+    expect(lines.map((line) => Bun.stripANSI(line))).toEqual(
+      formatProgress({ total: 100, verb: "created", counts, elapsedMs: 0 }),
+    );
+    expect(lines[0]).not.toBe(Bun.stripANSI(lines[0]!));
+  });
 
-    const lines = captured.err.split("\n").filter((line) => line.includes("users"));
-    // 0% at the start, each tenth from 10% to 100%, and the final state.
-    expect(lines).toHaveLength(12);
-    expect(lines.at(-1)).toContain("100/100 users");
+  test("prints plain lines without a terminal", () => {
+    expect(display.render(counts, { elapsedMs: 0, tty: false })).toEqual(
+      formatProgress({ total: 100, verb: "created", counts, elapsedMs: 0 }),
+    );
   });
 });

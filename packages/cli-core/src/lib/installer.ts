@@ -1,24 +1,62 @@
 /**
- * Path-based installer detection for `clerk update`.
+ * The CLI's own installs, for `clerk update` on the Effect code path: the
+ * running version and its release channel, the npm registry's latest release,
+ * every `clerk` on PATH and the package manager that owns each, and the
+ * global install that replaces one.
  *
- * Maps a resolved binary path to the package manager that owns it by comparing
- * against each PM's install directory. Handles asdf shims via `asdf which` and
- * exposes helpers for walking PATH and invoking per-installer global install
- * commands.
+ * Ownership is decided by path: a resolved binary belongs to the package
+ * manager whose install directory contains it. asdf shims are chased to the
+ * real binary with `asdf which`.
  */
 
-import { constants as fsConstants } from "node:fs";
-import { access, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, join, sep } from "node:path";
-import { UPDATE_PACKAGE_NAME } from "../startup/constants.ts";
+import { dirname, join, sep } from "node:path";
+import { Clock, Context, type Duration, Effect, FileSystem, Layer, Option, Stream } from "effect";
+import { HttpClientRequest } from "effect/http";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { NPM_REGISTRY_URL, UPDATE_CACHE_FILE, UPDATE_PACKAGE_NAME } from "../startup/constants.ts";
+import { optionalEnv } from "./environment.ts";
+import { UpdateCheckError, UpdateInstallError, UsageError } from "./errors.ts";
+import { ClerkHttpClient, isOkStatus } from "./fetch.ts";
+import { Log } from "./log.ts";
+import { pathLookup } from "./package-manager.ts";
+import { inferChannelFromVersion } from "../startup/update-check.ts";
+import { CURRENT_VERSION, IS_DEV_BUILD } from "../startup/version.ts";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
 /** How the CLI was installed globally. */
-export type Installer = "npm" | "bun" | "pnpm" | "yarn" | "homebrew";
+export type InstallOwner = "npm" | "bun" | "pnpm" | "yarn" | "homebrew";
 
-// ── Homebrew path check ──────────────────────────────────────────────────────
+/** Package directory for each package manager present on the system. */
+export type InstallDirs = Partial<Record<InstallOwner, string>>;
+
+/** A `clerk` install found on PATH. */
+export type InstallTarget = {
+  /** Path as it appears on PATH (shown to the user). */
+  readonly displayPath: string;
+  /** Underlying binary after asdf-shim resolution; equal to displayPath for non-shim targets. */
+  readonly resolvedPath: string;
+  readonly owner: InstallOwner | null;
+};
+
+/**
+ * The binary this process is running. A platform slot with the build's
+ * values as its default, so tests can stand in a release build.
+ */
+export const RunningBinary = Context.Reference<{
+  readonly version: string;
+  readonly isDevBuild: boolean;
+  readonly execPath: string;
+}>("clerk-cli/lib/RunningBinary", {
+  defaultValue: () => ({
+    version: CURRENT_VERSION,
+    isDevBuild: IS_DEV_BUILD,
+    execPath: process.execPath,
+  }),
+});
+
+// ── Ownership decision ──────────────────────────────────────────────────────
 
 export function isHomebrewPath(execPath: string): boolean {
   // Matches:
@@ -27,246 +65,6 @@ export function isHomebrewPath(execPath: string): boolean {
   //   /home/linuxbrew/.linuxbrew/Cellar/clerk/... (Linuxbrew)
   return /\/Cellar\/clerk\//.test(execPath);
 }
-
-// ── PATH discovery ───────────────────────────────────────────────────────────
-
-// On a machine with more than one global install (bun + asdf-npm + Homebrew
-// is a common combo), the caller needs to enumerate every install so it can
-// report "other" installs and honor `--all`. Primary selection happens above
-// this layer: the update command uses `findRunningInstallIndex` to pick the
-// install that owns `process.execPath` rather than the first PATH hit.
-
-/**
- * Returns symlink-resolved absolute paths to every `clerk` binary on PATH, in
- * PATH order. Duplicates (same realpath reached via two PATH entries) are
- * collapsed; first occurrence wins so PATH order is preserved.
- *
- * Shell-agnostic: reads `process.env.PATH` directly, no `which`/`where`
- * subshell. Post-update command-hash invalidation (`hash -r`, `rehash`) is
- * the caller's responsibility.
- *
- * Platform handling:
- *   POSIX: iterates PATH as-is; filters to regular files with the X bit set.
- *          Empty PATH entries (`::`) are ignored rather than treated as CWD.
- *   Windows: iterates PATHEXT in declared order; accepts any regular file
- *            since NTFS has no X bit.
- */
-export async function findClerkOnPath(binaryName = UPDATE_PACKAGE_NAME): Promise<string[]> {
-  const dirs = (process.env.PATH ?? "").split(delimiter).filter(Boolean);
-  const exts =
-    process.platform === "win32"
-      ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";").filter(Boolean)
-      : [""];
-
-  const resolved: string[] = [];
-  const seen = new Set<string>();
-  for (const dir of dirs) {
-    for (const ext of exts) {
-      const candidate = join(dir, `${binaryName}${ext}`);
-      if (!(await isExecutableFile(candidate))) continue;
-      let real: string;
-      try {
-        real = await realpath(candidate);
-      } catch {
-        continue;
-      }
-      if (seen.has(real)) continue;
-      seen.add(real);
-      resolved.push(real);
-      break; // first matching extension in this dir wins (Windows resolution order)
-    }
-  }
-  return resolved;
-}
-
-/**
- * Regular file that the current process can execute. On POSIX, checks the X
- * bit. On Windows, PATHEXT filtering at the caller is the executability gate,
- * so we only verify the path is a regular file.
- */
-async function isExecutableFile(path: string): Promise<boolean> {
-  try {
-    const s = await stat(path);
-    if (!s.isFile()) return false;
-    if (process.platform === "win32") return true;
-    await access(path, fsConstants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * `realpath` that returns the input path unchanged on any error (missing file,
- * permission denied, etc.) instead of throwing. Used wherever a best-effort
- * symlink resolution is good enough — matching against installer dirs still
- * works if both sides stay unresolved, and callers can't meaningfully recover
- * from a failed realpath on a path the user asked about.
- */
-export async function safeRealpath(p: string): Promise<string> {
-  try {
-    return await realpath(p);
-  } catch {
-    return p;
-  }
-}
-
-// ── Installer install dirs ──────────────────────────────────────────────────
-
-/**
- * Packages directory for each PM present on the system: the parent of the
- * `@clerk/cli-<arch>/` package folder, NOT the shim or bin dir.
- *
- * Bun stores packages at `$BUN_INSTALL/install/global/node_modules` while
- * `bun pm bin -g` returns the shim dir (`~/.bun/bin`); matching against the
- * shim dir never succeeds against a resolved platform binary, which is why
- * this helper returns the install dir directly.
- *
- * PMs not present on the system (nonzero exit, no output) are omitted.
- */
-export async function getInstallerPackageDirs(): Promise<Partial<Record<Installer, string>>> {
-  const [npm, pnpm, yarn, bun] = await Promise.all([
-    queryNpmPackageDir(),
-    queryPnpmPackageDir(),
-    queryYarnPackageDir(),
-    queryBunPackageDir(),
-  ]);
-  const out: Partial<Record<Installer, string>> = {};
-  if (npm) out.npm = npm;
-  if (pnpm) out.pnpm = pnpm;
-  if (yarn) out.yarn = yarn;
-  if (bun) out.bun = bun;
-  return out;
-}
-
-const PM_PROBE_TIMEOUT_MS = 1500;
-
-/**
- * Run a package-manager probe with stdin detached and a hard timeout, capturing
- * trimmed stdout on success. Returns null on any failure (spawn error, nonzero
- * exit, timeout, empty output).
- *
- * Why stdin is detached: corepack-shimmed PMs (yarn/pnpm/npm under recent Node
- * releases) prompt on stdin to download the requested package on first use.
- * Inheriting the parent's TTY makes that prompt block forever waiting for a
- * Y/n. `stdin: "ignore"` plus `COREPACK_ENABLE_DOWNLOAD_PROMPT=0` ensures
- * corepack errors out instead of prompting.
- *
- * Why the timeout: defense in depth. Even with stdin handled, slow shims, alias
- * scripts, or network-bound startup paths can still hang. 1500ms matches the
- * registry timeout in `fetchLatestVersion`.
- */
-async function probePmDir(args: string[]): Promise<string | null> {
-  let proc: ReturnType<typeof Bun.spawn> | undefined;
-  try {
-    proc = Bun.spawn(args, {
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "ignore",
-      env: { ...process.env, COREPACK_ENABLE_DOWNLOAD_PROMPT: "0" },
-    });
-  } catch {
-    return null;
-  }
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    proc?.kill();
-  }, PM_PROBE_TIMEOUT_MS);
-  try {
-    const exitCode = await proc.exited;
-    if (timedOut || exitCode !== 0) return null;
-    // `stdout: "pipe"` always yields a ReadableStream; the union in the type
-    // covers other stdout modes we don't use here.
-    const stdout = await new Response(proc.stdout as ReadableStream<Uint8Array>).text();
-    return stdout.trim() || null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function queryNpmPackageDir(): Promise<string | null> {
-  // `npm root -g` reports the actual global node_modules dir on both platforms
-  // (POSIX: `<prefix>/lib/node_modules`; Windows: `<prefix>\node_modules`, no
-  // `lib` segment). Constructing the path manually breaks on Windows.
-  const dir = await probePmDir(["npm", "root", "-g"]);
-  return dir ? safeRealpath(dir) : null;
-}
-
-async function queryPnpmPackageDir(): Promise<string | null> {
-  const dir = await probePmDir(["pnpm", "root", "-g"]);
-  return dir ? safeRealpath(dir) : null;
-}
-
-async function queryYarnPackageDir(): Promise<string | null> {
-  const dir = await probePmDir(["yarn", "global", "dir"]);
-  return dir ? safeRealpath(join(dir, "node_modules")) : null;
-}
-
-async function queryBunPackageDir(): Promise<string | null> {
-  const root = process.env.BUN_INSTALL || join(homedir(), ".bun");
-  const dir = join(root, "install", "global", "node_modules");
-  try {
-    const s = await stat(dir);
-    if (!s.isDirectory()) return null;
-  } catch {
-    return null;
-  }
-  return safeRealpath(dir);
-}
-
-// ── asdf shim handling ───────────────────────────────────────────────────────
-
-// asdf shims are bash scripts, not symlinks. `realpath` returns the shim
-// itself, so ownerOfBinary can't match it against an installer's package dir.
-// `asdf which` is the only way to chase the shim to the real binary.
-
-function asdfDataDir(): string {
-  return process.env.ASDF_DATA_DIR || join(homedir(), ".asdf");
-}
-
-function asdfShimsDir(): string {
-  return join(asdfDataDir(), "shims");
-}
-
-export function isAsdfShimPath(path: string): boolean {
-  return path.startsWith(asdfShimsDir() + sep);
-}
-
-/** Returns `path` unchanged when not a shim, asdf is missing, or resolution fails. */
-export async function resolveAsdfShim(path: string): Promise<string> {
-  if (!isAsdfShimPath(path)) return path;
-  const name = path.slice((asdfShimsDir() + sep).length).split(sep)[0];
-  if (!name) return path;
-  try {
-    const result = await Bun.$`asdf which ${name}`.quiet().nothrow();
-    if (result.exitCode !== 0) return path;
-    const real = result.stdout.toString().trim();
-    if (!real) return path;
-    return await safeRealpath(real);
-  } catch {
-    return path;
-  }
-}
-
-export function asdfPluginFromPath(path: string): string | null {
-  const installsDir = join(asdfDataDir(), "installs");
-  const prefix = installsDir + sep;
-  if (!path.startsWith(prefix)) return null;
-  const plugin = path.slice(prefix.length).split(sep)[0];
-  return plugin || null;
-}
-
-/** Best-effort; swallows errors. */
-export async function asdfReshim(plugin: string): Promise<void> {
-  try {
-    await Bun.$`asdf reshim ${plugin}`.quiet().nothrow();
-  } catch {}
-}
-
-// ── Ownership decision ──────────────────────────────────────────────────────
 
 /**
  * Maps a resolved binary path to its owning installer, or `null` if none
@@ -278,10 +76,7 @@ export async function asdfReshim(plugin: string): Promise<void> {
  * `null` is the refuse-rather-than-guess signal; callers must NOT default to
  * "npm" on no match.
  */
-export function ownerOfBinary(
-  binaryPath: string,
-  installDirs: Partial<Record<Installer, string>>,
-): Installer | null {
+export function ownerOfBinary(binaryPath: string, installDirs: InstallDirs): InstallOwner | null {
   if (isHomebrewPath(binaryPath)) return "homebrew";
 
   // Windows paths are case-insensitive and can mix forward/back slashes after
@@ -291,8 +86,8 @@ export function ownerOfBinary(
   // `\\server\share\…`. Normalize all of these before comparison.
   const target = normalizeWindowsPath(binaryPath);
 
-  let best: { installer: Installer; len: number } | null = null;
-  for (const [pm, dir] of Object.entries(installDirs) as Array<[Installer, string]>) {
+  let best: { installer: InstallOwner; len: number } | null = null;
+  for (const [pm, dir] of Object.entries(installDirs) as Array<[InstallOwner, string]>) {
     if (!dir) continue;
     const normalizedDir = normalizeWindowsPath(dir);
     const prefix = normalizedDir + sep;
@@ -315,12 +110,6 @@ export function ownerOfBinary(
  * resolve to the same owner under `installDirs`, which uniquely identifies
  * the install (each installer tracks one active dir).
  *
- * Callers use this to promote the running install to "primary" regardless of
- * `PATH` order — the binary the user just invoked is the authoritative
- * update target. Shell hash caches (zsh/bash) and asdf-vs-bun `PATH` ordering
- * can make a fresh `PATH` walk pick a different install than the one that
- * actually ran.
- *
  * Inactive asdf-nodejs versions: when the running binary sits under an asdf
  * nodejs install that is NOT the shell's currently-active one,
  * `installDirs.npm` (from `npm root -g`) points at a sibling version, so
@@ -331,7 +120,7 @@ export function ownerOfBinary(
 export function findRunningInstallIndex(
   candidates: ReadonlyArray<{ resolvedPath: string }>,
   execPath: string,
-  installDirs: Partial<Record<Installer, string>>,
+  installDirs: InstallDirs,
 ): number {
   const execOwner = ownerOfBinary(execPath, installDirs);
   if (execOwner === null) return -1;
@@ -350,7 +139,24 @@ function normalizeWindowsPath(p: string): string {
   return out.toLowerCase().replace(/\//g, sep);
 }
 
-// ── Install command strings ─────────────────────────────────────────────────
+// ── asdf paths ───────────────────────────────────────────────────────────────
+
+// asdf shims are bash scripts, not symlinks. `realpath` returns the shim
+// itself, so ownerOfBinary can't match it against an installer's package dir.
+// `asdf which` is the only way to chase the shim to the real binary.
+
+export function isAsdfShimPath(path: string, asdfDataDir: string): boolean {
+  return path.startsWith(join(asdfDataDir, "shims") + sep);
+}
+
+export function asdfPluginFromPath(path: string, asdfDataDir: string): string | null {
+  const prefix = join(asdfDataDir, "installs") + sep;
+  if (!path.startsWith(prefix)) return null;
+  const plugin = path.slice(prefix.length).split(sep)[0];
+  return plugin || null;
+}
+
+// ── Install commands ────────────────────────────────────────────────────────
 
 // Human-facing upgrade-Clerk commands. Intentionally NOT built from
 // `pmInstallCommand`: that helper adds `--ignore-pnpmfile` / `--ignore-scripts`
@@ -359,14 +165,398 @@ function normalizeWindowsPath(p: string): string {
 // `clerk` package globally — postinstall scripts are how some PMs link the
 // binary into PATH.
 const GLOBAL_UPDATE_COMMANDS = {
-  bun: "bun add -g",
-  pnpm: "pnpm add -g",
-  npm: "npm install -g",
-} satisfies Record<Exclude<Installer, "homebrew" | "yarn">, string>;
+  bun: ["bun", "add", "-g"],
+  pnpm: ["pnpm", "add", "-g"],
+  npm: ["npm", "install", "-g"],
+  yarn: ["yarn", "global", "add"],
+} satisfies Record<Exclude<InstallOwner, "homebrew">, ReadonlyArray<string>>;
+
+/** The global install that updates `installer`'s clerk, as argv. */
+function globalInstallArgs(installer: InstallOwner, packageSpec: string): ReadonlyArray<string> {
+  // Homebrew installs whatever its tap publishes; it can't pin a version.
+  if (installer === "homebrew") return ["brew", "upgrade", UPDATE_PACKAGE_NAME];
+  return [...GLOBAL_UPDATE_COMMANDS[installer], packageSpec];
+}
 
 /** Human-readable install/update command for the given installer. */
-export function globalInstallCommand(installer: Installer, packageSpec: string): string {
-  if (installer === "homebrew") return `brew upgrade ${UPDATE_PACKAGE_NAME}`;
-  if (installer === "yarn") return `yarn global add ${packageSpec}`;
-  return `${GLOBAL_UPDATE_COMMANDS[installer]} ${packageSpec}`;
+export function globalInstallCommand(installer: InstallOwner, packageSpec: string): string {
+  return globalInstallArgs(installer, packageSpec).join(" ");
+}
+
+// ── Service ──────────────────────────────────────────────────────────────────
+
+const REGISTRY_TIMEOUT = "1500 millis";
+
+// 1500ms matches the registry timeout.
+const PM_PROBE_TIMEOUT = "1500 millis";
+
+const isNonEmpty = (value: string) => value !== "";
+
+/**
+ * The CLI's installs, and the update that replaces one.
+ */
+export class Installer extends Context.Service<Installer>()("clerk-cli/lib/Installer", {
+  make: Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const log = yield* Log;
+    const registry = (yield* ClerkHttpClient).client("update-check");
+    const running = yield* RunningBinary;
+    const channelOverride = Option.filter(yield* optionalEnv("CLERK_UPDATE_CHANNEL"), isNonEmpty);
+    const lookup = yield* pathLookup;
+    const bunRoot = Option.filter(yield* optionalEnv("BUN_INSTALL"), isNonEmpty).pipe(
+      Option.getOrElse(() => join(homedir(), ".bun")),
+    );
+    const asdfDataDir = Option.filter(yield* optionalEnv("ASDF_DATA_DIR"), isNonEmpty).pipe(
+      Option.getOrElse(() => join(homedir(), ".asdf")),
+    );
+
+    /**
+     * Run a process to completion with stdin detached. Fails only when it
+     * could not be spawned.
+     */
+    const run = (
+      command: string,
+      args: ReadonlyArray<string>,
+      options: ChildProcess.CommandOptions = {},
+    ) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const handle = yield* spawner.spawn(
+            ChildProcess.make(command, args, { stdin: "ignore", ...options }),
+          );
+          const [stdout, stderr, exitCode] = yield* Effect.all(
+            [
+              Stream.mkString(Stream.decodeText(handle.stdout)),
+              Stream.mkString(Stream.decodeText(handle.stderr)),
+              handle.exitCode,
+            ],
+            { concurrency: "unbounded" },
+          );
+          return { stdout, stderr, exitCode: exitCode as number };
+        }),
+      );
+
+    /** `realpath` that returns the input path unchanged on any error. */
+    const safeRealpath = (path: string) => fs.realPath(path).pipe(Effect.orElseSucceed(() => path));
+
+    // ── Versions ──
+
+    const latestVersion = Effect.fn("Installer.latestVersion")(function* (
+      channel: string,
+      options?: { readonly timeout?: Duration.Input },
+    ) {
+      const url = `${NPM_REGISTRY_URL}${encodeURIComponent(UPDATE_PACKAGE_NAME)}`;
+      const data = yield* Effect.gen(function* () {
+        const response = yield* registry.execute(
+          HttpClientRequest.get(url).pipe(
+            HttpClientRequest.setHeader("Accept", "application/vnd.npm.install-v1+json"),
+          ),
+        );
+        if (!isOkStatus(response)) {
+          return yield* new UpdateCheckError({
+            reason: { _tag: "Status", status: response.status },
+          });
+        }
+        return yield* response.json;
+      }).pipe(
+        Effect.timeout(options?.timeout ?? REGISTRY_TIMEOUT),
+        // A registry that answered badly already says so; anything else (a
+        // failed connection, the timeout, an unreadable body) is unreachable.
+        Effect.mapError((error) =>
+          error instanceof UpdateCheckError
+            ? error
+            : new UpdateCheckError({ reason: { _tag: "Unreachable" } }),
+        ),
+      );
+
+      const malformed = new UpdateCheckError({ reason: { _tag: "Malformed" } });
+      if (!data || typeof data !== "object") return yield* malformed;
+      const distTags: unknown = (data as Record<string, unknown>)["dist-tags"];
+      if (typeof distTags !== "object" || distTags === null) return yield* malformed;
+      const version: unknown = (distTags as Record<string, unknown>)[channel];
+      if (version === undefined) {
+        return yield* new UsageError({ message: `Release channel "${channel}" does not exist.` });
+      }
+      if (typeof version !== "string" || version.length === 0) return yield* malformed;
+      return version;
+    });
+
+    const writeUpdateCache = Effect.fn("Installer.writeUpdateCache")(function* (
+      latest: string,
+      distTag: string,
+    ) {
+      const checkedAt = yield* Clock.currentTimeMillis;
+      yield* fs.makeDirectory(dirname(UPDATE_CACHE_FILE), { recursive: true }).pipe(
+        Effect.andThen(
+          fs.writeFileString(UPDATE_CACHE_FILE, JSON.stringify({ checkedAt, latest, distTag })),
+        ),
+        Effect.catch((error) => log.debug(`Failed to write update cache: ${error}`)),
+      );
+    });
+
+    // ── Installs on this machine ──
+
+    /**
+     * Symlink-resolved absolute paths to every `clerk` binary on PATH, in
+     * PATH order. Duplicates (same realpath reached via two PATH entries) are
+     * collapsed; first occurrence wins so PATH order is preserved.
+     */
+    const findOnPath = Effect.gen(function* () {
+      const resolved: string[] = [];
+      for (const candidate of yield* lookup(UPDATE_PACKAGE_NAME)) {
+        const real = yield* Effect.option(fs.realPath(candidate));
+        if (Option.isNone(real)) continue;
+        if (!resolved.includes(real.value)) resolved.push(real.value);
+      }
+      return resolved;
+    }).pipe(Effect.withSpan("Installer.findOnPath"));
+
+    /**
+     * Run a package-manager probe with stdin detached and a hard timeout,
+     * capturing trimmed stdout on success. `None` on any failure (spawn
+     * error, nonzero exit, timeout, empty output).
+     *
+     * `COREPACK_ENABLE_DOWNLOAD_PROMPT=0` makes corepack-shimmed PMs error out
+     * instead of prompting to download on first use; the timeout guards
+     * against slow shims and alias scripts that hang anyway.
+     */
+    const probePmDir = (command: string, args: ReadonlyArray<string>) =>
+      run(command, args, {
+        stderr: "ignore",
+        env: { COREPACK_ENABLE_DOWNLOAD_PROMPT: "0" },
+        extendEnv: true,
+      }).pipe(
+        Effect.timeout(PM_PROBE_TIMEOUT),
+        Effect.option,
+        Effect.map(
+          Option.flatMap(({ exitCode, stdout }) =>
+            exitCode === 0
+              ? Option.some(stdout.trim()).pipe(Option.filter(isNonEmpty))
+              : Option.none(),
+          ),
+        ),
+      );
+
+    const probeDir = (command: string, args: ReadonlyArray<string>, subdir = "") =>
+      Effect.flatMap(probePmDir(command, args), (dir) =>
+        Option.isSome(dir)
+          ? Effect.asSome(safeRealpath(join(dir.value, subdir)))
+          : Effect.succeedNone,
+      );
+
+    const bunPackageDir = Effect.gen(function* () {
+      const dir = join(bunRoot, "install", "global", "node_modules");
+      const info = yield* Effect.option(fs.stat(dir));
+      if (Option.isNone(info) || info.value.type !== "Directory") return Option.none<string>();
+      return Option.some(yield* safeRealpath(dir));
+    });
+
+    /**
+     * Packages directory for each PM present on the system: the parent of the
+     * `@clerk/cli-<arch>/` package folder, NOT the shim or bin dir. Bun's
+     * `bun pm bin -g` returns the shim dir (`~/.bun/bin`), which never matches
+     * a resolved platform binary, so its install dir is used directly.
+     *
+     * PMs not present on the system (nonzero exit, no output) are omitted.
+     */
+    const packageDirs = Effect.gen(function* () {
+      const [npm, pnpm, yarn, bun] = yield* Effect.all(
+        [
+          // `npm root -g` reports the actual global node_modules dir on both
+          // platforms (POSIX: `<prefix>/lib/node_modules`; Windows:
+          // `<prefix>\node_modules`, no `lib` segment).
+          probeDir("npm", ["root", "-g"]),
+          probeDir("pnpm", ["root", "-g"]),
+          probeDir("yarn", ["global", "dir"], "node_modules"),
+          bunPackageDir,
+        ],
+        { concurrency: "unbounded" },
+      );
+      const out: InstallDirs = {};
+      if (Option.isSome(npm)) out.npm = npm.value;
+      if (Option.isSome(pnpm)) out.pnpm = pnpm.value;
+      if (Option.isSome(yarn)) out.yarn = yarn.value;
+      if (Option.isSome(bun)) out.bun = bun.value;
+      return out;
+    }).pipe(Effect.withSpan("Installer.packageDirs"));
+
+    /** Returns `path` unchanged when not a shim, asdf is missing, or resolution fails. */
+    const resolveAsdfShim = (path: string) =>
+      Effect.gen(function* () {
+        if (!isAsdfShimPath(path, asdfDataDir)) return path;
+        const name = path.slice((join(asdfDataDir, "shims") + sep).length).split(sep)[0];
+        if (!name) return path;
+        const result = yield* Effect.option(run("asdf", ["which", name]));
+        if (Option.isNone(result) || result.value.exitCode !== 0) return path;
+        const real = result.value.stdout.trim();
+        if (!real) return path;
+        return yield* safeRealpath(real);
+      });
+
+    /**
+     * Every `clerk` install on PATH, with the one that owns the running
+     * binary first.
+     *
+     * The binary the user just invoked is the authoritative update target:
+     * shell hash caches (zsh/bash) and PATH ordering quirks (asdf shims before
+     * `~/.bun/bin`) can make a fresh PATH walk disagree with what actually
+     * ran, leaving `clerk -v` unchanged after an "Updated" message because a
+     * different install got the upgrade. When the running binary isn't on
+     * PATH (invoked by absolute path, PATH mutated mid-session), PATH order
+     * stands.
+     */
+    const discoverInstalls = Effect.fn("Installer.discoverInstalls")(function* (
+      installDirs: InstallDirs,
+    ) {
+      const [onPath, runningResolved] = yield* Effect.all(
+        [findOnPath, safeRealpath(running.execPath)],
+        { concurrency: "unbounded" },
+      );
+      const resolved = yield* Effect.forEach(onPath, resolveAsdfShim, {
+        concurrency: "unbounded",
+      });
+
+      // Dedupe by resolvedPath: a shim and its resolved target shouldn't both appear.
+      const unique: Array<{ displayPath: string; resolvedPath: string }> = [];
+      onPath.forEach((displayPath, i) => {
+        const resolvedPath = resolved[i]!;
+        if (unique.some((c) => c.resolvedPath === resolvedPath)) return;
+        unique.push({ displayPath, resolvedPath });
+      });
+
+      const runningIdx = findRunningInstallIndex(unique, runningResolved, installDirs);
+      const reordered =
+        runningIdx > 0
+          ? [unique[runningIdx]!, ...unique.slice(0, runningIdx), ...unique.slice(runningIdx + 1)]
+          : unique;
+
+      // Fallback when PATH discovery yields nothing: use the running binary.
+      // `resolvedPath` gets the realpath'd variant so ownerOfBinary sees the
+      // same form (e.g. `/private/var/...` on macOS) that PM install dirs use —
+      // otherwise an unresolved `/var/...` execPath would fail owner matching.
+      const effective =
+        reordered.length > 0
+          ? reordered
+          : [{ displayPath: running.execPath, resolvedPath: runningResolved }];
+
+      yield* log.debug(
+        `update: primary=${effective[0]!.resolvedPath} (runningIdx=${runningIdx}, execPath=${runningResolved})`,
+      );
+
+      const toTarget = (c: { displayPath: string; resolvedPath: string }): InstallTarget => ({
+        displayPath: c.displayPath,
+        resolvedPath: c.resolvedPath,
+        owner: ownerOfBinary(c.resolvedPath, installDirs),
+      });
+
+      return { primary: toTarget(effective[0]!), others: effective.slice(1).map(toTarget) };
+    });
+
+    // ── Updating ──
+
+    /** The installed Homebrew clerk version, `None` on failure. */
+    const installedBrewVersion = Effect.gen(function* () {
+      const result = yield* run("brew", ["list", "--versions", UPDATE_PACKAGE_NAME]);
+      if (result.exitCode !== 0) return Option.none<string>();
+      // Output shape: "clerk 0.8.4 0.8.5" (package name + one or more versions).
+      // The last token is the most recently installed version that brew will use.
+      const tokens = result.stdout.trim().split(/\s+/);
+      return tokens.length >= 2 ? Option.fromUndefinedOr(tokens.at(-1)) : Option.none<string>();
+    }).pipe(Effect.orElseSucceed(() => Option.none<string>()));
+
+    /**
+     * Replace `installer`'s clerk with `packageSpec` through a global install.
+     * The package manager swaps the binary itself, so an interrupt kills the
+     * install and leaves whatever the package manager left in place.
+     */
+    const install = Effect.fn("Installer.install")(function* (
+      installer: InstallOwner,
+      packageSpec: string,
+      targetVersion: string,
+    ) {
+      const [command, ...args] = globalInstallArgs(installer, packageSpec);
+      const hint = globalInstallCommand(installer, packageSpec);
+      const notFound = new UpdateInstallError({ reason: { _tag: "InstallerNotFound", installer } });
+
+      const result = yield* run(command!, args).pipe(
+        Effect.catchTag("PlatformError", (error) =>
+          error.reason._tag === "NotFound"
+            ? Effect.fail(notFound)
+            : Effect.fail(
+                new UpdateInstallError({ reason: { _tag: "Failed", stderr: error.message } }),
+              ),
+        ),
+      );
+      if (result.exitCode !== 0) {
+        yield* log.debug(`update: ${hint} exited ${result.exitCode}: ${result.stderr.trim()}`);
+        if (result.stderr.includes("EACCES") || result.stderr.includes("permission denied")) {
+          return yield* new UpdateInstallError({ reason: { _tag: "PermissionDenied", hint } });
+        }
+        if (result.exitCode === 127 || result.stderr.includes("not found")) return yield* notFound;
+        return yield* new UpdateInstallError({
+          reason: { _tag: "Failed", stderr: result.stderr.trim() },
+        });
+      }
+
+      // Homebrew installs whatever version its tap currently publishes,
+      // ignoring the packageSpec pin. When the tap lags the npm release,
+      // `brew upgrade` exits 0 but leaves the old version in place. Verify
+      // post-install and surface the mismatch so the user isn't left with a
+      // stale binary believing the update succeeded.
+      if (installer === "homebrew") {
+        const installed = yield* installedBrewVersion;
+        if (Option.isSome(installed) && installed.value !== targetVersion) {
+          return yield* new UpdateInstallError({
+            reason: {
+              _tag: "StaleTap",
+              installed: installed.value,
+              expected: targetVersion,
+              packageSpec,
+            },
+          });
+        }
+      }
+    });
+
+    return {
+      /**
+       * The running binary's version, build kind, and path.
+       */
+      running,
+      /**
+       * `CLERK_UPDATE_CHANNEL`, else the channel the running version was
+       * released on.
+       */
+      channel: Option.getOrElse(channelOverride, () => inferChannelFromVersion(running.version)),
+      /**
+       * The version `channel`'s dist-tag points at on the npm registry,
+       * giving the registry `timeout` (1500ms by default) to answer.
+       */
+      latestVersion,
+      /**
+       * Record `latest` as the newest release, so the update notification
+       * stays quiet until the cache expires. Best-effort.
+       */
+      writeUpdateCache,
+      packageDirs,
+      discoverInstalls,
+      /**
+       * The asdf plugin (e.g. `nodejs`) whose install tree holds `path`.
+       */
+      asdfPlugin: (path: string) => Option.fromNullOr(asdfPluginFromPath(path, asdfDataDir)),
+      /**
+       * Regenerate an asdf plugin's shims. Modern asdf-nodejs reshims on npm
+       * install, older ones don't. Best-effort.
+       */
+      asdfReshim: (plugin: string) => Effect.ignore(run("asdf", ["reshim", plugin])),
+      install,
+    } as const;
+  }),
+}) {
+  static readonly layer: Layer.Layer<
+    Installer,
+    never,
+    ChildProcessSpawner.ChildProcessSpawner | ClerkHttpClient | FileSystem.FileSystem | Log
+  > = Layer.effect(this, this.make);
 }

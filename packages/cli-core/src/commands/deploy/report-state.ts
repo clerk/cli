@@ -1,5 +1,5 @@
 import type { DeployOperationState } from "./state.ts";
-import type { DeployStatusState } from "./status.ts";
+import type { DeployStatusState } from "./status-report.ts";
 
 /** The states a deploy with a production domain can be in. */
 export type ActiveDeployStatusState = Extract<

@@ -2,10 +2,30 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setupError } from "../android/types.ts";
-import { fileOperations } from "./files.ts";
+import * as BunChildProcessSpawner from "@effect/platform-bun/BunChildProcessSpawner";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
+import * as BunPath from "@effect/platform-bun/BunPath";
+import { Effect, Layer } from "effect";
+import { Git } from "../../../lib/git.ts";
+import { Log } from "../../../lib/log.ts";
 
-const { gitStatus, gitTracked } = fileOperations(setupError);
+// The per-file checks native setup makes before and after editing a project, against real
+// repositories: what git reads for a path is the behaviour under test.
+const live = Git.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      BunChildProcessSpawner.layer.pipe(
+        Layer.provide(Layer.mergeAll(BunFileSystem.layer, BunPath.layer)),
+      ),
+      BunFileSystem.layer,
+      Log.layer,
+    ),
+  ),
+);
+const gitStatus = async (root: string, path: string) =>
+  Effect.runPromise(Git.use((git) => git.fileStatus(root, path)).pipe(Effect.provide(live)));
+const gitTracked = async (root: string, path: string) =>
+  Effect.runPromise(Git.use((git) => git.tracks(root, path)).pipe(Effect.provide(live)));
 
 const roots: string[] = [];
 const inheritedGitEnv: Record<string, string | undefined> = {};
@@ -61,5 +81,14 @@ describe("native file git checks", () => {
       delete process.env.GIT_DIR;
       delete process.env.GIT_WORK_TREE;
     }
+  });
+
+  test("read a folder outside any repository as unknown", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clerk-native-files-"));
+    roots.push(root);
+    await writeFile(join(root, "clerk.xml"), "new\n");
+
+    expect(await gitStatus(root, "clerk.xml")).toBe("unknown");
+    expect(await gitTracked(root, "clerk.xml")).toBe(false);
   });
 });

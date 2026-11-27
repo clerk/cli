@@ -1,14 +1,8 @@
 import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import { createProgram, formatApiBody, outputJsonError, reportError } from "./cli-program.ts";
-import {
-  ApiError,
-  CliError,
-  ERROR_CODE,
-  EXIT_CODE,
-  PlapiError,
-  UserAbortError,
-} from "./lib/errors.ts";
-import { telemetryResultForError } from "./lib/telemetry.ts";
+import { CliError, ERROR_CODE, EXIT_CODE, UserAbortError } from "./startup/errors.ts";
+import { apiFailure, CommandFailure } from "./startup/failure.ts";
+import { telemetryResultForError } from "./startup/telemetry.ts";
 import { useCaptureLog } from "./test/lib/stubs.ts";
 
 test("registers users as a top-level command", () => {
@@ -506,7 +500,7 @@ describe("reportError", () => {
 
   // `getMode()` falls back to TTY detection, which reports agent mode under the
   // test runner. Drive the env var rather than `setMode()` so the override is
-  // restorable — `mode.ts` exposes no way to clear a forced mode.
+  // restorable — `startup/mode.ts` exposes no way to clear a forced mode.
   const originalMode = process.env.CLERK_MODE;
   const asHuman = () => {
     process.env.CLERK_MODE = "human";
@@ -584,7 +578,7 @@ describe("reportError", () => {
     });
   });
 
-  describe("ApiError", () => {
+  describe("API failures", () => {
     const body = JSON.stringify({
       errors: [
         { code: "form_param_missing", message: "Missing param", meta: { param_name: "email" } },
@@ -595,27 +589,29 @@ describe("reportError", () => {
     // Only the prefix + status wiring is asserted here; the detail string is
     // `formatSingleError`'s job and is covered by the `formatApiBody` block.
     test("human mode prefixes with the status", () => {
-      reportError(new ApiError(400, body), false);
+      reportError(new CommandFailure(apiFailure(400, body)), false);
       expect(captured.err).toContain("Request failed (400): Missing param");
     });
 
     test("human mode prefers the error's context over the default prefix", () => {
-      const error = new ApiError(400, body);
-      error.context = "Platform API request failed";
-      reportError(error, false);
+      const error = apiFailure(400, body, { context: "Platform API request failed" });
+      reportError(new CommandFailure(error), false);
       expect(captured.err).toContain("Platform API request failed (400):");
       expect(captured.err).not.toContain("Request failed (400):");
     });
 
     test("verbose adds the request URL and trace id", () => {
-      reportError(new PlapiError(400, body, "https://api.clerk.com/v1/apps"), true);
+      reportError(
+        new CommandFailure(apiFailure(400, body, { url: "https://api.clerk.com/v1/apps" })),
+        true,
+      );
       expect(captured.err).toContain("URL: https://api.clerk.com/v1/apps");
       expect(captured.err).toContain("Trace: trace_123");
     });
 
     test("agent mode emits the code and a structured errors array", () => {
       asAgent();
-      reportError(new ApiError(400, body), false);
+      reportError(new CommandFailure(apiFailure(400, body)), false);
       expect(json().error).toMatchObject({
         code: "form_param_missing",
         message: "Request failed (400): Missing param\n  Parameter: email",
@@ -627,7 +623,7 @@ describe("reportError", () => {
 
     test("agent mode falls back to api_error and omits errors when there is no code or meta", () => {
       asAgent();
-      reportError(new ApiError(502, "upstream exploded"), false);
+      reportError(new CommandFailure(apiFailure(502, "upstream exploded")), false);
       expect(json().error.code).toBe("api_error");
       expect(json().error).not.toHaveProperty("errors");
     });
@@ -663,9 +659,9 @@ describe("reportError", () => {
     });
   });
 
-  // `telemetryResultForError` runs the same instanceof cascade to decide what
-  // exit code the event reports. If the two drift, telemetry records a code the
-  // user never saw, and nothing else in the suite would notice.
+  // `telemetryResultForError` reads the same failure to decide what exit code
+  // the event reports. If the two drift, telemetry records a code the user
+  // never saw, and nothing else in the suite would notice.
   describe("agrees with telemetryResultForError on the exit code", () => {
     const fixtures: [string, unknown][] = [
       ["UserAbortError", new UserAbortError()],
@@ -674,8 +670,13 @@ describe("reportError", () => {
         "CliError (usage code)",
         new CliError("bad flag", { code: ERROR_CODE.USAGE_ERROR, exitCode: EXIT_CODE.USAGE }),
       ],
-      ["ApiError", new ApiError(404, "{}")],
-      ["PlapiError", new PlapiError(500, "{}", "https://api.clerk.com/v1/apps")],
+      ["API failure", new CommandFailure(apiFailure(404, "{}"))],
+      [
+        "API failure with a URL",
+        new CommandFailure(apiFailure(500, "{}", { url: "https://api.clerk.com/v1/apps" })),
+      ],
+      ["a command failure", new CommandFailure({ kind: "cli", message: "boom", exitCode: 2 })],
+      ["a cancelled command", new CommandFailure({ kind: "abort", message: "User aborted" })],
       ["plain Error", new Error("socket hang up")],
       ["non-Error throw", "just a string"],
     ];

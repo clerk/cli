@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { nextjsApp } from "./frameworks/nextjs-app.js";
 import { nextjsPages } from "./frameworks/nextjs-pages.js";
 import { reactVite } from "./frameworks/react.js";
@@ -12,10 +13,10 @@ import { express } from "./frameworks/express.js";
 import { fastify } from "./frameworks/fastify.js";
 import { ios } from "./frameworks/ios.js";
 import { android } from "./frameworks/android.js";
-import { parseMajorVersion } from "./frameworks/helpers.js";
+import { parseMajorVersion } from "./frameworks/templates.js";
 import type { FrameworkScaffold, ProjectContext, ScaffoldPlan } from "./frameworks/types.js";
 
-const SCAFFOLDERS = [
+const SCAFFOLDERS: readonly FrameworkScaffold[] = [
   nextjsApp,
   nextjsPages,
   reactVite,
@@ -30,19 +31,22 @@ const SCAFFOLDERS = [
   fastify,
   ios,
   android,
-] satisfies FrameworkScaffold[];
+];
 
 /**
  * Run the matching scaffolder's enrichContext to populate framework-specific
  * fields (variant, layoutPath, middlewareBasename) on the context.
  * Must be called before scaffold().
  */
-export async function enrichProjectContext(ctx: ProjectContext): Promise<void> {
+export const enrichProjectContext = Effect.fn("init.enrichProjectContext")(function* (
+  ctx: ProjectContext,
+) {
   const scaffolder = SCAFFOLDERS.find((s) => s.dep === ctx.framework.dep);
-  if (scaffolder?.enrichContext) await scaffolder.enrichContext(ctx);
-}
+  if (!scaffolder?.enrichContext) return;
+  yield* scaffolder.enrichContext(ctx);
+});
 
-export async function scaffold(ctx: ProjectContext): Promise<ScaffoldPlan> {
+export const scaffold = Effect.fn("init.scaffold")(function* (ctx: ProjectContext) {
   const scaffolder = SCAFFOLDERS.find((s) => s.matches(ctx));
 
   if (!scaffolder) {
@@ -51,7 +55,7 @@ export async function scaffold(ctx: ProjectContext): Promise<ScaffoldPlan> {
       postInstructions: [
         `Scaffolding is not yet supported for ${ctx.framework.name}. Visit https://clerk.com/docs/quickstarts for setup instructions.`,
       ],
-    };
+    } satisfies ScaffoldPlan;
   }
 
   const { minMajorVersion } = scaffolder;
@@ -66,9 +70,9 @@ export async function scaffold(ctx: ProjectContext): Promise<ScaffoldPlan> {
         postInstructions: [
           `${ctx.framework.name} v${major} is below the minimum supported version (v${minMajorVersion}+). Visit https://clerk.com/docs/quickstarts for manual setup instructions.`,
         ],
-      };
+      } satisfies ScaffoldPlan;
     }
   }
 
-  return scaffolder.scaffold(ctx);
-}
+  return yield* scaffolder.scaffold(ctx);
+});

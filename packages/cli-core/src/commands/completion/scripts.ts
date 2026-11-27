@@ -1,0 +1,40 @@
+import { generate as generateBash } from "./shells/bash.ts";
+import { generate as generateZsh } from "./shells/zsh.ts";
+import { generate as generateFish } from "./shells/fish.ts";
+import { generate as generatePowershell } from "./shells/powershell.ts";
+
+type CompletionGenerator = (binaryName: string) => string;
+
+export const SUPPORTED_SHELLS = ["bash", "zsh", "fish", "powershell"] as const;
+
+export type SupportedShell = (typeof SUPPORTED_SHELLS)[number];
+
+export const GENERATORS: Record<SupportedShell, CompletionGenerator> = {
+  bash: generateBash,
+  zsh: generateZsh,
+  fish: generateFish,
+  powershell: generatePowershell,
+};
+
+export const INSTALL_HINTS: Record<SupportedShell, readonly string[]> = {
+  bash: [
+    'Run `eval "$(clerk completion bash)"` to enable completions in this session',
+    "Append the same line to ~/.bashrc to make it permanent",
+  ],
+  zsh: [
+    'Run `eval "$(clerk completion zsh)"` to enable completions in this session',
+    "Append the same line to ~/.zshrc to make it permanent",
+  ],
+  fish: [
+    "Run `clerk completion fish | source` to enable completions in this session",
+    "Run `clerk completion fish > $__fish_config_dir/completions/clerk.fish` to install permanently",
+  ],
+  powershell: [
+    "Run `clerk completion powershell | Out-String | Invoke-Expression` to enable completions in this session",
+    "Append the same line to your PowerShell profile to make it permanent",
+  ],
+};
+
+export function isSupportedShell(shell: string): shell is SupportedShell {
+  return (SUPPORTED_SHELLS as readonly string[]).includes(shell);
+}

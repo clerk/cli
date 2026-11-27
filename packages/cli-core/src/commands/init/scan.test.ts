@@ -1,291 +1,275 @@
-import { test, expect, describe, beforeEach, afterEach, spyOn } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { type Effect, Exit } from "effect";
+import type { MainServices } from "../../lib/runtime.ts";
+import { _resetMode } from "../../startup/mode.ts";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import { fakePlatform, reportedFailureOf } from "../../test/lib/platform.ts";
 import { useCaptureLog } from "../../test/lib/stubs.ts";
-import { join } from "node:path";
-import { mkdtemp, rm, mkdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { detectAuthLibraries, scanForIssues } from "./scan.ts";
+import {
+  detectAuthLibraries,
+  printFindings,
+  reportAuthLibraries,
+  scanForIssues,
+  type ScanFinding,
+} from "./scan.ts";
+
+const CWD = "/project";
+
+const BETTER_AUTH_IMPORT = 'import { auth } from "better-auth";\n';
+
+afterEach(() => {
+  _resetMode();
+});
+
+/**
+ * Run `program` on a fake platform whose project at `CWD` holds `files`
+ * (paths relative to the project).
+ */
+function inProject<A, E>(
+  program: Effect.Effect<A, E, MainServices>,
+  files: Record<string, string> = {},
+  unreadable: ReadonlyArray<string> = [],
+) {
+  const platform = fakePlatform({
+    files: Object.fromEntries(
+      Object.entries(files).map(([path, contents]) => [`${CWD}/${path}`, contents]),
+    ),
+    unreadable: unreadable.map((path) => `${CWD}/${path}`),
+  });
+  return runCommandEffect(program, platform.layer, "human");
+}
+
+async function scan(files: Record<string, string>, frameworkDep: string) {
+  const exit = await inProject(scanForIssues(CWD, frameworkDep), files);
+  if (Exit.isFailure(exit)) throw new Error(`scan failed: ${String(exit.cause)}`);
+  return exit.value;
+}
+
+const messages = (findings: ScanFinding[]) => findings.map((finding) => finding.message);
 
 describe("detectAuthLibraries", () => {
-  let consoleSpy: ReturnType<typeof spyOn>;
-  const captured = useCaptureLog();
-
-  beforeEach(() => {
-    consoleSpy = spyOn(console, "log").mockImplementation(() => {});
-  });
-
-  afterEach(() => {
-    consoleSpy.mockRestore();
-  });
-
-  function runDetectAuthLibraries(deps: Parameters<typeof detectAuthLibraries>[0]) {
-    return detectAuthLibraries(deps);
-  }
-
-  test("detects NextAuth", () => {
-    runDetectAuthLibraries({ "next-auth": "5.0.0", next: "15.0.0" });
-    const output = captured.out;
-    expect(output).toContain("NextAuth");
-    expect(output).toContain("clerk.com/docs/guides/development/migrating/authjs");
-  });
-
-  test("detects Auth0 via @auth0/nextjs-auth0", () => {
-    runDetectAuthLibraries({ "@auth0/nextjs-auth0": "3.0.0" });
-    const output = captured.out;
-    expect(output).toContain("Auth0");
-  });
-
-  test("detects Auth0 via auth0 package", () => {
-    runDetectAuthLibraries({ auth0: "4.0.0" });
-    const output = captured.out;
-    expect(output).toContain("Auth0");
-  });
-
-  test("detects Supabase Auth via @supabase/ssr", () => {
-    runDetectAuthLibraries({ "@supabase/ssr": "0.5.0" });
-    const output = captured.out;
-    expect(output).toContain("Supabase Auth");
-  });
-
-  test("detects Firebase", () => {
-    runDetectAuthLibraries({ firebase: "11.0.0" });
-    const output = captured.out;
-    expect(output).toContain("Firebase");
-  });
-
-  test("detects Passport.js", () => {
-    runDetectAuthLibraries({ passport: "0.7.0" });
-    const output = captured.out;
-    expect(output).toContain("Passport.js");
-  });
-
-  test("detects Better Auth", () => {
-    runDetectAuthLibraries({ "better-auth": "1.0.0" });
-    const output = captured.out;
-    expect(output).toContain("Better Auth");
-  });
-
-  test("detects Kinde", () => {
-    runDetectAuthLibraries({ "@kinde-oss/kinde-auth-nextjs": "2.0.0" });
-    const output = captured.out;
-    expect(output).toContain("Kinde");
+  test.each([
+    ["NextAuth / Auth.js", { "next-auth": "5.0.0", next: "15.0.0" }],
+    ["Auth0", { "@auth0/nextjs-auth0": "3.0.0" }],
+    ["Auth0", { auth0: "4.0.0" }],
+    ["Supabase Auth", { "@supabase/ssr": "0.5.0" }],
+    ["Firebase", { firebase: "11.0.0" }],
+    ["Passport.js", { passport: "0.7.0" }],
+    ["Better Auth", { "better-auth": "1.0.0" }],
+    ["Kinde", { "@kinde-oss/kinde-auth-nextjs": "2.0.0" }],
+  ])("detects %s from %p", (name, deps) => {
+    expect(detectAuthLibraries(deps).map((library) => library.name)).toEqual([name]);
   });
 
   test.each(["@workos-inc/authkit-nextjs", "@workos-inc/authkit-react"])(
     "detects WorkOS via %s",
     (pkg) => {
-      runDetectAuthLibraries({ [pkg]: "1.0.0" });
-      expect(captured.out).toContain("WorkOS");
+      expect(detectAuthLibraries({ [pkg]: "1.0.0" }).map((library) => library.name)).toEqual([
+        "WorkOS",
+      ]);
     },
   );
 
   // The Node SDK also serves WorkOS SSO and Directory Sync alone.
   test("does not call @workos-inc/node alone WorkOS auth", () => {
-    runDetectAuthLibraries({ "@workos-inc/node": "7.0.0" });
-    expect(captured.out).not.toContain("WorkOS");
+    expect(detectAuthLibraries({ "@workos-inc/node": "7.0.0" })).toEqual([]);
   });
 
   test("detects multiple auth libraries", () => {
-    runDetectAuthLibraries({ "next-auth": "5.0.0", firebase: "11.0.0" });
-    const output = captured.out;
-    expect(output).toContain("NextAuth");
-    expect(output).toContain("Firebase");
+    expect(
+      detectAuthLibraries({ firebase: "11.0.0", "next-auth": "5.0.0" }).map((lib) => lib.name),
+    ).toEqual(["NextAuth / Auth.js", "Firebase"]);
   });
 
-  test("does not warn when no auth library found", () => {
-    runDetectAuthLibraries({ react: "19.0.0", next: "15.0.0" });
+  test("finds nothing without an auth library", () => {
+    expect(detectAuthLibraries({ react: "19.0.0", next: "15.0.0" })).toEqual([]);
+  });
+});
+
+describe("reportAuthLibraries", () => {
+  const captured = useCaptureLog();
+
+  test("prints a migration guide for each detected library on stdout", async () => {
+    await inProject(reportAuthLibraries({ "next-auth": "5.0.0", firebase: "11.0.0" }));
+
+    expect(captured.stdout.map((line) => Bun.stripANSI(line))).toEqual([
+      "\n⚠ Detected NextAuth / Auth.js in your project.",
+      "  Migration guide: https://clerk.com/docs/guides/development/migrating/authjs",
+      "\n⚠ Detected Firebase in your project.",
+      "  Migration guide: https://clerk.com/docs/guides/development/migrating/firebase",
+    ]);
+  });
+
+  test("prints nothing without an auth library", async () => {
+    await inProject(reportAuthLibraries({ react: "19.0.0" }));
+
+    expect(captured.out).toBe("");
+    expect(captured.err).toBe("");
+  });
+});
+
+describe("printFindings", () => {
+  const captured = useCaptureLog();
+
+  test("prints each finding with its location and docs link on stdout", async () => {
+    await inProject(
+      printFindings([
+        { file: "src/env.ts", line: 2, message: "Hardcoded secret key", docsUrl: "https://d" },
+        { file: "lib/auth.ts", line: 1, message: "NextAuth import still in use" },
+      ]),
+    );
+
+    expect(captured.stdout.map((line) => Bun.stripANSI(line))).toEqual([
+      "\n  Recommendations:",
+      "  ⚠ src/env.ts:2 — Hardcoded secret key",
+      "    https://d",
+      "  ⚠ lib/auth.ts:1 — NextAuth import still in use",
+    ]);
+  });
+
+  test("prints nothing without findings", async () => {
+    await inProject(printFindings([]));
+
     expect(captured.out).toBe("");
   });
 });
 
 describe("scanForIssues", () => {
-  let tempDir: string;
-
-  beforeEach(async () => {
-    tempDir = await mkdtemp(join(tmpdir(), "clerk-scan-"));
-  });
-
-  afterEach(async () => {
-    await rm(tempDir, { recursive: true, force: true });
-  });
-
-  test("detects hardcoded publishable key", async () => {
-    await mkdir(join(tempDir, "src"), { recursive: true });
-    await Bun.write(
-      join(tempDir, "src/config.ts"),
-      'const key = "pk_test_abc123";\nCLERK_PUBLISHABLE_KEY = pk_live_xyz;',
+  test("reports every issue in a representative project", async () => {
+    const findings = await scan(
+      {
+        "package.json": '{"dependencies":{"next":"15.0.0"}}',
+        "app/page.tsx": 'import { ClerkProvider } from "@clerk/nextjs";\n',
+        "lib/auth.ts": 'import NextAuth from "next-auth";\nconst s = getServerSession(opts);\n',
+        "config/keys.mjs":
+          "x\nCLERK_SECRET_KEY = sk_test_1\nNEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_2\n",
+        "components/Login.vue": 'import { x } from "@supabase/ssr";\n',
+        "pages/a.astro": 'import { y } from "@kinde-oss/kinde-auth-nextjs";\n',
+        "server.cjs": "import passport from 'passport';\n",
+      },
+      "next",
     );
 
-    const findings = await scanForIssues(tempDir, "next");
-    expect(findings.length).toBeGreaterThan(0);
-    expect(findings[0]!.message).toContain("publishable key");
-  });
-
-  test("detects hardcoded secret key", async () => {
-    await mkdir(join(tempDir, "src"), { recursive: true });
-    await Bun.write(join(tempDir, "src/env.ts"), "CLERK_SECRET_KEY = sk_test_abc123;");
-
-    const findings = await scanForIssues(tempDir, "next");
-    expect(findings.length).toBeGreaterThan(0);
-    expect(findings[0]!.message).toContain("secret key");
-  });
-
-  test("detects NextAuth import for next framework", async () => {
-    await mkdir(join(tempDir, "src"), { recursive: true });
-    await Bun.write(
-      join(tempDir, "src/auth.ts"),
-      'import { getServerSession } from "next-auth";\n',
-    );
-
-    const findings = await scanForIssues(tempDir, "next");
-    expect(findings.some((f) => f.message.includes("NextAuth import"))).toBe(true);
-  });
-
-  test("skips NextAuth scan for non-next frameworks", async () => {
-    await mkdir(join(tempDir, "src"), { recursive: true });
-    await Bun.write(
-      join(tempDir, "src/auth.ts"),
-      'import { getServerSession } from "next-auth";\n',
-    );
-
-    const findings = await scanForIssues(tempDir, "react");
-    expect(findings.some((f) => f.message.includes("NextAuth import"))).toBe(false);
-  });
-
-  test("detects getServerSession call", async () => {
-    await mkdir(join(tempDir, "src"), { recursive: true });
-    await Bun.write(
-      join(tempDir, "src/api.ts"),
-      "const session = await getServerSession(authOptions);\n",
-    );
-
-    const findings = await scanForIssues(tempDir, "next");
-    expect(findings.some((f) => f.message.includes("getServerSession"))).toBe(true);
-  });
-
-  test("detects Firebase Auth import", async () => {
-    await mkdir(join(tempDir, "src"), { recursive: true });
-    await Bun.write(
-      join(tempDir, "src/auth.ts"),
-      'import { signInWithPopup } from "firebase/auth";\n',
-    );
-
-    const findings = await scanForIssues(tempDir, "react");
-    expect(findings.some((f) => f.message.includes("Firebase Auth"))).toBe(true);
-  });
-
-  test("detects Better Auth import", async () => {
-    await mkdir(join(tempDir, "src"), { recursive: true });
-    await Bun.write(join(tempDir, "src/auth.ts"), 'import { auth } from "better-auth";\n');
-
-    const findings = await scanForIssues(tempDir, "react");
-    expect(findings.some((f) => f.message.includes("Better Auth"))).toBe(true);
-  });
-
-  test("detects Better Auth import in Vue files", async () => {
-    await mkdir(join(tempDir, "src"), { recursive: true });
-    await Bun.write(join(tempDir, "src/auth.vue"), 'import { auth } from "better-auth";\n');
-
-    const findings = await scanForIssues(tempDir, "vue");
-    expect(findings.some((f) => f.message.includes("Better Auth"))).toBe(true);
-  });
-
-  test("detects Passport import", async () => {
-    await mkdir(join(tempDir, "src"), { recursive: true });
-    await Bun.write(join(tempDir, "src/auth.ts"), 'import passport from "passport";\n');
-
-    const findings = await scanForIssues(tempDir, "next");
-    expect(findings.some((f) => f.message.includes("Passport"))).toBe(true);
+    expect(findings).toEqual([
+      { file: "components/Login.vue", line: 1, message: "Supabase Auth import still in use" },
+      {
+        file: "config/keys.mjs",
+        line: 3,
+        message: "Hardcoded publishable key",
+        docsUrl: "https://clerk.com/docs/deployments/clerk-environment-variables",
+      },
+      {
+        file: "config/keys.mjs",
+        line: 2,
+        message: "Hardcoded secret key",
+        docsUrl: "https://clerk.com/docs/deployments/clerk-environment-variables",
+      },
+      { file: "lib/auth.ts", line: 1, message: "NextAuth import still in use" },
+      { file: "lib/auth.ts", line: 2, message: "NextAuth getServerSession() call still in use" },
+      { file: "pages/a.astro", line: 1, message: "Kinde import still in use" },
+      { file: "server.cjs", line: 1, message: "Passport import still in use" },
+    ]);
   });
 
   // `@workos-inc/node` alone also serves SSO and Directory Sync, so the code
   // names User Management, not the package.
   test("detects User Management through the WorkOS Node SDK", async () => {
-    await mkdir(join(tempDir, "src"), { recursive: true });
-    await Bun.write(
-      join(tempDir, "src/auth.ts"),
-      "const user = await workos.userManagement.authenticateWithCode({ code });\n",
+    const findings = await scan(
+      {
+        "src/auth.ts": "const user = await workos.userManagement.authenticateWithCode({ code });\n",
+      },
+      "next",
     );
-
-    const findings = await scanForIssues(tempDir, "next");
     expect(findings.map((f) => f.message)).toContain("WorkOS User Management still in use");
   });
 
   test("does not flag WorkOS SSO alone", async () => {
-    await mkdir(join(tempDir, "src"), { recursive: true });
-    await Bun.write(
-      join(tempDir, "src/auth.ts"),
-      "const { profile } = await workos.sso.getProfileAndToken({ code, clientId });\n",
+    const findings = await scan(
+      {
+        "src/auth.ts":
+          "const { profile } = await workos.sso.getProfileAndToken({ code, clientId });\n",
+      },
+      "next",
     );
-
-    const findings = await scanForIssues(tempDir, "next");
     expect(findings.some((f) => f.message.includes("WorkOS"))).toBe(false);
   });
 
-  test("returns correct line number", async () => {
-    await mkdir(join(tempDir, "src"), { recursive: true });
-    await Bun.write(
-      join(tempDir, "src/auth.ts"),
-      'const a = 1;\nconst b = 2;\nimport { auth } from "better-auth";\n',
+  test("skips Next.js-only scans for other frameworks", async () => {
+    const findings = await scan(
+      { "src/auth.ts": 'import NextAuth from "next-auth";\nawait getServerSession(opts);\n' },
+      "react",
     );
 
-    const findings = await scanForIssues(tempDir, "react");
-    const finding = findings.find((f) => f.message.includes("Better Auth"));
-    expect(finding).toBeDefined();
-    expect(finding!.line).toBe(3);
-  });
-
-  test("returns empty array when no issues found", async () => {
-    await mkdir(join(tempDir, "src"), { recursive: true });
-    await Bun.write(
-      join(tempDir, "src/app.ts"),
-      'import { ClerkProvider } from "@clerk/nextjs";\n',
-    );
-
-    const findings = await scanForIssues(tempDir, "next");
     expect(findings).toEqual([]);
   });
 
-  test("returns all findings without a cap", async () => {
-    await mkdir(join(tempDir, "src"), { recursive: true });
-    // Create 12 files with hardcoded keys
-    for (let i = 0; i < 12; i++) {
-      await Bun.write(join(tempDir, `src/file${i}.ts`), `CLERK_SECRET_KEY = sk_test_${i};`);
-    }
-
-    const findings = await scanForIssues(tempDir, "next");
-    expect(findings.length).toBe(12);
+  test.each([
+    ["Firebase Auth import still in use", "src/auth.ts", 'import { a } from "firebase/auth";\n'],
+    ["Better Auth import still in use", "src/auth.vue", BETTER_AUTH_IMPORT],
+    ["Auth0 import still in use", "src/auth.jsx", 'import { a } from "@auth0/auth0-react";\n'],
+    ["Hardcoded secret key", "src/env.js", "CLERK_SECRET_KEY = sk_test_abc123;"],
+  ])("reports %p", async (message, path, contents) => {
+    expect(messages(await scan({ [path]: contents }, "react"))).toEqual([message]);
   });
 
-  test("ignores node_modules", async () => {
-    await mkdir(join(tempDir, "node_modules/some-pkg"), { recursive: true });
-    await Bun.write(
-      join(tempDir, "node_modules/some-pkg/index.js"),
-      'import { auth } from "better-auth";\n',
+  test("reports the line of the match", async () => {
+    const findings = await scan(
+      { "src/auth.ts": `const a = 1;\nconst b = 2;\n${BETTER_AUTH_IMPORT}` },
+      "react",
     );
 
-    const findings = await scanForIssues(tempDir, "react");
-    expect(findings).toEqual([]);
+    expect(findings.map((finding) => finding.line)).toEqual([3]);
   });
 
-  test("ignores nested node_modules in monorepo", async () => {
-    await mkdir(join(tempDir, "packages/app/node_modules/dep"), { recursive: true });
-    await Bun.write(
-      join(tempDir, "packages/app/node_modules/dep/index.js"),
-      'import { auth } from "better-auth";\n',
+  test("returns every finding without a cap", async () => {
+    const files = Object.fromEntries(
+      Array.from({ length: 12 }, (_, i) => [`src/file${i}.ts`, `CLERK_SECRET_KEY = sk_test_${i};`]),
     );
 
-    const findings = await scanForIssues(tempDir, "react");
-    expect(findings).toEqual([]);
+    expect(await scan(files, "next")).toHaveLength(12);
   });
 
-  test("ignores .next directory", async () => {
-    await mkdir(join(tempDir, ".next/server"), { recursive: true });
-    await Bun.write(
-      join(tempDir, ".next/server/chunks.js"),
-      'import { auth } from "better-auth";\n',
+  test.each([
+    "node_modules/some-pkg/index.js",
+    "packages/app/node_modules/dep/index.js",
+    ".next/server/chunks.js",
+    "dist/out.js",
+    "build/out.js",
+    ".output/out.js",
+    ".nuxt/out.js",
+    ".git/hooks/pre-commit.js",
+    ".storybook/main.ts",
+    ".eslintrc.js",
+    "notes.md",
+    "Upper.TS",
+    "dir.ts/inner.txt",
+  ])("ignores %s", async (path) => {
+    expect(await scan({ [path]: BETTER_AUTH_IMPORT }, "react")).toEqual([]);
+  });
+
+  test("fails on a file it can't read, naming the file", async () => {
+    const exit = await inProject(
+      scanForIssues(CWD, "react"),
+      { "src/locked.ts": BETTER_AUTH_IMPORT },
+      ["src/locked.ts"],
     );
 
-    const findings = await scanForIssues(tempDir, "react");
-    expect(findings).toEqual([]);
+    expect(reportedFailureOf(exit).message).toContain(`${CWD}/src/locked.ts`);
+  });
+
+  test("does not follow symbolic links", async () => {
+    const platform = fakePlatform({
+      files: { [`${CWD}/real/auth.ts`]: BETTER_AUTH_IMPORT },
+      links: {
+        [`${CWD}/linked-dir`]: `${CWD}/real`,
+        [`${CWD}/linked.ts`]: `${CWD}/real/auth.ts`,
+        [`${CWD}/dangling.ts`]: `${CWD}/missing.ts`,
+      },
+    });
+    const exit = await runCommandEffect(scanForIssues(CWD, "react"), platform.layer, "human");
+
+    expect(Exit.isSuccess(exit) && exit.value.map((finding) => finding.file)).toEqual([
+      "real/auth.ts",
+    ]);
   });
 });

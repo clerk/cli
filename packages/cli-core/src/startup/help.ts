@@ -15,7 +15,7 @@ export interface Example {
  * error paths without a command context can render it. Returns `""` for an
  * empty list so callers can concatenate unconditionally.
  */
-export function formatExamplesBlock(examples: Example[]): string {
+export function formatExamplesBlock(examples: readonly Example[]): string {
   if (examples.length === 0) return "";
   const terms = examples.map((e) => `$ ${e.command}`);
   const termWidth = Math.max(...terms.map((t) => t.length));

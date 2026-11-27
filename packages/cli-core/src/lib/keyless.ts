@@ -1,16 +1,27 @@
+/**
+ * Keyless (accountless) applications on the Effect code path: creating one,
+ * writing its keys and the breadcrumb that lets `clerk auth login` claim it,
+ * and where `clerk open` finds an unclaimed application's claim link.
+ */
+
 import { join } from "node:path";
-import { mkdir, unlink } from "node:fs/promises";
-import { getBapiBaseUrl } from "./environment.ts";
-import { detectPublishableKeyName, detectSecretKeyName, detectEnvFile } from "./framework.ts";
-import { parseEnvFile, mergeEnvVars, serializeEnvFile } from "./dotenv.ts";
-import { BapiError } from "./errors.ts";
-import { loggedFetch } from "./fetch.ts";
-import { ensureGitignoreEntry } from "./git.ts";
-import { log } from "./log.ts";
+import { Clock, Context, Effect, FileSystem, Layer, Option, Schema } from "effect";
+import { HttpClientRequest } from "effect/http";
+import { Environment } from "./environment.ts";
+import {
+  BapiRequestError,
+  BapiResponseError,
+  BapiTimeoutError,
+  ProjectFileError,
+} from "./errors.ts";
+import { ClerkHttpClient, isOkStatus } from "./fetch.ts";
+import type { KeylessTemplate } from "../startup/keyless.ts";
+import { Git } from "./git.ts";
+import { Log } from "./log.ts";
+import { ProjectFiles } from "./project-files.ts";
 
 const BREADCRUMB_DIR = ".clerk";
 const BREADCRUMB_FILE = "keyless.json";
-const CREATE_TIMEOUT_MS = 15_000;
 
 /**
  * Where a Clerk SDK in keyless mode writes the app it created:
@@ -18,188 +29,250 @@ const CREATE_TIMEOUT_MS = 15_000;
  */
 export const SDK_KEYLESS_FILE = [".clerk", ".tmp", "keyless.json"];
 
-interface AccountlessAppResponse {
-  publishable_key: string;
-  secret_key: string;
-  claim_url: string;
-}
+const CREATE_TIMEOUT_SECONDS = 15;
 
-interface KeylessBreadcrumb {
-  claimToken: string;
-  createdAt: string;
-}
-
-function isKeylessBreadcrumb(value: unknown): value is KeylessBreadcrumb {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as KeylessBreadcrumb).claimToken === "string" &&
-    typeof (value as KeylessBreadcrumb).createdAt === "string"
-  );
-}
+// The keys are optional here so that `clerk init` can name the one Clerk
+// left out, rather than reporting an unreadable response.
+const AccountlessApp = Schema.Struct({
+  publishable_key: Schema.optional(Schema.String),
+  secret_key: Schema.optional(Schema.String),
+  // Optional as on main: without it the keys are still written, and init
+  // then warns that it couldn't record the claim.
+  claim_url: Schema.optional(Schema.String),
+});
 
 /**
- * Application shapes the accountless endpoint can pre-configure at creation
- * time — auth strategies, organizations, and billing are set server-side before
- * the first key is ever used.
+ * A newly created accountless application: its development keys, and where
+ * to claim it.
  */
-export const KEYLESS_TEMPLATES = ["b2b-saas", "b2c-saas", "native", "waitlist"] as const;
+export type AccountlessApp = typeof AccountlessApp.Type;
 
-export type KeylessTemplate = (typeof KEYLESS_TEMPLATES)[number];
+/**
+ * Development keys to write into a project's env file.
+ */
+export interface KeylessKeys {
+  readonly publishableKey: string;
+  readonly secretKey: string;
+}
 
-/** Creates an accountless Clerk application via the public BAPI endpoint. */
-export async function createAccountlessApp(
-  framework?: string,
-  template?: KeylessTemplate,
-): Promise<AccountlessAppResponse> {
-  const url = new URL("/v1/accountless_applications", getBapiBaseUrl());
+const KeylessBreadcrumbShape = Schema.Struct({
+  claimToken: Schema.String,
+  createdAt: Schema.String,
+});
 
-  const headers: Record<string, string> = {
-    "Content-Type": "application/x-www-form-urlencoded",
-    Accept: "application/json",
-    ...(framework && { "Clerk-Framework": framework }),
-  };
+/**
+ * The claim token a keyless project was started with.
+ */
+export type KeylessBreadcrumb = typeof KeylessBreadcrumbShape.Type;
 
-  const body = new URLSearchParams({ source: "cli", ...(template && { template }) });
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), CREATE_TIMEOUT_MS);
+/**
+ * Where an unclaimed keyless application can be claimed.
+ */
+export interface KeylessClaimDestination {
+  readonly url: string;
+  /**
+   * The file the claim link came from, for display.
+   */
+  readonly source: string;
+}
 
-  let response: Response;
-  try {
-    response = await loggedFetch(url, {
-      tag: "bapi",
-      method: "POST",
-      headers,
-      body: body.toString(),
-      signal: controller.signal,
+const JsonValue = Schema.fromJsonString(Schema.Unknown);
+const isKeylessBreadcrumb = Schema.is(KeylessBreadcrumbShape);
+
+/**
+ * The keyless breadcrumb in a project directory, and the claim link it (or the
+ * SDK's own keyless file) leads to. Reading never fails: an unreadable file
+ * reads as none, and clearing is idempotent.
+ */
+export class Keyless extends Context.Service<Keyless>()("clerk-cli/lib/Keyless", {
+  make: Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const log = yield* Log;
+    const environment = yield* Environment;
+    const files = yield* ProjectFiles;
+    const git = yield* Git;
+    const client = (yield* ClerkHttpClient).client("bapi");
+
+    const breadcrumbPath = (cwd: string) => join(cwd, BREADCRUMB_DIR, BREADCRUMB_FILE);
+
+    const clear = (cwd: string) =>
+      fs.remove(breadcrumbPath(cwd)).pipe(
+        Effect.andThen(log.debug("Cleared accountless breadcrumb")),
+        // idempotent
+        Effect.ignore,
+      );
+
+    const readJson = (cwd: string) =>
+      fs
+        .readFileString(breadcrumbPath(cwd))
+        .pipe(Effect.flatMap(Schema.decodeUnknownEffect(JsonValue)), Effect.option);
+
+    const peek = Effect.fn("Keyless.peek")(function* (cwd: string) {
+      return Option.filter(yield* readJson(cwd), isKeylessBreadcrumb);
     });
-  } finally {
-    clearTimeout(timer);
-  }
 
-  if (!response.ok) {
-    throw await BapiError.fromResponse(response);
-  }
+    const read = Effect.fn("Keyless.read")(function* (cwd: string) {
+      const data = yield* readJson(cwd);
+      if (Option.isNone(data)) return Option.none<KeylessBreadcrumb>();
+      if (isKeylessBreadcrumb(data.value)) return Option.some(data.value);
 
-  return response.json() as Promise<AccountlessAppResponse>;
-}
+      yield* log.warn("Keyless breadcrumb file has wrong shape; clearing it to allow fresh setup.");
+      yield* clear(cwd);
+      return Option.none<KeylessBreadcrumb>();
+    });
 
-export async function writeKeysToEnvFile(
-  cwd: string,
-  keys: { publishableKey: string; secretKey: string },
-): Promise<void> {
-  const [publishableKeyName, secretKeyName, envFile] = await Promise.all([
-    detectPublishableKeyName(cwd),
-    detectSecretKeyName(cwd),
-    detectEnvFile(cwd),
-  ]);
+    const write = Effect.fn("Keyless.write")(function* (cwd: string, claimToken: string) {
+      yield* git.ensureGitignoreEntry(cwd, `${BREADCRUMB_DIR}/`);
 
-  const targetFile = join(cwd, envFile);
-  const existingContent = await Bun.file(targetFile)
-    .text()
-    .catch(() => "");
+      const path = breadcrumbPath(cwd);
+      const breadcrumb: KeylessBreadcrumb = {
+        claimToken,
+        createdAt: new Date(yield* Clock.currentTimeMillis).toISOString(),
+      };
+      yield* fs.makeDirectory(join(cwd, BREADCRUMB_DIR), { recursive: true }).pipe(
+        Effect.andThen(fs.writeFileString(path, `${JSON.stringify(breadcrumb, null, 2)}\n`)),
+        Effect.mapError((cause) => new ProjectFileError({ path, cause })),
+      );
+      yield* log.debug(`Wrote accountless breadcrumb to ${BREADCRUMB_DIR}/${BREADCRUMB_FILE}`);
+    });
 
-  const merged = mergeEnvVars(parseEnvFile(existingContent), {
-    [publishableKeyName]: keys.publishableKey,
-    [secretKeyName]: keys.secretKey,
-  });
+    /**
+     * The SDK writes its own full `claimUrl` (already pointed at the right
+     * dashboard host) into this file. It's written by another process, so
+     * untrusted. The browser launcher on Windows runs `cmd /c start "" "<url>"`,
+     * so only https goes through, and only as the parsed URL's `href`, which
+     * percent-encodes quotes and spaces: no raw `"` can end the argument.
+     */
+    const readSdkClaimUrl = Effect.fn("Keyless.readSdkClaimUrl")(
+      function* (cwd: string) {
+        const path = join(cwd, ...SDK_KEYLESS_FILE);
+        if (!(yield* fs.exists(path))) return Option.none<string>();
+        const parsed = yield* fs
+          .readFileString(path)
+          .pipe(Effect.flatMap(Schema.decodeUnknownEffect(JsonValue)));
+        const claimUrl =
+          typeof parsed === "object" && parsed !== null && "claimUrl" in parsed
+            ? parsed.claimUrl
+            : undefined;
+        if (typeof claimUrl !== "string" || !claimUrl) return Option.none<string>();
+        const url = URL.parse(claimUrl);
+        if (url?.protocol !== "https:") {
+          yield* log.debug(`keyless: ignoring non-https claimUrl in ${SDK_KEYLESS_FILE.join("/")}`);
+          return Option.none<string>();
+        }
+        return Option.some(url.href);
+      },
+      // A half-written file during an SDK refresh isn't worth failing over.
+      Effect.orElseSucceed(() => Option.none<string>()),
+    );
 
-  await Bun.write(targetFile, serializeEnvFile(merged));
-  log.info(`Environment variables written to ${envFile}`);
-}
+    const claimDestination = Effect.fn("Keyless.claimDestination")(function* (cwd: string) {
+      const sdkClaimUrl = yield* readSdkClaimUrl(cwd);
+      if (Option.isSome(sdkClaimUrl)) {
+        return Option.some<KeylessClaimDestination>({
+          url: sdkClaimUrl.value,
+          source: SDK_KEYLESS_FILE.join("/"),
+        });
+      }
 
-export function parseClaimToken(claimUrl: string): string {
-  // WHATWG URL rejects bare relative paths without a base; use example.invalid (RFC 6761)
-  const base = claimUrl.startsWith("http") ? undefined : "https://example.invalid";
-  const token = new URL(claimUrl, base).searchParams.get("token");
-  if (!token) throw new Error(`No token parameter in claim URL: ${claimUrl}`);
-  return token;
-}
+      const breadcrumb = yield* read(cwd);
+      if (Option.isNone(breadcrumb)) return Option.none<KeylessClaimDestination>();
+      return Option.some<KeylessClaimDestination>({
+        url: environment.claimUrl(breadcrumb.value.claimToken),
+        source: `${BREADCRUMB_DIR}/${BREADCRUMB_FILE}`,
+      });
+    });
 
-/**
- * The claim URL a Clerk SDK in keyless mode wrote to `.clerk/.tmp/keyless.json`, already
- * pointed at the right dashboard host, when it is well-formed https. `clerk open` opens it,
- * and the `not_linked` advice recommends `clerk open` only when it exists.
- * `lib/keyless-target.ts` reads the same file, but only for its key pair.
- */
-export async function readSdkClaimUrl(cwd: string): Promise<string | undefined> {
-  const file = Bun.file(join(cwd, ...SDK_KEYLESS_FILE));
-  if (!(await file.exists())) return undefined;
+    // Debug logging lives in ClerkHttpClient; don't add it here.
+    const createAccountlessApp = Effect.fn("Keyless.createAccountlessApp")(function* (
+      framework?: string,
+      template?: KeylessTemplate,
+    ) {
+      const url = `${environment.bapiBaseUrl}/v1/accountless_applications`;
+      const request = HttpClientRequest.post(url).pipe(
+        HttpClientRequest.acceptJson,
+        HttpClientRequest.setHeaders(framework ? { "Clerk-Framework": framework } : {}),
+        HttpClientRequest.bodyUrlParams({ source: "cli", ...(template && { template }) }),
+      );
+      const response = yield* client.execute(request).pipe(
+        Effect.timeoutOrElse({
+          duration: `${CREATE_TIMEOUT_SECONDS} seconds`,
+          orElse: () => Effect.fail(new BapiTimeoutError({ url, seconds: CREATE_TIMEOUT_SECONDS })),
+        }),
+      );
+      const text = yield* response.text;
+      if (!isOkStatus(response)) {
+        return yield* new BapiRequestError({ status: response.status, body: text, url });
+      }
+      return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(AccountlessApp))(text).pipe(
+        Effect.mapError(
+          () => new BapiResponseError({ message: "Unexpected accountless application response." }),
+        ),
+      );
+    });
 
-  try {
-    const parsed = (await file.json()) as { claimUrl?: unknown };
-    const claimUrl = typeof parsed.claimUrl === "string" ? parsed.claimUrl : undefined;
-    if (!claimUrl) return undefined;
+    const writeKeys = Effect.fn("Keyless.writeKeys")(function* (cwd: string, keys: KeylessKeys) {
+      const envFile = yield* files.envFile(cwd);
+      yield* files.mergeEnvFile(join(cwd, envFile), {
+        [yield* files.publishableKeyName(cwd)]: keys.publishableKey,
+        [yield* files.secretKeyName(cwd)]: keys.secretKey,
+      });
+      yield* log.info(`Environment variables written to ${envFile}`);
+    });
 
-    // Written by another process, so untrusted input. The browser launcher on Windows runs
-    // `cmd /c start "" "<url>"`, so only https goes through, and only as the parsed URL's
-    // `href`, which percent-encodes quotes and spaces: no raw `"` can end the argument.
-    let url: URL | undefined;
-    try {
-      url = new URL(claimUrl);
-    } catch {
-      // fall through: not a URL at all
-    }
-    if (url?.protocol !== "https:") {
-      log.debug(`keyless: ignoring non-https claimUrl in ${SDK_KEYLESS_FILE.join("/")}`);
-      return undefined;
-    }
-    return url.href;
-  } catch {
-    // A half-written file during an SDK refresh isn't worth failing over.
-    return undefined;
-  }
-}
-
-function breadcrumbPath(cwd: string): string {
-  return join(cwd, BREADCRUMB_DIR, BREADCRUMB_FILE);
-}
-
-export async function writeKeylessBreadcrumb(cwd: string, claimToken: string): Promise<void> {
-  await ensureGitignoreEntry(cwd, BREADCRUMB_DIR + "/");
-  await mkdir(join(cwd, BREADCRUMB_DIR), { recursive: true });
-
-  const breadcrumb: KeylessBreadcrumb = {
-    claimToken,
-    createdAt: new Date().toISOString(),
-  };
-
-  await Bun.write(breadcrumbPath(cwd), JSON.stringify(breadcrumb, null, 2) + "\n");
-  log.debug(`Wrote accountless breadcrumb to ${BREADCRUMB_DIR}/${BREADCRUMB_FILE}`);
-}
-
-export async function readKeylessBreadcrumb(cwd: string): Promise<KeylessBreadcrumb | undefined> {
-  try {
-    const data: unknown = await Bun.file(breadcrumbPath(cwd)).json();
-    if (isKeylessBreadcrumb(data)) return data;
-    log.warn("Keyless breadcrumb file has wrong shape; clearing it to allow fresh setup.");
-    await clearKeylessBreadcrumb(cwd);
-    return undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Reads the breadcrumb with no side effects: no warning, and a malformed file
- * is left in place rather than cleared. For paths that only report state
- * (`doctor`) — repairing on read is `readKeylessBreadcrumb`'s job, and a
- * diagnostic command has no business changing the project it's diagnosing.
- */
-export async function peekKeylessBreadcrumb(cwd: string): Promise<KeylessBreadcrumb | undefined> {
-  try {
-    const data: unknown = await Bun.file(breadcrumbPath(cwd)).json();
-    return isKeylessBreadcrumb(data) ? data : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export async function clearKeylessBreadcrumb(cwd: string): Promise<void> {
-  try {
-    await unlink(breadcrumbPath(cwd));
-    log.debug("Cleared accountless breadcrumb");
-  } catch {
-    // idempotent
-  }
+    return {
+      /**
+       * Create an accountless application through BAPI's public endpoint,
+       * telling it which `framework` asked and which application `template`
+       * to pre-configure. Gives up after 15 seconds.
+       */
+      createAccountlessApp,
+      /**
+       * Merge `keys` into the env file the project's framework prefers, under
+       * the framework's key names.
+       */
+      writeKeys,
+      /**
+       * The breadcrumb in `cwd`. Missing or malformed JSON reads as `None`; a
+       * file of the wrong shape is cleared with a warning so a fresh setup can
+       * replace it.
+       */
+      read,
+      /**
+       * {@link read} with no side effects: no warning, and a file of the
+       * wrong shape is left in place. For paths that only report state
+       * (`doctor`), which must leave the project exactly as found.
+       */
+      peek,
+      /**
+       * Record `claimToken` as `cwd`'s breadcrumb, first making sure `.clerk/`
+       * is gitignored so the token is never committed.
+       */
+      write,
+      /**
+       * Remove the breadcrumb from `cwd`, if there is one.
+       */
+      clear,
+      /**
+       * The claim URL a Clerk SDK in keyless mode wrote to
+       * `.clerk/.tmp/keyless.json`, as its parsed `href`, when it is
+       * well-formed https. `clerk open` opens it, and the `not_linked` advice
+       * recommends `clerk open` only when it exists. Never fails.
+       */
+      sdkClaimUrl: readSdkClaimUrl,
+      /**
+       * The claim link for an unclaimed keyless application in `cwd`: the
+       * SDK's own `.clerk/.tmp/keyless.json` URL ({@link sdkClaimUrl}), else one rebuilt
+       * from the breadcrumb `clerk init --accountless` writes, on the active
+       * dashboard. `None` when neither has one.
+       */
+      claimDestination,
+    } as const;
+  }),
+}) {
+  static readonly layer: Layer.Layer<
+    Keyless,
+    never,
+    FileSystem.FileSystem | Log | Environment | ProjectFiles | ClerkHttpClient | Git
+  > = Layer.effect(this, this.make);
 }

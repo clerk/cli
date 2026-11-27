@@ -1,17 +1,20 @@
-import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import { Effect } from "effect";
+import type { ResolvedProfile } from "../../../lib/config.ts";
 import type { IOSApplication } from "../../../lib/plapi.ts";
 import { runIOSDoctorChecks } from "../../doctor/ios.ts";
-import type { DoctorContext } from "../../doctor/types.ts";
-import * as coordinator from "./coordinator.ts";
 import { doctor } from "./doctor.ts";
-import * as production from "./production.ts";
 import { auditProduction } from "./production.ts";
-import type { NativeAPI } from "./remote.ts";
+import {
+  ApiAnswer,
+  runNative,
+  type CommandRunner,
+  type NativeAPI,
+} from "./native-platform-test-helpers.ts";
+import { nativeProject, type NativeProject } from "./native-project-test-helpers.ts";
 import { createIOSFixture } from "./test-helpers.ts";
-import { inspectSelectedProject, type CommandRunner } from "./xcode.ts";
+import { inspectSelectedProject } from "./xcode.ts";
 
 const DEV = `pk_test_${btoa("clerk.example.test$")}`;
 const LIVE = `pk_live_${btoa("clerk.example.com$")}`;
@@ -32,14 +35,13 @@ interface Fixture {
   swift: string;
 }
 
-const xcode = spyOn(coordinator, "canSetUpXcode").mockReturnValue(true);
-afterAll(() => xcode.mockRestore());
-
+let project: NativeProject;
 let root: string;
 let state: Fixture;
 beforeEach(async () => {
-  root = await realpath(await mkdtemp(join(tmpdir(), "clerk-production-")));
-  await createIOSFixture(root, { clerkSDK: false, includeKey: false });
+  project = nativeProject();
+  root = project.root;
+  await createIOSFixture(root, { clerkSDK: false, includeKey: false }, project);
   state = {
     production: true,
     nativeEnabled: true,
@@ -47,9 +49,6 @@ beforeEach(async () => {
     release: {},
     swift: `Clerk.configure(publishableKey: "${LIVE}")`,
   };
-});
-afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
 });
 
 function registration(bundle: string, prefix = "ABCDE12345"): IOSApplication {
@@ -97,6 +96,7 @@ const api: NativeAPI = {
 
 // Synthetic resolved settings for the fixture's two configurations.
 const run: CommandRunner = async (command) => {
+  if (command[0] !== "xcodebuild") throw new Error(`${command[0]} is not scripted`);
   const configuration = command[command.indexOf("-configuration") + 1]!;
   return JSON.stringify([
     {
@@ -122,18 +122,26 @@ const run: CommandRunner = async (command) => {
   ]);
 };
 
+const dependencies = (overrides: Partial<NativeAPI> = {}) => ({
+  project,
+  run,
+  api: { ...api, ...overrides },
+});
+
 async function audit() {
-  await writeFile(join(root, "MyApp/MyAppApp.swift"), state.swift);
-  const inspection = await inspectSelectedProject(
-    { root, products: "core", minimumVersion: "1.0.0" },
-    run,
+  await project.write(join(root, "MyApp/MyAppApp.swift"), state.swift);
+  const checks = await runNative(
+    Effect.flatMap(
+      inspectSelectedProject({ root, products: "core", minimumVersion: "1.0.0" }),
+      (inspection) => auditProduction(inspection, { applicationId: "app_test" }),
+    ),
+    dependencies(),
   );
-  const checks = await auditProduction(inspection, { applicationId: "app_test" }, api);
   return Object.fromEntries(checks.map((check) => [check.name, check]));
 }
 
 async function withProductionDomain() {
-  await writeFile(
+  await project.write(
     join(root, "MyApp/MyApp.entitlements"),
     ENTITLEMENTS(["webcredentials:clerk.example.test", PRODUCTION_DOMAIN]),
   );
@@ -199,10 +207,12 @@ test.each([
     text: "only a Debug configuration",
   },
 ])("with only Debug inspected, $name is $status", async ({ unchecked, selected, status, text }) => {
-  const [check, ...rest] = await auditProduction(
-    inspectedOnlyDebug(unchecked),
-    { applicationId: "app_test", configurationSelected: selected },
-    api,
+  const [check, ...rest] = await runNative(
+    auditProduction(inspectedOnlyDebug(unchecked), {
+      applicationId: "app_test",
+      configurationSelected: selected,
+    }),
+    dependencies(),
   );
   expect(rest).toEqual([]);
   expect(check).toMatchObject({ name: "Production instance", status });
@@ -214,11 +224,9 @@ test("an unreadable production key has its own remedy", async () => {
     contexts: [{ selection: { configuration: "Release" }, settings: {} }],
     uncheckedConfigurations: [],
   } as unknown as Parameters<typeof auditProduction>[0];
-  const [check, ...rest] = await auditProduction(
-    releaseOnly,
-    { applicationId: "app_test" },
-    {
-      ...api,
+  const [check, ...rest] = await runNative(
+    auditProduction(releaseOnly, { applicationId: "app_test" }),
+    dependencies({
       async fetchApplication(id) {
         return {
           application_id: id,
@@ -231,7 +239,7 @@ test("an unreadable production key has its own remedy", async () => {
           ],
         };
       },
-    },
+    }),
   );
   expect(rest).toEqual([]);
   expect(check).toMatchObject({ name: "Production instance", status: "warn" });
@@ -239,24 +247,26 @@ test("an unreadable production key has its own remedy", async () => {
 });
 
 test("a failed production check points at retrying, not clerk init", async () => {
-  const audit = spyOn(production, "auditProduction").mockRejectedValue(new Error("offline"));
-  try {
-    const report = await doctor(
-      {
-        root,
-        products: "core",
-        minimumVersion: "1.0.0",
-        inspectOnly: true,
-        remote: { applicationId: "app_test" },
+  // Development discovery reads the application first; the production audit's read fails.
+  let reads = 0;
+  const report = await runNative(
+    doctor({
+      root,
+      products: "core",
+      minimumVersion: "1.0.0",
+      inspectOnly: true,
+      remote: { applicationId: "app_test" },
+    }),
+    dependencies({
+      async fetchApplication(id, options) {
+        if (++reads > 1) throw new ApiAnswer(503, "offline");
+        return api.fetchApplication(id, options);
       },
-      { api, run },
-    );
-    const check = report.checks.find((item) => item.name === "Production instance");
-    expect(check).toMatchObject({ status: "warn" });
-    expect(check?.remedy).toContain("Rerun clerk doctor");
-  } finally {
-    audit.mockRestore();
-  }
+    }),
+  );
+  const check = report.checks.find((item) => item.name === "Production instance");
+  expect(check).toMatchObject({ status: "warn" });
+  expect(check?.remedy).toContain("Rerun clerk doctor");
 });
 
 describe("production native registration", () => {
@@ -306,7 +316,10 @@ describe("production associated domain", () => {
   });
 
   test("reads Release's own entitlements file", async () => {
-    await writeFile(join(root, "MyApp/Release.entitlements"), ENTITLEMENTS([PRODUCTION_DOMAIN]));
+    await project.write(
+      join(root, "MyApp/Release.entitlements"),
+      ENTITLEMENTS([PRODUCTION_DOMAIN]),
+    );
     state.release = { CODE_SIGN_ENTITLEMENTS: "MyApp/Release.entitlements" };
     expect((await audit())["Production associated domain: Release"]?.status).toBe("pass");
   });
@@ -324,7 +337,7 @@ describe("production associated domain", () => {
     },
     { name: "still warns when the setting is unset", host: undefined, status: "warn" },
   ])("$name", async ({ host, status }) => {
-    await writeFile(
+    await project.write(
       join(root, "MyApp/MyApp.entitlements"),
       ENTITLEMENTS(["webcredentials:$(CLERK_FAPI_HOST)"]),
     );
@@ -368,7 +381,7 @@ describe("production publishable key", () => {
   });
 
   test("follows an Info.plist entry to Release's build setting", async () => {
-    await writeFile(
+    await project.write(
       join(root, "MyApp/Info.plist"),
       `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>ClerkPublishableKey</key><string>$(CLERK_PUBLISHABLE_KEY)</string></dict></plist>\n`,
     );
@@ -383,16 +396,16 @@ describe("production publishable key", () => {
 });
 
 test("doctor appends the production checks after the development ones", async () => {
-  await writeFile(join(root, "MyApp/MyAppApp.swift"), state.swift);
-  const report = await doctor(
-    {
+  await project.write(join(root, "MyApp/MyAppApp.swift"), state.swift);
+  const report = await runNative(
+    doctor({
       root,
       products: "core",
       minimumVersion: "1.0.0",
       inspectOnly: true,
       remote: { applicationId: "app_test" },
-    },
-    { api, run },
+    }),
+    dependencies(),
   );
   const names = report.checks.map((check) => check.name);
   expect(names.slice(-3)).toEqual([
@@ -404,18 +417,18 @@ test("doctor appends the production checks after the development ones", async ()
 });
 
 test("doctor doesn't carry a development prefix that differs from the signing team to production", async () => {
-  await writeFile(join(root, "MyApp/MyAppApp.swift"), state.swift);
+  await project.write(join(root, "MyApp/MyAppApp.swift"), state.swift);
   state.devPrefix = "OLDTEAM123";
   state.registrations = [];
-  const report = await doctor(
-    {
+  const report = await runNative(
+    doctor({
       root,
       products: "core",
       minimumVersion: "1.0.0",
       inspectOnly: true,
       remote: { applicationId: "app_test" },
-    },
-    { api, run },
+    }),
+    dependencies(),
   );
   expect(report.checks.find((check) => check.name === "App ID Prefix")?.status).toBe("warn");
   const production = report.checks.find((check) => check.name === "Production native registration");
@@ -425,7 +438,7 @@ test("doctor doesn't carry a development prefix that differs from the signing te
 });
 
 test("doctor warns when production's own registration differs from the signing team", async () => {
-  await writeFile(join(root, "MyApp/MyAppApp.swift"), state.swift);
+  await project.write(join(root, "MyApp/MyAppApp.swift"), state.swift);
   state.devPrefix = "OLDTEAM123";
   state.registrations = [registration("com.example.MyApp", "PRODTEAM12")];
   const options = {
@@ -435,7 +448,7 @@ test("doctor warns when production's own registration differs from the signing t
     inspectOnly: true,
     remote: { applicationId: "app_test" },
   };
-  const report = await doctor(options, { api, run });
+  const report = await runNative(doctor(options), dependencies());
   const check = report.checks.find((check) => check.name === "Production App ID Prefix");
   expect(check?.status).toBe("warn");
   expect(check?.message).toContain(
@@ -448,7 +461,7 @@ test("doctor warns when production's own registration differs from the signing t
 
   // A production registration that matches the signing team passes, as before.
   state.registrations = [registration("com.example.MyApp")];
-  const matched = await doctor(options, { api, run });
+  const matched = await runNative(doctor(options), dependencies());
   expect(matched.checks.some((check) => check.name === "Production App ID Prefix")).toBe(false);
   expect(
     matched.checks.find((check) => check.name === "Production native registration")?.status,
@@ -456,22 +469,23 @@ test("doctor warns when production's own registration differs from the signing t
 });
 
 test("on macOS, doctor checks production against the signing team when the development prefix is stale", async () => {
-  await rm(root, { recursive: true, force: true });
-  await createIOSFixture(root, { platform: "macos", clerkSDK: false, includeKey: false });
-  await writeFile(join(root, "MyApp/MyAppApp.swift"), state.swift);
+  project = nativeProject();
+  root = project.root;
+  await createIOSFixture(root, { platform: "macos", clerkSDK: false, includeKey: false }, project);
+  await project.write(join(root, "MyApp/MyAppApp.swift"), state.swift);
   state.platform = "macos";
   state.devPrefix = "DEVTEAM123";
   state.registrations = [registration("com.example.MyApp", "PRODTEAM12")];
-  const report = await doctor(
-    {
+  const report = await runNative(
+    doctor({
       root,
       products: "core",
       minimumVersion: "1.0.0",
       inspectOnly: true,
       // Passing the stale prefix doesn't confirm it on a Mac.
       remote: { applicationId: "app_test", appIdPrefix: "DEVTEAM123" },
-    },
-    { api, run },
+    }),
+    dependencies(),
   );
   expect(report.checks.find((check) => check.name === "App ID Prefix")?.status).toBe("warn");
   expect(
@@ -479,15 +493,15 @@ test("on macOS, doctor checks production against the signing team when the devel
   ).toBe("warn");
 
   state.registrations = [registration("com.example.MyApp", "ABCDE12345")];
-  const fixed = await doctor(
-    {
+  const fixed = await runNative(
+    doctor({
       root,
       products: "core",
       minimumVersion: "1.0.0",
       inspectOnly: true,
       remote: { applicationId: "app_test" },
-    },
-    { api, run },
+    }),
+    dependencies(),
   );
   expect(
     fixed.checks.find((check) => check.name === "Production native registration")?.status,
@@ -495,31 +509,26 @@ test("on macOS, doctor checks production against the signing team when the devel
 });
 
 test("clerk doctor gives the App ID Prefix warning its own remedy and takes --app-id-prefix", async () => {
-  await writeFile(join(root, "MyApp/MyAppApp.swift"), state.swift);
+  await project.write(join(root, "MyApp/MyAppApp.swift"), state.swift);
   state.devPrefix = "LEGACY1234";
-  const ctx = {
-    getProfile: async () => ({ profile: { appId: "app_test" } }),
-  } as unknown as DoctorContext;
-  const warned = await runIOSDoctorChecks(ctx, { root }, { api, run });
+  const profile = { profile: { appId: "app_test" } } as unknown as ResolvedProfile;
+  const warned = await runNative(runIOSDoctorChecks(profile, { root }), dependencies());
   expect(warned.find((result) => result.name === "App ID Prefix")).toMatchObject({
     status: "warn",
     remedy: expect.stringContaining("rerun with --app-id-prefix LEGACY1234 to confirm it"),
   });
-  const confirmed = await runIOSDoctorChecks(
-    ctx,
-    { root, appIdPrefix: "LEGACY1234" },
-    { api, run },
+  const confirmed = await runNative(
+    runIOSDoctorChecks(profile, { root, appIdPrefix: "LEGACY1234" }),
+    dependencies(),
   );
   expect(confirmed.some((result) => result.name === "App ID Prefix")).toBe(false);
   expect(confirmed.find((result) => result.name === "Native identity")?.status).toBe("pass");
 });
 
 test("clerk doctor shows each production check's own remedy, not clerk init's", async () => {
-  await writeFile(join(root, "MyApp/MyAppApp.swift"), state.swift);
-  const ctx = {
-    getProfile: async () => ({ profile: { appId: "app_test" } }),
-  } as unknown as DoctorContext;
-  const results = await runIOSDoctorChecks(ctx, { root }, { api, run });
+  await project.write(join(root, "MyApp/MyAppApp.swift"), state.swift);
+  const profile = { profile: { appId: "app_test" } } as unknown as ResolvedProfile;
+  const results = await runNative(runIOSDoctorChecks(profile, { root }), dependencies());
   const domain = results.find((result) => result.name === "Production associated domain: Release");
   expect(domain?.status).toBe("warn");
   expect(domain?.remedy).toContain("Associated Domains for Release");

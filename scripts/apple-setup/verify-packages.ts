@@ -10,9 +10,15 @@ import {
   prepareSetup,
   applySetup,
 } from "../../packages/cli-core/src/commands/init/ios/workflow.ts";
-import { inspectSelectedProject } from "../../packages/cli-core/src/commands/init/ios/xcode.ts";
-import { compatibleXcode } from "../../packages/cli-core/src/commands/init/ios/xcode-tools.ts";
-import type { NativeAPI } from "../../packages/cli-core/src/commands/init/ios/remote.ts";
+import { Effect } from "effect";
+import {
+  inspectSelectedProject,
+  Xcode,
+} from "../../packages/cli-core/src/commands/init/ios/xcode.ts";
+import {
+  runOnHost,
+  type NativeAPI,
+} from "../../packages/cli-core/src/commands/init/ios/native-platform-test-helpers.ts";
 
 // Actual Xcode package resolution in disposable fixtures; no real Clerk API calls.
 for (const platform of ["ios", "macos"] as const)
@@ -72,19 +78,19 @@ for (const platform of ["ios", "macos"] as const)
         signInUI: true,
         capabilities: true,
         remote: { applicationId: "app_fixture" },
-        progress: (message: string) => console.log(`${format}: ${message}`),
+        progress: (message: string) => Effect.sync(() => console.log(`${format}: ${message}`)),
       };
-      const preview = await prepareSetup(options, { api });
+      const preview = await runOnHost(prepareSetup(options), { api });
       if (
         preview.discovery?.bundleSource !== "xcode" ||
         preview.discovery.prefixSource !== "clerk-registration"
       )
         throw new Error("Identity discovery did not complete");
       if (preview.starter?.actions.length !== 2) throw new Error("Starter recipe unavailable");
-      const result = await applySetup(preview, { api });
+      const result = await runOnHost(applySetup(preview), { api });
       if (result.packages !== "resolved" || result.remote !== "verified")
         throw new Error(result.message ?? "Setup failed");
-      const after = await inspectSelectedProject({ ...options, resolvePackages: false });
+      const after = await runOnHost(inspectSelectedProject({ ...options, resolvePackages: false }));
       if (result.capabilities.status !== "configured")
         throw new Error(
           `Nested project capabilities were not configured: ${preview.capabilities?.reason}`,
@@ -101,7 +107,9 @@ for (const platform of ["ios", "macos"] as const)
       );
       if (!lock.pins.some((pin: { identity: string }) => pin.identity === "clerk-ios"))
         throw new Error("Clerk is not in Package.resolved");
-      const developerDir = await compatibleXcode(format === "xcproj" ? 27 : 1);
+      const developerDir = await runOnHost(
+        Xcode.use((xcode) => xcode.developerDirectory(format === "xcproj" ? 27 : 1)),
+      );
       const buildLog = `/tmp/clerk-setup-build-${platform}-${format}.log`;
       const child = Bun.spawn(
         [

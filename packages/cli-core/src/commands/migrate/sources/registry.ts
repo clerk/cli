@@ -6,19 +6,18 @@
  *
  * To add a platform: create `sources/<platform>.ts` exporting a `SourceEntry`,
  * then add it to the array below.
+ *
+ * Kept free of Effect: shell completion and the `migrate` registrant read this
+ * registry at startup. Resolving a `--source` path, which loads the user's
+ * file, is `resolveSource` in `resolve.ts`.
  */
 
-import { createHash } from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
-import { throwUsageError } from "../../../lib/errors.ts";
 import type { SourceEntry } from "../types.ts";
 import auth0Source from "./auth0.ts";
 import authjsSource from "./authjs.ts";
 import betterAuthSource from "./betterauth.ts";
 import clerkSource from "./clerk.ts";
 import firebaseSource from "./firebase.ts";
-import { loadCustomSource } from "./load-custom.ts";
 import supabaseSource from "./supabase.ts";
 import workosSource from "./workos.ts";
 
@@ -31,6 +30,10 @@ export const sources: SourceEntry[] = [
   supabaseSource,
   workosSource,
 ];
+
+/** How to write a source: the custom-source migration guide. */
+export const CUSTOM_SOURCES_URL =
+  "https://clerk.com/docs/guides/development/migrating/custom-source";
 
 export const ACCOUNT_LINKING_URL =
   "https://clerk.com/docs/guides/configure/auth-strategies/social-connections/account-linking";
@@ -91,46 +94,12 @@ export function getSource(key: string): SourceEntry {
   return source;
 }
 
+/** The built-in source `--source` names, or `undefined` for an unknown key. */
+export function findSource(value: string): SourceEntry | undefined {
+  return sources.find((candidate) => candidate.key === value);
+}
+
 /** A `--source` value that names a file rather than a built-in key. */
 export function isSourcePath(value: string): boolean {
   return /^(\.\.?\/|\/)/.test(value) || /\.(ts|js|mjs)$/.test(value);
-}
-
-/** A resolved `--source`: its key, and for a custom one, the file's content hash. */
-export type ResolvedSource = { key: string; entry: SourceEntry; path?: string; hash?: string };
-
-/**
- * Resolves `--source`: a built-in key, or a path to a source you wrote.
- *
- * A custom source is keyed by a hash of its file as well as its key, so an
- * edited source is a different source when a re-run decides whether to
- * continue an earlier import.
- *
- * @throws UsageError for an unknown key, listing the valid ones.
- */
-export async function resolveSource(value: string): Promise<ResolvedSource> {
-  if (isSourcePath(value)) {
-    const resolved = path.resolve(process.cwd(), value);
-    // Hashed first, and loaded by that hash: the record names the very code
-    // that maps the users, even if the file was edited since a last load.
-    // Only a file: loadCustomSource reports a missing path or a directory.
-    const hash = fs.statSync(resolved, { throwIfNoEntry: false })?.isFile()
-      ? createHash("sha256").update(fs.readFileSync(resolved)).digest("hex")
-      : undefined;
-    const entry = await loadCustomSource(value, sourceKeys(), hash);
-    registerCustomSource(entry);
-    return { key: entry.key, entry, path: resolved, hash };
-  }
-
-  const entry = sources.find((candidate) => candidate.key === value);
-  if (!entry) {
-    throwUsageError(
-      `Unknown source "${value}". Valid sources: ${sourceKeys().join(", ")}.\n` +
-        "For a platform with no built-in, pass the path to a source you wrote, e.g. --source ./my-source.ts.",
-      undefined,
-      undefined,
-      [{ command: "clerk migrate sources", description: "List the built-in sources" }],
-    );
-  }
-  return { key: entry.key, entry };
 }

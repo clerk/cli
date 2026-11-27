@@ -1,394 +1,412 @@
-import { test, expect, describe, beforeEach, afterEach, mock, spyOn } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { captureTelemetryPayload, useCaptureLog } from "../../test/lib/stubs.ts";
-import { BapiError, CliError, ERROR_CODE, EXIT_CODE, UserAbortError } from "../../lib/errors.ts";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Exit } from "effect";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import { failureOf, jsonResponse } from "../../test/lib/platform.ts";
+import { captureTelemetryPayload, captureUi, useCaptureLog } from "../../test/lib/stubs.ts";
+import {
+  DEV_INSTANCE,
+  FAPI_HOST,
+  isRequest,
+  LINKED_PROFILE,
+  PROD_INSTANCE,
+  USERS_CONFIG_DIR,
+  USERS_CWD,
+  usersPlatform,
+  type UsersPlatformOptions,
+} from "../../test/lib/users.ts";
+import { _resetMode } from "../../startup/mode.ts";
+import { _setConfigDir } from "../../startup/config.ts";
+import { ERROR_CODE } from "../../startup/errors.ts";
+import { UsageError, UserAbortError } from "../../lib/errors.ts";
+import { type CreateUserOptions, usersCreateProgram } from "./create.ts";
 
-const mockResolveBapiSecretKey = mock();
-const mockHandleBapiError = mock((_error: unknown) => false);
-mock.module("../../lib/bapi-command.ts", () => ({
-  resolveBapiSecretKey: (...args: unknown[]) => mockResolveBapiSecretKey(...args),
-  handleBapiError: (error: unknown) => mockHandleBapiError(error),
-}));
+const CREATED = { id: "user_2", first_name: "Alice" };
 
-const mockBapiRequest = mock();
-mock.module("../../lib/bapi.ts", () => ({
-  bapiRequest: (...args: unknown[]) => mockBapiRequest(...args),
-}));
+const linked: UsersPlatformOptions = {
+  profiles: { [USERS_CWD]: LINKED_PROFILE },
+  apps: { app_linked: [DEV_INSTANCE] },
+};
 
-const mockIsAgent = mock();
-mock.module("../../startup/mode.ts", () => ({
-  isAgent: (...args: unknown[]) => mockIsAgent(...args),
-  isHuman: (...args: unknown[]) => !mockIsAgent(...args),
-  setMode: () => {},
-  getMode: () => "human",
-}));
+function setup(platformOptions: UsersPlatformOptions = {}) {
+  const platform = usersPlatform({
+    ...linked,
+    created: () => jsonResponse(CREATED),
+    ...platformOptions,
+  });
+  const run = (options: CreateUserOptions, mode: "human" | "agent" = "human") =>
+    runCommandEffect(usersCreateProgram({ cwd: USERS_CWD, ...options }), platform.layer, mode);
+  const creates = () => platform.requests.filter(isRequest("POST", "/v1/users"));
+  return { run, platform, creates };
+}
 
-const mockRunCreateWizard = mock();
-mock.module("./create-wizard.ts", () => ({
-  runCreateWizard: (...args: unknown[]) => mockRunCreateWizard(...args),
-}));
-
-const mockConfirm = mock();
-mock.module("../../lib/prompts.ts", () => ({
-  confirm: (...args: unknown[]) => mockConfirm(...args),
-}));
-
-mock.module("../../lib/spinner.ts", () => ({
-  intro: () => {},
-  outro: () => {},
-  pausedOutro: () => {},
-  bar: () => {},
-  withSpinner: async (_msg: string, fn: () => Promise<unknown>) => fn(),
-}));
-
-const { create } = await import("./create.ts");
-const { _setConfigDir } = await import("../../lib/config.ts");
+const settings = (attributes: Record<string, { enabled: boolean; required: boolean }>) => ({
+  attributes,
+});
 
 describe("users create", () => {
-  let logSpy: ReturnType<typeof spyOn>;
-  let errorSpy: ReturnType<typeof spyOn>;
   const captured = useCaptureLog();
+  let ui: ReturnType<typeof captureUi>;
 
   beforeEach(() => {
-    mockIsAgent.mockReturnValue(false);
-    mockResolveBapiSecretKey.mockResolvedValue("sk_test_123");
-    mockRunCreateWizard.mockResolvedValue({ fields: {}, targeting: {} });
-    mockConfirm.mockResolvedValue(true);
-    mockBapiRequest.mockResolvedValue({
-      status: 200,
-      headers: new Headers(),
-      body: { id: "user_123" },
-      rawBody: JSON.stringify({ id: "user_123" }),
-    });
-    logSpy = spyOn(console, "log").mockImplementation(() => {});
-    errorSpy = spyOn(console, "error").mockImplementation(() => {});
+    _setConfigDir(USERS_CONFIG_DIR);
+    ui = captureUi();
+    ui.install();
   });
 
   afterEach(() => {
+    ui.teardown();
+    _setConfigDir(undefined);
+    _resetMode();
     process.exitCode = 0;
-    mockResolveBapiSecretKey.mockReset();
-    mockHandleBapiError.mockReset();
-    mockHandleBapiError.mockImplementation(() => false);
-    mockBapiRequest.mockReset();
-    mockIsAgent.mockReset();
-    mockRunCreateWizard.mockReset();
-    mockConfirm.mockReset();
-    logSpy.mockRestore();
-    errorSpy.mockRestore();
   });
 
-  function runCreate(options: Parameters<typeof create>[0]) {
-    return create(options);
-  }
+  test("creates the user with curated flags overriding the raw payload", async () => {
+    const { run, creates } = setup();
 
-  test("curated flags override conflicting JSON payload fields and forward targeting to the secret key resolver", async () => {
-    await runCreate({
-      app: "app_123",
-      data: '{"first_name":"Json","email_address":["json@example.com"]}',
-      secretKey: "sk_test_override",
-      email: "flag@example.com",
+    const exit = await run({
+      data: '{"first_name":"Json","skip_password_requirement":true}',
       firstName: "Flag",
+      email: "alice@example.com",
       yes: true,
     });
 
-    expect(mockResolveBapiSecretKey).toHaveBeenCalledWith({
-      secretKey: "sk_test_override",
-      app: "app_123",
-      instance: undefined,
-    });
-    expect(mockBapiRequest).toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: "POST",
-        path: "/users",
-        secretKey: "sk_test_123",
-      }),
-    );
-    expect(JSON.parse(mockBapiRequest.mock.calls[0]?.[0]?.body)).toEqual({
+    expect(exit).toEqual(Exit.succeed(undefined));
+    expect(creates()[0]!.headers.authorization).toBe("Bearer sk_test_dev");
+    expect(JSON.parse(creates()[0]!.body)).toEqual({
       first_name: "Flag",
-      email_address: ["flag@example.com"],
-    });
-  });
-
-  test("fails with a usage error when no input source is provided", async () => {
-    const error = await runCreate({
-      app: "app_123",
-      yes: true,
-    }).catch((error_) => error_);
-
-    expect(error).toBeInstanceOf(CliError);
-    expect(error.code).toBe(ERROR_CODE.USAGE_ERROR);
-    expect(error.exitCode).toBe(EXIT_CODE.USAGE);
-    expect(error.message).toContain("No input provided");
-    expect(mockResolveBapiSecretKey).not.toHaveBeenCalled();
-    expect(mockBapiRequest).not.toHaveBeenCalled();
-  });
-
-  test("dry-run redacts sensitive preview fields without calling BAPI", async () => {
-    await runCreate({
-      app: "app_123",
-      email: "alice@example.com",
-      password: "Password123!",
-      dryRun: true,
-    });
-
-    expect(captured.err).toContain("[dry-run] POST /v1/users");
-    // Dry-run preview now renders to stderr (with gutter); stdout stays clean.
-    const previewMatch = captured.err.match(/\{[\s\S]*\}/);
-    expect(previewMatch).not.toBeNull();
-    expect(JSON.parse(previewMatch![0])).toEqual({
+      skip_password_requirement: true,
       email_address: ["alice@example.com"],
-      password: "[REDACTED]",
     });
-    expect(mockResolveBapiSecretKey).not.toHaveBeenCalled();
-    expect(mockBapiRequest).not.toHaveBeenCalled();
   });
 
-  test("prints a terse success message to stderr with no stdout body in human mode", async () => {
-    await runCreate({
-      app: "app_123",
-      email: "alice@example.com",
-      yes: true,
-    });
+  test("reports the new user on stderr and points at `clerk users open`", async () => {
+    const { run } = setup();
+
+    await run({ email: "alice@example.com", yes: true });
 
     expect(captured.out).toBe("");
-    expect(captured.err).toContain("Created user");
-    expect(captured.err).toContain("user_123");
-    expect(captured.err).not.toContain('"id"');
+    expect(captured.err).toContain("Created user user_2");
+    expect(ui.out).toContain("Creating user");
+    expect(ui.out).toContain("clerk users open user_2");
   });
 
-  test("prints response JSON to stdout when --json output is requested", async () => {
-    await runCreate({
-      app: "app_123",
-      email: "alice@example.com",
-      json: true,
-      yes: true,
-    });
+  test.each([
+    { label: "--json", options: { json: true }, mode: "human" as const },
+    { label: "agent mode", options: {}, mode: "agent" as const },
+  ])("prints the response body to stdout with $label", async ({ options, mode }) => {
+    const { run } = setup();
 
-    expect(JSON.parse(captured.out)).toEqual({ id: "user_123" });
+    await run({ email: "alice@example.com", yes: true, ...options }, mode);
+
+    expect(JSON.parse(captured.out)).toEqual(CREATED);
     expect(captured.err).not.toContain("Created user");
   });
 
-  test("prints response JSON to stdout in agent mode", async () => {
-    mockIsAgent.mockReturnValue(true);
+  test("fails with a usage error and never prompts without input in agent mode", async () => {
+    const { run, platform, creates } = setup();
 
-    await runCreate({
-      app: "app_123",
+    const exit = await run({}, "agent");
+
+    const error = failureOf(exit);
+    expect(error).toBeInstanceOf(UsageError);
+    expect((error as UsageError).message).toContain("No input provided");
+    expect(platform.prompted).toEqual([]);
+    expect(creates()).toHaveLength(0);
+  });
+
+  test("--dry-run previews a redacted payload without resolving a key or calling BAPI", async () => {
+    const { run, platform } = setup();
+
+    const exit = await run({
       email: "alice@example.com",
-      yes: true,
-    });
-
-    expect(JSON.parse(captured.out)).toEqual({ id: "user_123" });
-    expect(captured.err).not.toContain("Created user");
-  });
-
-  test("prints raw BAPI validation errors to stdout for machine use", async () => {
-    mockHandleBapiError.mockImplementation((error: unknown) => error instanceof BapiError);
-    mockBapiRequest.mockRejectedValue(
-      BapiError.fromBody(
-        422,
-        JSON.stringify({
-          errors: [
-            {
-              code: "form_param_missing",
-              message: "email_address is required",
-            },
-          ],
-        }),
-        new Headers(),
-      ),
-    );
-    mockIsAgent.mockReturnValue(true);
-
-    await runCreate({
-      app: "app_123",
-      email: "alice@example.com",
-      yes: true,
-    });
-
-    expect(process.exitCode).toBe(1);
-    expect(JSON.parse(captured.out)).toEqual({
-      errors: [
-        {
-          code: "form_param_missing",
-          message: "email_address is required",
-        },
-      ],
-    });
-    expect(captured.err).not.toContain("Created user");
-  });
-
-  test("invokes the wizard when no flags + human + no data", async () => {
-    mockIsAgent.mockReturnValue(false);
-    mockRunCreateWizard.mockResolvedValue({
-      fields: { email: "alice@example.com" },
-      targeting: {},
-    });
-    await runCreate({ yes: true });
-    expect(mockRunCreateWizard).toHaveBeenCalledWith({
-      app: undefined,
-      instance: undefined,
-      secretKey: undefined,
-    });
-    expect(mockBapiRequest).toHaveBeenCalled();
-  });
-
-  test("forwards wizard-resolved targeting to the secret key resolver", async () => {
-    mockIsAgent.mockReturnValue(false);
-    mockRunCreateWizard.mockResolvedValue({
-      fields: { email: "alice@example.com", password: "Password123" },
-      targeting: {
-        app: "app_picked",
-        instance: "ins_dev",
-        secretKey: "sk_test_picked",
-      },
-    });
-
-    await runCreate({ yes: true });
-
-    expect(mockResolveBapiSecretKey).toHaveBeenCalledWith({
-      secretKey: "sk_test_picked",
-      app: "app_picked",
-      instance: "ins_dev",
-    });
-    expect(mockBapiRequest).toHaveBeenCalled();
-  });
-
-  test("agent mode without input throws a structured usage error and never prompts", async () => {
-    mockIsAgent.mockReturnValue(true);
-
-    const error = await runCreate({}).catch((caught) => caught);
-
-    expect(error).toBeInstanceOf(CliError);
-    expect(error.code).toBe(ERROR_CODE.USAGE_ERROR);
-    expect(error.exitCode).toBe(EXIT_CODE.USAGE);
-    expect(error.message).toContain("No input provided");
-    expect(error.message).toContain("--email alice@example.com");
-    expect(error.message).toContain("-d '{");
-    expect(error.message).toContain("--file user.json");
-    expect(mockRunCreateWizard).not.toHaveBeenCalled();
-    expect(mockResolveBapiSecretKey).not.toHaveBeenCalled();
-    expect(mockBapiRequest).not.toHaveBeenCalled();
-  });
-
-  test("confirms before creating in human mode and redacts sensitive preview fields", async () => {
-    await runCreate({
-      app: "app_123",
-      email: "alice@example.com",
-      password: "Password123!",
-    });
-
-    expect(mockConfirm).toHaveBeenCalledWith({ message: "Proceed?" });
-    expect(captured.err).toContain("About to POST /v1/users");
-    expect(captured.err).toContain("[REDACTED]");
-    expect(captured.err).not.toContain("Password123!");
-    expect(mockBapiRequest).toHaveBeenCalled();
-  });
-
-  test("aborts without calling BAPI when the confirmation is declined", async () => {
-    mockConfirm.mockResolvedValue(false);
-
-    const error = await runCreate({
-      app: "app_123",
-      email: "alice@example.com",
-    }).catch((caught) => caught);
-
-    expect(error).toBeInstanceOf(UserAbortError);
-    expect(mockBapiRequest).not.toHaveBeenCalled();
-  });
-
-  test("skips the confirmation when --yes is passed", async () => {
-    await runCreate({
-      app: "app_123",
-      email: "alice@example.com",
-      yes: true,
-    });
-
-    expect(mockConfirm).not.toHaveBeenCalled();
-    expect(mockBapiRequest).toHaveBeenCalled();
-  });
-
-  test("never confirms in agent mode, with or without --yes", async () => {
-    mockIsAgent.mockReturnValue(true);
-
-    await runCreate({
-      app: "app_123",
-      email: "alice@example.com",
-    });
-
-    expect(mockConfirm).not.toHaveBeenCalled();
-    expect(mockBapiRequest).toHaveBeenCalled();
-  });
-
-  test("does not confirm on --dry-run", async () => {
-    await runCreate({
-      app: "app_123",
-      email: "alice@example.com",
+      password: "Sup3rSecret!",
+      data: '{"private_metadata":{"tier":"gold"}}',
       dryRun: true,
     });
 
-    expect(mockConfirm).not.toHaveBeenCalled();
-    expect(mockBapiRequest).not.toHaveBeenCalled();
+    expect(exit).toEqual(Exit.succeed(undefined));
+    expect(captured.err).toContain("[dry-run] POST /v1/users");
+    expect(captured.err).toContain('"alice@example.com"');
+    expect(captured.err).toContain('"password": "[REDACTED]"');
+    expect(captured.err).toContain('"private_metadata": "[REDACTED]"');
+    expect(captured.err).not.toContain("Sup3rSecret!");
+    expect(captured.out).toBe("");
+    expect(platform.requests).toHaveLength(0);
   });
 
-  // The BAPI error is caught to print Clerk's error body, so the throw path
-  // never classifies it; the event has to carry the code from the catch.
-  describe("what telemetry records as the error code", () => {
-    let configDir: string;
-    beforeEach(async () => {
-      configDir = await mkdtemp(join(tmpdir(), "clerk-users-create-telemetry-"));
-      _setConfigDir(configDir);
+  describe("confirmation", () => {
+    test("previews the redacted payload and creates once confirmed", async () => {
+      const { run, platform, creates } = setup({ confirms: [true] });
+
+      await run({ email: "alice@example.com", password: "Sup3rSecret!" });
+
+      expect(platform.prompted).toEqual(["Proceed?"]);
+      expect(captured.err).toContain("About to POST /v1/users");
+      expect(captured.err).toContain('"password": "[REDACTED]"');
+      expect(creates()).toHaveLength(1);
     });
-    afterEach(async () => {
-      _setConfigDir(undefined);
-      await rm(configDir, { recursive: true, force: true });
+
+    test("a declined confirmation aborts without calling BAPI", async () => {
+      const { run, creates } = setup({ confirms: [false] });
+
+      const exit = await run({ email: "alice@example.com" });
+
+      expect(failureOf(exit)).toBeInstanceOf(UserAbortError);
+      expect(creates()).toHaveLength(0);
     });
 
-    const clerkBody = (code: string) => JSON.stringify({ errors: [{ code, message: "" }] });
-    const input = { app: "app_123", email: "alice@example.com", yes: true };
+    test.each([
+      { label: "--yes", options: { yes: true }, mode: "human" as const },
+      { label: "agent mode", options: {}, mode: "agent" as const },
+    ])("is skipped with $label", async ({ options, mode }) => {
+      const { run, platform, creates } = setup();
 
-    function recordedFor(options: Parameters<typeof create>[0]) {
-      return captureTelemetryPayload("users create", () => runCreate(options));
-    }
+      await run({ email: "alice@example.com", ...options }, mode);
 
-    test("a Clerk error code in the response body, in either output mode", async () => {
-      mockBapiRequest.mockRejectedValue(
-        BapiError.fromBody(422, clerkBody("form_param_missing"), new Headers()),
+      expect(platform.prompted).toEqual([]);
+      expect(creates()).toHaveLength(1);
+    });
+  });
+
+  describe("request body input", () => {
+    test("reads the body from --file", async () => {
+      const { run, creates } = setup({
+        files: { "/tmp/user.json": '{"email_address":["alice@example.com"]}' },
+      });
+
+      await run({ file: "/tmp/user.json", yes: true });
+
+      expect(JSON.parse(creates()[0]!.body)).toEqual({ email_address: ["alice@example.com"] });
+    });
+
+    test("a missing --file is a file_not_found usage error", async () => {
+      const { run } = setup();
+
+      const exit = await run({ file: "/tmp/missing.json", yes: true });
+
+      expect(failureOf(exit)).toEqual(
+        new UsageError({
+          message: "File not found: /tmp/missing.json",
+          code: ERROR_CODE.FILE_NOT_FOUND,
+        }),
       );
-      const human = await recordedFor(input);
-      expect(human.payload.outcome).toBe("error");
-      expect(human.payload.exit_code).toBe(1);
-      expect(human.payload.error_code).toBe("form_param_missing");
-
-      mockIsAgent.mockReturnValue(true);
-      const json = await recordedFor(input);
-      expect(json.payload.error_code).toBe("form_param_missing");
     });
 
-    test("an uncoded response is split by status like `clerk api`", async () => {
-      mockBapiRequest.mockRejectedValue(BapiError.fromBody(502, "bad gateway", new Headers()));
-      const { payload } = await recordedFor(input);
-      expect(payload.outcome).toBe("error");
-      expect(payload.error_code).toBe("api_error");
-    });
+    test.each([
+      ["not json", "Invalid JSON input. Please provide valid JSON."],
+      ['["alice@example.com"]', "User payload must be a JSON object."],
+      ["null", "User payload must be a JSON object."],
+    ])("rejects %s as invalid_json", async (data, message) => {
+      const { run } = setup();
 
-    // The CLI built `/v1/users` itself, so a route the API does not serve is
-    // the CLI's failure — never `api_not_found`, which is reserved for a path
-    // the person typed.
-    test("an uncoded 404 is cli_endpoint_not_found, because the CLI wrote the path", async () => {
-      mockBapiRequest.mockRejectedValue(
-        BapiError.fromBody(404, "404 page not found", new Headers()),
+      const exit = await run({ data, yes: true });
+
+      expect(failureOf(exit)).toEqual(new UsageError({ message, code: ERROR_CODE.INVALID_JSON }));
+    });
+  });
+
+  describe("a BAPI rejection", () => {
+    const rejected = () =>
+      jsonResponse(
+        { errors: [{ code: "form_param_missing", message: "email_address is required" }] },
+        422,
       );
-      const { payload } = await recordedFor(input);
-      expect(payload.error_code).toBe("cli_endpoint_not_found");
+
+    test("is reported on stderr in human mode and exits 1", async () => {
+      const { run } = setup({ created: rejected });
+
+      const exit = await run({ email: "alice@example.com", yes: true });
+
+      expect(exit).toEqual(Exit.succeed(undefined));
+      expect(process.exitCode).toBe(1);
+      expect(captured.err).toContain("Failed to create user: email_address is required");
+      expect(captured.err).not.toContain("Created user");
+      expect(ui.out).toContain("Failed");
     });
 
-    test("a created user is a success with no code", async () => {
-      const { payload } = await recordedFor(input);
-      expect(payload.outcome).toBe("success");
-      expect(payload.exit_code).toBe(0);
-      expect(payload.error_code).toBeNull();
+    test("prints the raw body to stdout in agent mode", async () => {
+      const { run } = setup({ created: rejected });
+
+      await run({ email: "alice@example.com", yes: true }, "agent");
+
+      expect(process.exitCode).toBe(1);
+      expect(JSON.parse(captured.out)).toEqual({
+        errors: [{ code: "form_param_missing", message: "email_address is required" }],
+      });
+    });
+
+    describe("telemetry", () => {
+      let configDir: string;
+
+      beforeEach(async () => {
+        // Telemetry writes its notice state through the legacy config module.
+        configDir = await mkdtemp(join(tmpdir(), "clerk-users-create-telemetry-"));
+        _setConfigDir(configDir);
+      });
+
+      afterEach(async () => {
+        await rm(configDir, { recursive: true, force: true });
+      });
+
+      const input = { secretKey: "sk_test_flag", email: "alice@example.com", yes: true };
+
+      test.each([
+        {
+          label: "a Clerk error code in the body",
+          created: rejected,
+          code: "form_param_missing",
+        },
+        {
+          label: "an uncoded response, split by status",
+          created: () => new Response("bad gateway", { status: 502 }),
+          code: "api_error",
+        },
+        {
+          label: "an uncoded 404, which the CLI's own path caused",
+          created: () => new Response("404 page not found", { status: 404 }),
+          code: "cli_endpoint_not_found",
+        },
+      ])("records $label as the telemetry error code", async ({ created, code }) => {
+        const { run } = setup({ created });
+
+        const { payload } = await captureTelemetryPayload("users create", async () => {
+          await run(input);
+        });
+
+        expect(payload.outcome).toBe("error");
+        expect(payload.exit_code).toBe(1);
+        expect(payload.error_code).toBe(code);
+      });
+
+      test("a created user records success", async () => {
+        const { run } = setup();
+
+        const { payload } = await captureTelemetryPayload("users create", async () => {
+          await run(input);
+        });
+
+        expect(payload.outcome).toBe("success");
+        expect(payload.error_code).toBeNull();
+      });
+    });
+  });
+
+  describe("wizard", () => {
+    test("asks only for the attributes the instance enables, marking required ones", async () => {
+      const { run, platform, creates } = setup({
+        userSettings: settings({
+          email_address: { enabled: true, required: true },
+          password: { enabled: true, required: false },
+          first_name: { enabled: true, required: false },
+          phone_number: { enabled: false, required: false },
+          username: { enabled: false, required: false },
+          last_name: { enabled: false, required: false },
+        }),
+        texts: ["  alice@example.com  ", "Alice"],
+        passwords: [" pass word "],
+        confirms: [true],
+      });
+
+      const exit = await run({});
+
+      expect(exit).toEqual(Exit.succeed(undefined));
+      expect(platform.prompted).toEqual([
+        "Email address *",
+        "Password (optional)",
+        "First name (optional)",
+        "Proceed?",
+      ]);
+      expect(JSON.parse(creates()[0]!.body)).toEqual({
+        email_address: ["alice@example.com"],
+        password: " pass word ",
+        first_name: "Alice",
+      });
+      // A development instance needs a dev browser for FAPI.
+      expect(platform.requests.map((request) => new URL(request.url).pathname)).toContain(
+        "/v1/dev_browser",
+      );
+      expect(
+        platform.requests.find((request) => new URL(request.url).host === FAPI_HOST)?.url,
+      ).toBe(`https://${FAPI_HOST}/v1/dev_browser`);
+    });
+
+    test("skips the dev browser on a production instance", async () => {
+      const { run, platform } = setup({
+        apps: { app_prod: [PROD_INSTANCE] },
+        userSettings: settings({ email_address: { enabled: true, required: true } }),
+        texts: ["alice@example.com"],
+      });
+
+      const exit = await run({ app: "app_prod", instance: "production", yes: true });
+
+      expect(exit).toEqual(Exit.succeed(undefined));
+      expect(
+        platform.requests
+          .filter((request) => new URL(request.url).host === FAPI_HOST)
+          .map((request) => new URL(request.url).pathname),
+      ).toEqual(["/v1/environment"]);
+    });
+
+    test("asks the full curated set as optional when FAPI settings can't be read", async () => {
+      const { run, platform, creates } = setup({
+        texts: ["alice@example.com", "", "", "", ""],
+        passwords: [""],
+      });
+
+      await run({ yes: true });
+
+      expect(platform.prompted).toEqual([
+        "Email address (optional)",
+        "Phone number (optional)",
+        "Username (optional)",
+        "Password (optional)",
+        "First name (optional)",
+        "Last name (optional)",
+      ]);
+      expect(JSON.parse(creates()[0]!.body)).toEqual({ email_address: ["alice@example.com"] });
+    });
+
+    test("creates against the app picked when nothing is linked", async () => {
+      const { run, platform, creates } = setup({
+        profiles: {},
+        apps: { app_picked: [DEV_INSTANCE] },
+        selects: ["app_picked"],
+        texts: ["alice@example.com", "", "", "", ""],
+        passwords: [""],
+      });
+
+      await run({ yes: true });
+
+      expect(platform.prompted[0]).toBe("Select a Clerk application to use:");
+      expect(creates()[0]!.headers.authorization).toBe("Bearer sk_test_dev");
+      expect(platform.requests.some(isRequest("GET", "/v1/platform/applications/app_picked"))).toBe(
+        true,
+      );
+    });
+
+    test("with --secret-key alone asks the full set and uses that key", async () => {
+      const { run, platform, creates } = setup({
+        profiles: {},
+        texts: ["alice@example.com", "", "", "", ""],
+        passwords: [""],
+      });
+
+      await run({ secretKey: "sk_test_flag", yes: true });
+
+      expect(platform.prompted).toHaveLength(6);
+      expect(creates()[0]!.headers.authorization).toBe("Bearer sk_test_flag");
+    });
+
+    test("fails with a usage error when every answer is empty", async () => {
+      const { run, creates } = setup({ texts: ["", "", "", "", ""], passwords: [""] });
+
+      const exit = await run({ yes: true });
+
+      expect((failureOf(exit) as UsageError).message).toContain("No input provided");
+      expect(creates()).toHaveLength(0);
     });
   });
 });

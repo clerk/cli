@@ -19,10 +19,10 @@ clerk whoami --json
 
 - Reads the stored authentication token from the local credential store.
 - Fetches user info from the Clerk API and prints the user's email to **stdout**.
-- Calls `resolveProfile(cwd)` (best-effort — failures are swallowed) to determine whether the working directory is linked to a Clerk application.
-- When linked, prints a `Linked to ...` line on **stderr** above the next-steps, where `...` is the app label rendered by `profileLabel()` from `lib/config.ts` — for example, `Linked to MyApp (app_xxx)`.
+- Resolves the linked profile for `cwd` (best-effort — failures are swallowed) to determine whether the working directory is linked to a Clerk application.
+- When linked, prints a `Linked to ...` line on **stderr** above the next-steps, where `...` is the app label rendered by `profileLabel()` from `startup/config.ts` — for example, `Linked to MyApp (app_xxx)`.
 - When not linked, only the existing `WHOAMI` next-steps are printed.
-- If no token exists, falls back to the accountless path below; when that finds nothing either, throws an `AuthError` ("Not logged in").
+- If no token exists, falls back to the accountless path below; when that finds nothing either, fails with `AuthRequiredError` ("Not logged in").
 
 ### Accountless applications
 
@@ -31,6 +31,7 @@ An unclaimed accountless application has no account to name, so the instance its
 ```json
 {
   "email": null,
+  "userId": null,
   "accountless": {
     "instanceId": "ins_...",
     "environmentType": "development",
@@ -54,7 +55,7 @@ In human mode the instance ID goes to **stdout** and the explanation (including 
 | `GET`  | `/v1/instance` | Reads the accountless instance's identity. Authenticated with the secret key.                  |
 | `GET`  | `/v1/domains`  | Only when a local publishable key was found — checks it against the secret key's own instance. |
 
-- If the token is expired or invalid, throws an `AuthError` ("Session expired").
+- If the token is expired or invalid, fails with `AuthRequiredError` ("Session expired").
 
 ### `--json` (and agent mode)
 
@@ -63,6 +64,8 @@ When `--json` is passed, or when the CLI is in agent mode (`isAgent()`), `whoami
 ```json
 {
   "email": "alice@example.com",
+  "userId": "user_xxx",
+  "localSecretKeySource": null,
   "linked": {
     "appId": "app_xxx",
     "appName": "MyApp",
@@ -73,7 +76,7 @@ When `--json` is passed, or when the CLI is in agent mode (`isAgent()`), `whoami
 }
 ```
 
-`linked` is `null` when the directory is not linked or when profile resolution fails. Optional fields (`appName`, `instances.production`) are normalized to `null` rather than omitted.
+`userId` is the account's user ID, always present (`null` for an accountless application); `email` is left out when the account has none. `linked` is `null` when the directory is not linked or when profile resolution fails. Optional fields (`appName`, `instances.production`) are normalized to `null` rather than omitted.
 
 ## Pipe contract
 

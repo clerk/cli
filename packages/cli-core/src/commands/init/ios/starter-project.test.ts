@@ -1,9 +1,14 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "@bacons/xcode/json";
-import * as files from "./files.ts";
+import { Effect, Exit } from "effect";
+import { liveSafeFiles, SafeFilesError, type SafeFiles } from "../../../lib/safe-files.ts";
+import { _resetMode } from "../../../startup/mode.ts";
+import { runCommandEffect } from "../../../test/lib/command.ts";
+import { realFileSystem } from "../../../test/lib/init-platform.ts";
+import { fakePlatform } from "../../../test/lib/platform.ts";
 import { STARTER_VIEW, starterApp } from "./starter.ts";
 import {
   starterProjectFile,
@@ -142,6 +147,7 @@ describe("starterProjectFiles", () => {
   });
 });
 
+// Creating the directory, and removing it after a failed write, are the real disk's behaviour.
 describe("writeStarterProject", () => {
   let tmp: string | undefined;
   afterEach(() => {
@@ -149,10 +155,26 @@ describe("writeStarterProject", () => {
     tmp = undefined;
   });
 
+  const write = async (
+    directory: string,
+    safeFiles: SafeFiles["Service"] = liveSafeFiles,
+  ): Promise<Exit.Exit<void, unknown>> => {
+    const platform = fakePlatform({ fileSystem: realFileSystem, safeFiles });
+    try {
+      return await runCommandEffect(
+        writeStarterProject(directory, project("ios")),
+        platform.layer,
+        "agent",
+      );
+    } finally {
+      _resetMode();
+    }
+  };
+
   test("writes every file into a new directory", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clerk-starter-"));
     const directory = join(tmp, "MyApp");
-    await writeStarterProject(directory, project("ios"));
+    expect(Exit.isSuccess(await write(directory))).toBe(true);
     for (const [path, content] of Object.entries(starterProjectFiles(project("ios"))))
       expect(readFileSync(join(directory, path), "utf8")).toBe(content);
   });
@@ -162,24 +184,22 @@ describe("writeStarterProject", () => {
     const directory = join(tmp, "MyApp");
     mkdirSync(directory);
     writeFileSync(join(directory, "keep.txt"), "mine");
-    await expect(writeStarterProject(directory, project("ios"))).rejects.toThrow();
+    expect(Exit.isFailure(await write(directory))).toBe(true);
     expect(readFileSync(join(directory, "keep.txt"), "utf8")).toBe("mine");
   });
 
   test("removes a partly written project when a write fails", async () => {
     tmp = mkdtempSync(join(tmpdir(), "clerk-starter-"));
     const directory = join(tmp, "MyApp");
-    const original = files.createFile;
     let writes = 0;
-    const createFile = spyOn(files, "createFile").mockImplementation(async (...args) => {
-      if (++writes === 3) throw new Error("disk full");
-      return original(...args);
+    const exit = await write(directory, {
+      ...liveSafeFiles,
+      writeExclusive: (path, content, mode) =>
+        ++writes === 3
+          ? Effect.fail(new SafeFilesError({ code: "ENOSPC", cause: new Error("disk full") }))
+          : liveSafeFiles.writeExclusive(path, content, mode),
     });
-    try {
-      await expect(writeStarterProject(directory, project("ios"))).rejects.toThrow("disk full");
-      expect(existsSync(directory)).toBe(false);
-    } finally {
-      createFile.mockRestore();
-    }
+    expect(Exit.isFailure(exit)).toBe(true);
+    expect(existsSync(directory)).toBe(false);
   });
 });
