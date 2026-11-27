@@ -31,7 +31,7 @@ import {
   resourceUrlProblem,
 } from "./resource-url.ts";
 import { withSpinner } from "../../../lib/spinner.ts";
-import { isAgent } from "../../../mode.ts";
+import { isAgent } from "../../../startup/mode.ts";
 
 /**
  * The `--app` / `--instance` / `--json` options every `clerk agents mcp`

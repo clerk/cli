@@ -9,7 +9,7 @@ const mockThrowUsageError = mock((msg: string) => {
   throw new Error(msg);
 });
 
-mock.module("../../lib/listage.ts", () => ({
+mock.module("../../startup/listage.ts", () => ({
   select: (...args: unknown[]) => mockSelect(...args),
   filterChoices: () => [],
   Separator: class {},
@@ -21,7 +21,7 @@ mock.module("../../lib/spinner.ts", () => ({
   bar: () => {},
   withSpinner: async (_msg: string, fn: () => Promise<unknown>) => fn(),
 }));
-mock.module("../../mode.ts", () => ({
+mock.module("../../startup/mode.ts", () => ({
   isAgent: () => mockIsAgent(),
   isHuman: () => !mockIsAgent(),
   setMode: () => {},

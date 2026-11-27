@@ -1,5 +1,5 @@
 import { test, expect, describe, afterEach, beforeEach, mock } from "bun:test";
-import { setMode } from "../../mode.ts";
+import { setMode } from "../../startup/mode.ts";
 import { setCurrentEnv } from "../../lib/environment.ts";
 import { configStubs, keylessTargetStubs, useCaptureLog } from "../../test/lib/stubs.ts";
 import { isKnownDashboardPath } from "./dashboard-paths.ts";

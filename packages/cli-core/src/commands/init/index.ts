@@ -3,8 +3,8 @@ import type { Program } from "../../cli-program.ts";
 import { login } from "../auth/login.js";
 import { link, replacedLink } from "../link/index.js";
 import { pull } from "../env/pull.js";
-import { isAgent, setMode } from "../../mode.js";
-import { dim, bold } from "../../lib/color.js";
+import { isAgent, setMode } from "../../startup/mode.js";
+import { dim, bold } from "../../startup/color.js";
 import {
   throwUserAbort,
   throwUsageError,

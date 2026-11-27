@@ -20,10 +20,10 @@ import {
   FEEDBACK_SEND_TIMEOUT_MS,
   FEEDBACK_WINDOW_MS,
   GITHUB_ISSUES_URL,
-} from "../../lib/constants.ts";
+} from "../../startup/constants.ts";
 import { throwUsageError, throwUserAbort } from "../../lib/errors.ts";
-import type { Example } from "../../lib/help.ts";
-import { select } from "../../lib/listage.ts";
+import type { Example } from "../../startup/help.ts";
+import { select } from "../../startup/listage.ts";
 import { log } from "../../lib/log.ts";
 import { confirm, editor, text } from "../../lib/prompts.ts";
 import { redactAndCap } from "../../lib/redact.ts";
@@ -41,7 +41,7 @@ import {
   type TelemetryEnvelopePreview,
   type TelemetryStatus,
 } from "../../lib/telemetry.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import {
   checkFeedbackRateLimit,
   readRecentFeedbackSends,

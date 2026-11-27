@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { text } from "../../../lib/prompts.ts";
-import { select } from "../../../lib/listage.ts";
+import { select } from "../../../startup/listage.ts";
 import { log } from "../../../lib/log.ts";
 import { CliError, ERROR_CODE } from "../../../lib/errors.ts";
 import { StarterInputRequired } from "../native/starter-input.ts";

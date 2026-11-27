@@ -18,8 +18,8 @@ import {
 } from "../../lib/environment.ts";
 import { CliError, ERROR_CODE } from "../../lib/errors.ts";
 import { log } from "../../lib/log.ts";
-import { isHuman } from "../../mode.ts";
-import { select } from "../../lib/listage.ts";
+import { isHuman } from "../../startup/mode.ts";
+import { select } from "../../startup/listage.ts";
 import { intro, outro } from "../../lib/spinner.ts";
 import { NEXT_STEPS } from "../../lib/next-steps.ts";
 

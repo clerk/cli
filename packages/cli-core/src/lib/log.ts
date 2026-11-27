@@ -1,5 +1,5 @@
-import { isHuman } from "../mode.ts";
-import { colorDisabled, dim, green, red, yellow } from "./color.ts";
+import { isHuman } from "../startup/mode.ts";
+import { colorDisabled, dim, green, red, yellow } from "../startup/color.ts";
 
 // ── Log level ────────────────────────────────────────────────────────────
 

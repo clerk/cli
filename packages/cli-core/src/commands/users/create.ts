@@ -8,7 +8,7 @@ import {
   readUsersPayloadInput,
   redactUsersDisplayPayload,
 } from "../../lib/users.ts";
-import { isAgent, isHuman } from "../../mode.ts";
+import { isAgent, isHuman } from "../../startup/mode.ts";
 import { confirm } from "../../lib/prompts.ts";
 import { bapiRequest } from "../../lib/bapi.ts";
 import { withSpinner, intro, outro, pausedOutro } from "../../lib/spinner.ts";

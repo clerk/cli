@@ -1,6 +1,6 @@
 import type { Program } from "../../cli-program.ts";
-import { isAgent, isHuman } from "../../mode.ts";
-import { green, cyan, yellow, dim } from "../../lib/color.ts";
+import { isAgent, isHuman } from "../../startup/mode.ts";
+import { green, cyan, yellow, dim } from "../../startup/color.ts";
 import { CliError, ERROR_CODE } from "../../lib/errors.ts";
 import { isCancelled } from "../../lib/signals.ts";
 import {
@@ -17,15 +17,15 @@ import {
 } from "../../lib/installer.ts";
 import { log } from "../../lib/log.ts";
 import { intro, outro, withSpinner } from "../../lib/spinner.ts";
-import { UPDATE_PACKAGE_NAME } from "../../lib/constants.ts";
-import { CURRENT_VERSION, IS_DEV_BUILD } from "../../lib/version.ts";
+import { UPDATE_PACKAGE_NAME } from "../../startup/constants.ts";
+import { CURRENT_VERSION, IS_DEV_BUILD } from "../../startup/version.ts";
 import {
   getUpdateChannel,
   fetchLatestVersion,
   compareSemver,
   writeUpdateCache,
   formatChannelLabel,
-} from "../../lib/update-check.ts";
+} from "../../startup/update-check.ts";
 
 export type UpdateOptions = {
   channel?: string;

@@ -7,10 +7,10 @@ import {
   reportAndExitInterrupted,
 } from "../../lib/signals.ts";
 import { withSpinner } from "../../lib/spinner.ts";
-import { dim } from "../../lib/color.ts";
-import type { Example } from "../../lib/help.ts";
+import { dim } from "../../startup/color.ts";
+import type { Example } from "../../startup/help.ts";
 import { log } from "../../lib/log.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import { buildForwardHeaders, forwardDelivery, parseHeaderFlag } from "./forward.ts";
 import { RelayClient } from "./relay-client.ts";
 import {

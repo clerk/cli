@@ -19,7 +19,7 @@ mock.module("../../lib/credential-store.ts", () => credentialStoreStubs);
 mock.module("../../lib/git.ts", () => gitStubs);
 const multiselect = mock(libPromptsStubs.multiselect);
 mock.module("../../lib/prompts.ts", () => ({ ...libPromptsStubs, multiselect }));
-mock.module("../../lib/listage.ts", () => ({
+mock.module("../../startup/listage.ts", () => ({
   ...listageStubs,
   select: async (config: { default?: unknown }) => config.default,
 }));

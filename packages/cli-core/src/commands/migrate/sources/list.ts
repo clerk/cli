@@ -8,7 +8,7 @@
  * full: what each field becomes, how to export from it, and its caveats.
  */
 
-import { bold, cyan, dim, green, red, yellow } from "../../../lib/color.ts";
+import { bold, cyan, dim, green, red, yellow } from "../../../startup/color.ts";
 import { log } from "../../../lib/log.ts";
 import { exportPlatforms } from "../export/registry.ts";
 import { SCHEMA_FIELDS } from "../lib/transform.ts";

@@ -27,7 +27,7 @@ mock.module("../../lib/sleep.ts", () => ({
 }));
 
 const { _setConfigDir, setProfile } = await import("../../lib/config.ts");
-const { setMode } = await import("../../mode.ts");
+const { setMode } = await import("../../startup/mode.ts");
 const { beginInterrupt, interruptedExitCode, _resetInterruptState } =
   await import("../../lib/signals.ts");
 const { deployStatus, humanNextAction } = await import("./status-command.ts");

@@ -1,6 +1,6 @@
 import { createOption } from "@commander-js/extra-typings";
 import type { Program } from "../../cli-program.ts";
-import { collectOptionValues } from "../../lib/option-parsers.ts";
+import { collectOptionValues } from "../../startup/option-parsers.ts";
 import { mcpInstall } from "./install.ts";
 import { mcpList } from "./list.ts";
 import { mcpRun } from "./run.ts";

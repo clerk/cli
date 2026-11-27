@@ -1,11 +1,11 @@
 import { createApplication, fetchApplication } from "../../lib/plapi.ts";
 import { withApiContext } from "../../lib/errors.ts";
-import { dim, cyan } from "../../lib/color.ts";
+import { dim, cyan } from "../../startup/color.ts";
 import { withSpinner, intro, outro, pausedOutro } from "../../lib/spinner.ts";
 import { closeStatusForError } from "../../lib/signals.ts";
 import { stripSecrets, displayName, printJson, type AppsOptions } from "./shared.ts";
 import { isInsideGutter, log } from "../../lib/log.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 
 export async function create(name: string, options: AppsOptions = {}): Promise<void> {
   const shouldWrap = !isInsideGutter() && !options.json && !isAgent();

@@ -2,7 +2,7 @@ import type { Program } from "../../cli-program.ts";
 import { setTelemetryDisabled } from "../../lib/config.ts";
 import { getTelemetryStatus, type TelemetryStatus } from "../../lib/telemetry.ts";
 import { log } from "../../lib/log.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 
 function describeDisabledReason(status: Exclude<TelemetryStatus, { enabled: true }>): string {
   switch (status.reason) {

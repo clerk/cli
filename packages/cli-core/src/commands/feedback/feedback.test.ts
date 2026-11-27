@@ -13,7 +13,7 @@ import { createProgram } from "../../cli-program.ts";
 import * as config from "../../lib/config.ts";
 import { _resetInterruptState, beginInterrupt } from "../../lib/signals.ts";
 import * as telemetry from "../../lib/telemetry.ts";
-import { CURRENT_VERSION } from "../../lib/version.ts";
+import { CURRENT_VERSION } from "../../startup/version.ts";
 import {
   _setConfigDir,
   ensureMachineUuid,
@@ -21,7 +21,7 @@ import {
   readConfig,
   setTelemetryDisabled,
 } from "../../lib/config.ts";
-import { FEEDBACK_DAILY_LIMIT, GITHUB_ISSUES_URL } from "../../lib/constants.ts";
+import { FEEDBACK_DAILY_LIMIT, GITHUB_ISSUES_URL } from "../../startup/constants.ts";
 import { CliError, EXIT_CODE, UserAbortError } from "../../lib/errors.ts";
 import { setLogLevel } from "../../lib/log.ts";
 import * as prompts from "../../lib/prompts.ts";

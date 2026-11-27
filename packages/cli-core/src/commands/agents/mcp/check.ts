@@ -1,5 +1,5 @@
 import { log } from "../../../lib/log.ts";
-import { green, red } from "../../../lib/color.ts";
+import { green, red } from "../../../startup/color.ts";
 import { CliError, ERROR_CODE, errorMessage, throwUsageError } from "../../../lib/errors.ts";
 import { loggedFetch } from "../../../lib/fetch.ts";
 import { withSpinner } from "../../../lib/spinner.ts";

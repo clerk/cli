@@ -15,7 +15,7 @@ import path from "node:path";
 import { _setConfigDir, setProfile } from "../../lib/config.ts";
 import { type CliError, EXIT_CODE } from "../../lib/errors.ts";
 import * as plapi from "../../lib/plapi.ts";
-import { _resetMode, setMode } from "../../mode.ts";
+import { _resetMode, setMode } from "../../startup/mode.ts";
 import {
   captureTelemetryPayload,
   credentialStoreStubs,

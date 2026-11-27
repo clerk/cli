@@ -1,7 +1,7 @@
-import { isHuman } from "../../mode.ts";
+import { isHuman } from "../../startup/mode.ts";
 import { CliError, throwUsageError, throwUserAbort, ERROR_CODE } from "../../lib/errors.ts";
 import { confirm } from "../../lib/prompts.ts";
-import { dim, bold, red, green } from "../../lib/color.ts";
+import { dim, bold, red, green } from "../../startup/color.ts";
 import { withSpinner, intro, outro, pausedOutro } from "../../lib/spinner.ts";
 import { closeStatusForError } from "../../lib/signals.ts";
 import { isInsideGutter, log } from "../../lib/log.ts";

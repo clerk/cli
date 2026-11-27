@@ -10,7 +10,7 @@
  * and fails before a key is resolved or a request is made.
  */
 
-import { bold, dim, green, red } from "../../lib/color.ts";
+import { bold, dim, green, red } from "../../startup/color.ts";
 import { throwUsageError } from "../../lib/errors.ts";
 import { log } from "../../lib/log.ts";
 import type { LogFilters } from "./filters.ts";

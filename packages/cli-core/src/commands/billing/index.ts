@@ -1,5 +1,5 @@
 import { CliError, ERROR_CODE, throwUsageError } from "../../lib/errors.ts";
-import { isAgent, isHuman } from "../../mode.ts";
+import { isAgent, isHuman } from "../../startup/mode.ts";
 import { log } from "../../lib/log.ts";
 import { keylessCopy } from "../../lib/copy.ts";
 import { confirm } from "../../lib/prompts.ts";

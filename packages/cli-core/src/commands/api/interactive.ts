@@ -2,9 +2,9 @@
  * Interactive API request builder for `clerk api` (no args, human mode).
  */
 
-import { select } from "../../lib/listage.ts";
+import { select } from "../../startup/listage.ts";
 import { confirm, editor, text } from "../../lib/prompts.ts";
-import { isHuman } from "../../mode.ts";
+import { isHuman } from "../../startup/mode.ts";
 import { loadCatalog, endpointsByTag, type EndpointInfo } from "./catalog.ts";
 import type { ApiOptions } from "./index.ts";
 import { throwUserAbort } from "../../lib/errors.ts";

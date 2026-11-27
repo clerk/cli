@@ -1,4 +1,4 @@
-import { search, Separator } from "../../../lib/listage.ts";
+import { search, Separator } from "../../../startup/listage.ts";
 import { type BapiUserSummary, searchUsers } from "../../../lib/users.ts";
 
 export type PickUserOptions = {

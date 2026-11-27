@@ -19,7 +19,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 
 import { resolveBapiSecretKey } from "../../lib/bapi-command.ts";
-import { bold, cyan, dim } from "../../lib/color.ts";
+import { bold, cyan, dim } from "../../startup/color.ts";
 import {
   ApiError,
   CliError,
@@ -32,7 +32,7 @@ import type { ApiResponse } from "../../lib/fetch.ts";
 import { isInsideGutter, log } from "../../lib/log.ts";
 import { interruptSignal } from "../../lib/signals.ts";
 import { intro, outro } from "../../lib/spinner.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import { resolveFilters } from "./filters.ts";
 import {
   buildListPath,

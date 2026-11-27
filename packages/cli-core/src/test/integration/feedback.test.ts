@@ -46,7 +46,7 @@ afterEach(async () => {
   _setFeedbackCacheDir(undefined);
   // --mode agent sets the mocked mode module's state, which the harness does
   // not reset between tests in the same file.
-  const { setMode } = await import("../../mode.ts");
+  const { setMode } = await import("../../startup/mode.ts");
   setMode("human");
 });
 
@@ -292,7 +292,7 @@ describe("human mode", () => {
   test("a capped run is told before any prompt", async () => {
     await readyToSend();
     const { recordFeedbackSend } = await import("../../commands/feedback/rate-limit.ts");
-    const { FEEDBACK_DAILY_LIMIT } = await import("../../lib/constants.ts");
+    const { FEEDBACK_DAILY_LIMIT } = await import("../../startup/constants.ts");
     // Ascending timestamps: each record prunes what is dated after it.
     const base = Date.now() - 10_000;
     for (let i = 0; i < FEEDBACK_DAILY_LIMIT; i++) {

@@ -8,7 +8,7 @@ import { CliError, ERROR_CODE, EXIT_CODE, PlapiError, UserAbortError } from "../
 const mockIsAgent = mock();
 let _modeOverride: string | undefined;
 
-mock.module("../../mode.ts", () => ({
+mock.module("../../startup/mode.ts", () => ({
   isAgent: (...args: unknown[]) =>
     _modeOverride !== undefined ? _modeOverride === "agent" : mockIsAgent(...args),
   isHuman: (...args: unknown[]) =>
@@ -42,7 +42,7 @@ mock.module("../../lib/prompts.ts", () => ({
   password: (...args: unknown[]) => mockPassword(...args),
 }));
 
-mock.module("../../lib/listage.ts", () => ({
+mock.module("../../startup/listage.ts", () => ({
   ...listageStubs,
   select: (...args: unknown[]) => mockSelect(...args),
 }));

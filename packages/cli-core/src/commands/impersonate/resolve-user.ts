@@ -1,6 +1,6 @@
 import { throwUsageError } from "../../lib/errors.ts";
 import { searchUsers } from "../../lib/users.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import { pickUser } from "../users/interactive/pick-user.ts";
 
 const USER_ID_PATTERN = /^user_[A-Za-z0-9]+$/;

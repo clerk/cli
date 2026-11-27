@@ -27,7 +27,7 @@
  */
 
 import { ERROR_CODE, errorMessage, throwUsageError } from "./errors.ts";
-import type { Example } from "./help.ts";
+import type { Example } from "../startup/help.ts";
 
 /** Where a raw body came from. Only `data` crossed the shell as an argument. */
 export type JsonBodySource = { kind: "data" } | { kind: "file"; path: string } | { kind: "stdin" };

@@ -1,6 +1,6 @@
 import type { Program } from "../../cli-program.ts";
-import { isAgent, isHuman } from "../../mode.ts";
-import { bold, green, red } from "../../lib/color.ts";
+import { isAgent, isHuman } from "../../startup/mode.ts";
+import { bold, green, red } from "../../startup/color.ts";
 import { log } from "../../lib/log.ts";
 import { CliError, ERROR_CODE, errorMessage, throwUsageError } from "../../lib/errors.ts";
 import { intro, outro, bar, withSpinner } from "../../lib/spinner.ts";

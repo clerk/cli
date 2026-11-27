@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 const mockIsAgent = mock();
-mock.module("../../mode.ts", () => ({
+mock.module("../../startup/mode.ts", () => ({
   isAgent: (...args: unknown[]) => mockIsAgent(...args),
   isHuman: (...args: unknown[]) => !mockIsAgent(...args),
   setMode: () => {},

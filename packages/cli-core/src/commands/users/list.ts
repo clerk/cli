@@ -1,8 +1,8 @@
 import { resolveBapiSecretKey } from "../../lib/bapi-command.ts";
-import { dim, cyan } from "../../lib/color.ts";
+import { dim, cyan } from "../../startup/color.ts";
 import { CliError, ERROR_CODE } from "../../lib/errors.ts";
 import { isInsideGutter, log } from "../../lib/log.ts";
-import { isAgent, isHuman } from "../../mode.ts";
+import { isAgent, isHuman } from "../../startup/mode.ts";
 import { withSpinner, intro, outro, pausedOutro } from "../../lib/spinner.ts";
 import { closeStatusForError } from "../../lib/signals.ts";
 import { bapiRequest } from "../../lib/bapi.ts";

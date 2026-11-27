@@ -26,7 +26,7 @@ import {
 } from "../../test/lib/init-harness.ts";
 import * as promptsMod from "../../lib/prompts.ts";
 import { CODEX_ENV_VARS } from "../../lib/env-signals.ts";
-import { _resetMode } from "../../mode.ts";
+import { _resetMode } from "../../startup/mode.ts";
 import { init } from "./index.ts";
 
 const EXISTING_BREADCRUMB = { claimToken: "tok_existing", createdAt: "2024-01-01T00:00:00.000Z" };

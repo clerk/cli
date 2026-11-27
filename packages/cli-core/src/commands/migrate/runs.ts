@@ -7,7 +7,7 @@
  */
 
 import path from "node:path";
-import { bold, dim, green, red, yellow } from "../../lib/color.ts";
+import { bold, dim, green, red, yellow } from "../../startup/color.ts";
 import { throwUsageError } from "../../lib/errors.ts";
 import { recordMigrateSource, recordMigrateTarget } from "./telemetry.ts";
 import { quoteArg } from "../../lib/json-body.ts";

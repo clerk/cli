@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { parseCallback, startAuthServer } from "./auth-server.ts";
-import { AUTH_TIMEOUT_MS } from "./constants.ts";
+import { AUTH_TIMEOUT_MS } from "../startup/constants.ts";
 import { ERROR_CODE } from "./errors.ts";
 import { useCaptureLog } from "../test/lib/stubs.ts";
 

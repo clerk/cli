@@ -36,7 +36,7 @@ let reserveAnswer = true;
 let confirmMessages: string[] = [];
 let originalMode: string | undefined;
 
-mock.module("../../lib/listage.ts", () => ({
+mock.module("../../startup/listage.ts", () => ({
   ...listageStubs,
   select: (...args: unknown[]) => mockSelect(...(args as [])),
 }));

@@ -5,9 +5,9 @@
  */
 
 import { text } from "./prompts.ts";
-import { cyan } from "./color.ts";
+import { cyan } from "../startup/color.ts";
 import { CliError, ERROR_CODE, PlapiError, withApiContext } from "./errors.ts";
-import { search } from "./listage.ts";
+import { search } from "../startup/listage.ts";
 import { log } from "./log.ts";
 import {
   type Application,

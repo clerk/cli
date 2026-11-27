@@ -10,7 +10,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { dim, green, yellow } from "../../../lib/color.ts";
+import { dim, green, yellow } from "../../../startup/color.ts";
 import { CliError } from "../../../lib/errors.ts";
 import { declareSoftExitOutcome, setTelemetryStage } from "../../../lib/telemetry.ts";
 import { log } from "../../../lib/log.ts";

@@ -17,7 +17,7 @@
 
 import { CliError, EXIT_CODE, throwUsageError } from "../../../lib/errors.ts";
 import { log } from "../../../lib/log.ts";
-import { isAgent, isHuman } from "../../../mode.ts";
+import { isAgent, isHuman } from "../../../startup/mode.ts";
 import { isAssumeYes } from "./assume-yes.ts";
 import { terminal } from "./terminal.ts";
 

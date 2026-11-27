@@ -13,7 +13,7 @@ import {
   type CANCEL_SYMBOL,
   type Option as ClackOption,
 } from "@clack/prompts";
-import { throwUserAbort } from "./errors.ts";
+import { throwUserAbort } from "../lib/errors.ts";
 
 // ---------------------------------------------------------------------------
 // Shared utilities

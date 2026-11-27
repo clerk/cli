@@ -1,4 +1,4 @@
-import { filterChoices, Separator } from "../../lib/listage.ts";
+import { filterChoices, Separator } from "../../startup/listage.ts";
 
 export const listageStubs = {
   select: async () => undefined,

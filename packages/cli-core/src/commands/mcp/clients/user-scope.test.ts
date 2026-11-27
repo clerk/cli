@@ -14,7 +14,7 @@ mock.module("node:os", () => ({ ...realOs, homedir: () => mockHome }));
 afterAll(() => mock.restore());
 
 const mockIsAgent = mock();
-mock.module("../../../mode.ts", () => ({
+mock.module("../../../startup/mode.ts", () => ({
   isAgent: (...args: unknown[]) => mockIsAgent(...args),
   isHuman: (...args: unknown[]) => !mockIsAgent(...args),
   setMode: () => {},

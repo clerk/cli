@@ -8,7 +8,7 @@ import { throwUserAbort } from "../../lib/errors.ts";
 import { log } from "../../lib/log.ts";
 import { confirm } from "../../lib/prompts.ts";
 import { withSpinner } from "../../lib/spinner.ts";
-import { isHuman } from "../../mode.ts";
+import { isHuman } from "../../startup/mode.ts";
 import { bapiRequest } from "../../lib/bapi.ts";
 import { handleUsersBapiError, printUsersMutationSuccess } from "./output.ts";
 

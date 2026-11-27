@@ -1,5 +1,5 @@
 import { test, expect, describe, beforeEach, mock } from "bun:test";
-import { setMode } from "../../mode.ts";
+import { setMode } from "../../startup/mode.ts";
 import { useCaptureLog } from "../../test/lib/stubs.ts";
 import { CHECK_NAME, type CheckKey, type CheckResult } from "./types.ts";
 

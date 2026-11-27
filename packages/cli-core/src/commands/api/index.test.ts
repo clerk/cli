@@ -22,7 +22,7 @@ mock.module("../../lib/credential-store.ts", () => ({
 mock.module("../../lib/git.ts", () => gitStubs);
 
 let _mode = "human";
-mock.module("../../mode.ts", () => ({
+mock.module("../../startup/mode.ts", () => ({
   setMode: (m: string) => {
     _mode = m;
   },
@@ -179,7 +179,7 @@ mock.module("../../lib/prompts.ts", () => ({
 }));
 
 const { _setConfigDir } = (await import("../../lib/config.ts")) as any;
-const { setMode } = (await import("../../mode.ts")) as any;
+const { setMode } = (await import("../../startup/mode.ts")) as any;
 
 describe("api command", () => {
   const originalEnv = { ...process.env };

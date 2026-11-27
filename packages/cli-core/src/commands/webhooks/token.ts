@@ -1,7 +1,7 @@
-import { cyan } from "../../lib/color.ts";
+import { cyan } from "../../startup/color.ts";
 import { log } from "../../lib/log.ts";
 import { outro } from "../../lib/spinner.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import { generateRelayToken } from "./relay-protocol.ts";
 import type { WebhooksGlobalOptions } from "./shared.ts";
 

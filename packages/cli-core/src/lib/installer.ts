@@ -11,7 +11,7 @@ import { constants as fsConstants } from "node:fs";
 import { access, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, join, sep } from "node:path";
-import { UPDATE_PACKAGE_NAME } from "./constants.ts";
+import { UPDATE_PACKAGE_NAME } from "../startup/constants.ts";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 

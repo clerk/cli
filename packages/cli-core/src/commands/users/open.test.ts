@@ -1,5 +1,5 @@
 import { test, expect, describe, afterEach, beforeEach, mock } from "bun:test";
-import { setMode } from "../../mode.ts";
+import { setMode } from "../../startup/mode.ts";
 import { setCurrentEnv } from "../../lib/environment.ts";
 import { CliError, ERROR_CODE } from "../../lib/errors.ts";
 import { configStubs, keylessTargetStubs, useCaptureLog } from "../../test/lib/stubs.ts";

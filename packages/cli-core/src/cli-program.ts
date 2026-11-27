@@ -1,8 +1,8 @@
 import { Command, type CommandUnknownOpts, type Option } from "@commander-js/extra-typings";
-import { expandInputJson } from "./lib/input-json.ts";
+import { expandInputJson } from "./startup/input-json.ts";
 import { setLogLevel } from "./lib/log.ts";
 import { interruptedExitCode } from "./lib/signals.ts";
-import { setMode, type Mode } from "./mode.ts";
+import { setMode, type Mode } from "./startup/mode.ts";
 import { registerInit } from "./commands/init/index.ts";
 import { registerAuth } from "./commands/auth/index.ts";
 import { registerLink } from "./commands/link/index.ts";
@@ -46,11 +46,11 @@ import {
   EXIT_CODE,
   throwUsageError,
 } from "./lib/errors.ts";
-import { clerkHelpConfig, formatExamplesBlock, type Example } from "./lib/help.ts";
-import { isAgent } from "./mode.ts";
+import { clerkHelpConfig, formatExamplesBlock, type Example } from "./startup/help.ts";
+import { isAgent } from "./startup/mode.ts";
 import { log } from "./lib/log.ts";
-import { maybeNotifyUpdate } from "./lib/update-check.ts";
-import { CURRENT_VERSION } from "./lib/version.ts";
+import { maybeNotifyUpdate } from "./startup/update-check.ts";
+import { CURRENT_VERSION } from "./startup/version.ts";
 import { registerExtras } from "@clerk/cli-extras";
 import {
   finalizeAndSendTelemetry,

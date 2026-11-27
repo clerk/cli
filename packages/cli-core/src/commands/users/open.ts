@@ -1,4 +1,4 @@
-import { bold, cyan, dim } from "../../lib/color.ts";
+import { bold, cyan, dim } from "../../startup/color.ts";
 import { resolveAppContext, resolveInstanceId, resolveProfile } from "../../lib/config.ts";
 import { CliError, ERROR_CODE, throwUsageError } from "../../lib/errors.ts";
 import { keyAccess, resolveKeylessTarget } from "../../lib/keyless-target.ts";
@@ -7,7 +7,7 @@ import { log } from "../../lib/log.ts";
 import { openBrowser } from "../../lib/open.ts";
 import { validateKeyPrefix } from "../../lib/plapi.ts";
 import { intro, outro } from "../../lib/spinner.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import { buildDashboardUrl } from "../open/index.ts";
 import { resolveUsersInstanceContext } from "./interactive/instance-context.ts";
 import { pickUser } from "./interactive/pick-user.ts";

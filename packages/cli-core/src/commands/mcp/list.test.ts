@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { captureUi, useCaptureLog, useCleanMcpClientEnv } from "../../test/lib/stubs.ts";
 
 const mockIsAgent = mock();
-mock.module("../../mode.ts", () => ({
+mock.module("../../startup/mode.ts", () => ({
   isAgent: (...args: unknown[]) => mockIsAgent(...args),
   isHuman: (...args: unknown[]) => !mockIsAgent(...args),
   setMode: () => {},

@@ -11,12 +11,12 @@
 
 import { resolveBapiSecretKey } from "../../lib/bapi-command.ts";
 import type { ApiResponse } from "../../lib/fetch.ts";
-import { bold, dim } from "../../lib/color.ts";
+import { bold, dim } from "../../startup/color.ts";
 import { CliError, ERROR_CODE, throwUsageError, withApiContext } from "../../lib/errors.ts";
 import { isInsideGutter, log } from "../../lib/log.ts";
 import { closeStatusForError } from "../../lib/signals.ts";
 import { intro, outro, pausedOutro, withSpinner } from "../../lib/spinner.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import {
   formatLogRange,
   logColumnHeaders,

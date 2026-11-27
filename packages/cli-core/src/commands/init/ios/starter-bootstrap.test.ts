@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CliError, ERROR_CODE } from "../../../lib/errors.ts";
-import * as listage from "../../../lib/listage.ts";
+import * as listage from "../../../startup/listage.ts";
 import { log } from "../../../lib/log.ts";
 import * as coordinator from "./coordinator.ts";
 import * as xcodeTools from "./xcode-tools.ts";

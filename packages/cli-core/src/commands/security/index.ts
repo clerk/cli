@@ -1,6 +1,6 @@
 import { createOption } from "@commander-js/extra-typings";
 import type { Program } from "../../cli-program.ts";
-import { collectOptionValues } from "../../lib/option-parsers.ts";
+import { collectOptionValues } from "../../startup/option-parsers.ts";
 import { securityAudit } from "./audit.ts";
 import { securityFix } from "./fix.ts";
 import { securityChecks } from "./list-checks.ts";

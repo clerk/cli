@@ -3,7 +3,7 @@ import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as prompts from "../../../lib/prompts.ts";
-import * as lists from "../../../lib/listage.ts";
+import * as lists from "../../../startup/listage.ts";
 import * as spinner from "../../../lib/spinner.ts";
 import type { Application } from "../../../lib/plapi.ts";
 import { useCaptureLog } from "../../../test/lib/stubs.ts";

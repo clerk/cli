@@ -37,7 +37,7 @@ import {
   FEEDBACK_DAILY_LIMIT,
   FEEDBACK_SENDS_FILE_NAME,
   FEEDBACK_WINDOW_MS,
-} from "../../lib/constants.ts";
+} from "../../startup/constants.ts";
 import { log } from "../../lib/log.ts";
 
 export type FeedbackSend = {

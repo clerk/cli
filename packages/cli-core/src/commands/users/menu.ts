@@ -1,6 +1,6 @@
-import { select } from "../../lib/listage.ts";
+import { select } from "../../startup/listage.ts";
 import { intro, outro } from "../../lib/spinner.ts";
-import { isAgent } from "../../mode.ts";
+import { isAgent } from "../../startup/mode.ts";
 import { log } from "../../lib/log.ts";
 import { throwUsageError } from "../../lib/errors.ts";
 import { listUsersActions, type UsersActionTargeting } from "./registry.ts";

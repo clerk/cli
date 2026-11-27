@@ -1,8 +1,8 @@
 import { Writable } from "node:stream";
 import { intro as clackIntro, outro as clackOutro, spinner as clackSpinner } from "@clack/prompts";
-import { isHuman } from "../mode.ts";
-import { dim, cyan } from "./color.ts";
-import { animateHeader } from "./gradient.ts";
+import { isHuman } from "../startup/mode.ts";
+import { dim, cyan } from "../startup/color.ts";
+import { animateHeader } from "../startup/gradient.ts";
 import { isCancelled } from "./signals.ts";
 import { log, pushPrefix, popPrefix } from "./log.ts";
 import { getUiOutput } from "./ui.ts";

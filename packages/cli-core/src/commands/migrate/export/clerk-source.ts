@@ -35,10 +35,10 @@ import {
   throwUsageError,
   throwUserAbort,
 } from "../../../lib/errors.ts";
-import { search } from "../../../lib/listage.ts";
+import { search } from "../../../startup/listage.ts";
 import type { Application, ApplicationInstance } from "../../../lib/plapi.ts";
 import { confirm } from "../../../lib/prompts.ts";
-import { isHuman } from "../../../mode.ts";
+import { isHuman } from "../../../startup/mode.ts";
 import { isAssumeYes } from "../lib/assume-yes.ts";
 import { resolveUsersInstanceContext } from "../../users/interactive/instance-context.ts";
 

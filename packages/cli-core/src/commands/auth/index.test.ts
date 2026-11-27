@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { Command } from "@commander-js/extra-typings";
-import "../../lib/help.ts";
+import "../../startup/help.ts";
 
 const mockLogin = mock();
 mock.module("./login.ts", () => ({
   login: (...args: unknown[]) => mockLogin(...args),
 }));
 mock.module("./logout.ts", () => ({ logout: async () => {} }));
-mock.module("../../lib/banner.ts", () => ({ printBanner: () => {} }));
+mock.module("../../startup/banner.ts", () => ({ printBanner: () => {} }));
 
 const { registerAuth } = await import("./index.ts");
 

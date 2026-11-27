@@ -12,7 +12,7 @@
  * own failures to log.debug and the send is capped at TELEMETRY_TIMEOUT_MS.
  */
 
-import { DEFAULT_TELEMETRY_ENDPOINT, TELEMETRY_TIMEOUT_MS } from "./constants.ts";
+import { DEFAULT_TELEMETRY_ENDPOINT, TELEMETRY_TIMEOUT_MS } from "../startup/constants.ts";
 import {
   ensureMachineUuid,
   getTelemetryDisabled,
@@ -34,8 +34,8 @@ import { getCurrentEnvName } from "./environment.ts";
 import { ApiError, CliError, EXIT_CODE, UserAbortError } from "./errors.ts";
 import { loggedFetch } from "./fetch.ts";
 import { log } from "./log.ts";
-import { getMode, type Mode } from "../mode.ts";
-import { CURRENT_VERSION, IS_DEV_BUILD } from "./version.ts";
+import { getMode, type Mode } from "../startup/mode.ts";
+import { CURRENT_VERSION, IS_DEV_BUILD } from "../startup/version.ts";
 
 /**
  * What happened to the command, not to the thing it acted on. `incomplete`

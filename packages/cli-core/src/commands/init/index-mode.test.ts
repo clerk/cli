@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createProgram } from "../../cli-program.ts";
-import { getMode, setMode } from "../../mode.ts";
+import { getMode, setMode } from "../../startup/mode.ts";
 
 // A --json starter is read by a program, so it runs in agent mode: sign-in, the app picker,
 // relinking, and the starter's own questions all stand down instead of prompting mid-JSON.

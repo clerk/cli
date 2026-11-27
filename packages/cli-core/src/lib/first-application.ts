@@ -1,6 +1,6 @@
 import { listApplications, createApplication } from "./plapi.ts";
 import { log } from "./log.ts";
-import { DEFAULT_FIRST_APPLICATION_NAME } from "./constants.ts";
+import { DEFAULT_FIRST_APPLICATION_NAME } from "../startup/constants.ts";
 
 /** Create a default app for first-time users; no-op if any app already exists. */
 export async function ensureFirstApplication(): Promise<void> {

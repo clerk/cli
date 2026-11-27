@@ -11,7 +11,7 @@
 
 import { createHash } from "node:crypto";
 import { bapiRequest } from "../../../lib/bapi.ts";
-import { dim } from "../../../lib/color.ts";
+import { dim } from "../../../startup/color.ts";
 import { resolveBapiSecretKey } from "../../../lib/bapi-command.ts";
 import { INSTANCE_ALIASES, resolveAppContext } from "../../../lib/config.ts";
 import { ApiError, CliError, ERROR_CODE, throwUsageError } from "../../../lib/errors.ts";
@@ -21,7 +21,7 @@ import {
   SDK_KEYLESS_SOURCE,
 } from "../../../lib/keyless-target.ts";
 import { log } from "../../../lib/log.ts";
-import { isHuman } from "../../../mode.ts";
+import { isHuman } from "../../../startup/mode.ts";
 import { detectInstanceType } from "./instance.ts";
 import { retryOn429 } from "./retry.ts";
 import { failureOf } from "./failures.ts";

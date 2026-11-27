@@ -12,7 +12,7 @@
  * so it runs unattended with global scope and auto-detected agents.
  */
 
-import { isHuman } from "../../mode.js";
+import { isHuman } from "../../startup/mode.js";
 import { log } from "../../lib/log.js";
 import { confirm } from "../../lib/prompts.js";
 import { resolveSkillsRunner, runSkillsAdd } from "../../lib/skills.js";

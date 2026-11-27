@@ -4,7 +4,7 @@ import { useCaptureLog, credentialStoreStubs, configStubs } from "../../test/lib
 import type { AutoclaimResult } from "../../lib/autoclaim.ts";
 import type { Application } from "../../lib/plapi.ts";
 
-const actualConstants = await import("../../lib/constants.ts");
+const actualConstants = await import("../../startup/constants.ts");
 const actualEnvironment = await import("../../lib/environment.ts");
 const { parseCallback } = await import("../../lib/auth-server.ts");
 
@@ -57,7 +57,7 @@ mock.module("../../lib/environment.ts", () => ({
   }),
 }));
 
-mock.module("../../lib/constants.ts", () => ({
+mock.module("../../startup/constants.ts", () => ({
   ...actualConstants,
   CALLBACK_PATH: "/callback",
   AUTH_TIMEOUT_MS: 120000,
@@ -75,7 +75,7 @@ mock.module("../../lib/auth-server.ts", () => ({
   parseCallback,
 }));
 
-mock.module("../../mode.ts", () => ({
+mock.module("../../startup/mode.ts", () => ({
   isHuman: (...args: unknown[]) => mockIsHuman(...args),
   isAgent: () => !mockIsHuman(),
   getMode: () => (mockIsHuman() ? "human" : "agent"),

@@ -6,7 +6,7 @@ const mockSearch = mock();
 mock.module("../../../lib/bapi.ts", () => ({
   bapiRequest: (...args: unknown[]) => mockBapiRequest(...args),
 }));
-mock.module("../../../lib/listage.ts", () => ({
+mock.module("../../../startup/listage.ts", () => ({
   search: (...args: unknown[]) => mockSearch(...args),
   filterChoices: () => [],
   Separator: class {},

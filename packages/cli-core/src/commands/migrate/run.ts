@@ -18,7 +18,7 @@
  */
 
 import path from "node:path";
-import { bold, dim, green, red, yellow } from "../../lib/color.ts";
+import { bold, dim, green, red, yellow } from "../../startup/color.ts";
 import { resolveProfile } from "../../lib/config.ts";
 import { hasAccountCredentials } from "../../lib/credential-store.ts";
 import {

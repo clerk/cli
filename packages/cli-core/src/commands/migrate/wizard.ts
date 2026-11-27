@@ -9,7 +9,7 @@
  * usage error naming what to pass instead.
  */
 
-import { select } from "../../lib/listage.ts";
+import { select } from "../../startup/listage.ts";
 import { log } from "../../lib/log.ts";
 import { password, text } from "../../lib/prompts.ts";
 import { MAX_SCRYPT_COST } from "./lib/firebase-hash.ts";

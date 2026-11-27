@@ -4,7 +4,7 @@ import { listApplications, type Application, type ApplicationInstance } from "./
 import { getGitRepoIdentifier, getGitNormalizedRemote } from "./git.ts";
 import { parseEnvFile } from "./dotenv.ts";
 import { detectPublishableKeyName } from "./framework.ts";
-import { dim, cyan } from "./color.ts";
+import { dim, cyan } from "../startup/color.ts";
 import { log } from "./log.ts";
 
 const ENV_FILES = [".env", ".env.local"];

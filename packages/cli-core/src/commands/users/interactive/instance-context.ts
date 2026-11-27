@@ -14,9 +14,9 @@ import {
 import { getBapiBaseUrl } from "../../../lib/environment.ts";
 import { decodePublishableKey } from "../../../lib/fapi.ts";
 import { loggedFetch } from "../../../lib/fetch.ts";
-import { select } from "../../../lib/listage.ts";
+import { select } from "../../../startup/listage.ts";
 import { fetchApplication, validateKeyPrefix } from "../../../lib/plapi.ts";
-import { isHuman } from "../../../mode.ts";
+import { isHuman } from "../../../startup/mode.ts";
 
 export type UsersInstanceContext = {
   secretKey: string;

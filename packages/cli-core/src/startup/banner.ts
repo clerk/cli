@@ -9,11 +9,11 @@
  * white, 3.5:1 on #131316).
  */
 
-import { isHuman } from "../mode.ts";
+import { isHuman } from "./mode.ts";
 import { bold, colorDisabled, dim } from "./color.ts";
-import { getCurrentEnvName } from "./environment.ts";
+import { getCurrentEnvName } from "../lib/environment.ts";
 import { isInteractive, rgbTo256, supportsTruecolor } from "./gradient.ts";
-import { log } from "./log.ts";
+import { log } from "../lib/log.ts";
 import { CURRENT_VERSION } from "./version.ts";
 
 // The symbol from clerk.com/brand-assets rasterized to 28x28 braille dots.

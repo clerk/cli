@@ -1,6 +1,6 @@
 import { createOption } from "@commander-js/extra-typings";
 import type { Program } from "../../cli-program.ts";
-import { collectOptionValues, parseIntegerOption } from "../../lib/option-parsers.ts";
+import { collectOptionValues, parseIntegerOption } from "../../startup/option-parsers.ts";
 import { FILTER_MATCH_CHOICES } from "./filters.ts";
 import { follow } from "./follow.ts";
 import { get, MAX_LIMIT as GET_MAX_LIMIT } from "./get.ts";

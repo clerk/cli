@@ -10,7 +10,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { dirname, join } from "node:path";
 import { mkdir, chmod, writeFile, unlink } from "node:fs/promises";
-import { CREDENTIALS_FILE } from "./constants.ts";
+import { CREDENTIALS_FILE } from "../startup/constants.ts";
 import { getCurrentEnvName } from "./environment.ts";
 import { ApiError, AuthError, CliError, ERROR_CODE, errorMessage } from "./errors.ts";
 import {
@@ -25,7 +25,7 @@ import {
   type RevocationResult,
   type TokenResponse,
 } from "./token-exchange.ts";
-import { CURRENT_VERSION, IS_DEV_BUILD } from "./version.ts";
+import { CURRENT_VERSION, IS_DEV_BUILD } from "../startup/version.ts";
 
 export const KEYCHAIN_SERVICE = "clerk-cli";
 export const LOCAL_DEV_KEYCHAIN_SERVICE = "clerk-cli-dev";

@@ -3,7 +3,7 @@
  * Starts a temporary HTTP server on 127.0.0.1 to receive the auth code redirect.
  */
 
-import { AUTH_TIMEOUT_MS, CALLBACK_PATH } from "./constants.ts";
+import { AUTH_TIMEOUT_MS, CALLBACK_PATH } from "../startup/constants.ts";
 import { CliError, ERROR_CODE, errorMessage } from "./errors.ts";
 import { observeHostCapabilityFailure } from "./host-execution.ts";
 import { log } from "./log.ts";

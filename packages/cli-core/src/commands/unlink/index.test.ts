@@ -4,7 +4,7 @@ import { useCaptureLog, configStubs, gitStubs } from "../../test/lib/stubs.ts";
 const mockIsAgent = mock();
 const mockIsHuman = mock();
 let _modeOverride: string | undefined;
-mock.module("../../mode.ts", () => ({
+mock.module("../../startup/mode.ts", () => ({
   isAgent: (...args: unknown[]) =>
     _modeOverride !== undefined ? _modeOverride === "agent" : mockIsAgent(...args),
   isHuman: (...args: unknown[]) =>
