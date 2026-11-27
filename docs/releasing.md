@@ -208,31 +208,31 @@ Install: `brew install clerk/stable/clerk`
 
 ## Key Files
 
-| File                                         | Purpose                                                                            |
-| -------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `packages/cli/bin/clerk`                     | CJS shim that resolves and spawns the platform binary                              |
-| `packages/cli/package.json`                  | Wrapper package (has `prepublishOnly` guard against accidental direct publish)     |
-| `packages/cli-core/src/cli.ts`               | CLI entrypoint                                                                     |
-| `packages/cli-core/src/globals.d.ts`         | TypeScript declaration for the `CLI_VERSION` compile-time define                   |
-| `packages/cli-core/src/lib/version.ts`       | Exposes the version inlined during transpilation or injected during release builds |
-| `packages/cli-core/src/lib/version.macro.ts` | Derives a `-dev.<date>.<sha>` version from the checkout at transpile time          |
-| `install.sh`                                 | Shell install script, downloads binary from GitHub Releases                        |
-| `scripts/releaser.ts`                        | Generates platform packages and publishes everything to npm                        |
-| `.github/release-notes/vX.Y.Z.md`            | Optional version-specific intro prepended to stable GitHub Release notes           |
-| `scripts/lib/targets.ts`                     | Target definitions (used by both releaser and build.ts)                            |
-| `scripts/build.ts`                           | Cross-compiles CLI binaries for all 8 platform targets                             |
-| `scripts/sign-macos.ts`                      | Signs and notarizes macOS binaries (keychain, codesign, notarytool)                |
-| `scripts/entitlements.plist`                 | macOS entitlements for Bun's JIT engine (used by codesign)                         |
-| `scripts/canary.ts`                          | Versions packages for canary channel using Changesets snapshots                    |
-| `scripts/snapshot.ts`                        | Versions packages for snapshot channel using Changesets snapshots                  |
-| `scripts/check-release.ts`                   | Detects if a stable release is needed (compares version to npm registry)           |
-| `scripts/homebrew.ts`                        | Creates Homebrew archives, uploads to release, renders and pushes formula          |
-| `scripts/lib/homebrew.ts`                    | Homebrew formula renderer, target list, and helper utilities                       |
-| `.changeset/config.json`                     | Changesets configuration                                                           |
-| `.github/workflows/build-binaries.yml`       | Reusable workflow for cross-compiling binaries (called by release + snapshot)      |
-| `.github/workflows/sign-macos.yml`           | Reusable workflow for macOS code signing and notarization                          |
-| `.github/workflows/smoke-test.yml`           | Reusable workflow for smoke-testing binaries (called by release + snapshot)        |
-| `.github/workflows/release.yml`              | GitHub Actions release, canary, and snapshot workflow                              |
+| File                                             | Purpose                                                                            |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| `packages/cli/bin/clerk`                         | CJS shim that resolves and spawns the platform binary                              |
+| `packages/cli/package.json`                      | Wrapper package (has `prepublishOnly` guard against accidental direct publish)     |
+| `packages/cli-core/src/cli.ts`                   | CLI entrypoint                                                                     |
+| `packages/cli-core/src/globals.d.ts`             | TypeScript declaration for the `CLI_VERSION` compile-time define                   |
+| `packages/cli-core/src/startup/version.ts`       | Exposes the version inlined during transpilation or injected during release builds |
+| `packages/cli-core/src/startup/version.macro.ts` | Derives a `-dev.<date>.<sha>` version from the checkout at transpile time          |
+| `install.sh`                                     | Shell install script, downloads binary from GitHub Releases                        |
+| `scripts/releaser.ts`                            | Generates platform packages and publishes everything to npm                        |
+| `.github/release-notes/vX.Y.Z.md`                | Optional version-specific intro prepended to stable GitHub Release notes           |
+| `scripts/lib/targets.ts`                         | Target definitions (used by both releaser and build.ts)                            |
+| `scripts/build.ts`                               | Cross-compiles CLI binaries for all 8 platform targets                             |
+| `scripts/sign-macos.ts`                          | Signs and notarizes macOS binaries (keychain, codesign, notarytool)                |
+| `scripts/entitlements.plist`                     | macOS entitlements for Bun's JIT engine (used by codesign)                         |
+| `scripts/canary.ts`                              | Versions packages for canary channel using Changesets snapshots                    |
+| `scripts/snapshot.ts`                            | Versions packages for snapshot channel using Changesets snapshots                  |
+| `scripts/check-release.ts`                       | Detects if a stable release is needed (compares version to npm registry)           |
+| `scripts/homebrew.ts`                            | Creates Homebrew archives, uploads to release, renders and pushes formula          |
+| `scripts/lib/homebrew.ts`                        | Homebrew formula renderer, target list, and helper utilities                       |
+| `.changeset/config.json`                         | Changesets configuration                                                           |
+| `.github/workflows/build-binaries.yml`           | Reusable workflow for cross-compiling binaries (called by release + snapshot)      |
+| `.github/workflows/sign-macos.yml`               | Reusable workflow for macOS code signing and notarization                          |
+| `.github/workflows/smoke-test.yml`               | Reusable workflow for smoke-testing binaries (called by release + snapshot)        |
+| `.github/workflows/release.yml`                  | GitHub Actions release, canary, and snapshot workflow                              |
 
 ## Keeping Targets in Sync
 

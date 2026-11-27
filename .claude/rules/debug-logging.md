@@ -1,11 +1,11 @@
 ---
-description: Debug logging conventions — when to add log.debug(), format, and the loggedFetch helper
+description: Debug logging conventions — when to add a debug log, format, and the ClerkHttpClient that logs every request
 paths:
   - "packages/cli-core/src/**/*.ts"
 alwaysApply: false
 ---
 
-`log.debug()` is the CLI's `--verbose` channel. It exists for one job: give a Clerk engineer (or an AI agent helping them) enough context to diagnose a failed command by re-running it with `--verbose`. Well-placed debug logs make the difference between "Failed to list applications (500)" and a complete trail from config file → environment resolution → credential source → request URL → response body.
+The debug log is the CLI's `--verbose` channel: `Log.debug` from `src/lib/log.ts` in Effect code, `log.debug()` from `src/startup/log.ts` in the Effect-free startup code. It exists for one job: give a Clerk engineer (or an AI agent helping them) enough context to diagnose a failed command by re-running it with `--verbose`. Well-placed debug logs make the difference between "Failed to list applications (500)" and a complete trail from config file → environment resolution → credential source → request URL → response body.
 
 ## When to add a debug log
 
@@ -22,7 +22,8 @@ Skip: pure in-memory computation, loop internals, prompt rendering, anything a c
 ## Format
 
 ```ts
-log.debug(`<namespace>: <message>`);
+Log.use((log) => log.debug(`<namespace>: <message>`)); // Effect code
+log.debug(`<namespace>: <message>`); // Effect-free startup code
 ```
 
 - `<namespace>` — tag the subsystem. Existing tags: `plapi`, `bapi`, `oauth`, `update-check`, `credentials`, `config`, `env`, `auth-server`, `git`, `autolink`, `framework`, `runners`, `mcp`. Add new ones sparingly.
@@ -40,38 +41,40 @@ log.debug(`framework: detected "next" via dependency in package.json`);
 
 Do not use `log.withTag()` for debug output. `withTag()` produces `[tag] msg` brackets which visually compete with the dim styling of debug lines. Reserve `withTag()` for `info`/`warn`/`error` output in complex flows where scoped context helps humans scan the stream.
 
-## HTTP calls go through `loggedFetch`
+## HTTP calls go through `ClerkHttpClient`
 
-All outbound HTTP in library code uses `loggedFetch` from `src/lib/fetch.ts`. It emits the `namespace: METHOD url` log before the request and the `namespace: status METHOD url — body` log on non-ok responses. The caller keeps ownership of error construction and body parsing:
+Every outbound request is made with a client from `ClerkHttpClient` in `src/lib/fetch.ts`. `client(tag)` sets the CLI's User-Agent and emits the `tag: METHOD url` line before the request and the `tag: status METHOD url — body` line on a non-ok response, so the caller keeps only error construction and body parsing:
 
 ```ts
-import { loggedFetch } from "../lib/fetch.ts";
+import { ClerkHttpClient, isOkStatus } from "./fetch.ts";
 
-const response = await loggedFetch(url, {
-  tag: "plapi",
-  headers: { Authorization: `Bearer ${token}` },
+const get = Effect.fn("Plapi.get")(function* (url: string) {
+  const client = (yield* ClerkHttpClient).client("plapi");
+  const response = yield* client.execute(HttpClientRequest.get(url));
+  const text = yield* response.text;
+  if (!isOkStatus(response)) {
+    return yield* new PlapiRequestError({ status: response.status, body: text, url });
+  }
+  return JSON.parse(text) as unknown;
 });
-if (!response.ok) {
-  const body = await response.text();
-  throw new PlapiError(response.status, body, url.toString());
-}
-return response.json();
 ```
 
-**Never call `fetch()` directly in library code.** Tests are exempt. If a client has many call sites with the same auth + error pattern (e.g. plapi's six endpoints), factor a local wrapper that calls `loggedFetch` — don't duplicate the pattern six times and don't add per-call-site `log.debug` lines.
+**Never use a bare `HttpClient` or `fetch()` in library code**, and don't log the request again in the caller. Tests are exempt. If a client has many call sites with the same auth + error pattern, give it a service with a local `send` wrapper (as `Plapi`, `Bapi`, and `Fapi` do) rather than repeating the pattern.
+
+The one exception is `loggedFetch` in `src/startup/fetch.ts`, which logs the same two lines for the code that must not load Effect: the telemetry send and the post-command update check (see [command-registration.md](./command-registration.md)). Don't add other callers.
 
 ## Noise control
 
 Debug logs only fire with `--verbose`, but when the user opts in they should be **useful**, not spammy. If a line would fire more than ~5 times per command invocation with identical content, either:
 
-1. **Cache the underlying call** so the log fires once. See `git.ts` `getGitRepoInfo()` (module-level cache).
-2. **Gate behind a module-level `let xLogged = false`** flag that flips on first emit. See `environment.ts` `profilesSourceLogged`.
+1. **Cache the underlying call** so the log fires once. See `startup/git.ts` `getGitRepoInfo()` (module-level cache).
+2. **Gate behind a module-level `let xLogged = false`** flag that flips on first emit. See `startup/environment.ts` `profilesSourceLogged`.
 
 Per-request logs (each HTTP call, each credential lookup) are fine as-is — they're diagnostic even when identical, because timing between them matters.
 
 ## One log per event
 
-When a call is already logged inside `loggedFetch` (or any other primitive), don't log it again in the caller. Callers add context the primitive doesn't have — e.g. which retry attempt, which config source, which environment resolution branch — not duplicate what was already emitted.
+When a call is already logged inside `ClerkHttpClient` (or any other primitive), don't log it again in the caller. Callers add context the primitive doesn't have — e.g. which retry attempt, which config source, which environment resolution branch — not duplicate what was already emitted.
 
 ## When to emit more than debug
 
