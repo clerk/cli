@@ -5,7 +5,7 @@ paths:
 alwaysApply: false
 ---
 
-Use the exported constants from `packages/cli-core/src/lib/version.ts` for the
+Use the exported constants from `packages/cli-core/src/startup/version.ts` for the
 current CLI version rather than adding accessor functions:
 
 ```ts

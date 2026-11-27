@@ -104,7 +104,7 @@ The manifest entries satisfy `FixtureConfig`, defined in `test/e2e/lib/types.ts`
 2. Git init and commit (so the CLI profile key is stable)
 3. `clerk link --app $CLERK_CLI_TEST_APP_ID` with an isolated `CLERK_CONFIG_DIR`
 4. `clerk init --yes --no-skills` (skills install is skipped so skill template files don't break framework typecheck)
-5. Parse `.env` / `.env.local` for publishable and secret keys (uses `detectPublishableKeyName` / `detectSecretKeyName` from CLI source)
+5. Parse `.env` / `.env.local` for publishable and secret keys (key names come from a small dependency table in `fixture-setup.ts`, not the CLI's own detection)
 6. `npm ci --ignore-scripts --legacy-peer-deps` (installs from the fixture's checked-in `package-lock.json`)
 
 ### Build + typecheck test (`runFixtureTests`)
@@ -162,4 +162,4 @@ E2E tests run in the `test-e2e` job in `.github/workflows/ci.yml`. Key details:
 - Runs on `blacksmith-8vcpu-ubuntu-2404` with a 30-minute timeout
 - Requires Node.js 24 (for Playwright) alongside Bun
 - Secrets `CLERK_CLI_TEST_APP_ID`, `CLERK_PLATFORM_API_KEY` are injected from GitHub Actions secrets
-- Targets the production Clerk API (no `CLERK_PLATFORM_API_URL` / `CLERK_BACKEND_API_URL` overrides are set, so the defaults in `packages/cli-core/src/lib/environment.ts` apply). The local `bun run test:e2e:op` flow likewise resolves secrets from the `Clerk CLI - E2E Production Secrets` 1Password item. Test users are created with the `+clerk_test` email suffix and torn down at the end of each fixture run.
+- Targets the production Clerk API (no `CLERK_PLATFORM_API_URL` / `CLERK_BACKEND_API_URL` overrides are set, so the defaults in `packages/cli-core/src/startup/environment.ts` apply). The local `bun run test:e2e:op` flow likewise resolves secrets from the `Clerk CLI - E2E Production Secrets` 1Password item. Test users are created with the `+clerk_test` email suffix and torn down at the end of each fixture run.

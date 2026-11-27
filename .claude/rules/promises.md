@@ -122,15 +122,14 @@ scaffold(n: number): Promise<string> { return Promise.resolve(`b${n}`); } // pro
 ```
 
 Such functions are common here because callback contracts demand a promise
-(`FrameworkScaffold.scaffold(): Promise<ScaffoldPlan>`,
-`withGutter(fn: (c) => Promise<T>)`).
+(the `ask` thunks `Prompts` hands to the clack renderers).
 
 ## Don't `async` a memoized promise getter
 
 `promise-function-async` will flag a getter that hands back a cached promise.
 Adding `async` there allocates a fresh wrapper per call, so
 `getToken() === getToken()` stops holding even though the cache still works.
-`doctor/context.ts` pins that identity in its tests. Suppress instead:
+Suppress instead:
 
 ```ts
 // oxlint-disable-next-line typescript/promise-function-async

@@ -12,6 +12,15 @@ This is a Bun workspace monorepo:
 - `packages/cli/` — npm wrapper package with platform binary shim (not run directly during development; do not add command logic here)
 - `scripts/releaser/` — release publishing script that generates platform packages and publishes to npm
 
+Inside `packages/cli-core/src/`, commands run on Effect, and the code that runs before a command action must not load it:
+
+- `startup/` — the Effect-free modules that `createProgram()` and the `__complete` fast path load: the global error handler's failure data, `log`, option parsers, config reads for the `preAction` hook, telemetry, the update check, the clack prompt and spinner renderers
+- `lib/` — the Effect services and the platform layer that command programs run on. Several share a base name with a `startup/` module (`lib/log.ts` is the `Log` service, `startup/log.ts` the plain `log` it writes through), so name the directory when referring to one
+- `commands/<name>/index.ts` — each command group's registrant; it loads its handler with a dynamic `import()` inside the action
+- `cli.ts`, `cli-program.ts` — the entry points
+
+`startup-boundary.test.ts` fails if a `startup/` module or registration file statically imports anything outside that set, or `effect`; `cli-program.subprocess.test.ts` fails if registering commands loads it. See [.claude/rules/command-registration.md](.claude/rules/command-registration.md).
+
 See [docs/releasing.md](docs/releasing.md) for the full release flow, channels, and safeguards.
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, pre-release install methods, and PR guidelines.
 
@@ -60,4 +69,4 @@ These flags require Bun >= 1.3.13 — older versions silently ignore them and lo
 
 The `CLI_VERSION` global is injected at compile time via `bun build --compile --define "CLI_VERSION=..."`. The CI release workflow injects the real version.
 
-Builds without that define (`bun run dev`, a `bun link`ed checkout, or `packages/cli-core`'s own `build:compile`) use the Bun macro in `src/lib/version.macro.ts` to derive and inline a version from the checkout during transpilation: `<version in packages/cli/package.json>-dev.<YYYYMMDD>.<short sha>`, plus `.dirty` when the working tree has uncommitted changes (e.g. `3.0.0-dev.20260803.f51f1e4.dirty`). The commit segment moves on every pull, so `clerk --version` tells you whether the linked binary is the code you just fetched. It degrades to `<version>-dev` when git isn't available. The compiled CLI never runs Git at runtime; the injected-vs-fallback choice and dev classification happen in `version.ts` module scope (macros stopped seeing `--define` globals in Bun 1.4). Code that needs the current version should read `CURRENT_VERSION`; code that needs the dev-build distinction should read `IS_DEV_BUILD`.
+Builds without that define (`bun run dev`, a `bun link`ed checkout, or `packages/cli-core`'s own `build:compile`) use the Bun macro in `src/startup/version.macro.ts` to derive and inline a version from the checkout during transpilation: `<version in packages/cli/package.json>-dev.<YYYYMMDD>.<short sha>`, plus `.dirty` when the working tree has uncommitted changes (e.g. `3.0.0-dev.20260803.f51f1e4.dirty`). The commit segment moves on every pull, so `clerk --version` tells you whether the linked binary is the code you just fetched. It degrades to `<version>-dev` when git isn't available. The compiled CLI never runs Git at runtime; the injected-vs-fallback choice and dev classification happen in `version.ts` module scope (macros stopped seeing `--define` globals in Bun 1.4). Code that needs the current version should read `CURRENT_VERSION`; code that needs the dev-build distinction should read `IS_DEV_BUILD`.
