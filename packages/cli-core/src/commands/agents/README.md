@@ -76,13 +76,13 @@ clerk agents mcp check --instance prod --json      # Production's only MCP serve
 
 ## API Endpoints
 
-| Method | Endpoint                                                                           | Description                                  |
-| ------ | ---------------------------------------------------------------------------------- | -------------------------------------------- |
-| GET    | `/v1/platform/applications/{app_id}`                                               | Resolve the instance and its publishable key |
-| GET    | `/v1/platform/applications/{app_id}/instances/{ins_id}/oauth_application_settings` | Read the instance's OAuth settings           |
-| PATCH  | `/v1/platform/applications/{app_id}/instances/{ins_id}/oauth_application_settings` | Turn on the first-server settings            |
-| GET    | `/v1/platform/applications/{app_id}/instances/{ins_id}/oauth_resources?limit=100`  | List registered OAuth resources              |
-| POST   | `/v1/platform/applications/{app_id}/instances/{ins_id}/oauth_resources`            | Register the MCP server                      |
-| PATCH  | `/v1/platform/applications/{app_id}/instances/{ins_id}/oauth_resources/{id}`       | Mark a legacy registration as an MCP server  |
+| Method | Endpoint                                                                                     | Description                                                           |
+| ------ | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| GET    | `/v1/platform/applications/{app_id}`                                                         | Resolve the instance and its publishable key                          |
+| GET    | `/v1/platform/applications/{app_id}/instances/{ins_id}/oauth_application_settings`           | Read the instance's OAuth settings                                    |
+| PATCH  | `/v1/platform/applications/{app_id}/instances/{ins_id}/oauth_application_settings`           | Turn on the first-server settings                                     |
+| GET    | `/v1/platform/applications/{app_id}/instances/{ins_id}/oauth_resources?limit=100&offset={n}` | List registered OAuth resources, a page at a time until `total_count` |
+| POST   | `/v1/platform/applications/{app_id}/instances/{ins_id}/oauth_resources`                      | Register the MCP server                                               |
+| PATCH  | `/v1/platform/applications/{app_id}/instances/{ins_id}/oauth_resources/{id}`                 | Mark a legacy registration as an MCP server                           |
 
 `check` only sends the `GET` requests above, plus an unauthenticated `GET` of the MCP server's protected resource metadata URL.

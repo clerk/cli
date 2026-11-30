@@ -58,7 +58,10 @@ function servePlapi() {
       return json(settings);
     }
     if (instance?.[2] === "oauth_resources" && method === "GET") {
-      return json({ data: resources, total_count: resources.length });
+      const params = new URL(url).searchParams;
+      const offset = Number(params.get("offset") ?? 0);
+      const limit = Number(params.get("limit") ?? 10);
+      return json({ data: resources.slice(offset, offset + limit), total_count: resources.length });
     }
     if (instance?.[2] === "oauth_resources" && method === "POST") {
       const created = resource({ ...body, id: "oauthres_new" });
@@ -299,6 +302,29 @@ test("configure explains a legacy OAuth provider", async () => {
   const error = JSON.parse(result.stderr).error;
   expect(error.code).toBe("legacy_oauth_provider");
   expect(error.message).toContain("legacy OAuth provider");
+});
+
+test("configure reads every page of OAuth resources before deciding", async () => {
+  // 100 unrelated resources fill the first page, so the registered server is on the second.
+  resources = Array.from({ length: 100 }, (_, i) =>
+    resource({
+      id: `oauthres_api_${i}`,
+      uri: `https://api${i}.example.com`,
+      name: `API ${i}`,
+      mcp_server: false,
+      scopes: ["read"],
+    }),
+  );
+  resources.push(resource({ id: "oauthres_mcp", uri: SERVER_URL }));
+
+  const { stdout } = await clerk("--mode", "agent", "agents", "mcp", "configure", SERVER_URL);
+
+  const offsets = sent("GET", "/instances/ins_dev/oauth_resources").map((r) =>
+    new URL(r.url).searchParams.get("offset"),
+  );
+  expect(offsets).toEqual(["0", "100"]);
+  expect(JSON.parse(stdout).configuration.status).toBe("unchanged");
+  expect(http.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
 });
 
 test("configure in human mode reports the registration on stderr", async () => {

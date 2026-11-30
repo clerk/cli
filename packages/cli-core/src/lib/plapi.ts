@@ -391,19 +391,26 @@ export async function patchOAuthApplicationSettings(
   return response.json() as Promise<OAuthApplicationSettings>;
 }
 
+const OAUTH_RESOURCES_PAGE_SIZE = 100;
+
 /**
- * Every OAuth resource on an instance. The per-instance cap is 50, so one page
- * of 100 holds them all.
+ * Every OAuth resource on an instance, read a page at a time until
+ * `total_count` resources have arrived or a page comes back empty.
  */
 export async function listOAuthResources(
   applicationId: string,
   instanceId: string,
 ): Promise<OAuthResource[]> {
-  const url = oauthInstanceUrl(applicationId, instanceId, "oauth_resources");
-  url.searchParams.set("limit", "100");
-  const response = await plapiFetch("GET", url);
-  const page = (await response.json()) as { data: OAuthResource[] };
-  return page.data;
+  const resources: OAuthResource[] = [];
+  for (;;) {
+    const url = oauthInstanceUrl(applicationId, instanceId, "oauth_resources");
+    url.searchParams.set("limit", String(OAUTH_RESOURCES_PAGE_SIZE));
+    url.searchParams.set("offset", String(resources.length));
+    const response = await plapiFetch("GET", url);
+    const page = (await response.json()) as { data: OAuthResource[]; total_count: number };
+    resources.push(...page.data);
+    if (!page.data.length || resources.length >= page.total_count) return resources;
+  }
 }
 
 export async function createOAuthResource(
