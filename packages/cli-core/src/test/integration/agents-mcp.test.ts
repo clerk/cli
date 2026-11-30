@@ -913,6 +913,31 @@ describe("check", () => {
     ]);
   });
 
+  test("check with no URL reports, not crashes, when the only registration is a URI the URL parser refuses", async () => {
+    resources = [
+      resource({
+        id: "oauthres_odd",
+        uri: "https://odd.example.com:99999/mcp",
+        name: "https://odd.example.com:99999/mcp",
+        mcp_server: false,
+      }),
+    ];
+
+    const result = await clerk.raw("--mode", "agent", "agents", "mcp", "check");
+
+    expect(result.exitCode).toBe(1);
+    const output = JSON.parse(result.stdout);
+    expect(output.resource_url).toBe("https://odd.example.com:99999/mcp");
+    expect(output.authorization_server).toBeNull();
+    expect(output.setup_prompt).toBeNull();
+    const metadata = output.checks.find(
+      (c: { name: string }) => c.name === "protected_resource_metadata",
+    );
+    expect(metadata.status).toBe("fail");
+    expect(metadata.message).toContain("is not a URL the URL parser accepts");
+    expect(JSON.parse(result.stderr).error.code).toBe("mcp_check_failed");
+  });
+
   test("check in human mode lists each check on stderr", async () => {
     settings = { ...settings, aud_claim_enabled: false };
 

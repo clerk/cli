@@ -158,6 +158,12 @@ async function metadataCheck(
   if (!uri) return fail(name, "No marked MCP server to read protected resource metadata for.");
   // Without the issuer the metadata can't be validated, so fail as the connector does.
   if (!issuer) return fail(name, "This instance's issuer could not be determined.");
+  if (!URL.canParse(uri)) {
+    return fail(
+      name,
+      `${uri} is not a URL the URL parser accepts, so its protected resource metadata URL can't be derived.`,
+    );
+  }
   const url = protectedResourceMetadataUrl(uri);
 
   let response: Response;
@@ -251,6 +257,9 @@ async function checkMcpServer(
     wanted && !server ? legacyServers.find((s) => sameResource(s.uri, wanted)) : undefined;
   // Report the URL as PLAPI stored it, since that is the audience tokens carry.
   const uri = server?.uri ?? legacy?.uri ?? wanted;
+  // The registry stores some URIs the URL parser refuses (a port above 65535),
+  // and the outputs below derive the well-known URL from a parsed one.
+  const parseable = uri !== undefined && URL.canParse(uri);
 
   const checks = [
     registrationCheck(server, legacy, legacyServers),
@@ -263,7 +272,7 @@ async function checkMcpServer(
     instance_id: target.instanceId,
     resource_url: uri ?? null,
     mcp_server: server ? serverSummary(server) : null,
-    authorization_server: uri ? authorizationServer(target, uri) : null,
+    authorization_server: parseable ? authorizationServer(target, uri) : null,
     configuration: {
       status: configurationStatus(servers, legacyServers),
       mcp_servers: servers.map(serverSummary),
@@ -274,7 +283,7 @@ async function checkMcpServer(
     checks,
     passed: checks.every((c) => c.status === "pass"),
     next_steps: nextSteps(checks, legacyServers),
-    setup_prompt: uri ? setupPrompt(target, uri) : null,
+    setup_prompt: parseable ? setupPrompt(target, uri) : null,
   };
 }
 
