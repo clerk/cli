@@ -37,7 +37,7 @@ export interface BodyField {
   /** Display type, such as `string`, `string[]`, `string | null` or `"api" | "mcp"`. */
   type: string;
   required: boolean;
-  /** First line of the field's description. */
+  /** First sentence of the field's description, on one line. */
   description: string;
 }
 
@@ -59,7 +59,7 @@ export interface Catalog {
 }
 
 /** Bump when the parsed catalog gains or changes fields, so old caches are refreshed. */
-const CATALOG_FORMAT = 2;
+const CATALOG_FORMAT = 3;
 
 // ── Test helper ────────────────────────────────────────────────────────────
 
@@ -186,15 +186,34 @@ export function formatType(spec: Schema, schema: unknown, depth = 0): string {
   return types.map(member).join(" | ") + nullable;
 }
 
+/** Abbreviations whose period does not end a sentence. */
+const ABBREVIATIONS = /(?:^|[\s(])(?:e\.g|i\.e|etc|vs|approx)\.$/i;
+
+/**
+ * The first sentence of a description, on one line. Specs wrap long
+ * descriptions across lines mid-sentence, so the first paragraph is joined
+ * before it is cut at the first sentence end.
+ */
+export function firstSentence(description: string): string {
+  const paragraph = description
+    .trim()
+    .split(/\n\s*\n/)[0]!
+    .replace(/\s+/g, " ");
+  const end = /[.!?](?=\s)/g;
+  for (let match = end.exec(paragraph); match; match = end.exec(paragraph)) {
+    const sentence = paragraph.slice(0, match.index + 1);
+    if (!ABBREVIATIONS.test(sentence)) return sentence;
+  }
+  return paragraph;
+}
+
 function bodyFields(spec: Schema, schema: Schema): BodyField[] {
   const required = new Set<string>(Array.isArray(schema.required) ? schema.required : []);
   return Object.entries<unknown>(schema.properties ?? {}).map(([name, prop]) => ({
     name,
     type: formatType(spec, prop),
     required: required.has(name),
-    description: String(flattenSchema(spec, prop).description ?? "")
-      .split("\n")[0]!
-      .trim(),
+    description: firstSentence(String(flattenSchema(spec, prop).description ?? "")),
   }));
 }
 

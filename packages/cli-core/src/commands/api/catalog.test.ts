@@ -10,6 +10,7 @@ import {
   endpointsByTag,
   flattenSchema,
   formatType,
+  firstSentence,
   resolveRef,
   _setCacheDir,
 } from "./catalog.ts";
@@ -442,5 +443,59 @@ describe("formatType", () => {
     ].map((c) => ({ ...c, json: JSON.stringify(c.schema) })),
   )("formats $json as $expected", ({ schema, expected }) => {
     expect(formatType(SPEC, schema)).toBe(expected);
+  });
+});
+
+describe("firstSentence", () => {
+  test.each([
+    { name: "keeps a one-line description", text: "The name", expected: "The name" },
+    {
+      name: "joins a sentence the spec wrapped across lines",
+      text: "The ID of the organization to which\nthe user will be added.\nMore detail.",
+      expected: "The ID of the organization to which the user will be added.",
+    },
+    {
+      name: "stops at the first paragraph",
+      text: "Whether to notify\n\nDeprecated since 2024",
+      expected: "Whether to notify",
+    },
+    {
+      name: "does not cut at an abbreviation",
+      text: "A provider, e.g. Google. Must be enabled.",
+      expected: "A provider, e.g. Google.",
+    },
+    {
+      name: "keeps a period inside a token",
+      text: "A URL such as example.com/path. Optional.",
+      expected: "A URL such as example.com/path.",
+    },
+    { name: "handles an empty description", text: "", expected: "" },
+  ])("$name", ({ text, expected }) => {
+    expect(firstSentence(text)).toBe(expected);
+  });
+
+  test("describes a body field by its whole first sentence", () => {
+    const catalog = parseSpec(`
+openapi: "3.0.0"
+info: { title: Test, version: "1" }
+paths:
+  /users:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                external_id:
+                  type: string
+                  description: |-
+                    The ID of the user in your own system,
+                    stored for lookups. Must be unique.
+      responses: {}
+`);
+    expect(catalog.endpoints[0]!.requestBody!.fields[0]!.description).toBe(
+      "The ID of the user in your own system, stored for lookups.",
+    );
   });
 });

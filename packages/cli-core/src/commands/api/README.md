@@ -183,7 +183,7 @@ Lists available API endpoints from the Clerk OpenAPI spec.
 - Optional filter keyword matches against path, summary, tag, and operation ID
 - A filter starting with `/` is an endpoint path (a leading `/v1` is ignored). Endpoints at exactly
   that path also list their request body: content type, then each top-level field with its type,
-  a `required` marker, and the first line of its description. For an array body the fields are
+  a `required` marker, and the first sentence of its description. For an array body the fields are
   those of its items. Endpoints without a body print as a single row.
 
 ### `clerk api` (interactive mode)
