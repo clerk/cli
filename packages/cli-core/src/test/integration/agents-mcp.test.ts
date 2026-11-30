@@ -342,6 +342,58 @@ test("configure is not stopped by a registered URI the URL parser refuses", asyn
   expect(JSON.parse(stdout).configuration.status).toBe("created");
 });
 
+describe("configure when the registration fails after the settings were saved", () => {
+  function failWrites(method: string, path: RegExp) {
+    const plapi = globalThis.fetch;
+    http.stub(async (url, init) =>
+      (init?.method ?? "GET") === method && path.test(new URL(url).pathname)
+        ? json({ errors: [{ message: "boom", code: "internal_clerk_error" }] }, 500)
+        : plapi(url, init),
+    );
+  }
+
+  test("says the instance settings were already turned on", async () => {
+    failWrites("POST", /\/oauth_resources$/);
+
+    const result = await clerk.raw("--mode", "agent", "agents", "mcp", "configure", SERVER_URL);
+
+    expect(result.exitCode).toBe(1);
+    expect(settings).toMatchObject({
+      aud_claim_enabled: true,
+      client_id_metadata_documents_advertised: true,
+    });
+    const error = JSON.parse(result.stderr).error;
+    expect(error.code).toBe("internal_clerk_error");
+    expect(error.message).toContain(
+      "Failed to register the OAuth resource after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish",
+    );
+  });
+
+  test("says so when marking a legacy registration fails", async () => {
+    resources = [resource({ id: "oauthres_legacy", uri: SERVER_URL, mcp_server: false })];
+    failWrites("PATCH", /\/oauth_resources\/oauthres_legacy$/);
+
+    const result = await clerk.raw("--mode", "agent", "agents", "mcp", "configure", SERVER_URL);
+
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stderr).error.message).toContain(
+      "Failed to mark the OAuth resource as an MCP server after turning on",
+    );
+  });
+
+  test("names no settings when it changed none", async () => {
+    resources = [resource({ id: "oauthres_other", uri: "https://other.example.com/mcp" })];
+    failWrites("POST", /\/oauth_resources$/);
+
+    const result = await clerk.raw("--mode", "agent", "agents", "mcp", "configure", SERVER_URL);
+
+    expect(result.exitCode).toBe(1);
+    expect(sent("PATCH", "/oauth_application_settings")).toHaveLength(0);
+    const message = JSON.parse(result.stderr).error.message;
+    expect(message).toStartWith("Failed to register the OAuth resource (500)");
+  });
+});
+
 test("configure in human mode reports the registration on stderr", async () => {
   const result = await clerk.raw("--mode", "human", "agents", "mcp", "configure", SERVER_URL);
 

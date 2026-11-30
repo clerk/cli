@@ -14,6 +14,7 @@ Registers an MCP server URL as an OAuth resource on an instance, so Clerk issues
 - A URL already registered as an MCP server changes nothing (URLs are compared the way the registry compares them: case-insensitive host, `:443` dropped).
 - A URL held by a legacy Dashboard registration (no MCP marker, unowned, scopeless, named the way the Dashboard names one) is marked as an MCP server instead of created.
 - A URL held by any other OAuth resource is refused (`oauth_resource_conflict`) before anything is written.
+- Settings are saved before the resource. If registering or marking the resource then fails, the error says which settings were already turned on; they stay on, and running the command again finishes the registration.
 - Dynamic client registration, PKCE and consent settings are never changed.
 - An application on the legacy OAuth provider is refused with `legacy_oauth_provider`.
 

@@ -1,5 +1,5 @@
 import { log } from "../../../lib/log.ts";
-import { CliError, ERROR_CODE } from "../../../lib/errors.ts";
+import { ApiError, CliError, ERROR_CODE, errorMessage } from "../../../lib/errors.ts";
 import {
   createOAuthResource,
   patchOAuthApplicationSettings,
@@ -140,19 +140,28 @@ async function configureMcpServer(
         "Failed to update OAuth settings",
       )
     : settings;
-  const resource = legacy
-    ? await withProviderGuard(
-        updateOAuthResource(applicationId, instanceId, legacy.id, { mcp_server: true }),
-        "Failed to mark the OAuth resource as an MCP server",
-      )
-    : await withProviderGuard(
-        createOAuthResource(applicationId, instanceId, {
+  // A failure past this point leaves the settings changed, so the error says so.
+  const failure = `Failed to ${legacy ? "mark the OAuth resource as an MCP server" : "register the OAuth resource"}${
+    enabled.length
+      ? ` after turning on ${enabled.join(", ")} for the whole instance, which stay on; run the command again to finish`
+      : ""
+  }`;
+  const resource = await withProviderGuard(
+    legacy
+      ? updateOAuthResource(applicationId, instanceId, legacy.id, { mcp_server: true })
+      : createOAuthResource(applicationId, instanceId, {
           uri: requested,
           name: mcpResourceName(requested),
           mcp_server: true,
         }),
-        "Failed to register the OAuth resource",
-      );
+    failure,
+  ).catch((error: unknown) => {
+    // An API error carries the failure as its context; anything else is wrapped to carry it.
+    if (!enabled.length || error instanceof ApiError) throw error;
+    throw new CliError(`${failure}: ${errorMessage(error)}`, {
+      code: error instanceof CliError ? error.code : undefined,
+    });
+  });
 
   return report(serverSummary(resource), legacy ? "marked" : "created", enabled, saved);
 }
