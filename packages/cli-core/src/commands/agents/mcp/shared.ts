@@ -148,20 +148,19 @@ async function readOAuthState(target: McpInstance): Promise<McpOAuthState> {
 }
 
 /**
- * How a `clerk agents mcp` subcommand runs on its target.
+ * How a `clerk agents mcp` subcommand runs on its target. `run` shows its own
+ * spinner, so it can prompt before it writes.
  */
 export interface McpCommand<T> {
-  /** The spinner text while the command runs. */
-  spinnerText: (target: McpInstance) => string;
   run: (target: McpInstance, state: McpOAuthState) => Promise<T>;
   printHuman: (result: T, target: McpInstance) => void;
 }
 
 /**
  * The flow every `clerk agents mcp` subcommand shares: check the URL (when one
- * is given), resolve the instance, read its OAuth state and run the command
- * under a spinner, then print the result as JSON (`--json` or agent mode) or
- * for a person. Returns the result for the caller to act on.
+ * is given), resolve the instance, read its OAuth state under a spinner and run
+ * the command, then print the result as JSON (`--json` or agent mode) or for a
+ * person. Returns the result for the caller to act on.
  */
 export async function runMcpCommand<T>(
   url: string | undefined,
@@ -172,9 +171,10 @@ export async function runMcpCommand<T>(
   if (problem) throwUsageError(`The MCP server URL ${problem}.`);
 
   const target = await resolveMcpInstance(options);
-  const result = await withSpinner(command.spinnerText(target), async () =>
-    command.run(target, await readOAuthState(target)),
+  const state = await withSpinner(`Reading OAuth settings on ${target.label}...`, async () =>
+    readOAuthState(target),
   );
+  const result = await command.run(target, state);
 
   if (options.json || isAgent()) log.data(JSON.stringify(result, null, 2));
   else command.printHuman(result, target);

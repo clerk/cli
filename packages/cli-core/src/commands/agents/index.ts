@@ -30,10 +30,16 @@ export function registerAgents(program: Program): void {
       )
       .argument("<url>", "Public https URL of the MCP server, e.g. https://mcp.example.com/mcp"),
   )
+    .option("--dry-run", "Show what would change without writing anything")
+    .option("--yes", "Skip confirmation prompts")
     .setExamples([
       {
         command: "clerk agents mcp configure https://mcp.example.com/mcp",
         description: "Register an MCP server on the linked development instance",
+      },
+      {
+        command: "clerk agents mcp configure https://mcp.example.com/mcp --instance prod --dry-run",
+        description: "Show what registering it on production would change",
       },
       {
         command: "clerk agents mcp configure https://mcp.example.com/mcp --instance prod",

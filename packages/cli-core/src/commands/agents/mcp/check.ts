@@ -2,6 +2,7 @@ import { log } from "../../../lib/log.ts";
 import { green, red } from "../../../lib/color.ts";
 import { CliError, ERROR_CODE, errorMessage, throwUsageError } from "../../../lib/errors.ts";
 import { loggedFetch } from "../../../lib/fetch.ts";
+import { withSpinner } from "../../../lib/spinner.ts";
 import type { OAuthResource } from "../../../lib/plapi.ts";
 import { protectedResourceMetadataUrl, sameResource } from "./resource-url.ts";
 import {
@@ -306,8 +307,10 @@ export async function check(
   options: McpTargetOptions = {},
 ): Promise<void> {
   const result = await runMcpCommand(url, options, {
-    spinnerText: (target) => `Checking MCP server setup on ${target.label}...`,
-    run: async (target, state) => checkMcpServer(target, url, state),
+    run: async (target, state) =>
+      withSpinner(`Checking MCP server setup on ${target.label}...`, async () =>
+        checkMcpServer(target, url, state),
+      ),
     printHuman,
   });
 

@@ -10,11 +10,12 @@ This group is for **your own** MCP server. `clerk mcp` is unrelated: it connects
 
 Registers an MCP server URL as an OAuth resource on an instance, so Clerk issues access tokens with that URL as the audience.
 
-- The **first** MCP server on an instance also turns on `aud_claim_enabled` and `client_id_metadata_documents_advertised`, only the ones that are off. Later servers leave OAuth settings as they are and report the settings that still block MCP clients. A legacy Dashboard registration counts as an existing server, unless it is the one this call marks.
+- The **first** MCP server on an instance also turns on `aud_claim_enabled` and `client_id_metadata_documents_advertised`, only the ones that are off. Both are instance-wide: every access token the instance issues then carries an audience claim, and its authorization server metadata advertises client ID metadata documents, for every OAuth client on the instance, not only MCP clients. Before turning either on, the command warns and asks to proceed, as `clerk config patch` does: `--yes` skips the prompt, and agent mode never prompts (the JSON's `enabled_settings` names what changed). Later servers leave OAuth settings as they are and report the settings that still block MCP clients. A legacy Dashboard registration counts as an existing server, unless it is the one this call marks.
 - A URL already registered as an MCP server changes nothing (URLs are compared the way the registry compares them: case-insensitive host, `:443` dropped).
 - A URL held by a legacy Dashboard registration (no MCP marker, unowned, scopeless, named the way the Dashboard names one) is marked as an MCP server instead of created.
 - A URL held by any other OAuth resource is refused (`oauth_resource_conflict`) before anything is written.
 - Settings are saved before the resource. If registering or marking the resource then fails, the error says which settings were already turned on; they stay on, and running the command again finishes the registration.
+- `--dry-run` reads the instance and reports what the command would do, with `dry_run: true`, the settings it would enable and the settings as they would be, and writes nothing. A dry run that would create the registration reports `mcp_server: null`.
 - Dynamic client registration, PKCE and consent settings are never changed.
 - An application on the legacy OAuth provider is refused with `legacy_oauth_provider`.
 
@@ -35,11 +36,14 @@ clerk agents mcp configure <url> [options]
 | `--app <id>`      | Application ID to target (works from any directory)   |
 | `--instance <id>` | Instance to target (dev, prod, or a full instance ID) |
 | `--json`          | Output the result as JSON (the default in agent mode) |
+| `--dry-run`       | Show what would change without writing anything       |
+| `--yes`           | Skip confirmation prompts                             |
 
 #### Examples
 
 ```sh
 clerk agents mcp configure https://mcp.example.com/mcp                      # Linked development instance
+clerk agents mcp configure https://mcp.example.com/mcp --instance prod --dry-run # What registering on production would change
 clerk agents mcp configure https://mcp.example.com/mcp --instance prod      # Production
 clerk agents mcp configure https://mcp.example.com/mcp --app app_123 --json # Any application, as JSON
 ```
@@ -66,7 +70,7 @@ The checks mirror the `check_mcp_server` tool of Clerk's MCP connector (same fil
 clerk agents mcp check [url] [options]
 ```
 
-Options are the same as `configure`'s.
+Options are `configure`'s `--app`, `--instance` and `--json`.
 
 #### Examples
 

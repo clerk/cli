@@ -6,7 +6,14 @@
 
 import { test, expect, beforeEach, describe } from "bun:test";
 import type { OAuthResource as Resource } from "../../lib/plapi.ts";
-import { useIntegrationTestHarness, http, setProfile, clerk, MOCK_APP } from "./lib/harness.ts";
+import {
+  useIntegrationTestHarness,
+  http,
+  setProfile,
+  clerk,
+  mockPrompts,
+  MOCK_APP,
+} from "./lib/harness.ts";
 
 useIntegrationTestHarness();
 
@@ -394,7 +401,139 @@ describe("configure when the registration fails after the settings were saved", 
   });
 });
 
+describe("configure --dry-run", () => {
+  test("reports what it would change and writes nothing", async () => {
+    const { stdout } = await clerk(
+      "--mode",
+      "agent",
+      "agents",
+      "mcp",
+      "configure",
+      SERVER_URL,
+      "--dry-run",
+    );
+
+    expect(http.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+    const result = JSON.parse(stdout);
+    expect(result).toMatchObject({
+      dry_run: true,
+      resource_url: SERVER_URL,
+      mcp_server: null,
+      configuration: {
+        status: "created",
+        enabled_settings: ["client_id_metadata_documents_advertised", "aud_claim_enabled"],
+        oauth_settings: { aud_claim_enabled: true, client_id_metadata_documents_advertised: true },
+        blockers: [],
+      },
+    });
+    expect(result.next_steps[0]).toBe("Run the command again without --dry-run to apply it.");
+  });
+
+  test("names the legacy registration it would mark", async () => {
+    resources = [resource({ id: "oauthres_legacy", uri: SERVER_URL, mcp_server: false })];
+
+    const { stdout } = await clerk(
+      "--mode",
+      "agent",
+      "agents",
+      "mcp",
+      "configure",
+      SERVER_URL,
+      "--dry-run",
+    );
+
+    expect(http.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+    expect(JSON.parse(stdout)).toMatchObject({
+      dry_run: true,
+      mcp_server: { id: "oauthres_legacy", uri: SERVER_URL },
+      configuration: { status: "marked" },
+    });
+  });
+
+  test("still refuses a URL another OAuth resource holds", async () => {
+    resources = [
+      resource({ id: "oauthres_api", uri: SERVER_URL, name: "My API", mcp_server: false }),
+    ];
+
+    const result = await clerk.raw(
+      "--mode",
+      "agent",
+      "agents",
+      "mcp",
+      "configure",
+      SERVER_URL,
+      "--dry-run",
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stderr).error.code).toBe("oauth_resource_conflict");
+  });
+
+  test("in human mode warns about the instance-wide settings without prompting", async () => {
+    const result = await clerk.raw(
+      "--mode",
+      "human",
+      "agents",
+      "mcp",
+      "configure",
+      SERVER_URL,
+      "--dry-run",
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(http.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+    expect(result.stderr).toContain(
+      "This turns on client_id_metadata_documents_advertised, aud_claim_enabled for every OAuth client on",
+    );
+    expect(result.stderr).toContain(`[dry-run] Would register ${SERVER_URL} as an MCP server`);
+    expect(result.stderr).toContain(
+      "Would enable OAuth settings: client_id_metadata_documents_advertised, aud_claim_enabled",
+    );
+  });
+});
+
+describe("configure confirmation", () => {
+  test("asks before turning on instance-wide settings and writes nothing when declined", async () => {
+    mockPrompts.confirm(false);
+
+    const result = await clerk.raw("--mode", "human", "agents", "mcp", "configure", SERVER_URL);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain("for every OAuth client on");
+    expect(http.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+  });
+
+  test("--yes skips the prompt but still warns", async () => {
+    const result = await clerk.raw(
+      "--mode",
+      "human",
+      "agents",
+      "mcp",
+      "configure",
+      SERVER_URL,
+      "--yes",
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain("for every OAuth client on");
+    expect(sent("PATCH", "/oauth_application_settings")).toHaveLength(1);
+    expect(sent("POST", "/oauth_resources")).toHaveLength(1);
+  });
+
+  test("does not ask when no instance setting changes", async () => {
+    resources = [resource({ id: "oauthres_other", uri: "https://other.example.com/mcp" })];
+
+    const result = await clerk.raw("--mode", "human", "agents", "mcp", "configure", SERVER_URL);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).not.toContain("for every OAuth client on");
+    expect(sent("POST", "/oauth_resources")).toHaveLength(1);
+  });
+});
+
 test("configure in human mode reports the registration on stderr", async () => {
+  mockPrompts.confirm(true);
+
   const result = await clerk.raw("--mode", "human", "agents", "mcp", "configure", SERVER_URL);
 
   expect(result.exitCode).toBe(0);
@@ -415,6 +554,7 @@ test("configure --json prints JSON in human mode", async () => {
     "configure",
     SERVER_URL,
     "--json",
+    "--yes",
   );
 
   expect(JSON.parse(stdout).configuration.status).toBe("created");
