@@ -171,9 +171,58 @@ describe("writeKeysToEnvFile", () => {
 
 describe("createAccountlessApp", () => {
   const originalFetch = globalThis.fetch;
+  const originalSource = process.env.CLERK_ACCOUNTLESS_SOURCE;
+
+  beforeEach(() => {
+    delete process.env.CLERK_ACCOUNTLESS_SOURCE;
+  });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    if (originalSource === undefined) delete process.env.CLERK_ACCOUNTLESS_SOURCE;
+    else process.env.CLERK_ACCOUNTLESS_SOURCE = originalSource;
+  });
+
+  function captureBody(): () => URLSearchParams {
+    let body = "";
+    stubFetch(async (_input, init) => {
+      body = String(init?.body);
+      return new Response(
+        JSON.stringify({
+          publishable_key: "pk",
+          secret_key: "sk",
+          claim_url: "/apps/claim?token=t",
+        }),
+        { status: 201 },
+      );
+    });
+    return () => new URLSearchParams(body);
+  }
+
+  test("sends source=cli by default", async () => {
+    const body = captureBody();
+    await createAccountlessApp("nextjs", "b2b-saas");
+    expect(body().get("source")).toBe("cli");
+    expect(body().get("template")).toBe("b2b-saas");
+  });
+
+  test("sends CLERK_ACCOUNTLESS_SOURCE as the source when set", async () => {
+    process.env.CLERK_ACCOUNTLESS_SOURCE = "cli-eval";
+    const body = captureBody();
+    await createAccountlessApp("nextjs");
+    expect(body().get("source")).toBe("cli-eval");
+  });
+
+  test("trims CLERK_ACCOUNTLESS_SOURCE and falls back to cli when blank", async () => {
+    const body = captureBody();
+
+    process.env.CLERK_ACCOUNTLESS_SOURCE = "  cli-eval\n";
+    await createAccountlessApp();
+    expect(body().get("source")).toBe("cli-eval");
+
+    process.env.CLERK_ACCOUNTLESS_SOURCE = "   ";
+    await createAccountlessApp();
+    expect(body().get("source")).toBe("cli");
   });
 
   test("calls BAPI with correct parameters", async () => {

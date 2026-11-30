@@ -387,6 +387,10 @@ Native setup (iOS, macOS, and Android) reads and writes the development instance
 
 The template only applies when a _new_ application is created, so `--template` implies `--accountless`: init creates an accountless application even when you're signed in, the project is linked or already set up, or `CLERK_PLATFORM_API_KEY` is set. It's rejected with a usage error when combined with `--login` or `--app`, or when the framework doesn't support accountless. The error names the reason. If the project already has an unclaimed accountless application, init keeps it by default and doesn't apply the template (in human mode without `-y`, it asks first); add `--fresh` to replace it with a new one from the template (see [Accountless breadcrumb](#accountless-breadcrumb)). Settings can still be changed afterwards with `clerk config patch`, which also works without an account (see [config accountless mode](../config/README.md#accountless-mode)).
 
+## Accountless source
+
+`POST /v1/accountless_applications` sends `source=cli`, which the backend stores as the application's `from_source` so CLI onboarding can be measured. Automated runs that create throwaway applications, such as agent evals, set `CLERK_ACCOUNTLESS_SOURCE` (for example `cli-eval`) to send that value instead and keep their applications out of those numbers. It's an environment variable rather than a flag so it stays out of the setup prompt an agent follows. Unset or blank, init sends `cli`. The backend accepts lowercase letters, digits, `.`, `_`, and `-`, up to 36 characters; anything else is rejected, and init carries on without development keys as it does for any failed create.
+
 ## Accountless breadcrumb
 
 In accountless mode, after calling `POST /v1/accountless_applications`, `clerk init` writes the legacy-named `.clerk/keyless.json` breadcrumb to the project root. The filename remains unchanged so older CLI versions can still claim the application. This file records the claim token extracted from `claim_url` so that `clerk auth login` can automatically claim the temporary application the next time the user authenticates.
