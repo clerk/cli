@@ -4,10 +4,9 @@
  * run, print), and the rules for which resources are MCP servers and which
  * settings still block MCP clients.
  *
- * Mirrors clerk/cloudflare-workers workers/remote-mcp-server/src/tools/mcp-server.ts:
- * `resolveMcpInstance` is its `resolveTrustedInstance`, `readOAuthState` its
- * `readSettings` plus `listResources`, and `isLegacyMcpServer` and `mcpBlockers`
- * its `isLegacyMcpServer` and `blockers`. Change them in step.
+ * Clerk's MCP connector applies the same instance resolution, OAuth state read,
+ * legacy registration rule and blockers in its `configure_mcp_server` and
+ * `check_mcp_server` tools. Change them in step.
  */
 
 import { fetchApplicationInstance, resolveAppContext } from "../../../lib/config.ts";

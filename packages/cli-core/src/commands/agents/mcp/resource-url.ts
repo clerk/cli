@@ -1,8 +1,7 @@
 /**
- * MCP server resource URLs: the checks, comparison and derived URLs the
- * connector's `mcp-auth-checker.ts` in clerk/cloudflare-workers
- * (workers/remote-mcp-server/src/mcp-auth-checker.ts) applies. Keep the two in
- * step: the registry and both callers must agree on which URLs are the same.
+ * MCP server resource URLs: the checks, comparison and derived URLs Clerk's MCP
+ * connector also applies. Keep the two in step: the registry and both callers
+ * must agree on which URLs are the same.
  */
 
 import { decodePublishableKey } from "../../../lib/fapi.ts";
@@ -122,8 +121,8 @@ export function mcpResourceName(uri: string): string {
  * well-known string inserted between the host and the path and/or query
  * (RFC 9728 §3).
  *
- * This deliberately diverges from the connector's `protectedResourceMetadataUrl`,
- * which drops the query, until the connector is fixed to keep it too.
+ * This deliberately diverges from Clerk's MCP connector, which drops the query
+ * from this URL, until the connector is fixed to keep it too.
  */
 export function protectedResourceMetadataUrl(resource: string): string {
   const url = new URL(resource);

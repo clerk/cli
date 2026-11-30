@@ -115,11 +115,10 @@ function blockerSteps(blockers: McpBlocker[]): string[] {
 /**
  * Registers `url` as an MCP server on the instance.
  *
- * This sequence mirrors `configure_mcp_server` in clerk/cloudflare-workers
- * (workers/remote-mcp-server/src/tools/mcp-server.ts), duplicated on purpose so
- * the CLI needs no composite endpoint. A change to either must be made to both.
- * Its `replace_resource_url` and `dry_run` inputs and the hosted discovery
- * check have no counterpart here.
+ * This sequence mirrors the `configure_mcp_server` tool of Clerk's MCP
+ * connector, duplicated on purpose so the CLI needs no composite endpoint. A
+ * change to either must be made to both. The tool's `replace_resource_url`
+ * input and hosted discovery check have no counterpart here.
  */
 async function configureMcpServer(
   target: McpInstance,

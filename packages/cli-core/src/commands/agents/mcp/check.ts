@@ -230,9 +230,9 @@ function configurationStatus(
  * Checks the Clerk configuration of the MCP server at `requested` (or the
  * instance's only one).
  *
- * The configuration checks mirror `check_mcp_server` in clerk/cloudflare-workers
- * (workers/remote-mcp-server/src/tools/mcp-server.ts), duplicated on purpose so
- * the CLI needs no composite endpoint. A change to either must be made to both.
+ * The configuration checks mirror the `check_mcp_server` tool of Clerk's MCP
+ * connector, duplicated on purpose so the CLI needs no composite endpoint. A
+ * change to either must be made to both.
  * The connector reads a hosted discovery checker; this command has none, so it
  * reads the protected resource metadata itself and sends no MCP request.
  */

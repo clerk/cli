@@ -21,7 +21,7 @@ Registers an MCP server URL as an OAuth resource on an instance, so Clerk issues
 
 The output carries the issuer, audience and protected resource metadata URL (RFC 9728 §3, which keeps the resource's query) the server should use, plus a setup prompt an agent can follow to implement it.
 
-This sequence mirrors the `configure_mcp_server` tool of Clerk's MCP connector (clerk/cloudflare-workers, `workers/remote-mcp-server/src/tools/mcp-server.ts`). Change both together. The connector's `replace_resource_url`, `dry_run` and hosted discovery check have no counterpart here.
+This sequence mirrors the `configure_mcp_server` tool of Clerk's MCP connector. Change both together. The tool's `replace_resource_url` input and hosted discovery check have no counterpart here.
 
 #### Usage
 
@@ -62,7 +62,7 @@ Reports each configuration check of an MCP server as pass or fail, and exits 1 w
 - The URL is optional when the instance has exactly one MCP server (or, with none, one legacy registration). With several, pass the URL. A URL that is neither is refused with `mcp_server_not_registered` before any request to it.
 - Settings are read, never changed. No MCP request (no `POST`, no JSON-RPC) is sent to the server; the metadata `GET` is the only request to it.
 
-The checks mirror the `check_mcp_server` tool of Clerk's MCP connector (same file as above). Change both together. The connector reads a hosted discovery checker; this command has none, so it reads the metadata itself.
+The checks mirror the `check_mcp_server` tool of Clerk's MCP connector. Change both together. The connector reads a hosted discovery checker; this command has none, so it reads the metadata itself.
 
 #### Usage
 
