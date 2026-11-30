@@ -327,6 +327,21 @@ test("configure reads every page of OAuth resources before deciding", async () =
   expect(http.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
 });
 
+test("configure is not stopped by a registered URI the URL parser refuses", async () => {
+  resources = [
+    resource({
+      id: "oauthres_odd",
+      uri: "https://odd.example.com:99999/mcp",
+      name: "Odd",
+      mcp_server: false,
+    }),
+  ];
+
+  const { stdout } = await clerk("--mode", "agent", "agents", "mcp", "configure", SERVER_URL);
+
+  expect(JSON.parse(stdout).configuration.status).toBe("created");
+});
+
 test("configure in human mode reports the registration on stderr", async () => {
   const result = await clerk.raw("--mode", "human", "agents", "mcp", "configure", SERVER_URL);
 
@@ -684,6 +699,26 @@ describe("check", () => {
     expect(sent("GET", `/instances/${instance}/oauth_application_settings`)).toHaveLength(1);
     expect(sent("GET", `/instances/${instance}/oauth_resources`)).toHaveLength(1);
     expect(JSON.parse(stdout)).toMatchObject({ application_id: "app_1", instance_id: instance });
+  });
+
+  test("check is not stopped by a registered URI the URL parser refuses", async () => {
+    resources.push(
+      resource({
+        id: "oauthres_odd",
+        uri: "https://odd.example.com:99999/mcp",
+        name: "https://odd.example.com:99999/mcp",
+        mcp_server: false,
+      }),
+    );
+
+    const { stdout } = await clerk("--mode", "agent", "agents", "mcp", "check", SERVER_URL);
+
+    const output = JSON.parse(stdout);
+    expect(output.passed).toBe(true);
+    // Named the way mcpResourceName names it, the URI counts as a legacy registration.
+    expect(output.configuration.legacy_mcp_servers.map((s: { uri: string }) => s.uri)).toEqual([
+      "https://odd.example.com:99999/mcp",
+    ]);
   });
 
   test("check in human mode lists each check on stderr", async () => {

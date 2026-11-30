@@ -101,10 +101,20 @@ export function sameResource(a: string, b: string): boolean {
  * The name to register a resource under. The registry requires one; this is
  * host plus path, without the query or a trailing slash, which is what the
  * Dashboard stores for a server it registers.
+ *
+ * The registry accepts some URLs the WHATWG parser refuses, such as a port
+ * above 65535, so a stored resource can hold one. Such a URI is named as it
+ * stands rather than throwing.
  */
 export function mcpResourceName(uri: string): string {
-  const url = new URL(uri);
-  return `${url.host}${url.pathname.replace(/\/+$/, "")}`.slice(0, MAX_RESOURCE_NAME_LENGTH);
+  let name: string;
+  try {
+    const url = new URL(uri);
+    name = `${url.host}${url.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    name = uri;
+  }
+  return name.slice(0, MAX_RESOURCE_NAME_LENGTH);
 }
 
 /**

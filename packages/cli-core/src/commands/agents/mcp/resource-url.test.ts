@@ -1,10 +1,31 @@
 import { test, expect, describe } from "bun:test";
 import {
+  mcpResourceName,
   protectedResourceMetadataUrl,
   resourceIdentity,
   resourceUrlProblem,
   sameResource,
 } from "./resource-url.ts";
+
+describe("mcpResourceName", () => {
+  test.each([
+    { uri: "https://mcp.example.com/mcp", name: "mcp.example.com/mcp" },
+    { uri: "https://mcp.example.com/mcp/?team=a", name: "mcp.example.com/mcp" },
+    { uri: "https://mcp.example.com:8443/", name: "mcp.example.com:8443" },
+  ])("names $uri $name", ({ uri, name }) => {
+    expect(mcpResourceName(uri)).toBe(name);
+  });
+
+  test("names a URI the URL parser refuses as it stands", () => {
+    expect(mcpResourceName("https://mcp.example.com:99999/mcp")).toBe(
+      "https://mcp.example.com:99999/mcp",
+    );
+  });
+
+  test("keeps the name within the registry's 100 bytes", () => {
+    expect(mcpResourceName(`https://mcp.example.com:99999/${"a".repeat(200)}`)).toHaveLength(100);
+  });
+});
 
 describe("resourceIdentity", () => {
   test.each([
