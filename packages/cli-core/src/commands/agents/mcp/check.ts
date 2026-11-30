@@ -134,6 +134,8 @@ function settingChecks(blockers: McpBlocker[]): McpCheck[] {
       : pass("aud_claim_enabled", "Access tokens carry an audience claim"),
     // The connector's blocker for this is keyed client_id_metadata_documents_advertised but
     // passes when either CIMD or DCR is on, so the check is named for what it tests.
+    // It passes with CIMD advertised even when only pre-registered clients may use it and
+    // DCR is off. That matches the connector on purpose; change both together.
     registration
       ? fail("client_registration", registration.reason)
       : pass(
