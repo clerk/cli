@@ -389,7 +389,7 @@ The template only applies when a _new_ application is created, so `--template` i
 
 ## Accountless source
 
-`POST /v1/accountless_applications` sends `source=cli`, which the backend stores as the application's `from_source` so CLI onboarding can be measured. Automated runs that create throwaway applications, such as agent evals, set `CLERK_ACCOUNTLESS_SOURCE` (for example `cli-eval`) to send that value instead and keep their applications out of those numbers. It's an environment variable rather than a flag so it stays out of the setup prompt an agent follows. Unset or blank, init sends `cli`. The backend accepts lowercase letters, digits, `.`, `_`, and `-`, up to 36 characters; anything else is rejected, and init carries on without development keys as it does for any failed create.
+By default, `clerk init` sends `source=cli` on `POST /v1/accountless_applications`, and the backend stores it as the application's `from_source` so Data can measure CLI onboarding. To keep throwaway applications, such as those from agent evals, out of those numbers, set `CLERK_ACCOUNTLESS_SOURCE` to another value, for example `cli-eval`. It's an environment variable rather than a flag so it stays out of the setup prompt an agent follows. The backend accepts lowercase letters, digits, `.`, `_`, and `-`, up to 36 characters. It rejects other values, and init carries on without development keys, as it does for any failed create.
 
 ## Accountless breadcrumb
 
