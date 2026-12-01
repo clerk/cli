@@ -139,6 +139,8 @@ type RefreshFixturesOptions = {
   env?: Record<string, string | undefined>;
   runScaffold?: ScaffoldRunner;
   resolveDependencyVersion?: (name: string, spec: string) => Promise<string>;
+  /** Where progress and failures are reported; the console by default. */
+  logger?: Pick<Console, "log" | "warn" | "error">;
 };
 
 type RefreshFixturesResult = {
@@ -172,6 +174,7 @@ export async function refreshFixtures({
   env = NPM_ENV,
   runScaffold = runScaffoldCommand,
   resolveDependencyVersion = resolveNpmDependencyVersion,
+  logger = console,
 }: RefreshFixturesOptions = {}): Promise<RefreshFixturesResult> {
   await mkdir(fixturesDir, { recursive: true });
 
@@ -187,7 +190,7 @@ export async function refreshFixtures({
     if (onlyName && name !== onlyName) continue;
 
     const fixtureDir = join(fixturesDir, name);
-    console.log(`🔄 Refreshing: ${name}`);
+    logger.log(`🔄 Refreshing: ${name}`);
 
     // Use a lowercase-only suffix so framework scaffolders (e.g. create-next-app)
     // don't reject the directory name due to uppercase characters.
@@ -201,7 +204,7 @@ export async function refreshFixtures({
 
       if (scaffold.exitCode !== 0) {
         failedFixtures.push(name);
-        console.error(`❌ Scaffold failed for ${name}:\n${scaffold.stderr || scaffold.stdout}`);
+        logger.error(`❌ Scaffold failed for ${name}:\n${scaffold.stderr || scaffold.stdout}`);
         continue;
       }
 
@@ -261,19 +264,19 @@ export async function refreshFixtures({
       // absolute link into the temp project would land in the fixture.
       const droppedLinks = await normalizeProjectSymlinks(tmpProject);
       for (const link of droppedLinks) {
-        console.warn(`⚠️  ${name}: dropped symlink escaping the fixture: ${link}`);
+        logger.warn(`⚠️  ${name}: dropped symlink escaping the fixture: ${link}`);
       }
 
       await copyProjectIntoFixture(tmpProject, fixtureDir);
 
-      console.log(`✅ Done: ${name}`);
+      logger.log(`✅ Done: ${name}`);
     } finally {
       await rm(tmpProject, { recursive: true, force: true });
     }
   }
 
   if (failedFixtures.length > 0) {
-    console.error(`❌ Fixture refresh failed for: ${failedFixtures.join(", ")}`);
+    logger.error(`❌ Fixture refresh failed for: ${failedFixtures.join(", ")}`);
   }
 
   return { failedFixtures };

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { replaceChangesetsCommit, toSemverSafeCommitIdentifier } from "./prerelease-version.ts";
 
 test("preserves alphanumeric short shas", () => {

@@ -21,6 +21,8 @@ const DEFAULT_RETRY_OPTIONS = {
 type RetryOptions = {
   attempts?: number;
   delayMs?: number;
+  /** The fetch to send requests through; the global one by default. */
+  fetch?: (input: string, init: RequestInit) => Promise<Response>;
 };
 
 async function sleep(ms: number): Promise<void> {
@@ -39,11 +41,12 @@ async function fetchWithRetry(
 ): Promise<Response> {
   const attempts = options.attempts ?? DEFAULT_RETRY_OPTIONS.attempts;
   const delayMs = options.delayMs ?? DEFAULT_RETRY_OPTIONS.delayMs;
+  const send = options.fetch ?? fetch;
   let lastError: unknown;
 
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
-      const res = await fetch(input, init);
+      const res = await send(input, init);
       if (!isRetriableStatus(res.status) || attempt === attempts) {
         return res;
       }

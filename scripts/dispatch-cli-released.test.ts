@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { assertStableVersion, sendCliReleaseDispatch } from "./dispatch-cli-released.ts";
 
 describe("stable CLI release dispatch", () => {

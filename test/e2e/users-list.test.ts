@@ -9,7 +9,7 @@
  * run via `bun run test:e2e:op` so 1Password resolves both in-memory.
  */
 
-import { test, expect, afterAll, beforeAll } from "bun:test";
+import { test, expect, afterAll, beforeAll } from "vitest";
 import { join } from "node:path";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

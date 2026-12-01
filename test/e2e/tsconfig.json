@@ -3,6 +3,6 @@
   "compilerOptions": {
     "lib": ["ESNext", "DOM"]
   },
-  "include": ["**/*.ts"],
+  "include": ["**/*.ts", "../../packages/cli-core/src/globals.d.ts"],
   "exclude": ["fixtures", "templates"]
 }
