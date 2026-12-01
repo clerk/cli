@@ -94,22 +94,16 @@ with no context. Wrap it in a synchronous listener that catches — see
 
 ## Where the rules are off, and why
 
-Two rules are disabled for test files (`packages/*/src/**/*.test.ts`,
-`packages/*/src/test/**`, `scripts/**/*.test.ts`, `test/e2e/**`) because Bun's
-own type definitions make them fire on correct code:
+One rule is disabled for test files (`packages/*/src/**/*.test.ts`,
+`packages/*/src/test/**`, `scripts/**/*.test.ts`, `test/e2e/**`):
 
-- **`await-thenable`** — `bun-types` declares `expect(p).rejects.toThrow()` as
-  returning `void` (`Matchers<unknown>` whose members return `void`), but at
-  runtime it returns a promise; it cannot synchronously inspect a pending one.
-  The `await` is load-bearing. Deleting it, as the rule suggests, turns every
-  rejection test into a silent false pass. 248 sites.
 - **`promise-function-async`** — test stubs are async to match the shape of the
   API they replace (`ensureMachineUuid: async () => "0000…"`), not because they
   do async work.
 
-`no-floating-promises` stays **on** in tests, with one allowance:
-`bun:test`'s `mock.module()` is typed as promise-returning but is
-fire-and-forget by design, so it is listed under `allowForKnownSafeCalls`.
+`await-thenable` and `no-floating-promises` stay **on** in tests. Vitest types
+`expect(p).rejects.toThrow()` as returning a promise, so the `await` that makes a
+rejection test wait is never reported as needless.
 
 `typescript/require-await` is **not enabled anywhere.** It and
 `promise-function-async` are mutually unsatisfiable for a function that must

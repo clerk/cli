@@ -61,9 +61,9 @@ Locally, prefer `bun run test:e2e:op` so secrets are injected from 1Password in-
 
 CI runs `bun run format:check` (fails if unformatted), `bun run lint`, `bun run test`, and `bun run test:e2e` on every PR to `main`. E2E tests only run for PRs from the same repository (not external forks) and target the production Clerk API with a dedicated test application.
 
-When running multiple test files directly with `bun test`, always pass `--isolate` or `--parallel`. `--parallel` implies `--isolate`. Without isolation, Bun can share module mocks across files and produce order-dependent failures. Prefer `bun run test` for the full suite because it already passes `--parallel`.
+Tests run on vitest under the Bun runtime, with `@effect/vitest` for Effect code (see [.claude/rules/testing.md](.claude/rules/testing.md)). To run a subset, use `bun --bun vitest run --project unit <paths>`; always pass `--bun`, since without it vitest runs on Node and `Bun.*` APIs are missing. Every test file runs in its own isolated worker, and `packages/cli-core/src/test/setup.ts` gives each one a sandboxed temp dir, config dir and environment.
 
-These flags require Bun >= 1.3.13 — older versions silently ignore them and lose isolation. `bun run test` and `bun run test:e2e` run `scripts/check-bun-version.ts` first, which fails fast when the installed Bun is older than the `engines.bun` floor in package.json.
+`bun run test` and `bun run test:e2e` run `scripts/check-bun-version.ts` first, which fails fast when the installed Bun is older than the `engines.bun` floor in package.json.
 
 ## Versioning
 

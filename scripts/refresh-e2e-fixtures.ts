@@ -5,7 +5,7 @@
  * Reads the fixture catalog from `test/e2e/fixtures.manifest.ts`, which is
  * the single source of truth for both this script and the test files. The
  * script never imports the test files themselves, so it doesn't depend on
- * `bun:test` being available at module load.
+ * the test runner being available at module load.
  *
  * Usage:
  *   bun run scripts/refresh-e2e-fixtures.ts           # refresh every fixture
