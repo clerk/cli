@@ -1,8 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
-import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
+import { captureLog, captureTelemetry, captureUi, runCommand } from "../../test/lib/effect.ts";
 import { Exit, Effect } from "effect";
 import { failureOf, jsonResponse } from "../../test/lib/platform.ts";
-import { captureTelemetryPayload } from "../../test/lib/stubs.ts";
 import {
   DEV_INSTANCE,
   FAPI_HOST,
@@ -296,12 +295,9 @@ describe("users create", () => {
           yield* output;
           const { run } = setup({ created });
 
-          const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
-          const { payload } = yield* Effect.promise(() =>
-            captureTelemetryPayload("users create", async () => {
-              await runPromise(run(input));
-            }),
-          );
+          const telemetry = yield* captureTelemetry("users create");
+          yield* run(input);
+          const payload = yield* telemetry.payload();
 
           expect(payload.outcome).toBe("error");
           expect(payload.exit_code).toBe(1);
@@ -314,12 +310,9 @@ describe("users create", () => {
           yield* output;
           const { run } = setup();
 
-          const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
-          const { payload } = yield* Effect.promise(() =>
-            captureTelemetryPayload("users create", async () => {
-              await runPromise(run(input));
-            }),
-          );
+          const telemetry = yield* captureTelemetry("users create");
+          yield* run(input);
+          const payload = yield* telemetry.payload();
 
           expect(payload.outcome).toBe("success");
           expect(payload.error_code).toBeNull();

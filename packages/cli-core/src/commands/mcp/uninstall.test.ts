@@ -1,7 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import { toFailure } from "../../lib/errors.ts";
-import { captureLog, type CapturedOutput, runCommand } from "../../test/lib/effect.ts";
+import {
+  captureLog,
+  type CapturedOutput,
+  captureTelemetry,
+  runCommand,
+} from "../../test/lib/effect.ts";
 import {
   binPath,
   DEFAULT_MCP_URL,
@@ -11,7 +16,6 @@ import {
   readJson,
 } from "../../test/lib/mcp-platform.ts";
 import { failureOf, type ProcessResult, type SpawnedCommand } from "../../test/lib/platform.ts";
-import { captureTelemetryPayload } from "../../test/lib/stubs.ts";
 import type { McpOptions } from "./shared.ts";
 import { mcpUninstallProgram } from "./uninstall.ts";
 
@@ -354,18 +358,12 @@ describe("mcp uninstall", () => {
   describe("telemetry", () => {
     // Telemetry reads and writes the CLI config (machine id, notice flag) in
     // the per-file `CLERK_CONFIG_DIR` that `test/setup.ts` creates.
-    // `captureTelemetryPayload` is Effect-free startup code that takes the run
-    // as a promise, so the program runs on its own runtime inside it.
     it.effect("a total failure in JSON mode records the first client's error code", () =>
       Effect.gen(function* () {
         yield* captureLog;
-        const { payload: recorded } = yield* Effect.promise(() =>
-          captureTelemetryPayload("mcp uninstall", async () => {
-            await Effect.runPromise(
-              runUninstall({ client: ["cursor"] }, { files: { [CURSOR_CONFIG]: "{ not json" } }),
-            );
-          }),
-        );
+        const telemetry = yield* captureTelemetry("mcp uninstall");
+        yield* runUninstall({ client: ["cursor"] }, { files: { [CURSOR_CONFIG]: "{ not json" } });
+        const recorded = yield* telemetry.payload();
 
         expect(recorded.outcome).toBe("error");
         expect(recorded.exit_code).toBe(1);

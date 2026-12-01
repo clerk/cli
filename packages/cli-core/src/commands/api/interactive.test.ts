@@ -11,9 +11,8 @@ import {
   MINIMAL_SPEC,
 } from "../../test/lib/api.ts";
 import { OPENAPI_SPEC_URLS } from "../../startup/constants.ts";
-import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
+import { captureLog, captureTelemetry, captureUi, runCommand } from "../../test/lib/effect.ts";
 import { failureOf, jsonResponse, type RecordedRequest } from "../../test/lib/platform.ts";
-import { captureTelemetryPayload } from "../../test/lib/stubs.ts";
 import type { EndpointInfo } from "./catalog.ts";
 import { apiProgram } from "./api.ts";
 
@@ -209,15 +208,13 @@ describe("api interactive builder", () => {
   // telemetry records for a bare 404 on it is the seam this pins, end to end.
   describe("telemetry", () => {
     // Telemetry reads and writes the CLI config (machine id, notice flag) in
-    // the per-file `CLERK_CONFIG_DIR` that `test/setup.ts` creates. It is
-    // Effect-free startup code that takes the run as a promise, so the
-    // program runs on its own runtime inside it.
+    // the per-file `CLERK_CONFIG_DIR` that `test/setup.ts` creates.
     const recorded = (run: Effect.Effect<unknown>) =>
-      Effect.promise(() =>
-        captureTelemetryPayload("api", async () => {
-          await Effect.runPromise(run);
-        }),
-      );
+      Effect.gen(function* () {
+        const telemetry = yield* captureTelemetry("api");
+        yield* run;
+        return { payload: yield* telemetry.payload() };
+      });
 
     it.effect("a bare 404 on a catalog endpoint is recorded as the CLI's failure", () =>
       Effect.gen(function* () {

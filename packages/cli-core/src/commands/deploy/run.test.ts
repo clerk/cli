@@ -1,8 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Fiber } from "effect";
 import { TestClock } from "effect/testing";
-import { type CapturedOutput, captureLog, runCommand } from "../../test/lib/effect.ts";
-import { captureTelemetryPayload } from "../../test/lib/stubs.ts";
+import {
+  type CapturedOutput,
+  captureLog,
+  captureTelemetry,
+  runCommand,
+} from "../../test/lib/effect.ts";
 import {
   failureOf,
   fakePlatform,
@@ -18,7 +22,7 @@ import {
   UserAbortError as StartupUserAbortError,
 } from "../../startup/errors.ts";
 import { toFailure } from "../../lib/errors.ts";
-import { CommandFailure, type Failure } from "../../startup/failure.ts";
+import type { Failure } from "../../startup/failure.ts";
 import { _setCliPrefix } from "../../lib/cli-invocation.ts";
 import { deployProgram } from "./run.ts";
 import { deployStatusExitCode, deployStatusProgram } from "./status-command.ts";
@@ -567,22 +571,6 @@ const resumeAfterDnsHandoff = Effect.fn("resumeAfterDnsHandoff")(function* (
 /** The `log.*` output of a test; the spinner and outro write through it too. */
 const output = captureLog;
 
-/**
- * `captureTelemetryPayload` around `run`, which gets a runner for this test's
- * effects: the shared capture takes a promise, and the runs inside it still
- * need the test's clock.
- */
-const captureTelemetry = Effect.fn("captureTelemetry")(function* (
-  command: string,
-  run: (runEffect: <A, E>(effect: Effect.Effect<A, E>) => Promise<A>) => Promise<void>,
-  options: Parameters<typeof captureTelemetryPayload>[2],
-) {
-  const runEffect = Effect.runPromiseWith(yield* Effect.context<never>());
-  return yield* Effect.promise(() =>
-    captureTelemetryPayload(command, () => run(runEffect), options),
-  );
-});
-
 // What the warehouse sees for each way a deploy run can end. These assert the
 // payload rather than the failure, because the error code and the pause step
 // travel by different routes — the code on the error, the step through the
@@ -593,29 +581,17 @@ describe("what telemetry records for each ending", () => {
     answers: Answers,
     files?: Record<string, string>,
   ) {
-    let left: Record<string, string> = {};
-    const exitCodeBefore = process.exitCode;
-    const { payload, error } = yield* captureTelemetry(
-      answers.status ? "deploy status" : "deploy",
-      async (runEffect) => {
-        const result = await runEffect(runDeploy(server, answers, files));
-        left = result.files;
-        // What the `deploy status` action does with the report.
-        if (Exit.isSuccess(result.exit) && result.exit.value) {
-          process.exitCode = deployStatusExitCode(result.exit.value);
-        }
-        const failure = failureOf(result.exit);
-        if (failure) throw new CommandFailure(toFailure(failure));
-      },
-      { captureError: true },
-    );
-    // Bun ignores `process.exitCode = undefined`; only a number resets it.
-    process.exitCode = exitCodeBefore ?? EXIT_CODE.SUCCESS;
+    const telemetry = yield* captureTelemetry(answers.status ? "deploy status" : "deploy");
+    const result = yield* runDeploy(server, answers, files);
+    // What the `deploy status` action does with the report.
+    if (Exit.isSuccess(result.exit) && result.exit.value) {
+      process.exitCode = deployStatusExitCode(result.exit.value);
+    }
     return {
-      payload,
-      error: (error as CommandFailure | undefined)?.failure as ReportedFailure | undefined,
+      payload: yield* telemetry.payload({ failure: result.error }),
+      error: result.error,
       /** The files the run left, for a follow-up run over the same server. */
-      files: left,
+      files: result.files,
     };
   });
 
@@ -834,15 +810,11 @@ describe("what telemetry records as the stage", () => {
   const noComponents = { dns: null, ssl: null, mail: null, oauth: null };
 
   const deployTelemetry = (server: DeployServer, answers: Answers) =>
-    captureTelemetry(
-      "deploy",
-      async (runEffect) => {
-        const result = await runEffect(runDeploy(server, answers));
-        const failure = failureOf(result.exit);
-        if (failure) throw new CommandFailure(toFailure(failure));
-      },
-      { captureError: true },
-    );
+    Effect.gen(function* () {
+      const telemetry = yield* captureTelemetry("deploy");
+      const { error } = yield* runDeploy(server, answers);
+      return { payload: yield* telemetry.payload({ failure: error }), error };
+    });
 
   it.effect("declining the plan is a success at not_started", () =>
     Effect.gen(function* () {
@@ -1033,7 +1005,7 @@ describe("what telemetry records as the stage", () => {
         { confirms: [false], selects: ["check"] },
       );
 
-      expect(error).toMatchObject({ failure: { kind: "api" } });
+      expect(error).toMatchObject({ kind: "api" });
       expect(payload.stage).toBe("domain_pending");
       expect(payload.components).toEqual({ dns: false, ssl: true, mail: true, oauth: true });
     }),
@@ -1110,21 +1082,14 @@ describe("what telemetry records as the stage", () => {
         productionConfig: GOOGLE_CONFIGURED,
         statuses: [serverError(), ALL_PENDING, HANG],
       });
-      let interrupted = false;
+      const telemetry = yield* captureTelemetry("deploy");
+      const result = yield* runDeploy(server, { confirms: [false], selects: ["check"] });
+      // What the signal handler reports a Ctrl-C as.
+      const payload = yield* telemetry.payload({
+        result: { outcome: "abort", exitCode: EXIT_CODE.SIGINT },
+      });
 
-      const { payload } = yield* captureTelemetry(
-        "deploy",
-        async (runEffect) => {
-          const result = await runEffect(
-            runDeploy(server, { confirms: [false], selects: ["check"] }),
-          );
-          interrupted = Exit.hasInterrupts(result.exit);
-        },
-        // What the signal handler reports a Ctrl-C as.
-        { result: { outcome: "abort", exitCode: EXIT_CODE.SIGINT } },
-      );
-
-      expect(interrupted).toBe(true);
+      expect(Exit.hasInterrupts(result.exit)).toBe(true);
       expect(payload.stage).toBe("domain_pending");
     }),
   );
@@ -1132,15 +1097,9 @@ describe("what telemetry records as the stage", () => {
   it.effect("not linked fails before any state and records null", () =>
     Effect.gen(function* () {
       yield* output;
-      const { payload } = yield* captureTelemetry(
-        "deploy",
-        async (runEffect) => {
-          const result = await runEffect(runDeploy(deployServer(), {}, {}));
-          const failure = failureOf(result.exit);
-          if (failure) throw new CommandFailure(toFailure(failure));
-        },
-        { captureError: true },
-      );
+      const telemetry = yield* captureTelemetry("deploy");
+      const { error } = yield* runDeploy(deployServer(), {}, {});
+      const payload = yield* telemetry.payload({ failure: error });
 
       expect(payload.error_code).toBe(ERROR_CODE.NOT_LINKED);
       expect(payload.stage).toBeNull();
@@ -1156,7 +1115,7 @@ describe("what telemetry records as the stage", () => {
         {},
       );
 
-      expect(error).toMatchObject({ failure: { kind: "api" } });
+      expect(error).toMatchObject({ kind: "api" });
       expect(payload.stage).toBeNull();
     }),
   );
@@ -1190,7 +1149,7 @@ describe("what telemetry records as the stage", () => {
         { mode: "agent", options: { domain: "example.com" }, unwritable: [CONFIG_PATH] },
       );
 
-      expect(error).toBeInstanceOf(CommandFailure);
+      expect(error).toBeDefined();
       expect(payload.outcome).toBe("error");
       expect(payload.stage).toBe("oauth_pending");
     }),
@@ -1211,7 +1170,7 @@ describe("what telemetry records as the stage", () => {
           { mode: "agent", options: { domain: "example.com" } },
         );
 
-        expect((error as CommandFailure).failure).toMatchObject({ kind: "api" });
+        expect(error).toMatchObject({ kind: "api" });
         expect(payload.stage).toBe("domain_pending");
       }),
   );

@@ -11,6 +11,11 @@ export function setMode(mode: Mode) {
   forcedMode = mode;
 }
 
+/** The mode `setMode()` forced, if any. Test-only: lets a fixture put it back. */
+export function _forcedMode(): Mode | undefined {
+  return forcedMode;
+}
+
 /** Clears the mode set by `setMode()`. Test-only: lets each test start unforced. */
 export function _resetMode(): void {
   forcedMode = undefined;

@@ -159,13 +159,12 @@ describe("resolveAppContext", () => {
     setupOptions: Parameters<typeof setup>[0],
   ) {
     yield* captureLog;
-    const exit = yield* runCommand(
+    // `toFailure` reads the mode as the handler would after a human run.
+    yield* forceMode("human");
+    return yield* runCommand(
       resolveAppContext({ cwd: REPO, ...options }),
       setup(setupOptions).layer,
     );
-    // `toFailure` reads the mode as the handler would after a human run.
-    yield* forceMode("human");
-    return exit;
   });
 
   describe("linked profile", () => {

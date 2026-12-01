@@ -2,8 +2,13 @@ import { stripVTControlCharacters } from "node:util";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import { toFailure } from "../../lib/errors.ts";
-import { CommandFailure } from "../../startup/failure.ts";
-import { captureLog, type CapturedOutput, forceMode, runCommand } from "../../test/lib/effect.ts";
+import {
+  captureLog,
+  type CapturedOutput,
+  captureTelemetry,
+  forceMode,
+  runCommand,
+} from "../../test/lib/effect.ts";
 import {
   binPath,
   DEFAULT_MCP_URL,
@@ -13,7 +18,6 @@ import {
   readJson,
 } from "../../test/lib/mcp-platform.ts";
 import { failureOf, type ProcessResult, type SpawnedCommand } from "../../test/lib/platform.ts";
-import { captureTelemetryPayload } from "../../test/lib/stubs.ts";
 import { mcpInstallProgram } from "./install.ts";
 import type { McpOptions } from "./shared.ts";
 
@@ -216,10 +220,10 @@ describe("mcp install", () => {
     () =>
       Effect.gen(function* () {
         yield* captureLog;
-        const { exit } = yield* runInstall({ all: true });
         // The handler renders the failure in the mode the run used, and agent
         // mode appends `.md` to docs links.
         yield* forceMode("human");
+        const { exit } = yield* runInstall({ all: true });
 
         expect(reportedFailure(exit)).toMatchObject({
           code: "mcp_no_client_detected",
@@ -589,19 +593,15 @@ describe("mcp install", () => {
   describe("what telemetry records as the error code", () => {
     // Telemetry reads and writes the CLI config (machine id, notice flag) in
     // the per-file `CLERK_CONFIG_DIR` that `test/setup.ts` creates.
-    // `captureTelemetryPayload` is Effect-free startup code that takes the run
-    // as a promise, so the program runs on its own runtime inside it.
     const recordedFor = (options: McpOptions, platform: RunOptions = {}) =>
-      Effect.promise(() =>
-        captureTelemetryPayload(
-          "mcp install",
-          async () => {
-            const { exit } = await Effect.runPromise(runInstall(options, platform));
-            if (Exit.isFailure(exit)) throw new CommandFailure(reportedFailure(exit));
-          },
-          { captureError: !options.json },
-        ),
-      );
+      Effect.gen(function* () {
+        const telemetry = yield* captureTelemetry("mcp install");
+        const { exit } = yield* runInstall(options, platform);
+        // `--json` reports a failure through the exit code; the run itself succeeds.
+        if (options.json) expect(Exit.isSuccess(exit)).toBe(true);
+        const failure = Exit.isFailure(exit) ? reportedFailure(exit) : undefined;
+        return { payload: yield* telemetry.payload({ failure }), failure };
+      });
 
     const corruptCursor = { files: { [CURSOR_CONFIG]: "{ not json" } };
     // The write itself fails, as a read-only directory would.
@@ -616,7 +616,7 @@ describe("mcp install", () => {
         expect(json.payload.error_code).toBe("mcp_client_config_invalid");
 
         const human = yield* recordedFor({ client: ["cursor"] }, corruptCursor);
-        expect(human.error).toMatchObject({ failure: { code: "mcp_client_config_invalid" } });
+        expect(human.failure).toMatchObject({ code: "mcp_client_config_invalid" });
         expect(human.payload.error_code).toBe("mcp_client_config_invalid");
         expect(human.payload.exit_code).toBe(1);
       }),
@@ -630,7 +630,7 @@ describe("mcp install", () => {
         expect(json.payload.error_code).toBe("unexpected_error");
 
         const human = yield* recordedFor({ client: ["cursor"] }, unwritableCursor);
-        expect(human.error).toBeInstanceOf(Error);
+        expect(human.failure).toMatchObject({ kind: "unexpected" });
         expect(human.payload.error_code).toBe("unexpected_error");
       }),
     );
