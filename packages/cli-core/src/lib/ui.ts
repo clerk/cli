@@ -142,10 +142,16 @@ export interface ProgressDisplay<S> {
 const REDRAW_MS = 100;
 
 /**
- * User-facing terminal output.
+ * The stream {@link Output} `withProgress` draws on: whether it is a
+ * terminal, and its width. Read on each draw.
  */
-export class Output extends Context.Service<Output>()("clerk-cli/lib/Output", {
-  make: Effect.gen(function* () {
+export interface ProgressStream {
+  readonly isTTY?: boolean;
+  readonly columns?: number;
+}
+
+const makeOutput = (stderr: ProgressStream) =>
+  Effect.gen(function* () {
     const mode = yield* Mode;
     const logger = yield* Log;
 
@@ -244,7 +250,7 @@ export class Output extends Context.Service<Output>()("clerk-cli/lib/Output", {
     ) {
       if (!mode.isHuman) return yield* f(() => Effect.void);
       // Read once: a progress display does not move between streams.
-      const tty = Boolean(process.stderr.isTTY);
+      const tty = Boolean(stderr.isTTY);
       let state = display.initial;
       let drawnLines = 0;
       let lastDraw = Number.NEGATIVE_INFINITY;
@@ -255,7 +261,7 @@ export class Output extends Context.Service<Output>()("clerk-cli/lib/Output", {
         Effect.flatMap(Clock.currentTimeMillis, (now) => {
           const lines = display.render(state, {
             elapsedMs: now - started,
-            ...(process.stderr.columns ? { columns: process.stderr.columns } : {}),
+            ...(stderr.columns ? { columns: stderr.columns } : {}),
             tty,
           });
           if (!tty) {
@@ -389,7 +395,20 @@ export class Output extends Context.Service<Output>()("clerk-cli/lib/Output", {
        */
       withGutter,
     } as const;
-  }),
+  });
+
+/**
+ * User-facing terminal output.
+ */
+export class Output extends Context.Service<Output>()("clerk-cli/lib/Output", {
+  make: makeOutput(process.stderr),
 }) {
   static readonly layer: Layer.Layer<Output, never, Mode | Log> = Layer.effect(this, this.make);
+
+  /**
+   * Output whose progress displays draw on `stderr` rather than `process.stderr`.
+   */
+  static layerFrom(stderr: ProgressStream): Layer.Layer<Output, never, Mode | Log> {
+    return Layer.effect(this, makeOutput(stderr));
+  }
 }

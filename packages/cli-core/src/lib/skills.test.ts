@@ -1,9 +1,7 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Option } from "effect";
-import { _resetMode } from "../startup/mode.ts";
-import { runCommandEffect } from "../test/lib/command.ts";
+import { captureLog, runCommand } from "../test/lib/effect.ts";
 import { failureOf, fakePlatform, type FakePlatformOptions } from "../test/lib/platform.ts";
-import { useCaptureLog } from "../test/lib/stubs.ts";
 import { KNOWN_RUNNERS, type Runner } from "./package-manager.ts";
 import { buildSkillsArgs, Skills } from "./skills.ts";
 
@@ -16,7 +14,7 @@ const runner = (id: Runner["id"]) => KNOWN_RUNNERS.find((r) => r.id === id)!;
  * Run `use` with Skills built over a fake platform whose PATH is {@link BIN},
  * holding an executable for each of `onPath`.
  */
-async function withSkills<A, E>(
+const withSkills = Effect.fn("withSkills")(function* <A, E>(
   options: FakePlatformOptions & { onPath?: ReadonlyArray<string>; mode?: "human" | "agent" },
   use: (skills: Skills["Service"]) => Effect.Effect<A, E>,
 ) {
@@ -27,13 +25,13 @@ async function withSkills<A, E>(
     files: Object.fromEntries(binaries.map((path) => [path, ""])),
     executables: binaries,
   });
-  const exit = await runCommandEffect(
+  const exit = yield* runCommand(
     Effect.flatMap(Skills, use),
     platform.layer,
     options.mode ?? "human",
   );
   return { exit, platform };
-}
+});
 
 const valueOf = <A, E>(exit: Exit.Exit<A, E>) => {
   if (!Exit.isSuccess(exit)) throw new Error(`expected success, got ${String(exit.cause)}`);
@@ -41,54 +39,65 @@ const valueOf = <A, E>(exit: Exit.Exit<A, E>) => {
 };
 
 describe("Skills", () => {
-  const captured = useCaptureLog();
-
-  afterEach(() => _resetMode());
-
   describe("resolveRunner", () => {
-    test("no runner on PATH warns with the package manager's runner and gives none", async () => {
-      const { exit } = await withSkills({}, (skills) => skills.resolveRunner("pnpm", true));
+    it.effect("no runner on PATH warns with the package manager's runner and gives none", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        const { exit } = yield* withSkills({}, (skills) => skills.resolveRunner("pnpm", true));
 
-      expect(Option.isNone(valueOf(exit))).toBe(true);
-      expect(captured.err).toContain("No package runner found on PATH");
-      expect(captured.err).toContain("pnpm dlx skills add <source>");
-    });
+        expect(Option.isNone(valueOf(exit))).toBe(true);
+        expect(captured.err).toContain("No package runner found on PATH");
+        expect(captured.err).toContain("pnpm dlx skills add <source>");
+      }),
+    );
 
-    test("picks the package manager's runner without asking when not interactive", async () => {
-      const { exit, platform } = await withSkills({ onPath: ["bunx", "npx"] }, (skills) =>
-        skills.resolveRunner("npm", false),
-      );
+    it.effect("picks the package manager's runner without asking when not interactive", () =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        const { exit, platform } = yield* withSkills({ onPath: ["bunx", "npx"] }, (skills) =>
+          skills.resolveRunner("npm", false),
+        );
 
-      expect(valueOf(exit)).toEqual(Option.some(runner("npx")));
-      expect(platform.prompted).toEqual([]);
-    });
+        expect(valueOf(exit)).toEqual(Option.some(runner("npx")));
+        expect(platform.prompted).toEqual([]);
+      }),
+    );
 
-    test("falls back to the first available runner when the preferred one is missing", async () => {
-      const { exit } = await withSkills({ onPath: ["npx"] }, (skills) =>
-        skills.resolveRunner("bun", false),
-      );
+    it.effect("falls back to the first available runner when the preferred one is missing", () =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        const { exit } = yield* withSkills({ onPath: ["npx"] }, (skills) =>
+          skills.resolveRunner("bun", false),
+        );
 
-      expect(valueOf(exit)).toEqual(Option.some(runner("npx")));
-    });
+        expect(valueOf(exit)).toEqual(Option.some(runner("npx")));
+      }),
+    );
 
-    test("asks which runner to use when interactive and several are available", async () => {
-      const { exit, platform } = await withSkills(
-        { onPath: ["bunx", "npx"], selects: [runner("npx")] },
-        (skills) => skills.resolveRunner("bun", true),
-      );
+    it.effect("asks which runner to use when interactive and several are available", () =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        const { exit, platform } = yield* withSkills(
+          { onPath: ["bunx", "npx"], selects: [runner("npx")] },
+          (skills) => skills.resolveRunner("bun", true),
+        );
 
-      expect(valueOf(exit)).toEqual(Option.some(runner("npx")));
-      expect(platform.prompted).toEqual(["Which package runner should install the skills?"]);
-    });
+        expect(valueOf(exit)).toEqual(Option.some(runner("npx")));
+        expect(platform.prompted).toEqual(["Which package runner should install the skills?"]);
+      }),
+    );
 
-    test("doesn't ask when only one runner is available", async () => {
-      const { exit, platform } = await withSkills({ onPath: ["bunx"] }, (skills) =>
-        skills.resolveRunner("npm", true),
-      );
+    it.effect("doesn't ask when only one runner is available", () =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        const { exit, platform } = yield* withSkills({ onPath: ["bunx"] }, (skills) =>
+          skills.resolveRunner("npm", true),
+        );
 
-      expect(valueOf(exit)).toEqual(Option.some(runner("bunx")));
-      expect(platform.prompted).toEqual([]);
-    });
+        expect(valueOf(exit)).toEqual(Option.some(runner("bunx")));
+        expect(platform.prompted).toEqual([]);
+      }),
+    );
   });
 
   describe("add", () => {
@@ -102,55 +111,67 @@ describe("Skills", () => {
         label: "clerk-billing",
       });
 
-    test("runs `skills add` unattended through the runner when not interactive", async () => {
-      const { exit, platform } = await withSkills({}, install(false));
+    it.effect("runs `skills add` unattended through the runner when not interactive", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        const { exit, platform } = yield* withSkills({}, install(false));
 
-      expect(valueOf(exit)).toBe(true);
-      expect(platform.spawned).toEqual([
-        {
-          command: "bunx",
-          args: [
-            "--package",
-            "skills@latest",
-            "--",
-            "skills",
-            "add",
-            "clerk/skills",
-            "--skill",
-            "clerk-billing",
-            "-y",
-            "-g",
-          ],
-          cwd: CWD,
-        },
-      ]);
-      expect(Bun.stripANSI(captured.err)).toContain("Installing `clerk-billing` with `bunx`...");
-    });
+        expect(valueOf(exit)).toBe(true);
+        expect(platform.spawned).toEqual([
+          {
+            command: "bunx",
+            args: [
+              "--package",
+              "skills@latest",
+              "--",
+              "skills",
+              "add",
+              "clerk/skills",
+              "--skill",
+              "clerk-billing",
+              "-y",
+              "-g",
+            ],
+            cwd: CWD,
+          },
+        ]);
+        expect(Bun.stripANSI(captured.err)).toContain("Installing `clerk-billing` with `bunx`...");
+      }),
+    );
 
-    test("hands off to the skills CLI's own prompts when interactive", async () => {
-      const { platform } = await withSkills({}, install(true));
+    it.effect("hands off to the skills CLI's own prompts when interactive", () =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        const { platform } = yield* withSkills({}, install(true));
 
-      expect(platform.spawned[0]!.args).not.toContain("-y");
-    });
+        expect(platform.spawned[0]!.args).not.toContain("-y");
+      }),
+    );
 
-    test("a failed install warns with the manual command and succeeds with false", async () => {
-      const { exit } = await withSkills({ spawn: () => ({ exitCode: 1 }) }, install(false));
+    it.effect("a failed install warns with the manual command and succeeds with false", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        const { exit } = yield* withSkills({ spawn: () => ({ exitCode: 1 }) }, install(false));
 
-      expect(valueOf(exit)).toBe(false);
-      expect(captured.err).toContain(
-        "`clerk-billing` installation failed. You can install manually: `bunx skills add clerk/skills`",
-      );
-    });
+        expect(valueOf(exit)).toBe(false);
+        expect(captured.err).toContain(
+          "`clerk-billing` installation failed. You can install manually: `bunx skills add clerk/skills`",
+        );
+      }),
+    );
 
-    test("a runner that can't be spawned warns and succeeds with false", async () => {
-      const { exit } = await withSkills({ spawn: () => ({ notFound: true }) }, install(false));
+    it.effect("a runner that can't be spawned warns and succeeds with false", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        const { exit } = yield* withSkills({ spawn: () => ({ notFound: true }) }, install(false));
 
-      expect(failureOf(exit)).toBeUndefined();
-      expect(valueOf(exit)).toBe(false);
-      expect(captured.err).toContain(
-        "Could not run `bunx skills add clerk/skills`. You can install manually later.",
-      );
-    });
+        expect(failureOf(exit)).toBeUndefined();
+        expect(valueOf(exit)).toBe(false);
+        expect(captured.err).toContain(
+          "Could not run `bunx skills add clerk/skills`. You can install manually later.",
+        );
+      }),
+    );
   });
 });
 
@@ -158,7 +179,7 @@ describe("buildSkillsArgs", () => {
   const skills = ["clerk", "clerk-setup", "clerk-nextjs-patterns"];
   const upstream = "clerk/skills";
 
-  test("interactive mode: no -y or -g, lets skills CLI take over", () => {
+  it("interactive mode: no -y or -g, lets skills CLI take over", () => {
     const args = buildSkillsArgs(upstream, skills, true);
     expect(args).toEqual([
       "skills",
@@ -177,19 +198,19 @@ describe("buildSkillsArgs", () => {
     expect(args).not.toContain("--copy");
   });
 
-  test("non-interactive mode: includes -y and -g for global auto-detect", () => {
+  it("non-interactive mode: includes -y and -g for global auto-detect", () => {
     const args = buildSkillsArgs(upstream, skills, false);
     expect(args).toContain("-y");
     expect(args).toContain("-g");
     expect(args).not.toContain("--agent");
   });
 
-  test("never passes --agent (lets skills CLI auto-detect)", () => {
+  it("never passes --agent (lets skills CLI auto-detect)", () => {
     expect(buildSkillsArgs(upstream, skills, true)).not.toContain("--agent");
     expect(buildSkillsArgs(upstream, skills, false)).not.toContain("--agent");
   });
 
-  test("empty skillNames omits --skill flags", () => {
+  it("empty skillNames omits --skill flags", () => {
     const args = buildSkillsArgs("clerk/skills", [], true);
     expect(args).toEqual(["skills", "add", "clerk/skills"]);
     expect(args).not.toContain("--skill");

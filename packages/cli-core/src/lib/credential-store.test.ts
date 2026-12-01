@@ -1,17 +1,16 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest";
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import { Effect, Exit, FileSystem, Layer, Option, PlatformError } from "effect";
+import { captureLog, withLogLevel } from "../test/lib/effect.ts";
 import { fakeHostCapability } from "../test/lib/host-capability.ts";
 import { fakeEnvironment } from "../test/lib/platform.ts";
-import { useCaptureLog } from "../test/lib/stubs.ts";
 import { CREDENTIALS_FILE } from "../startup/constants.ts";
 import { CredentialStore, type OAuthSession } from "./credential-store.ts";
 import { CredentialStoreError } from "./errors.ts";
 import { Keychain } from "./keychain.ts";
-import { setLogLevel } from "../startup/log.ts";
 import { Log } from "./log.ts";
 
 const CONFIG_DIR = "/fake-clerk";
@@ -132,7 +131,7 @@ function setup(options: {
     ),
   );
   const run = <A, E>(program: Effect.Effect<A, E, CredentialStore>) =>
-    Effect.runPromiseExit(program.pipe(Effect.provide(layer)));
+    Effect.exit(program.pipe(Effect.provide(layer)));
   return {
     run,
     keychain,
@@ -151,129 +150,162 @@ const session = Effect.gen(function* () {
   return yield* (yield* CredentialStore).session;
 });
 
+/** The `log.*` output of a test, at debug level. */
+const debugOutput = Effect.gen(function* () {
+  yield* withLogLevel("debug");
+  return yield* captureLog;
+});
+
+/** A real temporary config directory, removed when the scope closes. */
+const tempConfigDir = Effect.acquireRelease(
+  Effect.promise(() => mkdtemp(join(tmpdir(), "clerk-credential-store-effect-"))),
+  (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true })),
+);
+
+/** The real FileSystem. */
+const realFs = Effect.gen(function* () {
+  return yield* FileSystem.FileSystem;
+}).pipe(Effect.provide(BunFileSystem.layer));
+
 describe("CredentialStore", () => {
-  const captured = useCaptureLog();
+  it.effect("a keychain hit wins without reading the file", () =>
+    Effect.gen(function* () {
+      const captured = yield* debugOutput;
+      const { run, hostCapability } = setup({
+        keychain: { "oauth-access-token": LEGACY_SESSION },
+        files: { [`${CONFIG_DIR}/credentials`]: "file-session" },
+      });
 
-  beforeEach(() => {
-    setLogLevel("debug");
-  });
+      expect(yield* run(read)).toStrictEqual(Exit.succeed(Option.some(LEGACY_SESSION)));
+      expect(hostCapability.calls).toStrictEqual([]);
+      expect(captured.err).not.toContain("credentials: checking file");
+    }),
+  );
 
-  afterEach(() => {
-    setLogLevel("info");
-  });
+  it.effect("falls back to the credentials file, trimmed", () =>
+    Effect.gen(function* () {
+      const captured = yield* debugOutput;
+      const path = `${CONFIG_DIR}/credentials`;
+      const { run, hostCapability } = setup({ files: { [path]: `${LEGACY_SESSION}\n` } });
 
-  test("a keychain hit wins without reading the file", async () => {
-    const { run, hostCapability } = setup({
-      keychain: { "oauth-access-token": LEGACY_SESSION },
-      files: { [`${CONFIG_DIR}/credentials`]: "file-session" },
-    });
+      expect(yield* run(read)).toStrictEqual(Exit.succeed(Option.some(LEGACY_SESSION)));
+      expect(hostCapability.calls).toStrictEqual([
+        {
+          capability: "homeFs",
+          details: { operation: "read", target: path, label: "credential fallback directory" },
+          failure: undefined,
+        },
+      ]);
+      expect(captured.err).toContain(`credentials: checking file ${path}`);
+      expect(captured.err).toContain("credentials: found session in file");
+    }),
+  );
 
-    expect(await run(read)).toStrictEqual(Exit.succeed(Option.some(LEGACY_SESSION)));
-    expect(hostCapability.calls).toStrictEqual([]);
-    expect(captured.err).not.toContain("credentials: checking file");
-  });
-
-  test("falls back to the credentials file, trimmed", async () => {
-    const path = `${CONFIG_DIR}/credentials`;
-    const { run, hostCapability } = setup({ files: { [path]: `${LEGACY_SESSION}\n` } });
-
-    expect(await run(read)).toStrictEqual(Exit.succeed(Option.some(LEGACY_SESSION)));
-    expect(hostCapability.calls).toStrictEqual([
-      {
-        capability: "homeFs",
-        details: { operation: "read", target: path, label: "credential fallback directory" },
-        failure: undefined,
-      },
-    ]);
-    expect(captured.err).toContain(`credentials: checking file ${path}`);
-    expect(captured.err).toContain("credentials: found session in file");
-  });
-
-  test("no keychain entry and no file reads as none", async () => {
-    const { run } = setup({});
-
-    expect(await run(read)).toStrictEqual(Exit.succeed(Option.none()));
-    expect(captured.err).toContain("credentials: credentials file not found");
-  });
-
-  test("a blank credentials file reads as none", async () => {
-    const { run } = setup({ files: { [`${CONFIG_DIR}/credentials`]: "  \n" } });
-
-    expect(await run(read)).toStrictEqual(Exit.succeed(Option.none()));
-    expect(captured.err).toContain("credentials: credentials file is empty");
-  });
-
-  test("a non-production environment uses its own account and file", async () => {
-    const path = `${CONFIG_DIR}/credentials.staging`;
-    const { run, keychainReads } = setup({
-      envName: "staging",
-      files: { [path]: LEGACY_SESSION },
-    });
-
-    expect(await run(read)).toStrictEqual(Exit.succeed(Option.some(LEGACY_SESSION)));
-    expect(keychainReads).toStrictEqual(["oauth-access-token:staging"]);
-    expect(captured.err).toContain(`credentials: checking file ${path}`);
-  });
-
-  test("with no config dir the file is the default credentials file", async () => {
-    const { run } = setup({ configDir: Option.none() });
-
-    await run(read);
-
-    expect(captured.err).toContain(`credentials: checking file ${CREDENTIALS_FILE}`);
-  });
-
-  test("a file read failure is a CredentialStoreError", async () => {
-    const path = `${CONFIG_DIR}/credentials`;
-    const failure = PlatformError.systemError({
-      _tag: "PermissionDenied",
-      module: "FileSystem",
-      method: "readFileString",
-      pathOrDescriptor: path,
-    });
-    const { run, hostCapability } = setup({
-      fs: FileSystem.makeNoop({
-        exists: () => Effect.succeed(true),
-        readFileString: () => Effect.fail(failure),
-      }),
-    });
-
-    expect(Exit.findErrorOption(await run(read))).toStrictEqual(
-      Option.some(new CredentialStoreError({ path, cause: failure })),
-    );
-    expect(hostCapability.calls[0]?.failure).toBe(failure);
-  });
-
-  describe("session", () => {
-    test("decodes a session in the legacy encoding", async () => {
-      const { run } = setup({ keychain: { "oauth-access-token": LEGACY_SESSION } });
-
-      expect(await run(session)).toStrictEqual(
-        Exit.succeed(
-          Option.some({
-            accessToken: "oat_1",
-            refreshToken: "ort_1",
-            expiresAt: 1_900_000_000_000,
-            tokenType: "Bearer",
-          }),
-        ),
-      );
-    });
-
-    test.each([
-      ["a pre-JSON raw token", "oat_raw"],
-      ["JSON missing a field", JSON.stringify({ accessToken: "oat_1", refreshToken: "ort_1" })],
-    ])("%s is not a session", async (_, stored) => {
-      const { run } = setup({ keychain: { "oauth-access-token": stored } });
-
-      expect(await run(session)).toStrictEqual(Exit.succeed(Option.none()));
-    });
-
-    test("nothing stored is no session", async () => {
+  it.effect("no keychain entry and no file reads as none", () =>
+    Effect.gen(function* () {
+      const captured = yield* debugOutput;
       const { run } = setup({});
 
-      expect(await run(session)).toStrictEqual(Exit.succeed(Option.none()));
-    });
+      expect(yield* run(read)).toStrictEqual(Exit.succeed(Option.none()));
+      expect(captured.err).toContain("credentials: credentials file not found");
+    }),
+  );
+
+  it.effect("a blank credentials file reads as none", () =>
+    Effect.gen(function* () {
+      const captured = yield* debugOutput;
+      const { run } = setup({ files: { [`${CONFIG_DIR}/credentials`]: "  \n" } });
+
+      expect(yield* run(read)).toStrictEqual(Exit.succeed(Option.none()));
+      expect(captured.err).toContain("credentials: credentials file is empty");
+    }),
+  );
+
+  it.effect("a non-production environment uses its own account and file", () =>
+    Effect.gen(function* () {
+      const captured = yield* debugOutput;
+      const path = `${CONFIG_DIR}/credentials.staging`;
+      const { run, keychainReads } = setup({
+        envName: "staging",
+        files: { [path]: LEGACY_SESSION },
+      });
+
+      expect(yield* run(read)).toStrictEqual(Exit.succeed(Option.some(LEGACY_SESSION)));
+      expect(keychainReads).toStrictEqual(["oauth-access-token:staging"]);
+      expect(captured.err).toContain(`credentials: checking file ${path}`);
+    }),
+  );
+
+  it.effect("with no config dir the file is the default credentials file", () =>
+    Effect.gen(function* () {
+      const captured = yield* debugOutput;
+      const { run } = setup({ configDir: Option.none() });
+
+      yield* run(read);
+
+      expect(captured.err).toContain(`credentials: checking file ${CREDENTIALS_FILE}`);
+    }),
+  );
+
+  it.effect("a file read failure is a CredentialStoreError", () =>
+    Effect.gen(function* () {
+      const path = `${CONFIG_DIR}/credentials`;
+      const failure = PlatformError.systemError({
+        _tag: "PermissionDenied",
+        module: "FileSystem",
+        method: "readFileString",
+        pathOrDescriptor: path,
+      });
+      const { run, hostCapability } = setup({
+        fs: FileSystem.makeNoop({
+          exists: () => Effect.succeed(true),
+          readFileString: () => Effect.fail(failure),
+        }),
+      });
+
+      expect(Exit.findErrorOption(yield* run(read))).toStrictEqual(
+        Option.some(new CredentialStoreError({ path, cause: failure })),
+      );
+      expect(hostCapability.calls[0]?.failure).toBe(failure);
+    }),
+  );
+
+  describe("session", () => {
+    it.effect("decodes a session in the legacy encoding", () =>
+      Effect.gen(function* () {
+        const { run } = setup({ keychain: { "oauth-access-token": LEGACY_SESSION } });
+
+        expect(yield* run(session)).toStrictEqual(
+          Exit.succeed(
+            Option.some({
+              accessToken: "oat_1",
+              refreshToken: "ort_1",
+              expiresAt: 1_900_000_000_000,
+              tokenType: "Bearer",
+            }),
+          ),
+        );
+      }),
+    );
+
+    it.effect.each([
+      ["a pre-JSON raw token", "oat_raw"],
+      ["JSON missing a field", JSON.stringify({ accessToken: "oat_1", refreshToken: "ort_1" })],
+    ] as const)("%s is not a session", ([, stored]) =>
+      Effect.gen(function* () {
+        const { run } = setup({ keychain: { "oauth-access-token": stored } });
+
+        expect(yield* run(session)).toStrictEqual(Exit.succeed(Option.none()));
+      }),
+    );
+
+    it.effect("nothing stored is no session", () =>
+      Effect.gen(function* () {
+        const { run } = setup({});
+
+        expect(yield* run(session)).toStrictEqual(Exit.succeed(Option.none()));
+      }),
+    );
   });
 
   describe("store", () => {
@@ -291,102 +323,116 @@ describe("CredentialStore", () => {
         return yield* (yield* CredentialStore).store(value);
       });
 
-    test("saves to the keychain in the legacy encoding and removes a stale file", async () => {
-      const { run, keychain, files, hostCapability } = setup({
-        files: { [PATH]: "stale-session" },
-      });
+    it.effect("saves to the keychain in the legacy encoding and removes a stale file", () =>
+      Effect.gen(function* () {
+        const captured = yield* debugOutput;
+        const { run, keychain, files, hostCapability } = setup({
+          files: { [PATH]: "stale-session" },
+        });
 
-      expect(await run(store(SESSION))).toStrictEqual(Exit.succeed(undefined));
-      expect(keychain.entries).toStrictEqual({ "oauth-access-token": LEGACY_SESSION });
-      expect(files).toStrictEqual({});
-      expect(hostCapability.calls).toStrictEqual([
-        {
-          capability: "homeFs",
-          details: { operation: "delete", target: PATH, label: "credential fallback directory" },
-          failure: undefined,
-        },
-      ]);
-      expect(captured.err).toContain(`credentials: deleting credentials file ${PATH}`);
-      expect(captured.err).not.toContain("credentials: storing session in file");
-    });
+        expect(yield* run(store(SESSION))).toStrictEqual(Exit.succeed(undefined));
+        expect(keychain.entries).toStrictEqual({ "oauth-access-token": LEGACY_SESSION });
+        expect(files).toStrictEqual({});
+        expect(hostCapability.calls).toStrictEqual([
+          {
+            capability: "homeFs",
+            details: { operation: "delete", target: PATH, label: "credential fallback directory" },
+            failure: undefined,
+          },
+        ]);
+        expect(captured.err).toContain(`credentials: deleting credentials file ${PATH}`);
+        expect(captured.err).not.toContain("credentials: storing session in file");
+      }),
+    );
 
-    test("a non-finite expiry is saved as null, as the legacy JSON.stringify writes it", async () => {
-      const { run, keychain } = setup({});
-      const value = { ...SESSION, expiresAt: Number.NaN };
+    it.effect("a non-finite expiry is saved as null, as the legacy JSON.stringify writes it", () =>
+      Effect.gen(function* () {
+        const { run, keychain } = setup({});
+        const value = { ...SESSION, expiresAt: Number.NaN };
 
-      await run(store(value));
+        yield* run(store(value));
 
-      expect(keychain.entries).toStrictEqual({
-        "oauth-access-token":
-          '{"accessToken":"oat_1","refreshToken":"ort_1","expiresAt":null,"tokenType":"Bearer"}',
-      });
-    });
+        expect(keychain.entries).toStrictEqual({
+          "oauth-access-token":
+            '{"accessToken":"oat_1","refreshToken":"ort_1","expiresAt":null,"tokenType":"Bearer"}',
+        });
+      }),
+    );
 
-    test("a missing stale file is not an error", async () => {
-      const { run, fsOps } = setup({});
+    it.effect("a missing stale file is not an error", () =>
+      Effect.gen(function* () {
+        const { run, fsOps } = setup({});
 
-      expect(await run(store(SESSION))).toStrictEqual(Exit.succeed(undefined));
-      expect(fsOps).toStrictEqual([`remove ${PATH}`]);
-    });
+        expect(yield* run(store(SESSION))).toStrictEqual(Exit.succeed(undefined));
+        expect(fsOps).toStrictEqual([`remove ${PATH}`]);
+      }),
+    );
 
-    test("falls back to a 0600 file in a 0700 directory when the keychain refuses", async () => {
-      const { run, keychain, files, fsOps, hostCapability } = setup({
-        refuseKeychainWrites: true,
-      });
+    it.effect("falls back to a 0600 file in a 0700 directory when the keychain refuses", () =>
+      Effect.gen(function* () {
+        const captured = yield* debugOutput;
+        const { run, keychain, files, fsOps, hostCapability } = setup({
+          refuseKeychainWrites: true,
+        });
 
-      expect(await run(store(SESSION))).toStrictEqual(Exit.succeed(undefined));
-      expect(keychain.entries).toStrictEqual({});
-      expect(files).toStrictEqual({ [PATH]: LEGACY_SESSION });
-      expect(fsOps).toStrictEqual([
-        `mkdir ${CONFIG_DIR} recursive=true mode=700`,
-        `write ${PATH} mode=600`,
-        `chmod ${PATH} mode=600`,
-      ]);
-      expect(hostCapability.calls).toStrictEqual([
-        {
-          capability: "homeFs",
-          details: { operation: "write", target: PATH, label: "credential fallback directory" },
-          failure: undefined,
-        },
-      ]);
-      expect(captured.err).toContain(`credentials: storing session in file ${PATH}`);
-    });
+        expect(yield* run(store(SESSION))).toStrictEqual(Exit.succeed(undefined));
+        expect(keychain.entries).toStrictEqual({});
+        expect(files).toStrictEqual({ [PATH]: LEGACY_SESSION });
+        expect(fsOps).toStrictEqual([
+          `mkdir ${CONFIG_DIR} recursive=true mode=700`,
+          `write ${PATH} mode=600`,
+          `chmod ${PATH} mode=600`,
+        ]);
+        expect(hostCapability.calls).toStrictEqual([
+          {
+            capability: "homeFs",
+            details: { operation: "write", target: PATH, label: "credential fallback directory" },
+            failure: undefined,
+          },
+        ]);
+        expect(captured.err).toContain(`credentials: storing session in file ${PATH}`);
+      }),
+    );
 
-    test("a non-production environment saves to its own account and file", async () => {
-      const path = `${CONFIG_DIR}/credentials.staging`;
-      const keychainRun = setup({ envName: "staging" });
-      const fileRun = setup({ envName: "staging", refuseKeychainWrites: true });
+    it.effect("a non-production environment saves to its own account and file", () =>
+      Effect.gen(function* () {
+        const path = `${CONFIG_DIR}/credentials.staging`;
+        const keychainRun = setup({ envName: "staging" });
+        const fileRun = setup({ envName: "staging", refuseKeychainWrites: true });
 
-      await keychainRun.run(store(SESSION));
-      await fileRun.run(store(SESSION));
+        yield* keychainRun.run(store(SESSION));
+        yield* fileRun.run(store(SESSION));
 
-      expect(Object.keys(keychainRun.keychain.entries)).toStrictEqual([
-        "oauth-access-token:staging",
-      ]);
-      expect(keychainRun.fsOps).toStrictEqual([`remove ${path}`]);
-      expect(Object.keys(fileRun.files)).toStrictEqual([path]);
-    });
+        expect(Object.keys(keychainRun.keychain.entries)).toStrictEqual([
+          "oauth-access-token:staging",
+        ]);
+        expect(keychainRun.fsOps).toStrictEqual([`remove ${path}`]);
+        expect(Object.keys(fileRun.files)).toStrictEqual([path]);
+      }),
+    );
 
-    test("a file write failure is a CredentialStoreError", async () => {
-      const failure = PlatformError.systemError({
-        _tag: "PermissionDenied",
-        module: "FileSystem",
-        method: "writeFileString",
-        pathOrDescriptor: PATH,
-      });
-      const { run, hostCapability } = setup({
-        refuseKeychainWrites: true,
-        fs: FileSystem.makeNoop({
-          makeDirectory: () => Effect.void,
-          writeFileString: () => Effect.fail(failure),
-        }),
-      });
+    it.effect("a file write failure is a CredentialStoreError", () =>
+      Effect.gen(function* () {
+        const failure = PlatformError.systemError({
+          _tag: "PermissionDenied",
+          module: "FileSystem",
+          method: "writeFileString",
+          pathOrDescriptor: PATH,
+        });
+        const { run, hostCapability } = setup({
+          refuseKeychainWrites: true,
+          fs: FileSystem.makeNoop({
+            makeDirectory: () => Effect.void,
+            writeFileString: () => Effect.fail(failure),
+          }),
+        });
 
-      expect(Exit.findErrorOption(await run(store(SESSION)))).toStrictEqual(
-        Option.some(new CredentialStoreError({ path: PATH, cause: failure })),
-      );
-      expect(hostCapability.calls[0]?.failure).toBe(failure);
-    });
+        expect(Exit.findErrorOption(yield* run(store(SESSION)))).toStrictEqual(
+          Option.some(new CredentialStoreError({ path: PATH, cause: failure })),
+        );
+        expect(hostCapability.calls[0]?.failure).toBe(failure);
+      }),
+    );
   });
 
   describe("delete", () => {
@@ -396,80 +442,76 @@ describe("CredentialStore", () => {
       return yield* (yield* CredentialStore).delete;
     });
 
-    test("removes the keychain entry, then the file", async () => {
-      const { run, keychain, files, hostCapability } = setup({
-        keychain: { "oauth-access-token": LEGACY_SESSION },
-        files: { [PATH]: LEGACY_SESSION },
-      });
+    it.effect("removes the keychain entry, then the file", () =>
+      Effect.gen(function* () {
+        const captured = yield* debugOutput;
+        const { run, keychain, files, hostCapability } = setup({
+          keychain: { "oauth-access-token": LEGACY_SESSION },
+          files: { [PATH]: LEGACY_SESSION },
+        });
 
-      expect(await run(remove)).toStrictEqual(Exit.succeed(undefined));
-      expect(keychain.deletes).toStrictEqual(["oauth-access-token"]);
-      expect(keychain.entries).toStrictEqual({});
-      expect(files).toStrictEqual({});
-      expect(hostCapability.calls.map((call) => call.details)).toStrictEqual([
-        { operation: "delete", target: PATH, label: "credential fallback directory" },
-      ]);
-      expect(captured.err).toContain(`credentials: deleting credentials file ${PATH}`);
-    });
+        expect(yield* run(remove)).toStrictEqual(Exit.succeed(undefined));
+        expect(keychain.deletes).toStrictEqual(["oauth-access-token"]);
+        expect(keychain.entries).toStrictEqual({});
+        expect(files).toStrictEqual({});
+        expect(hostCapability.calls.map((call) => call.details)).toStrictEqual([
+          { operation: "delete", target: PATH, label: "credential fallback directory" },
+        ]);
+        expect(captured.err).toContain(`credentials: deleting credentials file ${PATH}`);
+      }),
+    );
 
-    test("succeeds when nothing is stored, without observing a failure", async () => {
-      const { run, keychain, hostCapability } = setup({});
+    it.effect("succeeds when nothing is stored, without observing a failure", () =>
+      Effect.gen(function* () {
+        const { run, keychain, hostCapability } = setup({});
 
-      expect(await run(remove)).toStrictEqual(Exit.succeed(undefined));
-      expect(keychain.deletes).toStrictEqual(["oauth-access-token"]);
-      expect(hostCapability.calls[0]?.failure).toBeUndefined();
-    });
+        expect(yield* run(remove)).toStrictEqual(Exit.succeed(undefined));
+        expect(keychain.deletes).toStrictEqual(["oauth-access-token"]);
+        expect(hostCapability.calls[0]?.failure).toBeUndefined();
+      }),
+    );
   });
 
   describe("compatibility with earlier CLI versions, through a real credentials file", () => {
-    let configDir: string;
+    it.effect("a session the store wrote is plain JSON, as earlier versions read it", () =>
+      Effect.gen(function* () {
+        const value: OAuthSession = {
+          accessToken: "oat_effect",
+          refreshToken: "ort_effect",
+          expiresAt: 1_900_000_000_000,
+          tokenType: "Bearer",
+        };
+        const configDir = yield* tempConfigDir;
+        const { run } = setup({
+          refuseKeychainWrites: true,
+          fs: yield* realFs,
+          configDir: Option.some(configDir),
+        });
 
-    beforeEach(async () => {
-      configDir = await mkdtemp(join(tmpdir(), "clerk-credential-store-effect-"));
-    });
+        yield* run(
+          Effect.gen(function* () {
+            return yield* (yield* CredentialStore).store(value);
+          }),
+        );
 
-    afterEach(async () => {
-      await rm(configDir, { recursive: true, force: true });
-    });
+        const path = join(configDir, "credentials");
+        expect((yield* Effect.promise(() => stat(path))).mode & 0o777).toBe(0o600);
+        expect(JSON.parse(yield* Effect.promise(() => Bun.file(path).text()))).toStrictEqual(value);
+      }),
+    );
 
-    const realFs = () =>
-      Effect.runPromise(
-        Effect.gen(function* () {
-          return yield* FileSystem.FileSystem;
-        }).pipe(Effect.provide(BunFileSystem.layer)),
-      );
+    it.effect("a session in the earlier encoding is read by the store", () =>
+      Effect.gen(function* () {
+        const configDir = yield* tempConfigDir;
+        yield* Effect.promise(() =>
+          writeFile(join(configDir, "credentials"), LEGACY_SESSION, { mode: 0o600 }),
+        );
+        const { run } = setup({ fs: yield* realFs, configDir: Option.some(configDir) });
 
-    test("a session the store wrote is plain JSON, as earlier versions read it", async () => {
-      const value: OAuthSession = {
-        accessToken: "oat_effect",
-        refreshToken: "ort_effect",
-        expiresAt: 1_900_000_000_000,
-        tokenType: "Bearer",
-      };
-      const { run } = setup({
-        refuseKeychainWrites: true,
-        fs: await realFs(),
-        configDir: Option.some(configDir),
-      });
-
-      await run(
-        Effect.gen(function* () {
-          return yield* (yield* CredentialStore).store(value);
-        }),
-      );
-
-      const path = join(configDir, "credentials");
-      expect((await stat(path)).mode & 0o777).toBe(0o600);
-      expect(JSON.parse(await Bun.file(path).text())).toStrictEqual(value);
-    });
-
-    test("a session in the earlier encoding is read by the store", async () => {
-      await writeFile(join(configDir, "credentials"), LEGACY_SESSION, { mode: 0o600 });
-      const { run } = setup({ fs: await realFs(), configDir: Option.some(configDir) });
-
-      expect(await run(session)).toStrictEqual(
-        Exit.succeed(Option.some(JSON.parse(LEGACY_SESSION) as OAuthSession)),
-      );
-    });
+        expect(yield* run(session)).toStrictEqual(
+          Exit.succeed(Option.some(JSON.parse(LEGACY_SESSION) as OAuthSession)),
+        );
+      }),
+    );
   });
 });

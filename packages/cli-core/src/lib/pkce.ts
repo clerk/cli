@@ -9,10 +9,16 @@ const CHARSET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-
 // would map non-uniformly via modulo, so reject them (rejection sampling).
 const REJECTION_THRESHOLD = 256 - (256 % CHARSET.length);
 
-export function generateCodeVerifier(): string {
+const randomBytes = (length: number): Uint8Array => crypto.getRandomValues(new Uint8Array(length));
+
+/**
+ * A random verifier drawn from `random`, the system CSPRNG unless a test
+ * scripts the bytes.
+ */
+export function generateCodeVerifier(random: (length: number) => Uint8Array = randomBytes): string {
   const verifier: string[] = [];
   while (verifier.length < VERIFIER_LENGTH) {
-    const bytes = crypto.getRandomValues(new Uint8Array(VERIFIER_LENGTH));
+    const bytes = random(VERIFIER_LENGTH);
     for (const byte of bytes) {
       if (byte >= REJECTION_THRESHOLD) continue;
       verifier.push(CHARSET.charAt(byte % CHARSET.length));
