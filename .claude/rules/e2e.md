@@ -51,10 +51,10 @@ CLERK_E2E_DEBUG=1 bun run test:e2e:op          # Verbose helper logging
 E2E_HAR_DIR=test/e2e/.har bun run test:e2e:op  # Capture HAR files for network debugging
 ```
 
-Extra args after `--` are forwarded to the underlying `bun test` invocation (see `bun test --help`). Note that additional positional patterns are OR'd with the existing `test/e2e/` pattern, so they broaden the run rather than narrow it — to run a single fixture, invoke `bun test` directly against its test file (the file is `test/e2e/<name>.test.ts`, not the `test/e2e/fixtures/<name>/` project dir) with the required env vars exported:
+Extra args after `--` are forwarded to the underlying `bun test` invocation (see `bun test --help`). The suite runs from `test/e2e`, so a forwarded test path is relative to it and narrows the run: `bun run test:e2e:op -- ./react.test.ts` runs one fixture (the file is `test/e2e/<name>.test.ts`, not the `test/e2e/fixtures/<name>/` project dir). To run one directly with the required env vars exported, run it from `test/e2e` so Bun reads E2E's own config (see Test runner below):
 
 ```sh
-bun test ./test/e2e/react.test.ts --parallel --retry 1
+bun --cwd=test/e2e test ./react.test.ts --parallel --retry 1
 ```
 
 Direct (CI / contributors without 1Password — env vars must already be set):
@@ -73,6 +73,8 @@ bun run e2e:refresh-fixtures -- --only nextjs-app-router # Refresh one fixture
 ## Test runner
 
 Both `bun run test` and `bun run test:e2e` invoke `bun test` with `--parallel`, which runs each test file in an isolated worker process (implies `--isolate`) to avoid shared process state (env vars, module singletons, `mock.module()` registrations). `--parallel` requires Bun >= 1.3.13 and is silently ignored by older versions, so both scripts first run `scripts/check-bun-version.ts` to fail fast on an outdated Bun. `test:e2e` also passes `--retry 1` for transient FAPI throttling and Playwright timeouts.
+
+E2E runs with its own config, `test/e2e/bunfig.toml`, which Bun reads because `test:e2e` runs `bun --cwd=test/e2e test`. Don't swap that for `bun --config=test/e2e/bunfig.toml test`: with `--parallel` and more than one file, Bun's workers ignore `--config` and read the `bunfig.toml` in the working directory. Test paths passed through `test:e2e` or `test:e2e:op` are relative to `test/e2e`; a relative `E2E_HAR_DIR` stays relative to the repo root. Bun auto-loads `.env` from the working directory, so a repo-root `.env` no longer reaches E2E; export the vars or use `test:e2e:op`. The root `bunfig.toml` preloads the unit test setup (`packages/cli-core/src/test/preload.ts`), which clears every `CLERK_*` var, including the credentials E2E needs, so `bun test test/e2e/…` from the repo root fails setup. `test/e2e/preload.ts` clears only the MCP client config vars.
 
 ## How fixtures work
 
