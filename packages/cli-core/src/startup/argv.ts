@@ -7,6 +7,9 @@
  * - everything after a pass-through command becomes operands (after `--`)
  * - `--opt value` becomes `--opt=value`, so a value that starts like a flag
  *   (`--issue "-v is ignored"`) reaches its option instead of printing the version
+ * - a short cluster is split as Commander split it: `-XPOST` is `--method=POST`,
+ *   `-yo out` is `-y -o out`
+ * - a switch gets its value inline (`--json=true`), so it never takes the next word
  */
 
 import { type CommandSpec, findOption, findSubcommand, type OptionSpec } from "./command-spec.ts";
@@ -18,6 +21,10 @@ export interface PreparedArgv {
   readonly path: string[];
   /** The flags the line sets, by name (`json`, `no-browser`), never values. */
   readonly flags: string[];
+  /** The `--mode` value on the line, for errors raised before any action hook. */
+  readonly mode?: string;
+  /** A usage error `effect/cli` would not raise itself. */
+  readonly error?: string;
 }
 
 const isFlag = (word: string) => word.startsWith("-") && word !== "-" && !/^-\d/.test(word);
@@ -33,6 +40,45 @@ function splitAttached(word: string): [flag: string, value: string | undefined] 
     : [word, undefined];
 }
 
+/** A short flag with something attached: `-XPOST`, `-yq`, `-o=file`. */
+const isCluster = (word: string) => isFlag(word) && word.length > 2 && word[1] !== "-";
+
+/**
+ * Splits a cluster into one word per flag. The first flag that takes a value
+ * takes the rest of the word. `-h` and `-v` are the parser's own, and `-v`
+ * only counts first, where it ends the line as `--version` does. `unknown`
+ * is what is left from the first letter that names no flag.
+ */
+function splitCluster(
+  word: string,
+  lookup: (short: string) => OptionSpec | undefined,
+): { readonly words: string[]; readonly unknown?: string } {
+  if (word.startsWith("-v")) return { words: ["-v"] };
+  const words: string[] = [];
+  for (let i = 1; i < word.length; i++) {
+    const short = `-${word[i]}`;
+    const spec = short === "-h" ? undefined : lookup(short);
+    if (!spec && short !== "-h") return { words, unknown: `-${word.slice(i)}` };
+    if (spec?.value === "required") {
+      const rest = word.slice(i + 1);
+      words.push(rest ? `${spec.long}=${rest}` : short);
+      break;
+    }
+    words.push(short);
+  }
+  return { words };
+}
+
+/** The last `--mode` value among `words`, before any `--`. */
+function modeIn(words: readonly string[]): string | undefined {
+  let mode: string | undefined;
+  for (let i = 0; i < words.length && words[i] !== "--"; i++) {
+    const [flag, attached] = splitAttached(words[i]!);
+    if (flag === "--mode") mode = attached ?? words[i + 1];
+  }
+  return mode;
+}
+
 /**
  * Whether the first command word after `group` (skipping flags and their
  * values) names one of its subcommands, or the line asks for help instead.
@@ -44,9 +90,12 @@ function namesSubcommandOrHelp(chain: readonly CommandSpec[], words: readonly st
     if (word === "--") return false;
     if (word === "-h" || word === "--help") return true;
     if (isFlag(word)) {
-      const [flag, attached] = splitAttached(word);
-      const found = findOption(chain, flag) ?? findOptionIn(group.subcommands, flag);
-      if (found?.spec.value === "required" && attached === undefined) i++;
+      const lookup = (flag: string) =>
+        (findOption(chain, flag) ?? findOptionIn(group.subcommands, flag))?.spec;
+      const split = isCluster(word) ? splitCluster(word, lookup).words : [word];
+      if (split.includes("-h")) return true;
+      const [flag, attached] = splitAttached(split.at(-1) ?? word);
+      if (lookup(flag)?.value === "required" && attached === undefined) i++;
       continue;
     }
     return findSubcommand(group, word) !== undefined;
@@ -65,6 +114,19 @@ function findOptionIn(commands: readonly CommandSpec[], word: string) {
 /** The root flags the parser adds rather than the spec declaring them. */
 const ROOT_BUILT_INS = new Set(["-h", "--help", "-v", "--version"]);
 
+/** The name a switch and its `--no-` form share. */
+const switchName = (spec: OptionSpec) => spec.long.replace(/^--no-/, "--");
+
+/**
+ * Whether `word` is the form of a switch the spec doesn't declare (`--no-json`
+ * for `--json`, `--browser` for `--no-browser`), which `effect/cli` accepts.
+ */
+function isUndeclaredForm(chain: readonly CommandSpec[], word: string): boolean {
+  if (!word.startsWith("--")) return false;
+  const other = word.startsWith("--no-") ? `--${word.slice(5)}` : `--no-${word.slice(2)}`;
+  return findOption(chain, splitAttached(other)[0])?.spec.value === "none";
+}
+
 /** Prepares `argv` (the words after the binary name) for parsing under `root`. */
 export function prepareArgv(root: CommandSpec, argv: readonly string[]): PreparedArgv {
   const out: string[] = [];
@@ -81,14 +143,17 @@ export function prepareArgv(root: CommandSpec, argv: readonly string[]): Prepare
       ));
   let positionals = 0;
   // effect/cli keeps the first value of a flag given twice; the CLI has always kept the last.
-  const lastValueAt = new Map<OptionSpec, number>();
+  const lastValueAt = new Map<string, number>();
   const superseded = new Set<number>();
   const pushValue = (spec: OptionSpec, word: string) => {
-    const previous = lastValueAt.get(spec);
+    const previous = lastValueAt.get(switchName(spec));
     if (previous !== undefined && !spec.repeatable) superseded.add(previous);
-    lastValueAt.set(spec, out.length);
+    lastValueAt.set(switchName(spec), out.length);
     out.push(word);
   };
+  const words = [...argv];
+  let mode: string | undefined;
+  let error: string | undefined;
 
   const enterDefaults = (rest: readonly string[]) => {
     for (
@@ -102,36 +167,58 @@ export function prepareArgv(root: CommandSpec, argv: readonly string[]): Prepare
     }
   };
 
-  for (let i = 0; i < argv.length; i++) {
-    const word = argv[i]!;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!;
     const current = chain.at(-1)!;
     if (word === "--") {
-      out.push(...argv.slice(i));
+      out.push(...words.slice(i));
       break;
     }
     if (isFlag(word)) {
-      const [flag, attached] = splitAttached(word);
-      let found = findOption(chain, flag);
-      if (!found && current.defaultSubcommand && positionals === 0) {
-        enterDefaults(argv.slice(i));
-        found = findOption(chain, flag);
+      const lookup = (flag: string) => {
+        const found = findOption(chain, flag);
+        if (found || !current.defaultSubcommand || positionals > 0) return found?.spec;
+        enterDefaults(words.slice(i));
+        return findOption(chain, flag)?.spec;
+      };
+      if (isCluster(word)) {
+        const { words: split, unknown } = splitCluster(word, lookup);
+        if (unknown) error ??= `Unrecognized flag: ${unknown}`;
+        words.splice(i--, 1, ...split);
+        continue;
       }
-      if (!found) {
+      if ((word === "-v" || word === "--version") && words.length > 1) {
+        out.push("--version=true");
+        continue;
+      }
+      const [flag, attached] = splitAttached(word);
+      const spec = lookup(flag);
+      if (!spec) {
+        if (isUndeclaredForm(chain, flag)) error ??= `Unrecognized flag: ${word}`;
+        else out.push(word);
+        continue;
+      }
+      flags.add(flagName(spec));
+      if (spec.value === "none") {
+        if (attached !== undefined) error ??= `Unrecognized flag: ${word}`;
+        else pushValue(spec, `${switchName(spec)}=${!spec.negate}`);
+        continue;
+      }
+      const next = words[i + 1];
+      if (attached === undefined && next !== undefined && isRootFlag(next)) {
+        // The value is missing; stop here so the parser says so.
+        mode = modeIn(words.slice(i + 1)) ?? mode;
+        out.push(word, next);
+        break;
+      }
+      const value = attached ?? next;
+      if (value === undefined) {
         out.push(word);
         continue;
       }
-      flags.add(flagName(found.spec));
-      const takesValue = found.spec.value === "required" && attached === undefined;
-      if (takesValue && i + 1 < argv.length && isRootFlag(argv[i + 1]!)) {
-        out.push(...argv.slice(i));
-        break;
-      }
-      if (takesValue && i + 1 < argv.length) {
-        pushValue(found.spec, `${flag}=${argv[++i]}`);
-        continue;
-      }
-      if (attached !== undefined) pushValue(found.spec, word);
-      else out.push(word);
+      if (spec.long === "--mode") mode = value;
+      pushValue(spec, attached === undefined ? `${flag}=${value}` : word);
+      if (attached === undefined) i++;
       continue;
     }
     const sub = positionals === 0 ? findSubcommand(current, word) : undefined;
@@ -139,14 +226,14 @@ export function prepareArgv(root: CommandSpec, argv: readonly string[]): Prepare
       chain.push(sub);
       out.push(sub.name);
       if (sub.passThrough) {
-        out.push("--", ...argv.slice(i + 1));
+        out.push("--", ...words.slice(i + 1));
         break;
       }
-      enterDefaults(argv.slice(i + 1));
+      enterDefaults(words.slice(i + 1));
       continue;
     }
     if (current.defaultSubcommand && positionals === 0) {
-      enterDefaults(argv.slice(i));
+      enterDefaults(words.slice(i));
       if (chain.at(-1) !== current) {
         i--;
         continue;
@@ -159,6 +246,8 @@ export function prepareArgv(root: CommandSpec, argv: readonly string[]): Prepare
     argv: out.filter((_, i) => !superseded.has(i)),
     path: chain.slice(1).map((c) => c.name),
     flags: [...flags],
+    ...(mode === undefined ? {} : { mode }),
+    ...(error === undefined ? {} : { error }),
   };
 }
 

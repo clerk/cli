@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { test } from "vitest";
+import { onTestFinished, test } from "vitest";
 import { createProgram, formatApiBody, outputJsonError, reportError } from "./cli-program.ts";
 import { parseAndRun } from "./lib/command-parser.ts";
 import { prepareArgv } from "./startup/argv.ts";
@@ -714,4 +714,18 @@ describe("reportError", () => {
       }),
     );
   });
+});
+
+test("a usage line names the command's alias, on the last command only", () => {
+  expect(helpAt("auth", "login").split("\n")[0]).toBe("Usage: clerk auth login|signup [options]");
+});
+
+test("help on a hidden pass-through command runs it, as --help does", async () => {
+  // `mcp run` waits for a request on a stdin that is not a terminal.
+  const isTTY = process.stdin.isTTY;
+  Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
+  onTestFinished(() => {
+    Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: isTTY });
+  });
+  expect(await parseAndRunCommand(["help", "mcp", "run"])).toMatchObject({ _tag: "ActionFailed" });
 });

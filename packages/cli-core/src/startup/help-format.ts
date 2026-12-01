@@ -111,7 +111,8 @@ export function commandArgsTerm(
 export function formatHelp(chain: readonly CommandSpec[], width = 80): string {
   const spec = chain.at(-1)!;
   const isRoot = chain.length === 1;
-  const names = chain.map((c) => c.name).join(" ");
+  const alias = spec.aliases[0] ? `|${spec.aliases[0]}` : "";
+  const names = chain.map((c) => c.name).join(" ") + alias;
   const out: string[] = [
     `Usage: ${names} ${commandArgsTerm(spec, { options: true, command: true })}`.trimEnd(),
     "",

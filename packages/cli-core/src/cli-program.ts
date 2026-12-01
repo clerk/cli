@@ -125,9 +125,15 @@ function helpCommand(root: () => CommandSpec): CommandSpec {
   return command("help", {
     description: "Display help for command",
     arguments: { command: argument("[command...]", "The command to show help for") },
-    action: ({ command: path }) => {
+    action: async ({ command: path }) => {
       const chain = resolvePath(root(), path);
       if (!chain) throwUsageError(`Unknown command: clerk ${path.join(" ")}`);
+      // A hidden stub answers `--help` itself (an experiment gate refuses it),
+      // so `help` asks it too rather than describing it.
+      const target = chain.at(-1)!;
+      if (target.hidden && target.passThrough) {
+        return target.action?.({}, {}, { path: path.join(" "), options: {} });
+      }
       log.data(formatHelp(chain, helpWidth()));
     },
   });
@@ -290,6 +296,9 @@ export async function runProgram(
     verbose = prepared.flags.includes("verbose");
     const outcome =
       quickOutcome(prepared) ??
+      (prepared.error
+        ? { _tag: "UsageError" as const, path: prepared.path, message: prepared.error }
+        : undefined) ??
       // Loaded here, not at the top: building the parser loads Effect.
       (await (
         await import("./lib/command-parser.ts")
@@ -306,6 +315,8 @@ export async function runProgram(
         log.ui(`${formatHelp(resolvePath(program, outcome.path)!, helpWidth())}\n`);
         throw new BareGroup();
       case "UsageError":
+        // No action hook ran to apply `--mode`, and it picks the error's format.
+        if (prepared.mode === "human" || prepared.mode === "agent") setMode(prepared.mode);
         throw new CliError(usageMessage(outcome.path, outcome.message), {
           code: ERROR_CODE.USAGE_ERROR,
           exitCode: EXIT_CODE.USAGE,
