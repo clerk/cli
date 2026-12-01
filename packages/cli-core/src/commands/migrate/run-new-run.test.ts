@@ -1,22 +1,17 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Exit } from "effect";
+import { Effect } from "effect";
 import { EXIT_CODE } from "../../startup/errors.ts";
-import type { Failure } from "../../startup/failure.ts";
 import {
   fakePlatform,
   jsonResponse,
   notARepo,
   type FakePlatformOptions,
   type RecordedRequest,
-  reportedFailureOf,
 } from "../../test/lib/platform.ts";
 import { captureLog } from "../../test/lib/effect.ts";
 import { startRun, type RunRecord, type UserLine } from "./lib/run-store.ts";
 import { migrateImportProgram, type MigrateRunOptions } from "./run.ts";
-import { drive, type DriveOptions } from "./test-helpers.ts";
-
-/** A real-shaped bcrypt digest: the checks reject anything that is not. */
-const BCRYPT = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
+import { drive, type DriveOptions, BCRYPT, export2, baseOptions, errorOf } from "./test-helpers.ts";
 
 const CWD = "/project";
 const CONFIG_DIR = "/fake-clerk";
@@ -112,16 +107,6 @@ const fakeClerk =
     return jsonResponse({ id: "ok" });
   };
 
-const export2 = [
-  {
-    id: "u1",
-    primary_email_address: "a@x.dev",
-    password_digest: BCRYPT,
-    password_hasher: "bcrypt",
-  },
-  { id: "u2", primary_email_address: "b@x.dev" },
-];
-
 interface SetupOptions {
   readonly stub?: Stub;
   /** The export's contents; `export2` unless given. */
@@ -197,23 +182,6 @@ function setup({ stub = {}, exported = export2 }: SetupOptions = {}) {
     latestLines,
   };
 }
-
-const baseOptions: MigrateRunOptions = {
-  source: "clerk",
-  input: "export.json",
-  yes: true,
-  secretKey: "sk_test_x",
-};
-
-/** A reported failure, with the fields any kind may carry readable without narrowing. */
-type ReportedFailure = Failure & {
-  code?: string | null;
-  exitCode?: number;
-  examples?: ReadonlyArray<{ command: string; description: string }>;
-};
-
-/** What a failed run reports to the global handler. */
-const errorOf = <A, E>(exit: Exit.Exit<A, E>) => reportedFailureOf(exit) as ReportedFailure;
 
 /** The export with one user whose email the checks reject. */
 const withBadEmail = [...export2, { id: "u3", primary_email_address: "not-an-email" }];

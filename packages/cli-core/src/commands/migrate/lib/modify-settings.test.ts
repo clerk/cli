@@ -1,46 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { UserSettingsJSON } from "../../../lib/fapi.ts";
-import type { FieldAnalysis } from "./analysis.ts";
 import { buildReadinessReport } from "./readiness.ts";
 import { buildChangePayload, buildSettingChanges } from "./modify-settings.ts";
-
-/** Instance settings carrying only the attributes and providers a test names. */
-function settings(config: {
-  attributes?: Record<string, { enabled: boolean; required?: boolean }>;
-  social?: Record<string, { enabled: boolean }>;
-}): UserSettingsJSON {
-  return {
-    attributes: Object.fromEntries(
-      Object.entries(config.attributes ?? {}).map(([name, value]) => [
-        name,
-        { enabled: value.enabled, required: value.required ?? false },
-      ]),
-    ),
-    social: config.social ?? {},
-  } as unknown as UserSettingsJSON;
-}
-
-function analysis(overrides: Partial<FieldAnalysis> & { totalUsers: number }): FieldAnalysis {
-  const identifiers = {
-    verifiedEmails: 0,
-    unverifiedEmails: 0,
-    verifiedPhones: 0,
-    unverifiedPhones: 0,
-    username: 0,
-    hasAnyIdentifier: overrides.totalUsers,
-    ...overrides.identifiers,
-  };
-  return {
-    identifiers: {
-      // Hand-built rows have no user overlap, so "any" is the sum.
-      anyEmail: identifiers.verifiedEmails + identifiers.unverifiedEmails,
-      anyPhone: identifiers.verifiedPhones + identifiers.unverifiedPhones,
-      ...identifiers,
-    },
-    fieldCounts: overrides.fieldCounts ?? {},
-    totalUsers: overrides.totalUsers,
-  };
-}
+import { settings, analysis } from "../test-helpers.ts";
 
 /**
  * Changes are built from a real report rather than hand-written rows, so a row

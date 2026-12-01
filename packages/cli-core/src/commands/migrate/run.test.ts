@@ -1,28 +1,31 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Fiber } from "effect";
 import { EXIT_CODE } from "../../startup/errors.ts";
-import type { Failure } from "../../startup/failure.ts";
 import {
   fakePlatform,
   jsonResponse,
   notARepo,
   type FakePlatformOptions,
   type RecordedRequest,
-  reportedFailureOf,
 } from "../../test/lib/platform.ts";
 import { captureLog } from "../../test/lib/effect.ts";
 import { importFlags } from "./lib/carry-flags.ts";
-import type { RunRecord, UserLine } from "./lib/run-store.ts";
 import {
   explainErrors,
   migrateImportProgram,
   type MigrateRunOptions,
   validateRunOptions,
 } from "./run.ts";
-import { type DriveOptions, drive } from "./test-helpers.ts";
-
-/** A real-shaped bcrypt digest: the checks reject anything that is not. */
-const BCRYPT = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
+import {
+  type DriveOptions,
+  drive,
+  BCRYPT,
+  export2,
+  baseOptions,
+  errorOf,
+  exitCodeOf,
+  runReaders,
+} from "./test-helpers.ts";
 
 const CWD = "/project";
 const CONFIG_DIR = "/fake-clerk";
@@ -118,16 +121,6 @@ const fakeClerk =
     return jsonResponse({ id: "ok" });
   };
 
-const export2 = [
-  {
-    id: "u1",
-    primary_email_address: "a@x.dev",
-    password_digest: BCRYPT,
-    password_hasher: "bcrypt",
-  },
-  { id: "u2", primary_email_address: "b@x.dev" },
-];
-
 const quotaReached = () =>
   jsonResponse(
     {
@@ -171,55 +164,10 @@ function setup({ stub = {}, exported = export2, env = {}, files = {} }: SetupOpt
       ...driving,
     });
 
-  /** The source IDs each `POST /v1/users` carried, in order. */
-  const created = () =>
-    platform.requests
-      .filter((r) => r.method === "POST" && new URL(r.url).pathname === "/v1/users")
-      .map((r) => (JSON.parse(r.body) as { external_id: string }).external_id);
-
-  /** The runs in `dir`, newest first. */
-  const runsIn = (dir = RUNS_DIR): RunRecord[] =>
-    Object.entries(platform.files)
-      .filter(([file]) => file.startsWith(`${dir}/`) && file.endsWith("/run.json"))
-      .map(([, contents]) => JSON.parse(contents) as RunRecord)
-      .sort((a, b) => b.id.localeCompare(a.id));
-
-  /** Each source ID's latest line in a run. */
-  const latestLines = (id: string, dir = RUNS_DIR) => {
-    const latest = new Map<string, UserLine>();
-    for (const line of (platform.files[`${dir}/${id}/users.ndjson`] ?? "").split("\n")) {
-      if (!line) continue;
-      const parsed = JSON.parse(line) as UserLine;
-      latest.set(parsed.sourceId, parsed);
-    }
-    return latest;
-  };
+  const { created, runsIn, latestLines } = runReaders(platform, RUNS_DIR);
 
   return { platform, run, created, runsIn, latestLines };
 }
-
-const baseOptions: MigrateRunOptions = {
-  source: "clerk",
-  input: "export.json",
-  yes: true,
-  secretKey: "sk_test_x",
-};
-
-/** A reported failure, with the fields any kind may carry readable without narrowing. */
-type ReportedFailure = Failure & {
-  code?: string | null;
-  exitCode?: number;
-  examples?: ReadonlyArray<{ command: string; description: string }>;
-};
-
-/** What a failed run reports to the global handler. */
-const errorOf = <A, E>(exit: Exit.Exit<A, E>) => reportedFailureOf(exit) as ReportedFailure;
-
-/** The exit code a run that succeeded leaves the process with. */
-const exitCodeOf = <A, E>(exit: Exit.Exit<A, E>) => {
-  if (Exit.isFailure(exit)) return errorOf(exit).exitCode;
-  return (exit.value as { exitCode?: number } | undefined)?.exitCode ?? 0;
-};
 
 describe("validateRunOptions", () => {
   const validate = (options: MigrateRunOptions) =>
