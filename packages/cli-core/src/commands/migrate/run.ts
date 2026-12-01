@@ -1783,9 +1783,10 @@ const importProgram = Effect.fn("migrate.importProgram")(function* (
   const expectedSha256 = input.exportSha256 ?? readSha256;
   options = yield* applyEnvelope(options, envelope);
 
-  // Asked only when the file does not say where it came from.
-  if (!options.source && (yield* canPrompt(options)) && present) {
-    options = { ...options, source: yield* promptForSource() };
+  // Asked only when the file does not say where it came from; a source it
+  // or `--source` names answers the prompt.
+  if (options.source || ((yield* canPrompt(options)) && present)) {
+    options = { ...options, source: yield* promptForSource(options.source || undefined) };
   }
   // The file's own word, or the answer at the prompt.
   yield* recordMigrateSource(options.source, { custom: Boolean(options.sourceHash) });

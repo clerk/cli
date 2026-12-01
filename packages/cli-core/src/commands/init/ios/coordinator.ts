@@ -1,4 +1,4 @@
-import { Cause, Effect } from "effect";
+import { Cause, Effect, Option } from "effect";
 import { ERROR_CODE } from "../../../startup/errors.ts";
 import {
   IOSIdentityRequiredError,
@@ -355,25 +355,35 @@ const setUpApple = Effect.fn("ios.appleInit")(function* (
     yield* log.success(
       `Found ${inspection.input.selection.sdk === "macosx" ? "macOS" : "iOS"} app: ${inspection.input.selection.targetName}`,
     );
-    if (!options.appleSdk && !options.prebuiltAuthUi && !installedProducts && !starter)
+    // `--prebuilt-auth-ui` needs ClerkKitUI, so it settles the products as `--apple-sdk ui` would.
+    if (!options.prebuiltAuthUi && !installedProducts && !starter)
       setup.products = yield* prompts.select({
         message: "Which Clerk SDK products should this app use?",
         choices: [
           { name: "ClerkKit + ClerkKitUI (prebuilt authentication UI)", value: "ui" as const },
           { name: "ClerkKit (custom authentication UI)", value: "core" as const },
         ],
+        answeredBy: { flag: "--apple-sdk", value: Option.fromNullishOr(options.appleSdk) },
       });
-    if (options.prebuiltAuthUi == null && starter && setup.products === "ui")
+    if (starter && setup.products === "ui")
       setup.signInUI = yield* prompts.confirm({
         message: "Add Clerk’s prebuilt sign-in screen?",
         // A new starter has no screens of its own yet.
         default: options.starterProject != null,
+        answeredBy: {
+          flag: "--prebuilt-auth-ui",
+          value: Option.fromNullishOr(options.prebuiltAuthUi),
+        },
       });
-    if (setup.signInWithApple == null)
-      setup.signInWithApple = yield* prompts.confirm({
-        message: "Enable native Sign in with Apple?",
-        default: false,
-      });
+    // Answered by `--sign-in-with-apple`, or no when a Personal Team signs the app.
+    setup.signInWithApple = yield* prompts.confirm({
+      message: "Enable native Sign in with Apple?",
+      default: false,
+      answeredBy: {
+        flag: "--sign-in-with-apple",
+        value: Option.fromNullishOr(setup.signInWithApple),
+      },
+    });
   }
   setup.remote = {
     applicationId,

@@ -14,7 +14,7 @@
  * removal.
  */
 
-import { Clock, Duration, Effect } from "effect";
+import { Clock, Duration, Effect, Option } from "effect";
 import { HttpClientError } from "effect/http";
 import { type ConfigError, UsageError, UserAbortError } from "../../lib/errors.ts";
 import { Log } from "../../lib/log.ts";
@@ -365,41 +365,44 @@ const requireFields = (fields: ValidatedFields): Effect.Effect<CompleteFields, U
   );
 };
 
-/** Human mode: ask for whatever was not passed as a flag. `--command` and `--error-code` are flags only. */
+/**
+ * Human mode: ask for whatever was not passed as a flag, each flag answering
+ * its prompt. `--command` and `--error-code` are flags only.
+ */
 const promptMissingFields = Effect.fn("feedback.promptMissingFields")(function* (
   fields: ValidatedFields,
 ) {
   const prompts = yield* Prompts;
-  const goal =
-    fields.goal ??
-    (yield* prompts.text({
-      message: "What were you trying to do?",
-      validate: nonEmptyUnderCeiling,
-    })).trim();
-  const attempted =
-    fields.attempted ??
-    (yield* requiredFromEditor(
-      "What did you run, and what did you expect? (opens your editor)",
-      "--attempted",
-    ));
-  const outcome =
-    fields.outcome ??
-    (yield* prompts.select<FeedbackOutcome>({
-      message: "How did it end?",
-      choices: FEEDBACK_OUTCOME_CHOICES.map((choice) => ({
-        value: choice.value,
-        name: `${choice.value}: ${choice.description}`,
-      })),
-    }));
-  const issue =
-    fields.issue ??
-    (yield* requiredFromEditor("What went wrong or was confusing? (opens your editor)", "--issue"));
+  const goal = (yield* prompts.text({
+    message: "What were you trying to do?",
+    validate: nonEmptyUnderCeiling,
+    answeredBy: { flag: "--goal", value: Option.fromNullishOr(fields.goal) },
+  })).trim();
+  const attempted = yield* requiredFromEditor(
+    "What did you run, and what did you expect? (opens your editor)",
+    "--attempted",
+    fields.attempted,
+  );
+  const outcome = yield* prompts.select<FeedbackOutcome>({
+    message: "How did it end?",
+    choices: FEEDBACK_OUTCOME_CHOICES.map((choice) => ({
+      value: choice.value,
+      name: `${choice.value}: ${choice.description}`,
+    })),
+    answeredBy: { flag: "--outcome", value: Option.fromNullishOr(fields.outcome) },
+  });
+  const issue = yield* requiredFromEditor(
+    "What went wrong or was confusing? (opens your editor)",
+    "--issue",
+    fields.issue,
+  );
   const complete: CompleteFields = { ...fields, goal, attempted, outcome, issue };
   return complete;
 });
 
 /**
- * An empty save cancels, as an empty message cancels `git commit`. Requiring
+ * The editor prompt for a required field, answered by `flag`'s value when
+ * `answer` has one. An empty save cancels, as an empty message cancels `git commit`. Requiring
  * a value instead would loop: `Prompts.editor` reopens at once when its check
  * fails, so an editor that returns before anything is typed relaunches
  * without end.
@@ -407,11 +410,13 @@ const promptMissingFields = Effect.fn("feedback.promptMissingFields")(function* 
 const requiredFromEditor = Effect.fn("feedback.requiredFromEditor")(function* (
   message: string,
   flag: string,
+  answer: string | undefined,
 ) {
   const value = (yield* (yield* Prompts).editor({
     message,
     postfix: ".md",
     validate: underCeiling,
+    answeredBy: { flag, value: Option.fromNullishOr(answer) },
   })).trim();
   if (value) return value;
   yield* (yield* Log).warn(

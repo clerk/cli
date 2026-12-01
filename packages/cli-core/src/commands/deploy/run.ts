@@ -360,7 +360,7 @@ const startNewDeploy = Effect.fn("deploy.startNewDeploy")(function* (
 
   yield* output.bar;
   const domainEntered = options.domain === undefined;
-  const domain = options.domain ?? (yield* collectCustomDomain());
+  const domain = yield* collectCustomDomain(options.domain);
   if (!(yield* confirmProductionInstanceCreation(domain, options.yes))) return "Cancelled";
 
   const production = yield* createProductionInstance(ctx, domain);

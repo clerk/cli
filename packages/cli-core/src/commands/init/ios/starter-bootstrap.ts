@@ -125,12 +125,25 @@ const chooseName = Effect.fnUntraced(function* (
       suggestion: suggested,
     });
   if (options.skipConfirm) return suggested;
+  return yield* askFreeName(cwd, suggested);
+});
+
+/**
+ * The "App name:" prompt without `--name`, asked until the name's folder doesn't exist. The
+ * listing gives the prompt's own check; the path, checked as `--name`'s is, is the authority,
+ * so a name that differs only in case from a folder on a case-insensitive disk is asked again too.
+ */
+const askFreeName = Effect.fnUntraced(function* (cwd: string, suggested: string) {
   const existing = new Set(
     yield* Effect.flatMap(FileSystem.FileSystem, (fs) =>
       fs.readDirectory(cwd).pipe(Effect.orElseSucceed((): string[] => [])),
     ),
   );
-  return yield* askName(undefined, suggested, existing);
+  for (;;) {
+    const name = yield* askName(undefined, suggested, existing);
+    if (!(yield* dirExists(join(cwd, name)))) return name;
+    yield* (yield* Log).warn(`Directory '${name}' already exists. Pick a different name.`);
+  }
 });
 
 function bundleProblem(value: string): string | undefined {

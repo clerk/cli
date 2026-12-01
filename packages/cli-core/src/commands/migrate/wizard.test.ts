@@ -38,7 +38,7 @@ describe("promptForSource", () => {
         return answer;
       },
     });
-    return { exit: await driveEffect(promptForSource(), platform.layer), asked };
+    return { exit: await driveEffect(promptForSource(undefined), platform.layer), asked };
   };
 
   test("is built from the registry, so every platform appears", async () => {
@@ -59,6 +59,20 @@ describe("promptForSource", () => {
   test("labels each choice with the source's display name", async () => {
     const { asked } = await ask("clerk");
     expect(asked[0]?.choices.map((choice) => choice.name)).toContain("Better Auth");
+  });
+
+  test("a source already named answers it without asking", async () => {
+    const asked: SelectOptions<unknown>[] = [];
+    const platform = fakePlatform({
+      select: async (options) => {
+        asked.push(options);
+        return "auth0";
+      },
+    });
+    const exit = await driveEffect(promptForSource("supabase"), platform.layer);
+
+    expect(exit).toEqual(Exit.succeed("supabase"));
+    expect(asked).toEqual([]);
   });
 });
 

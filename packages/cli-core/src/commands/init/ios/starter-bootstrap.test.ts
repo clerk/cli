@@ -187,6 +187,26 @@ describe("promptAppleStarter", () => {
     expect((await run({})).projectName).toBe("MyClerkApp2");
   });
 
+  test("asks again for a typed name whose folder exists, which the prompt's listing missed", async () => {
+    xcodeDefaults({ teams: [PAID], bundleIdentifierPrefix: "com.acme" });
+    makeDirectory("Taken");
+    // The stand-in terminal skips the prompt's own check, as a listing that misses a folder
+    // (a case-only match on a case-insensitive disk) would.
+    const names = ["Taken", "Demo"];
+    const asked: string[] = [];
+    const result = await run({ skipConfirm: false, teamId: "COMPANY001" }, "ios", {
+      mode: "human",
+      text: async ({ message, default: suggested }) => {
+        asked.push(message);
+        return message === "App name:" ? names.shift()! : (suggested ?? "");
+      },
+    });
+
+    expect(asked).toEqual(["App name:", "App name:", "Bundle ID:"]);
+    expect(result.projectName).toBe("Demo");
+    expect(read("Taken/Taken.xcodeproj/project.pbxproj")).toBe("");
+  });
+
   test("uses the only paid team when it isn't asked", async () => {
     xcodeDefaults({ teams: [PAID, PERSONAL] });
     expect((await run({ bundleId: "com.example.MyApp" })).apple.teamId).toBe("COMPANY001");
