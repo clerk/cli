@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { lookupFramework, isNpmFramework, FRAMEWORK_NAMES } from "./framework.ts";
 
 describe("native framework lookup", () => {

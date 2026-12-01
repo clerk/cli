@@ -1,9 +1,11 @@
-import { test, expect, describe, beforeEach, afterEach } from "bun:test";
+import { describe, expect, it } from "@effect/vitest";
+import { Effect } from "effect";
+import { test } from "vitest";
 import { createProgram, formatApiBody, outputJsonError, reportError } from "./cli-program.ts";
 import { CliError, ERROR_CODE, EXIT_CODE, UserAbortError } from "./startup/errors.ts";
 import { apiFailure, CommandFailure } from "./startup/failure.ts";
 import { telemetryResultForError } from "./startup/telemetry.ts";
-import { useCaptureLog } from "./test/lib/stubs.ts";
+import { captureLog, forceMode } from "./test/lib/effect.ts";
 
 test("registers users as a top-level command", () => {
   const program = createProgram();
@@ -242,33 +244,41 @@ test("users create documents -d and --file for raw BAPI request bodies", () => {
 });
 
 describe("users --help", () => {
-  const captured = useCaptureLog();
-
   // People who want to bulk-import users look under `clerk users` first.
   // `helpInformation()` leaves out text added with `addHelpText`, so render
   // the whole help screen instead.
-  test("points bulk imports to clerk migrate", () => {
-    const program = createProgram();
-    const users = program.commands.find((command) => command.name() === "users")!;
-    users.outputHelp();
+  it.effect("points bulk imports to clerk migrate", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const program = createProgram();
+      const users = program.commands.find((command) => command.name() === "users")!;
+      users.outputHelp();
 
-    expect(captured.out.trimEnd()).toEndWith(
-      [
-        "",
-        "To bring users in from another provider (Auth0, Firebase, Supabase, and more),",
-        "use `clerk migrate`.",
-      ].join("\n"),
-    );
-  });
+      expect(
+        captured.out
+          .trimEnd()
+          .endsWith(
+            [
+              "",
+              "To bring users in from another provider (Auth0, Firebase, Supabase, and more),",
+              "use `clerk migrate`.",
+            ].join("\n"),
+          ),
+      ).toBe(true);
+    }),
+  );
 
-  test("leaves the hint off the subcommands", () => {
-    const program = createProgram();
-    const users = program.commands.find((command) => command.name() === "users")!;
-    const list = users.commands.find((command) => command.name() === "list")!;
-    list.outputHelp();
+  it.effect("leaves the hint off the subcommands", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const program = createProgram();
+      const users = program.commands.find((command) => command.name() === "users")!;
+      const list = users.commands.find((command) => command.name() === "list")!;
+      list.outputHelp();
 
-    expect(captured.out).not.toContain("clerk migrate");
-  });
+      expect(captured.out).not.toContain("clerk migrate");
+    }),
+  );
 });
 
 describe("formatApiBody", () => {
@@ -472,23 +482,27 @@ describe("formatApiBody", () => {
 });
 
 describe("outputJsonError", () => {
-  const captured = useCaptureLog();
+  const parse = (err: string) => JSON.parse(err.trim()) as { error: Record<string, unknown> };
 
-  const parse = () => JSON.parse(captured.err.trim()) as { error: Record<string, unknown> };
+  it.effect("includes raw {command, description} examples in the payload", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      outputJsonError("usage_error", "--forward-to <url> is required.", undefined, undefined, [
+        { command: "clerk webhooks listen --forward-to <url>", description: "Forward events" },
+      ]);
+      expect(parse(captured.err).error.examples).toEqual([
+        { command: "clerk webhooks listen --forward-to <url>", description: "Forward events" },
+      ]);
+    }),
+  );
 
-  test("includes raw {command, description} examples in the payload", () => {
-    outputJsonError("usage_error", "--forward-to <url> is required.", undefined, undefined, [
-      { command: "clerk webhooks listen --forward-to <url>", description: "Forward events" },
-    ]);
-    expect(parse().error.examples).toEqual([
-      { command: "clerk webhooks listen --forward-to <url>", description: "Forward events" },
-    ]);
-  });
-
-  test("omits the examples key when there are none", () => {
-    outputJsonError("usage_error", "boom");
-    expect(parse().error).not.toHaveProperty("examples");
-  });
+  it.effect("omits the examples key when there are none", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      outputJsonError("usage_error", "boom");
+      expect(parse(captured.err).error).not.toHaveProperty("examples");
+    }),
+  );
 });
 
 // `reportError` is the whole error-dispatch cascade of `runProgram`'s catch,
@@ -496,86 +510,88 @@ describe("outputJsonError", () => {
 // cover every branch — going through `runProgram` needs a `process.exit` spy
 // and can only reach one branch per invocation.
 describe("reportError", () => {
-  const captured = useCaptureLog();
-
-  // `getMode()` falls back to TTY detection, which reports agent mode under the
-  // test runner. Drive the env var rather than `setMode()` so the override is
-  // restorable — `startup/mode.ts` exposes no way to clear a forced mode.
-  const originalMode = process.env.CLERK_MODE;
-  const asHuman = () => {
-    process.env.CLERK_MODE = "human";
-  };
-  const asAgent = () => {
-    process.env.CLERK_MODE = "agent";
-  };
-
-  beforeEach(asHuman);
-  afterEach(() => {
-    if (originalMode === undefined) {
-      delete process.env.CLERK_MODE;
-    } else {
-      process.env.CLERK_MODE = originalMode;
-    }
+  /** Human mode unless a test forces agent, with the output captured. */
+  const reporting = Effect.gen(function* () {
+    yield* forceMode("human");
+    return yield* captureLog;
   });
 
-  const json = () => JSON.parse(captured.err.trim()) as { error: Record<string, any> };
+  const json = (err: string) => JSON.parse(err.trim()) as { error: Record<string, any> };
 
   describe("aborts", () => {
-    test("UserAbortError exits clean and prints nothing", () => {
-      expect(reportError(new UserAbortError(), false)).toBe(EXIT_CODE.SUCCESS);
-      expect(captured.err).toBe("");
-      expect(captured.out).toBe("");
-    });
+    it.effect("UserAbortError exits clean and prints nothing", () =>
+      Effect.gen(function* () {
+        const captured = yield* reporting;
+        expect(reportError(new UserAbortError(), false)).toBe(EXIT_CODE.SUCCESS);
+        expect(captured.err).toBe("");
+        expect(captured.out).toBe("");
+      }),
+    );
 
-    test("an unrelated error is not treated as an abort", () => {
-      expect(reportError(new Error("something else"), false)).toBe(EXIT_CODE.GENERAL);
-      expect(captured.err).toContain("something else");
-    });
+    it.effect("an unrelated error is not treated as an abort", () =>
+      Effect.gen(function* () {
+        const captured = yield* reporting;
+        expect(reportError(new Error("something else"), false)).toBe(EXIT_CODE.GENERAL);
+        expect(captured.err).toContain("something else");
+      }),
+    );
   });
 
   describe("CliError", () => {
-    test("returns the error's own exit code", () => {
-      const error = new CliError("bad flag", {
-        code: ERROR_CODE.USAGE_ERROR,
-        exitCode: EXIT_CODE.USAGE,
-      });
-      expect(reportError(error, false)).toBe(EXIT_CODE.USAGE);
-    });
+    it.effect("returns the error's own exit code", () =>
+      Effect.gen(function* () {
+        yield* reporting;
+        const error = new CliError("bad flag", {
+          code: ERROR_CODE.USAGE_ERROR,
+          exitCode: EXIT_CODE.USAGE,
+        });
+        expect(reportError(error, false)).toBe(EXIT_CODE.USAGE);
+      }),
+    );
 
-    test("human mode prints message, examples, and docs link", () => {
-      const error = new CliError("Not linked", {
-        code: ERROR_CODE.NOT_LINKED,
-        docsUrl: "https://example.com/docs/link",
-        examples: [{ command: "clerk link", description: "Link this directory" }],
-      });
-      reportError(error, false);
-      expect(captured.err).toContain("Not linked");
-      expect(captured.err).toContain("clerk link");
-      expect(captured.err).toContain("For more information, see: https://example.com/docs/link");
-    });
+    it.effect("human mode prints message, examples, and docs link", () =>
+      Effect.gen(function* () {
+        const captured = yield* reporting;
+        const error = new CliError("Not linked", {
+          code: ERROR_CODE.NOT_LINKED,
+          docsUrl: "https://example.com/docs/link",
+          examples: [{ command: "clerk link", description: "Link this directory" }],
+        });
+        reportError(error, false);
+        expect(captured.err).toContain("Not linked");
+        expect(captured.err).toContain("clerk link");
+        expect(captured.err).toContain("For more information, see: https://example.com/docs/link");
+      }),
+    );
 
-    test("agent mode emits a JSON payload carrying code, docs URL, and examples", () => {
-      asAgent();
-      const error = new CliError("Not linked", {
-        code: ERROR_CODE.NOT_LINKED,
-        docsUrl: "https://example.com/docs/link",
-        examples: [{ command: "clerk link", description: "Link this directory" }],
-      });
-      expect(reportError(error, false)).toBe(EXIT_CODE.GENERAL);
-      expect(json().error).toMatchObject({
-        code: ERROR_CODE.NOT_LINKED,
-        message: "Not linked",
-        docsUrl: "https://example.com/docs/link",
-        examples: [{ command: "clerk link", description: "Link this directory" }],
-      });
-    });
+    it.effect("agent mode emits a JSON payload carrying code, docs URL, and examples", () =>
+      Effect.gen(function* () {
+        const captured = yield* reporting;
+        yield* forceMode("agent");
+        const error = new CliError("Not linked", {
+          code: ERROR_CODE.NOT_LINKED,
+          docsUrl: "https://example.com/docs/link",
+          examples: [{ command: "clerk link", description: "Link this directory" }],
+        });
+        expect(reportError(error, false)).toBe(EXIT_CODE.GENERAL);
+        expect(json(captured.err).error).toMatchObject({
+          code: ERROR_CODE.NOT_LINKED,
+          message: "Not linked",
+          docsUrl: "https://example.com/docs/link",
+          examples: [{ command: "clerk link", description: "Link this directory" }],
+        });
+      }),
+    );
 
-    test("agent mode falls back to human rendering when the error has no code", () => {
-      asAgent();
-      reportError(new CliError("uncoded failure"), false);
-      expect(captured.err).toContain("uncoded failure");
-      expect(() => json()).toThrow();
-    });
+    it.effect("agent mode falls back to human rendering when the error has no code", () =>
+      Effect.gen(function* () {
+        const captured = yield* reporting;
+        yield* forceMode("agent");
+        reportError(new CliError("uncoded failure"), false);
+        expect(captured.err).toContain("uncoded failure");
+        expect(() => json(captured.err)).toThrow();
+      }),
+    );
   });
 
   describe("API failures", () => {
@@ -588,75 +604,104 @@ describe("reportError", () => {
 
     // Only the prefix + status wiring is asserted here; the detail string is
     // `formatSingleError`'s job and is covered by the `formatApiBody` block.
-    test("human mode prefixes with the status", () => {
-      reportError(new CommandFailure(apiFailure(400, body)), false);
-      expect(captured.err).toContain("Request failed (400): Missing param");
-    });
+    it.effect("human mode prefixes with the status", () =>
+      Effect.gen(function* () {
+        const captured = yield* reporting;
+        reportError(new CommandFailure(apiFailure(400, body)), false);
+        expect(captured.err).toContain("Request failed (400): Missing param");
+      }),
+    );
 
-    test("human mode prefers the error's context over the default prefix", () => {
-      const error = apiFailure(400, body, { context: "Platform API request failed" });
-      reportError(new CommandFailure(error), false);
-      expect(captured.err).toContain("Platform API request failed (400):");
-      expect(captured.err).not.toContain("Request failed (400):");
-    });
+    it.effect("human mode prefers the error's context over the default prefix", () =>
+      Effect.gen(function* () {
+        const captured = yield* reporting;
+        const error = apiFailure(400, body, { context: "Platform API request failed" });
+        reportError(new CommandFailure(error), false);
+        expect(captured.err).toContain("Platform API request failed (400):");
+        expect(captured.err).not.toContain("Request failed (400):");
+      }),
+    );
 
-    test("verbose adds the request URL and trace id", () => {
-      reportError(
-        new CommandFailure(apiFailure(400, body, { url: "https://api.clerk.com/v1/apps" })),
-        true,
-      );
-      expect(captured.err).toContain("URL: https://api.clerk.com/v1/apps");
-      expect(captured.err).toContain("Trace: trace_123");
-    });
+    it.effect("verbose adds the request URL and trace id", () =>
+      Effect.gen(function* () {
+        const captured = yield* reporting;
+        reportError(
+          new CommandFailure(apiFailure(400, body, { url: "https://api.clerk.com/v1/apps" })),
+          true,
+        );
+        expect(captured.err).toContain("URL: https://api.clerk.com/v1/apps");
+        expect(captured.err).toContain("Trace: trace_123");
+      }),
+    );
 
-    test("agent mode emits the code and a structured errors array", () => {
-      asAgent();
-      reportError(new CommandFailure(apiFailure(400, body)), false);
-      expect(json().error).toMatchObject({
-        code: "form_param_missing",
-        message: "Request failed (400): Missing param\n  Parameter: email",
-        errors: [
-          { code: "form_param_missing", message: "Missing param", meta: { param_name: "email" } },
-        ],
-      });
-    });
+    it.effect("agent mode emits the code and a structured errors array", () =>
+      Effect.gen(function* () {
+        const captured = yield* reporting;
+        yield* forceMode("agent");
+        reportError(new CommandFailure(apiFailure(400, body)), false);
+        expect(json(captured.err).error).toMatchObject({
+          code: "form_param_missing",
+          message: "Request failed (400): Missing param\n  Parameter: email",
+          errors: [
+            { code: "form_param_missing", message: "Missing param", meta: { param_name: "email" } },
+          ],
+        });
+      }),
+    );
 
-    test("agent mode falls back to api_error and omits errors when there is no code or meta", () => {
-      asAgent();
-      reportError(new CommandFailure(apiFailure(502, "upstream exploded")), false);
-      expect(json().error.code).toBe("api_error");
-      expect(json().error).not.toHaveProperty("errors");
-    });
+    it.effect(
+      "agent mode falls back to api_error and omits errors when there is no code or meta",
+      () =>
+        Effect.gen(function* () {
+          const captured = yield* reporting;
+          yield* forceMode("agent");
+          reportError(new CommandFailure(apiFailure(502, "upstream exploded")), false);
+          expect(json(captured.err).error.code).toBe("api_error");
+          expect(json(captured.err).error).not.toHaveProperty("errors");
+        }),
+    );
   });
 
   describe("unexpected failures", () => {
-    test("a plain Error prints its message in human mode", () => {
-      expect(reportError(new Error("socket hang up"), false)).toBe(EXIT_CODE.GENERAL);
-      expect(captured.err).toContain("socket hang up");
-    });
+    it.effect("a plain Error prints its message in human mode", () =>
+      Effect.gen(function* () {
+        const captured = yield* reporting;
+        expect(reportError(new Error("socket hang up"), false)).toBe(EXIT_CODE.GENERAL);
+        expect(captured.err).toContain("socket hang up");
+      }),
+    );
 
-    test("a plain Error becomes unexpected_error in agent mode", () => {
-      asAgent();
-      reportError(new Error("socket hang up"), false);
-      expect(json().error).toMatchObject({
-        code: "unexpected_error",
-        message: "socket hang up",
-      });
-    });
+    it.effect("a plain Error becomes unexpected_error in agent mode", () =>
+      Effect.gen(function* () {
+        const captured = yield* reporting;
+        yield* forceMode("agent");
+        reportError(new Error("socket hang up"), false);
+        expect(json(captured.err).error).toMatchObject({
+          code: "unexpected_error",
+          message: "socket hang up",
+        });
+      }),
+    );
 
-    test("a non-Error throw gets a generic message in human mode", () => {
-      expect(reportError("just a string", false)).toBe(EXIT_CODE.GENERAL);
-      expect(captured.err).toContain("An unexpected error occurred");
-    });
+    it.effect("a non-Error throw gets a generic message in human mode", () =>
+      Effect.gen(function* () {
+        const captured = yield* reporting;
+        expect(reportError("just a string", false)).toBe(EXIT_CODE.GENERAL);
+        expect(captured.err).toContain("An unexpected error occurred");
+      }),
+    );
 
-    test("a non-Error throw gets a generic message in agent mode", () => {
-      asAgent();
-      expect(reportError({ nope: true }, false)).toBe(EXIT_CODE.GENERAL);
-      expect(json().error).toMatchObject({
-        code: "unexpected_error",
-        message: "An unexpected error occurred",
-      });
-    });
+    it.effect("a non-Error throw gets a generic message in agent mode", () =>
+      Effect.gen(function* () {
+        const captured = yield* reporting;
+        yield* forceMode("agent");
+        expect(reportError({ nope: true }, false)).toBe(EXIT_CODE.GENERAL);
+        expect(json(captured.err).error).toMatchObject({
+          code: "unexpected_error",
+          message: "An unexpected error occurred",
+        });
+      }),
+    );
   });
 
   // `telemetryResultForError` reads the same failure to decide what exit code
@@ -682,9 +727,12 @@ describe("reportError", () => {
     ];
 
     for (const [name, error] of fixtures) {
-      test(name, () => {
-        expect(reportError(error, false)).toBe(telemetryResultForError(error).exitCode);
-      });
+      it.effect(name, () =>
+        Effect.gen(function* () {
+          yield* reporting;
+          expect(reportError(error, false)).toBe(telemetryResultForError(error).exitCode);
+        }),
+      );
     }
   });
 });

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { CliError, EXIT_CODE } from "./errors.ts";
 import { isExperimentEnabled, requireExperiment } from "./experimental.ts";
 

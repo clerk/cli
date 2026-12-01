@@ -1,7 +1,7 @@
-import { test, expect, describe, beforeEach, afterEach } from "bun:test";
+import { beforeEach, describe, expect, test } from "vitest";
 import { expandInputJson, toKebabCase } from "./input-json.ts";
 import { join } from "node:path";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 
 describe("toKebabCase", () => {
@@ -220,15 +220,12 @@ describe("expandInputJson", () => {
     expect(original).toEqual(["clerk", "init", "--input-json", '{"yes":true}']);
   });
 
+  // Temp dirs live in the file's sandbox temp dir, which the setup file removes.
   describe("@file support", () => {
     let tempDir: string;
 
     beforeEach(async () => {
       tempDir = await mkdtemp(join(tmpdir(), "clerk-input-json-test-"));
-    });
-
-    afterEach(async () => {
-      await rm(tempDir, { recursive: true, force: true });
     });
 
     test("reads JSON from a file", async () => {
@@ -286,10 +283,6 @@ describe("expandInputJson", () => {
         }
         `,
       );
-    });
-
-    afterEach(async () => {
-      await rm(tempDir, { recursive: true, force: true });
     });
 
     /**

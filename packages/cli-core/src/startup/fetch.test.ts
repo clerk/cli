@@ -1,93 +1,71 @@
-import { test, expect, describe, afterEach, beforeEach, mock } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { _resetUserAgentCache, loggedFetch, markMigrateRequests } from "./fetch.ts";
 import { _resetInterruptState, abortInFlight, beginInterrupt, interruptSignal } from "./signals.ts";
-import { _setConfigDir, markTelemetryNoticeShown, readConfig, writeConfig } from "./config.ts";
+import { markTelemetryNoticeShown, readConfig, writeConfig } from "./config.ts";
 
-const originalFetch = globalThis.fetch;
+/**
+ * Answers every request with 200 and returns a reader for the init the first
+ * one was sent with. `loggedFetch` calls the global `fetch`, so the stub goes
+ * there; the config undoes it after each test.
+ */
+function stubFetch(): () => RequestInit & { headers: Headers } {
+  const fetch = vi.fn(
+    async (_url: URL | string, _init?: RequestInit) => new Response("ok", { status: 200 }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  return () => fetch.mock.calls[0]![1] as RequestInit & { headers: Headers };
+}
 
 describe("loggedFetch", () => {
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-  });
-
   test("sets a Clerk-CLI User-Agent on outbound requests", async () => {
-    globalThis.fetch = mock(
-      async () => new Response("ok", { status: 200 }),
-    ) as unknown as typeof fetch;
+    const sent = stubFetch();
     await loggedFetch("https://example.test/x", { tag: "test" });
-    const [, init] = (globalThis.fetch as unknown as ReturnType<typeof mock>).mock.calls[0]!;
+    const init = sent();
     expect(init.headers.get("User-Agent")).toMatch(/^Clerk-CLI\//);
   });
 
   test("preserves a caller-provided User-Agent", async () => {
-    globalThis.fetch = mock(
-      async () => new Response("ok", { status: 200 }),
-    ) as unknown as typeof fetch;
+    const sent = stubFetch();
     await loggedFetch("https://example.test/x", {
       tag: "test",
       headers: { "User-Agent": "Custom/1.0" },
     });
-    const [, init] = (globalThis.fetch as unknown as ReturnType<typeof mock>).mock.calls[0]!;
+    const init = sent();
     expect(init.headers.get("User-Agent")).toBe("Custom/1.0");
   });
 
   test("preserves other caller-provided headers", async () => {
-    globalThis.fetch = mock(
-      async () => new Response("ok", { status: 200 }),
-    ) as unknown as typeof fetch;
+    const sent = stubFetch();
     await loggedFetch("https://example.test/x", {
       tag: "test",
       headers: { Authorization: "Bearer abc" },
     });
-    const [, init] = (globalThis.fetch as unknown as ReturnType<typeof mock>).mock.calls[0]!;
+    const init = sent();
     expect(init.headers.get("Authorization")).toBe("Bearer abc");
     expect(init.headers.get("User-Agent")).toMatch(/^Clerk-CLI\//);
   });
 });
 
 describe("AIAgent and migrate segments honor the telemetry opt-out", () => {
-  let configDir: string;
-  let originalClaudecode: string | undefined;
-  let originalCi: string | undefined;
-
   async function sentUserAgent(tag = "bapi"): Promise<string> {
-    globalThis.fetch = mock(
-      async () => new Response("ok", { status: 200 }),
-    ) as unknown as typeof fetch;
+    const sent = stubFetch();
     await loggedFetch("https://example.test/x", { tag });
-    const [, init] = (globalThis.fetch as unknown as ReturnType<typeof mock>).mock.calls[0]!;
+    const init = sent();
     return init.headers.get("User-Agent")!;
   }
 
   beforeEach(async () => {
-    configDir = await mkdtemp(join(tmpdir(), "clerk-fetch-test-"));
-    _setConfigDir(configDir);
+    vi.stubEnv("CLERK_CONFIG_DIR", await mkdtemp(join(tmpdir(), "clerk-fetch-test-")));
     _resetUserAgentCache();
-    originalClaudecode = process.env.CLAUDECODE;
-    originalCi = process.env.CI;
-    process.env.CLAUDECODE = "1";
-    delete process.env.CI;
-    delete process.env.CLERK_TELEMETRY_DISABLED;
-    delete process.env.DO_NOT_TRACK;
+    vi.stubEnv("CLAUDECODE", "1");
+    vi.stubEnv("CI", undefined);
+    vi.stubEnv("CLERK_TELEMETRY_DISABLED", undefined);
+    vi.stubEnv("DO_NOT_TRACK", undefined);
     // These run as a dev build; this variable lifts the guard, as for telemetry itself.
-    process.env.CLERK_TELEMETRY_URL = "https://telemetry.example.test";
-  });
-
-  afterEach(async () => {
-    globalThis.fetch = originalFetch;
-    _setConfigDir(undefined);
-    _resetUserAgentCache();
-    if (originalClaudecode === undefined) delete process.env.CLAUDECODE;
-    else process.env.CLAUDECODE = originalClaudecode;
-    if (originalCi === undefined) delete process.env.CI;
-    else process.env.CI = originalCi;
-    delete process.env.CLERK_TELEMETRY_DISABLED;
-    delete process.env.DO_NOT_TRACK;
-    delete process.env.CLERK_TELEMETRY_URL;
-    await rm(configDir, { recursive: true, force: true });
+    vi.stubEnv("CLERK_TELEMETRY_URL", "https://telemetry.example.test");
   });
 
   test("segment present once the disclosure notice has been shown", async () => {
@@ -100,13 +78,13 @@ describe("AIAgent and migrate segments honor the telemetry opt-out", () => {
   });
 
   test("segment present in CI even before the notice (CI is exempt from the grace)", async () => {
-    process.env.CI = "1";
+    vi.stubEnv("CI", "1");
     expect(await sentUserAgent()).toContain("AIAgent/claude_code");
   });
 
   test("segment omitted under an env opt-out", async () => {
     await markTelemetryNoticeShown();
-    process.env.DO_NOT_TRACK = "yes";
+    vi.stubEnv("DO_NOT_TRACK", "yes");
     expect(await sentUserAgent()).not.toContain("AIAgent/");
   });
 
@@ -150,8 +128,8 @@ describe("AIAgent and migrate segments honor the telemetry opt-out", () => {
   // Our own testing with dev builds must not count as usage, as with the events.
   test("both segments omitted from a dev build, even in CI", async () => {
     await markTelemetryNoticeShown();
-    process.env.CI = "1";
-    delete process.env.CLERK_TELEMETRY_URL;
+    vi.stubEnv("CI", "1");
+    vi.stubEnv("CLERK_TELEMETRY_URL", undefined);
     markMigrateRequests();
     const userAgent = await sentUserAgent();
     expect(userAgent).not.toContain("AIAgent/");
@@ -161,7 +139,6 @@ describe("AIAgent and migrate segments honor the telemetry opt-out", () => {
 
 describe("loggedFetch interrupt signal", () => {
   afterEach(() => {
-    globalThis.fetch = originalFetch;
     // These cases abort the shared controller. Without a reset the signal stays
     // aborted for the rest of the file and every later request gets a
     // pre-cancelled one, which fails in confusing, order-dependent ways.
@@ -170,11 +147,9 @@ describe("loggedFetch interrupt signal", () => {
 
   /** The signal `loggedFetch` actually handed to fetch. */
   async function signalPassedTo(options: Parameters<typeof loggedFetch>[1]): Promise<AbortSignal> {
-    globalThis.fetch = mock(
-      async () => new Response("ok", { status: 200 }),
-    ) as unknown as typeof fetch;
+    const sent = stubFetch();
     await loggedFetch("https://example.test/x", options);
-    const [, init] = (globalThis.fetch as unknown as ReturnType<typeof mock>).mock.calls[0]!;
+    const init = sent();
     return init.signal as AbortSignal;
   }
 

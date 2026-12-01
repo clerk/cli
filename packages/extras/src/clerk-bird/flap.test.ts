@@ -1,24 +1,14 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { beep, insertEntry, loadRankings, removeRanking } from "./flap.ts";
 
-const tmpDirs: string[] = [];
-
+/** A fresh dir in the file's sandbox temp dir, which the setup file removes. */
 function makeTmpDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "flap-rankings-"));
-  tmpDirs.push(dir);
-  return dir;
+  return mkdtempSync(join(tmpdir(), "flap-rankings-"));
 }
-
-afterEach(() => {
-  while (tmpDirs.length > 0) {
-    const dir = tmpDirs.pop();
-    if (dir) rmSync(dir, { recursive: true, force: true });
-  }
-});
 
 describe("insertEntry", () => {
   it("inserts the first entry at rank 1", () => {

@@ -8,7 +8,7 @@
  * that suppresses re-raising explicitly cleared from the child's environment.
  */
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 
 const SIGNALS_MODULE = `${import.meta.dirname}/signals.ts`;
 

@@ -10,7 +10,7 @@
  * `startup-boundary.test.ts` checks the imports that keep it closed.
  */
 
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { CLI_CORE_SRC, inStartupBoundary } from "./test/lib/startup-boundary.ts";
 
 const CLI_PROGRAM_MODULE = `${import.meta.dirname}/cli-program.ts`;
