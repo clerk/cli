@@ -169,6 +169,19 @@ describe("parseAndRun", () => {
     },
   );
 
+  // effect/cli rejects a built-in given twice; the CLI has always read the first.
+  test.each([
+    [["--version=true", "--version=true"], "Version"],
+    [["-v", "--version=true"], "Version"],
+    [["--version=false", "--version"], "Version"],
+    [["--version", "--version=bogus"], "Version"],
+    [["--help=true", "--help=true"], "Help"],
+    [["logs", "list", "--help=false", "--help=true"], "Help"],
+    [["--help=true", "--help=bogus"], "Help"],
+  ])("a repeated built-in %j still ends in %s", async (argv, tag) => {
+    expect((await run(argv)).outcome).toMatchObject({ _tag: tag });
+  });
+
   test("a throwing action ends with its error", async () => {
     const { outcome } = await run(["fail"]);
     expect(outcome).toMatchObject({ _tag: "ActionFailed" });

@@ -141,7 +141,7 @@ export function prepareArgv(root: CommandSpec, argv: readonly string[]): Prepare
           (o.value === "required" && word.startsWith(`${o.long}=`)),
       ));
   let positionals = 0;
-  // effect/cli keeps the first value of a flag given twice; the CLI has always kept the last.
+  // effect/cli rejects a flag given twice; the CLI has always kept the last.
   const lastValueAt = new Map<string, number>();
   const superseded = new Set<number>();
   const pushValue = (spec: OptionSpec, word: string) => {
@@ -150,6 +150,8 @@ export function prepareArgv(root: CommandSpec, argv: readonly string[]): Prepare
     lastValueAt.set(switchName(spec), out.length);
     out.push(word);
   };
+  // `--version`, and `--help` with a value: the CLI has always read the first of each.
+  const builtIns = new Set<string>();
   const words = [...argv];
   let mode: string | undefined;
   let error: string | undefined;
@@ -187,9 +189,15 @@ export function prepareArgv(root: CommandSpec, argv: readonly string[]): Prepare
         words.splice(i--, 1, ...split);
         continue;
       }
-      if ((word === "-v" || word === "--version") && words.length > 1) {
-        // effect/cli rejects a flag given twice; `-v -v` still prints the version.
-        if (!out.includes("--version=true")) out.push("--version=true");
+      const [builtIn, builtInValue] = splitAttached(word === "-v" ? "--version" : word);
+      // Bare `--help` is left as it is: `quickOutcome` answers it, however often it is given.
+      if (builtIn === "--version" || (builtIn === "--help" && builtInValue !== undefined)) {
+        if (!builtIns.has(builtIn)) {
+          // A lone `-v` or `--version` stays bare for `quickOutcome`.
+          const bare = builtInValue === undefined && words.length > 1;
+          out.push(bare ? "--version=true" : word);
+          builtIns.add(builtIn);
+        }
         continue;
       }
       const [flag, attached] = splitAttached(word);
