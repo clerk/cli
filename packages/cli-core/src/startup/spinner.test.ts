@@ -1,5 +1,5 @@
 import { Writable } from "node:stream";
-import { test, expect, beforeEach, afterEach } from "vitest";
+import { test, expect, beforeEach } from "vitest";
 import { isInsideGutter } from "./log.ts";
 import { setMode } from "./mode.ts";
 import { setUiOutput } from "./ui.ts";
@@ -21,9 +21,8 @@ beforeEach(() => {
       },
     }),
   );
+  return () => setUiOutput(undefined);
 });
-
-afterEach(() => setUiOutput(undefined));
 
 const HIDE_CURSOR = "\x1b[?25l";
 const SHOW_CURSOR = "\x1b[?25h";

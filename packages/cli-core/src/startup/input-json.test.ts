@@ -45,8 +45,7 @@ describe("toKebabCase", () => {
 describe("expandInputJson", () => {
   test("returns argv unchanged when --input-json is absent", async () => {
     const argv = ["clerk", "init", "--yes"];
-    const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "init", "--yes"]);
+    expect(await expandInputJson(argv)).toEqual(["clerk", "init", "--yes"]);
   });
 
   test.each([
@@ -66,32 +65,27 @@ describe("expandInputJson", () => {
 
   test("expands string values to flags", async () => {
     const argv = ["clerk", "init", "--input-json", '{"framework":"next"}'];
-    const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "init", "--framework=next"]);
+    expect(await expandInputJson(argv)).toEqual(["clerk", "init", "--framework=next"]);
   });
 
   test("expands boolean true to flag", async () => {
     const argv = ["clerk", "init", "--input-json", '{"yes":true}'];
-    const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "init", "--yes"]);
+    expect(await expandInputJson(argv)).toEqual(["clerk", "init", "--yes"]);
   });
 
   test("skips boolean false values", async () => {
     const argv = ["clerk", "init", "--input-json", '{"yes":false}'];
-    const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "init"]);
+    expect(await expandInputJson(argv)).toEqual(["clerk", "init"]);
   });
 
   test("expands negated boolean (noX pattern)", async () => {
     const argv = ["clerk", "init", "--input-json", '{"noSkills":true}'];
-    const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "init", "--no-skills"]);
+    expect(await expandInputJson(argv)).toEqual(["clerk", "init", "--no-skills"]);
   });
 
   test("converts camelCase keys to kebab-case flags", async () => {
     const argv = ["clerk", "config", "patch", "--input-json", '{"dryRun":true}'];
-    const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "config", "patch", "--dry-run"]);
+    expect(await expandInputJson(argv)).toEqual(["clerk", "config", "patch", "--dry-run"]);
   });
 
   test("expands array values to repeated flags", async () => {
@@ -102,20 +96,17 @@ describe("expandInputJson", () => {
 
   test("expands numeric values as strings", async () => {
     const argv = ["clerk", "test", "--input-json", '{"timeout":30}'];
-    const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "test", "--timeout=30"]);
+    expect(await expandInputJson(argv)).toEqual(["clerk", "test", "--timeout=30"]);
   });
 
   test("skips null and undefined values", async () => {
     const argv = ["clerk", "init", "--input-json", '{"framework":null}'];
-    const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "init"]);
+    expect(await expandInputJson(argv)).toEqual(["clerk", "init"]);
   });
 
   test("empty JSON object is a no-op", async () => {
     const argv = ["clerk", "init", "--input-json", "{}"];
-    const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "init"]);
+    expect(await expandInputJson(argv)).toEqual(["clerk", "init"]);
   });
 
   test("expands multiple keys", async () => {
@@ -134,8 +125,7 @@ describe("expandInputJson", () => {
 
   test("preserves explicit CLI flags before --input-json", async () => {
     const argv = ["clerk", "init", "--yes", "--input-json", '{"framework":"next"}'];
-    const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "init", "--yes", "--framework=next"]);
+    expect(await expandInputJson(argv)).toEqual(["clerk", "init", "--yes", "--framework=next"]);
   });
 
   test.each([
@@ -203,26 +193,22 @@ describe("expandInputJson", () => {
 
   test("expands empty string value", async () => {
     const argv = ["clerk", "init", "--input-json", '{"framework":""}'];
-    const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "init", "--framework="]);
+    expect(await expandInputJson(argv)).toEqual(["clerk", "init", "--framework="]);
   });
 
   test("expands zero numeric value", async () => {
     const argv = ["clerk", "test", "--input-json", '{"count":0}'];
-    const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "test", "--count=0"]);
+    expect(await expandInputJson(argv)).toEqual(["clerk", "test", "--count=0"]);
   });
 
   test("expands negative numeric value", async () => {
     const argv = ["clerk", "test", "--input-json", '{"offset":-10}'];
-    const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "test", "--offset=-10"]);
+    expect(await expandInputJson(argv)).toEqual(["clerk", "test", "--offset=-10"]);
   });
 
   test("skips empty arrays", async () => {
     const argv = ["clerk", "config", "pull", "--input-json", '{"keys":[]}'];
-    const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "config", "pull"]);
+    expect(await expandInputJson(argv)).toEqual(["clerk", "config", "pull"]);
   });
 
   test("stringifies mixed-type array items", async () => {
@@ -233,14 +219,12 @@ describe("expandInputJson", () => {
 
   test("expands snake_case keys to kebab-case flags", async () => {
     const argv = ["clerk", "api", "--input-json", '{"secret_key":"sk_123"}'];
-    const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "api", "--secret-key=sk_123"]);
+    expect(await expandInputJson(argv)).toEqual(["clerk", "api", "--secret-key=sk_123"]);
   });
 
   test("preserves positional args alongside JSON expansion", async () => {
     const argv = ["clerk", "api", "/users", "--input-json", '{"method":"POST"}'];
-    const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "api", "/users", "--method=POST"]);
+    expect(await expandInputJson(argv)).toEqual(["clerk", "api", "/users", "--method=POST"]);
   });
 
   test.each(["-h", "--help", "-v", "--mode"])(

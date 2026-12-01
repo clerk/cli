@@ -616,7 +616,8 @@ describe("Prompts.editor", () => {
     return { platform, opened };
   }
 
-  const edit = (options: EditorOptions) => Prompts.use((prompts) => prompts.editor(options));
+  const edit = <E = never>(options: EditorOptions<E>) =>
+    Prompts.use((prompts) => prompts.editor(options));
 
   it.effect("opens $EDITOR on a temp file holding the default and answers what was saved", () =>
     Effect.gen(function* () {
@@ -749,17 +750,15 @@ describe("Prompts.editor", () => {
       const { platform } = editorPlatform([]);
 
       const exit = yield* runCommand(
-        Prompts.use((prompts) =>
-          prompts.editor({
-            message: "Body?",
-            validate: (value) => (value === "nope" ? "Invalid JSON" : undefined),
-            answeredBy: {
-              flag: "--data",
-              value: Option.some("nope"),
-              invalid: (problem) => new InitError({ message: problem, code: "generator_failed" }),
-            },
-          }),
-        ),
+        edit({
+          message: "Body?",
+          validate: (value) => (value === "nope" ? "Invalid JSON" : undefined),
+          answeredBy: {
+            flag: "--data",
+            value: Option.some("nope"),
+            invalid: (problem) => new InitError({ message: problem, code: "generator_failed" }),
+          },
+        }),
         platform.layer,
         "human",
       );
@@ -776,6 +775,13 @@ describe("a flag's value checked by the prompt's validate", () => {
   const nonEmpty = (value: string | undefined) =>
     value?.trim() ? undefined : "Name cannot be empty.";
 
+  const KIND_MODES: Array<["text" | "password", "human" | "agent"]> = [
+    ["text", "human"],
+    ["text", "agent"],
+    ["password", "human"],
+    ["password", "agent"],
+  ];
+
   const ask = (kind: "text" | "password", value: string) =>
     runWith(
       { text: unasked, password: unasked },
@@ -788,12 +794,7 @@ describe("a flag's value checked by the prompt's validate", () => {
       ),
     );
 
-  it.effect.each([
-    ["text", "human"],
-    ["text", "agent"],
-    ["password", "human"],
-    ["password", "agent"],
-  ] as Array<["text" | "password", "human" | "agent"]>)(
+  it.effect.each(KIND_MODES)(
     "%s in %s mode accepts a valid value without prompting",
     ([kind, mode]) =>
       Effect.gen(function* () {
@@ -803,12 +804,7 @@ describe("a flag's value checked by the prompt's validate", () => {
       }),
   );
 
-  it.effect.each([
-    ["text", "human"],
-    ["text", "agent"],
-    ["password", "human"],
-    ["password", "agent"],
-  ] as Array<["text" | "password", "human" | "agent"]>)(
+  it.effect.each(KIND_MODES)(
     "%s in %s mode fails with a usage error naming the flag",
     ([kind, mode]) =>
       Effect.gen(function* () {
@@ -820,12 +816,7 @@ describe("a flag's value checked by the prompt's validate", () => {
       }),
   );
 
-  it.effect.each([
-    ["text", "human"],
-    ["text", "agent"],
-    ["password", "human"],
-    ["password", "agent"],
-  ] as Array<["text" | "password", "human" | "agent"]>)(
+  it.effect.each(KIND_MODES)(
     "%s in %s mode fails with the flag's invalid error when it has one",
     ([kind, mode]) =>
       Effect.gen(function* () {
