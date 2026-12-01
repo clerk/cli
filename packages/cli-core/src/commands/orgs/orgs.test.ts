@@ -349,7 +349,8 @@ describe("clerk enable/disable orgs (Effect)", () => {
       expect(Exit.isSuccess(exit)).toBe(true);
       // Keyless has no account config document, so the org-billing
       // pre-flight is skipped: every request goes to the Backend API.
-      expect(requests.every((r) => r.url.startsWith(BAPI_URL))).toBe(true);
+      const bapiOrigin = new URL(BAPI_URL).origin;
+      expect(requests.every((r) => new URL(r.url).origin === bapiOrigin)).toBe(true);
       expect(bapiLines(requests)).toContain("PATCH /v1/instance/organization_settings");
       expect(captured.err).toContain("Organizations disabled");
     });
