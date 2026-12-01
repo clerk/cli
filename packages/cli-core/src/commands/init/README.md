@@ -352,17 +352,17 @@ Before installing, init checks which of these skills the agent running it alread
 
 A skill counts as present when the agent would load it from either source:
 
-- **A skills folder the agent reads**, as `<name>/SKILL.md`. That's the agent's global folder (for example `~/.claude/skills`, where an earlier `clerk init` links them) or its project folder (`.claude/skills` for Claude Code, `.agents/skills` for the others).
+- **A skills folder the agent reads**, as `<name>/SKILL.md`. That's the agent's global folder (for example `~/.claude/skills`, where an earlier `clerk init` links them) or its project folder (`.claude/skills` for Claude Code, `.agents/skills` for the others). Claude Code reads its project folder, project plugins, and project settings from the folder its session started in, which can differ from where init runs, so init checks that folder: the working directory of the `CLAUDE_PID` process, read from `/proc` or with `lsof`.
 - **A Claude Code plugin** (Claude Code only), as `skills/<name>/SKILL.md` inside the plugin. Init reads `plugins/installed_plugins.json` in the Claude config folder (`CLAUDE_CONFIG_DIR`, or `~/.claude`), where both `claude plugin install` and the `plugins` CLI record installs, so the Clerk plugin counts from any marketplace. Claude Code loads plugins only when a session starts, so a plugin counts when all of these hold:
-  - It has user scope, or project scope for the current folder. Claude Code doesn't load a project plugin when started in a subfolder.
-  - `enabledPlugins` enables it, checking `.claude/settings.local.json`, then `.claude/settings.json`, then the user's `settings.json`.
+  - It has user scope, or project scope for the session's folder. Claude Code doesn't load a project plugin when started in a subfolder or another folder.
+  - `enabledPlugins` enables it, checking the session folder's `.claude/settings.local.json`, then its `.claude/settings.json`, then the user's `settings.json`.
   - Its `installedAt` and the settings files that decide `enabledPlugins` for it all predate the Claude Code session (the `CLAUDE_PID` process, read with `ps`).
 
   Claude Code doesn't load a plugin installed or enabled earlier in the same session, such as by the setup prompt. Init installs the standalone skills instead, which Claude Code picks up mid-session when its skills folder existed at startup.
 
 When every skill is present, init prints `Skipping agent skills: <agent> already has all <n> Clerk skills (from <where>).` and doesn't run the `skills` CLI. When some skills are present, init lists them and installs the missing skills. `--no-skills` still skips the step entirely.
 
-Anything init can't confirm counts as missing, and init installs as before: an agent it doesn't recognize, a plugin registry it can't read, a plugin with no recorded enabled state, or a session start or install time it can't read. A duplicate skill is a smaller problem than an agent without one. Implementation lives in [`skills-detect.ts`](./skills-detect.ts).
+Anything init can't confirm counts as missing, and init installs as before: an agent it doesn't recognize, a plugin registry it can't read, a plugin with no recorded enabled state, or a session start, session folder, or install time it can't read. A duplicate skill is a smaller problem than an agent without one. Implementation lives in [`skills-detect.ts`](./skills-detect.ts).
 
 ### Failure handling
 

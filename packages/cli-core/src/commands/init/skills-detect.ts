@@ -24,7 +24,7 @@
  * problem than an agent without one.
  */
 
-import { existsSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { detectAiAgent, type EnvLike } from "../../lib/env-signals.ts";
@@ -115,6 +115,13 @@ export interface DetectOptions {
    * process, which Claude Code sets for the commands it runs.
    */
   claudeSessionStart?: (env: EnvLike) => number | undefined;
+  /**
+   * The folder the Claude Code session running init started in, or
+   * `undefined` when unknown. Claude Code reads project plugins, settings, and
+   * skills from there, which may not be where init runs. Defaults to the
+   * working directory of the `CLAUDE_PID` process.
+   */
+  claudeSessionFolder?: (env: EnvLike) => string | undefined;
 }
 
 /**
@@ -129,23 +136,36 @@ export async function findExistingSkills(
     env = process.env,
     home = homedir(),
     claudeSessionStart = claudeSessionStartFromPid,
+    claudeSessionFolder = claudeSessionFolderFromPid,
   }: DetectOptions,
 ): Promise<ExistingSkills | undefined> {
   const host = detectSkillsHost(env);
   if (!host) return undefined;
 
+  // Claude Code reads project plugins, settings, and skills from the folder
+  // its session started in, which may not be where init runs. When that
+  // folder can't be read, none of them count.
+  const projectRoot = host.claudePlugins ? claudeSessionFolder(env) : cwd;
+
   const sources: { source: SkillSource; dir: string }[] = [];
-  if (host.claudePlugins) {
+  if (host.claudePlugins && projectRoot) {
     const sessionStart = claudeSessionStart(env);
-    for (const { plugin, skillsDir } of await enabledClaudePlugins(cwd, env, home, sessionStart)) {
+    for (const { plugin, skillsDir } of await enabledClaudePlugins(
+      projectRoot,
+      env,
+      home,
+      sessionStart,
+    )) {
       sources.push({ source: { kind: "plugin", plugin }, dir: skillsDir });
     }
   }
   for (const dir of host.globalDirs(env, home)) {
     sources.push({ source: { kind: "folder", path: tildify(dir, home) }, dir });
   }
-  for (const dir of host.projectDirs) {
-    sources.push({ source: { kind: "folder", path: dir }, dir: join(cwd, dir) });
+  if (projectRoot) {
+    for (const dir of host.projectDirs) {
+      sources.push({ source: { kind: "folder", path: dir }, dir: join(projectRoot, dir) });
+    }
   }
 
   const present: ExistingSkills["present"] = [];
@@ -170,9 +190,9 @@ interface PluginInstall {
 }
 
 /**
- * Plugins Claude Code has loaded in `cwd`: installed for the user or for the
- * project in `cwd`, enabled in the settings Claude Code reads there, and
- * installed and enabled before the current session started.
+ * Plugins Claude Code has loaded in a session started in `cwd`: installed for
+ * the user or for the project in `cwd`, enabled in the settings Claude Code
+ * reads there, and installed and enabled before the session started.
  */
 async function enabledClaudePlugins(
   cwd: string,
@@ -286,6 +306,35 @@ export function claudeSessionStartFromPid(env: EnvLike): number | undefined {
     if (proc.exitCode !== 0) return undefined;
     const elapsed = parseElapsed(proc.stdout.toString().trim());
     return elapsed === undefined ? undefined : sampledAt - elapsed;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Working directory of the Claude Code process from `CLAUDE_PID`, which is the
+ * folder its session started in. Reads `/proc` on Linux and `lsof` elsewhere.
+ * `undefined` when there's no PID or neither can report it, for example on
+ * Windows.
+ */
+export function claudeSessionFolderFromPid(env: EnvLike): string | undefined {
+  const pid = env.CLAUDE_PID?.trim();
+  if (!pid || !/^\d+$/.test(pid)) return undefined;
+  try {
+    return realpathSync(`/proc/${pid}/cwd`);
+  } catch {
+    // No /proc: fall back to lsof.
+  }
+  try {
+    const proc = Bun.spawnSync(["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"], {
+      stderr: "ignore",
+    });
+    if (proc.exitCode !== 0) return undefined;
+    const line = proc.stdout
+      .toString()
+      .split("\n")
+      .find((l) => l.startsWith("n/"));
+    return line?.slice(1);
   } catch {
     return undefined;
   }

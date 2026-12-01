@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, symlink, utimes } from "node:fs/promises";
+import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { useCaptureLog } from "../../test/lib/stubs.ts";
 import {
+  claudeSessionFolderFromPid,
   claudeSessionStartFromPid,
   detectSkillsHost,
   findExistingSkills,
@@ -93,8 +95,14 @@ describe("findExistingSkills", () => {
     return installPath;
   }
 
-  const find = (env: Record<string, string> = CLAUDE) =>
-    findExistingSkills(SKILLS, { cwd, env, home, claudeSessionStart: () => SESSION_START });
+  const find = (env: Record<string, string> = CLAUDE, sessionFolder: string | null = cwd) =>
+    findExistingSkills(SKILLS, {
+      cwd,
+      env,
+      home,
+      claudeSessionStart: () => SESSION_START,
+      claudeSessionFolder: () => sessionFolder ?? undefined,
+    });
 
   test("returns undefined when the agent running init isn't recognized", async () => {
     await writeSkill(join(home, ".claude", "skills"), "clerk-setup");
@@ -242,6 +250,35 @@ describe("findExistingSkills", () => {
     expect((await find())?.missing).toEqual(SKILLS);
   });
 
+  test("checks project plugins and skills against the folder Claude Code started in", async () => {
+    // Claude Code started in `other`, then ran init in `cwd`.
+    const other = join(root, "other");
+    await installPlugin(SKILLS, { install: { scope: "project", projectPath: cwd } });
+    await writeSkill(join(cwd, ".claude", "skills"), "clerk-cli");
+    expect((await find(CLAUDE, other))?.missing).toEqual(SKILLS);
+
+    await installPlugin(SKILLS, { install: { scope: "project", projectPath: other } });
+    expect((await find(CLAUDE, other))?.missing).toEqual([]);
+  });
+
+  test("reads project settings from the folder Claude Code started in", async () => {
+    const other = join(root, "other");
+    await installPlugin(SKILLS);
+    await writeSettings(join(other, ".claude", "settings.json"), {
+      enabledPlugins: { [PLUGIN]: false },
+    });
+    expect((await find(CLAUDE, other))?.missing).toEqual(SKILLS);
+  });
+
+  test("counts only global skills when the folder Claude Code started in is unknown", async () => {
+    await installPlugin(SKILLS);
+    await writeSkill(join(cwd, ".claude", "skills"), "clerk-cli");
+    await writeSkill(join(home, ".claude", "skills"), "clerk-setup");
+    const result = await find(CLAUDE, null);
+    expect(result?.present.map((p) => p.skill)).toEqual(["clerk-setup"]);
+    expect(result?.missing).toEqual(["clerk-cli", "clerk-nextjs-patterns"]);
+  });
+
   test("doesn't count a plugin when the session start or install time is unknown", async () => {
     await installPlugin(SKILLS);
     const unknownStart = await findExistingSkills(SKILLS, {
@@ -286,5 +323,17 @@ describe("claudeSessionStartFromPid", () => {
     [{ CLAUDE_PID: "999999999" }],
   ])("returns undefined for %o", (env) => {
     expect(claudeSessionStartFromPid(env)).toBeUndefined();
+  });
+});
+
+describe("claudeSessionFolderFromPid", () => {
+  test("reads the working directory of the CLAUDE_PID process", () => {
+    expect(claudeSessionFolderFromPid({ CLAUDE_PID: String(process.pid) })).toBe(
+      realpathSync(process.cwd()),
+    );
+  });
+
+  test.each([[{}], [{ CLAUDE_PID: "not-a-pid" }]])("returns undefined for %o", (env) => {
+    expect(claudeSessionFolderFromPid(env)).toBeUndefined();
   });
 });
