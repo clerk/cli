@@ -9,6 +9,7 @@
  * an `--instance` alias is never enough on its own.
  */
 
+import * as Clerk from "@distilled.cloud/clerk";
 import { createHash } from "node:crypto";
 import { Effect, Option } from "effect";
 import { resolveAppContext } from "../../../lib/app-context.ts";
@@ -215,7 +216,9 @@ export const fetchInstanceIdentity = Effect.fn("migrate.fetchInstanceIdentity")(
 ) {
   const fallbackEnv = detectInstanceType(secretKey) === "prod" ? "production" : "development";
   const log = yield* Log;
-  const read = yield* Effect.result(retryOn429((yield* Bapi).get("/v1/instance", secretKey)));
+  const read = yield* Effect.result(
+    retryOn429((yield* Bapi).run(Clerk.getInstance({}), secretKey)),
+  );
   if (read._tag === "Failure") {
     const error = read.failure;
     // Clerk refused the key itself. Every later request would too, and a

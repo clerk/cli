@@ -7,6 +7,7 @@
  * actor token itself was accepted and can no longer be revoked.
  */
 
+import * as Clerk from "@distilled.cloud/clerk";
 import { Effect } from "effect";
 import { Bapi } from "./bapi.ts";
 
@@ -30,12 +31,13 @@ export const listUserSessions = Effect.fn("Sessions.list")(function* (
   secretKey: string,
   query: { userId: string; status?: string },
 ) {
-  const params = new URLSearchParams({ user_id: query.userId });
-  if (query.status) {
-    params.set("status", query.status);
-  }
-
-  const body = yield* (yield* Bapi).get(`/sessions?${params}`, secretKey);
+  const body = yield* (yield* Bapi).run(
+    Clerk.getSessionList({
+      user_id: query.userId,
+      ...(query.status ? { status: query.status } : {}),
+    }),
+    secretKey,
+  );
   // Unpaginated BAPI list endpoints (like this one) return a plain array —
   // same convention as `/users` (see pick-user.ts).
   return Array.isArray(body) ? (body as Session[]) : [];
@@ -48,5 +50,5 @@ export const revokeSession = Effect.fn("Sessions.revoke")(function* (
   secretKey: string,
   sessionId: string,
 ) {
-  yield* (yield* Bapi).request("POST", `/sessions/${sessionId}/revoke`, secretKey);
+  yield* (yield* Bapi).run(Clerk.revokeSession({ session_id: sessionId }), secretKey);
 });

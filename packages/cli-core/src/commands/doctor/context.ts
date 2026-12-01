@@ -1,3 +1,4 @@
+import * as Clerk from "@distilled.cloud/clerk";
 import { Effect, Option } from "effect";
 import { Bapi } from "../../lib/bapi.ts";
 import { CliConfig } from "../../lib/config.ts";
@@ -102,7 +103,7 @@ export const makeDoctorContext = Effect.fn("doctor.context")(function* (cwd: str
     Effect.gen(function* () {
       const { target } = yield* keylessResolution;
       if (Option.isNone(target)) return Option.none<KeylessInstanceInfo>();
-      return yield* bapi.get("/v1/instance", target.value.secretKey).pipe(
+      return yield* bapi.run(Clerk.getInstance({}), target.value.secretKey).pipe(
         Effect.map((response) => {
           const body = response as { id?: string; environment_type?: string };
           return Option.some<KeylessInstanceInfo>({

@@ -11,6 +11,7 @@
  * `matched_event_types`.
  */
 
+import * as Clerk from "@distilled.cloud/clerk";
 import { Effect } from "effect";
 import { resolveBapiSecretKey } from "../../lib/bapi-command.ts";
 import { BapiRequestError, LogsError, UsageError, withBapiContext } from "../../lib/errors.ts";
@@ -21,7 +22,7 @@ import { bold, cyan, dim } from "../../startup/color.ts";
 import { ERROR_CODE } from "../../startup/errors.ts";
 import {
   isObject,
-  logsRequest,
+  logsOperation,
   pad,
   unexpectedResponse,
   type LogsTargetingOptions,
@@ -250,7 +251,7 @@ const fetchTypes = Effect.fn("logs.schema.fetchTypes")(function* (secretKey: str
   const body = yield* Output.use((output) =>
     output.withSpinner(
       "Fetching event types...",
-      logsRequest("/logs/types", secretKey).pipe(
+      logsOperation(Clerk.listLogTypes({}), secretKey).pipe(
         withBapiContext("Failed to list the log event types"),
       ),
     ),
@@ -273,7 +274,7 @@ const fetchSchema = Effect.fn("logs.schema.fetchSchema")(function* (
   const body = yield* Output.use((output) =>
     output.withSpinner(
       "Fetching schema...",
-      logsRequest(`/logs/schemas?${new URLSearchParams({ type })}`, secretKey).pipe(
+      logsOperation(Clerk.getLogSchema({ type }), secretKey).pipe(
         withBapiContext("Failed to read the log schema"),
       ),
     ),

@@ -1,3 +1,4 @@
+import * as Clerk from "@distilled.cloud/clerk";
 import { Effect, Option } from "effect";
 import { resolveBapiSecretKey } from "../../lib/bapi-command.ts";
 import { Bapi } from "../../lib/bapi.ts";
@@ -43,43 +44,32 @@ type BapiUser = {
 const COLUMN_PADDING = 2;
 const DEFAULT_LIMIT = 100;
 
-function appendMultiValueParam(
-  searchParams: URLSearchParams,
-  key: string,
-  values?: string[],
-): void {
-  if (!values?.length) return;
-
-  for (const value of values) {
-    for (const part of value.split(",")) {
-      const trimmed = part.trim();
-      if (trimmed) searchParams.append(key, trimmed);
-    }
-  }
+// Each value may hold several, comma-separated; none sends no parameter.
+function multiValueParam(values?: string[]): string[] | undefined {
+  const parts = (values ?? []).flatMap((value) =>
+    value
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean),
+  );
+  return parts.length ? parts : undefined;
 }
 
-function buildUsersListPath(options: UsersListOptions, requestLimit: number): string {
-  const searchParams = new URLSearchParams();
-
-  searchParams.set("limit", String(requestLimit));
-  if (typeof options.offset === "number") {
-    searchParams.set("offset", String(options.offset));
-  }
-  if (options.query?.trim()) {
-    searchParams.set("query", options.query.trim());
-  }
-  if (options.orderBy?.trim()) {
-    searchParams.set("order_by", options.orderBy.trim());
-  }
-
-  appendMultiValueParam(searchParams, "email_address", options.emailAddress);
-  appendMultiValueParam(searchParams, "phone_number", options.phoneNumber);
-  appendMultiValueParam(searchParams, "username", options.username);
-  appendMultiValueParam(searchParams, "user_id", options.userId);
-  appendMultiValueParam(searchParams, "external_id", options.externalId);
-
-  const query = searchParams.toString();
-  return query ? `/users?${query}` : "/users";
+function buildUsersListRequest(
+  options: UsersListOptions,
+  requestLimit: number,
+): Clerk.GetUserListRequest {
+  return {
+    limit: requestLimit,
+    offset: options.offset,
+    query: options.query?.trim() || undefined,
+    order_by: options.orderBy?.trim() || undefined,
+    email_address: multiValueParam(options.emailAddress),
+    phone_number: multiValueParam(options.phoneNumber),
+    username: multiValueParam(options.username),
+    user_id: multiValueParam(options.userId),
+    external_id: multiValueParam(options.externalId),
+  };
 }
 
 function userDisplayName(user: BapiUser): string {
@@ -169,7 +159,9 @@ export const usersListProgram = Effect.fn("users.list")(
     // pageSize + 1 always fits under BAPI's MaxLimit of 500.
     const body = yield* output.withSpinner(
       "Fetching users...",
-      Bapi.use((bapi) => bapi.get(buildUsersListPath(options, limit + 1), secretKey)),
+      Bapi.use((bapi) =>
+        bapi.run(Clerk.getUserList(buildUsersListRequest(options, limit + 1)), secretKey),
+      ),
     );
 
     const allUsers = Array.isArray(body) ? (body as BapiUser[]) : [];

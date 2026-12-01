@@ -2,8 +2,10 @@
  * Backend API (BAPI) client.
  */
 
-import { Context, Effect, Layer } from "effect";
-import { type HttpMethod, HttpClientRequest } from "effect/http";
+import { type ClerkOpContext, fromApiKey } from "@distilled.cloud/clerk";
+import { Context, Effect, Layer, Redacted } from "effect";
+import { HttpClient, type HttpMethod, HttpClientRequest } from "effect/http";
+import { runOperation } from "./distilled.ts";
 import { Environment } from "./environment.ts";
 import { BapiRequestError } from "./errors.ts";
 import {
@@ -65,6 +67,34 @@ export class Bapi extends Context.Service<Bapi>()("clerk-cli/lib/Bapi", {
       }
     });
 
+    const runText = Effect.fn("Bapi.runText")(function* (
+      operation: Effect.Effect<unknown, unknown, ClerkOpContext>,
+      secretKey: string,
+      options: BapiRequestOptions = {},
+    ) {
+      const { body } = yield* runOperation(operation, {
+        // The SDK pins an API version on every request; send one only when the
+        // caller asks, so BAPI answers in its default shape as before.
+        client: options.apiVersion
+          ? client
+          : client.pipe(HttpClient.mapRequest(HttpClientRequest.removeHeader("clerk-api-version"))),
+        credentials: fromApiKey({
+          apiKey: Redacted.make(secretKey),
+          apiBaseUrl: `${bapiBaseUrl}/v1`,
+          ...(options.apiVersion ? { apiVersion: options.apiVersion } : {}),
+        }),
+        onFailure: ({ status, body, url, headers }) =>
+          new BapiRequestError({ status, body, url, headers }),
+      });
+      return body;
+    });
+
+    const run = (
+      operation: Effect.Effect<unknown, unknown, ClerkOpContext>,
+      secretKey: string,
+      options?: BapiRequestOptions,
+    ) => Effect.map(runText(operation, secretKey, options), parseJsonOrText);
+
     const get = (path: string, secretKey: string, options?: BapiRequestOptions) =>
       request("GET", path, secretKey, undefined, options);
 
@@ -100,6 +130,18 @@ export class Bapi extends Context.Service<Bapi>()("clerk-cli/lib/Bapi", {
     });
 
     return {
+      /**
+       * Run a `@distilled.cloud/clerk` Backend API operation authenticated
+       * with `secretKey`. The response body is parsed as JSON, or kept as
+       * text when it isn't JSON, exactly as the API sent it. A non-ok
+       * response fails with `BapiRequestError`. `options.apiVersion` pins
+       * the response shape with a `Clerk-API-Version` header.
+       */
+      run,
+      /**
+       * {@link run}, answering the response body as the text the API sent.
+       */
+      runText,
       /**
        * `method` on `path` (normalized under `/v1`), with `body` sent as JSON
        * when given. The response body is parsed as JSON, or kept as text when
