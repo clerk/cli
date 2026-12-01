@@ -115,6 +115,9 @@ const listen = Effect.fn("listen")(function* (scenario: Scenario = {}) {
   };
 });
 
+/** Let a program that fails validation finish, rather than racing the interrupt. */
+const settle = ({ fiber }: Drive) => Fiber.await(fiber).pipe(Effect.asVoid);
+
 /** Wait for the relay socket to open and the ready output to print. */
 const ready = ({ platform }: Drive) =>
   until(() => platform.webSockets.length > 0).pipe(Effect.andThen(tick));
@@ -124,7 +127,10 @@ describe("webhooks listen (Effect)", () => {
     it.effect("missing --forward-to is a usage error with a <url>-placeholder example", () =>
       Effect.gen(function* () {
         yield* captureLog;
-        const { exit, platform } = yield* listen({ options: { forwardTo: undefined } });
+        const { exit, platform } = yield* listen({
+          options: { forwardTo: undefined },
+          drive: settle,
+        });
 
         const error = failureOf(exit);
         expect(error).toBeInstanceOf(UsageError);
@@ -138,11 +144,11 @@ describe("webhooks listen (Effect)", () => {
     );
 
     it.effect.each(["not-a-url", "ftp://example.com"])(
-      "invalid --forward-to %p is a usage error",
+      "invalid --forward-to %s is a usage error",
       (forwardTo) =>
         Effect.gen(function* () {
           yield* captureLog;
-          const { exit } = yield* listen({ options: { forwardTo } });
+          const { exit } = yield* listen({ options: { forwardTo }, drive: settle });
 
           expect(failureOf(exit)).toBeInstanceOf(UsageError);
         }),
@@ -151,7 +157,7 @@ describe("webhooks listen (Effect)", () => {
     it.effect("a malformed --token is a usage error", () =>
       Effect.gen(function* () {
         yield* captureLog;
-        const { exit } = yield* listen({ options: { token: "nope" } });
+        const { exit } = yield* listen({ options: { token: "nope" }, drive: settle });
 
         expect(failureOf(exit)).toMatchObject({
           _tag: "UsageError",
@@ -163,7 +169,10 @@ describe("webhooks listen (Effect)", () => {
     it.effect("an invalid --header is a usage error before any persistence", () =>
       Effect.gen(function* () {
         yield* captureLog;
-        const { exit, platform } = yield* listen({ options: { header: ["not-a-pair"] } });
+        const { exit, platform } = yield* listen({
+          options: { header: ["not-a-pair"] },
+          drive: settle,
+        });
 
         expect(failureOf(exit)).toBeInstanceOf(UsageError);
         expect(platform.files[CONFIG_PATH]).toBeUndefined();
