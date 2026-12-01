@@ -69,6 +69,9 @@ export const scenarios = {
   },
 };
 
+/** Command options, or other arguments, given without type checking. */
+export const unchecked = <T>(value: T) => value as never;
+
 export const PLATFORM_KEY = "ak_test";
 export const SECRET_KEY = "sk_test_fake";
 

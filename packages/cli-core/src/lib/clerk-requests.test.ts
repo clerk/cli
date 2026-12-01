@@ -1,6 +1,8 @@
 /**
  * What each Platform and Backend API call puts on the wire: the method, path,
- * query (as a set), headers, and body the CLI's hand-built clients sent.
+ * query (as a set), headers, and body the CLI's hand-built clients sent. Bodies
+ * are compared as text, so key order counts; `reordered` declares the ones whose
+ * keys now go out in the SDK's schema order.
  */
 
 import fs from "node:fs";
@@ -27,6 +29,7 @@ import {
   type Scenario,
   scenarios,
   SECRET_KEY,
+  unchecked,
 } from "../test/lib/fake-clerk.ts";
 import { fakePlatform, notARepo, type RecordedRequest } from "../test/lib/platform.ts";
 import { createActorToken, revokeActorToken } from "./actor-tokens.ts";
@@ -40,6 +43,8 @@ interface Shape {
   readonly path: string;
   readonly query?: ReadonlyArray<readonly [string, string]>;
   readonly body?: unknown;
+  /** `body` in the key order sent now, where it is not the hand-built clients'. */
+  readonly reordered?: unknown;
   /** Headers beyond `Authorization`, `Accept`, `User-Agent`, and the body's own. */
   readonly headers?: Record<string, string>;
 }
@@ -60,11 +65,11 @@ function expectShape(
   token: string,
   sends: Shape,
 ) {
-  const request = requests.find(
+  const matches = requests.filter(
     (sent) => sent.method === sends.method && new URL(sent.url).pathname === `/v1${sends.path}`,
   );
-  expect(requests.map((sent) => `${sent.method} ${sent.url}`)).not.toEqual([]);
-  expect(request, requests.map((sent) => `${sent.method} ${sent.url}`).join("\n")).toBeDefined();
+  expect(matches, requests.map((sent) => `${sent.method} ${sent.url}`).join("\n")).toHaveLength(1);
+  const [request] = matches;
   const url = new URL(request!.url);
   expect(url.origin).toBe(base);
   expect(set([...url.searchParams])).toEqual(set(sends.query ?? []));
@@ -79,6 +84,9 @@ function expectShape(
     ...sends.headers,
   });
   expect(request!.body === "" ? undefined : JSON.parse(request!.body)).toEqual(sends.body);
+  expect(request!.body).toBe(
+    sends.body === undefined ? "" : JSON.stringify(sends.reordered ?? sends.body),
+  );
   // `fetch` follows redirects, its default.
   expect(request!.redirect ?? "follow").toBe("follow");
 }
@@ -88,7 +96,6 @@ const plapi = <A, E, R>(use: (api: Plapi["Service"]) => Effect.Effect<A, E, R>) 
 
 const APP = "/platform/applications/app_1";
 const INSTANCE = `${APP}/instances/ins_1`;
-const params = <T>(value: T) => value as never;
 
 const platformRows: ReadonlyArray<Row> = [
   {
@@ -171,15 +178,20 @@ const platformRows: ReadonlyArray<Row> = [
   {
     name: "createProductionInstance",
     call: plapi((api) =>
-      api.createProductionInstance(
-        "app_1",
-        params({ domain: "example.com", clone_instance_id: "ins_1" }),
-      ),
+      api.createProductionInstance("app_1", {
+        domain: "example.com",
+        environment_type: "production",
+        clone_instance_id: "ins_1",
+      }),
     ),
     sends: {
       method: "POST",
       path: `${APP}/instances`,
-      body: { domain: "example.com", clone_instance_id: "ins_1" },
+      body: {
+        domain: "example.com",
+        environment_type: "production",
+        clone_instance_id: "ins_1",
+      },
     },
   },
   {
@@ -262,13 +274,15 @@ const platformRows: ReadonlyArray<Row> = [
       api.patchOAuthApplicationSettings(
         "app_1",
         "ins_1",
-        params({ dynamic_oauth_client_registration: true }),
+        // The order `agents mcp configure` builds its patch in.
+        { client_id_metadata_documents_advertised: true, aud_claim_enabled: true },
       ),
     ),
     sends: {
       method: "PATCH",
       path: `${INSTANCE}/oauth_application_settings`,
-      body: { dynamic_oauth_client_registration: true },
+      body: { client_id_metadata_documents_advertised: true, aud_claim_enabled: true },
+      reordered: { aud_claim_enabled: true, client_id_metadata_documents_advertised: true },
     },
   },
   {
@@ -365,7 +379,7 @@ const backendRows: ReadonlyArray<Row> = [
   {
     name: "getUserList (users list)",
     call: usersListProgram(
-      params({
+      unchecked({
         secretKey: SECRET_KEY,
         limit: 2,
         offset: 4,
@@ -419,7 +433,7 @@ const backendRows: ReadonlyArray<Row> = [
       filter: "external_id",
       values: ["u1", "u2"],
       secretKey: SECRET_KEY,
-      schedule: params((effect: unknown) => effect),
+      schedule: unchecked((effect: unknown) => effect),
     }),
     sends: {
       method: "GET",
@@ -500,7 +514,7 @@ describe("Backend API requests from migrate runs", () => {
   });
 
   // The create answers a user; `attach` answers the identifier posted after it.
-  const importWith = (attach: Scenario) =>
+  const importWith = (attach: Scenario, phone = ["+15555550100", "+15555550101"]) =>
     Effect.gen(function* () {
       yield* captureLog;
       const platform = fakeClerk((request) => {
@@ -511,10 +525,10 @@ describe("Backend API requests from migrate runs", () => {
       yield* drive(
         importUsers({
           users: [
-            params({
+            unchecked({
               userId: "u1",
               email: ["a@x.dev", "b@x.dev"],
-              phone: ["+15555550100", "+15555550101"],
+              phone,
             }),
           ],
           secretKey: SECRET_KEY,
@@ -530,22 +544,31 @@ describe("Backend API requests from migrate runs", () => {
     {
       path: "/email_addresses",
       body: { user_id: "user_1", email_address: "b@x.dev", primary: false, verified: true },
+      reordered: { user_id: "user_1", email_address: "b@x.dev", verified: true, primary: false },
     },
     {
       path: "/phone_numbers",
       body: { user_id: "user_1", phone_number: "+15555550101", primary: false, verified: true },
+      reordered: {
+        user_id: "user_1",
+        phone_number: "+15555550101",
+        verified: true,
+        primary: false,
+      },
     },
-  ])("createEmailAddress and createPhoneNumber: $path", ({ path: route, body }) =>
+  ])("createEmailAddress and createPhoneNumber: $path", ({ path: route, body, reordered }) =>
     Effect.gen(function* () {
       const requests = yield* importWith(scenarios.ok({ id: "idn_1" }));
-      expectShape(requests, BAPI_URL, SECRET_KEY, { method: "POST", path: route, body });
+      expectShape(requests, BAPI_URL, SECRET_KEY, { method: "POST", path: route, body, reordered });
     }),
   );
 
   it.effect("getUser, after a refused attach", () =>
     Effect.gen(function* () {
+      // One extra identifier, so one is refused and the user is read once.
       const requests = yield* importWith(
         scenarios.validation([{ code: "form_identifier_exists", message: "taken" }]),
+        ["+15555550100"],
       );
       expectShape(requests, BAPI_URL, SECRET_KEY, { method: "GET", path: "/users/user_1" });
     }),
