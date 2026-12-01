@@ -438,6 +438,36 @@ describe("Output", () => {
       expect(out.match(/^└ {2}.*$/gm)).toStrictEqual(["└  Done", "└  Outer done"]);
       expect(isInsideGutter()).toBe(false);
     });
+
+    const inner = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Output.use((output) => output.withGutter("Inner frame", effect, { nested: true }));
+
+    test.each<[string, Effect.Effect<void, never, Output>, string[]]>([
+      ["nothing follows the nested frame", inner(Effect.void), ["└  Done"]],
+      ["nothing follows two levels of nesting", inner(inner(Effect.void)), ["└  Done"]],
+      [
+        "a line follows the nested frame",
+        Effect.andThen(
+          inner(Effect.void),
+          Output.use((output) => output.info("after")),
+        ),
+        ["└  Done", "└  Done"],
+      ],
+      [
+        "the nested frame failed and was recovered",
+        Effect.ignore(inner(Effect.fail("boom"))),
+        ["└  Failed", "└  Done"],
+      ],
+    ])("closes the enclosing frame as needed when %s", async (_, body, closes) => {
+      await runExit(
+        "human",
+        Output.use((output) => output.withGutter("Outer frame", body)),
+      );
+
+      // Frames and log lines go to separate buffers here; the frames are in this one.
+      expect(Array.from(Bun.stripANSI(ui.out).match(/^└ {2}.*$/gm) ?? [])).toStrictEqual(closes);
+      expect(isInsideGutter()).toBe(false);
+    });
   });
 
   describe("intro and outro", () => {

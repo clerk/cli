@@ -536,7 +536,7 @@ describe("link", () => {
       expect(savedProfiles(platform)).toStrictEqual({});
     });
 
-    test("inside an open frame, draws its own frame nested in it", async () => {
+    test("inside an open frame, draws its own nested frame, whose close ends both", async () => {
       const platform = setup();
 
       await runCommandEffect(
@@ -553,7 +553,7 @@ describe("link", () => {
 
       const out = Bun.stripANSI(uiCapture.out);
       expect(out.match(/^┌ {2}.*$/gm)).toStrictEqual(["┌  Setting up Clerk", "┌  Linking project"]);
-      expect(out.match(/^└ {2}.*$/gm)).toStrictEqual(["└  Done", "└  Done"]);
+      expect(out.match(/^└ {2}.*$/gm)).toStrictEqual(["└  Done"]);
       expect(savedProfiles(platform)[REMOTE]?.appId).toBe("app_123");
     });
 

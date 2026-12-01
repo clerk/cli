@@ -844,7 +844,7 @@ describe("auth login (Effect)", () => {
     });
   });
 
-  test("a login inside an open frame draws its own frame nested in it, as main did", async () => {
+  test("a login inside an open frame draws its own nested frame, whose close ends both", async () => {
     setMode("human");
     intro("Linking");
     try {
@@ -855,7 +855,7 @@ describe("auth login (Effect)", () => {
 
     const out = Bun.stripANSI(uiCapture.out);
     expect(out.match(/^┌ {2}.*$/gm)).toStrictEqual(["┌  Linking", "┌  Signing in"]);
-    expect(out.match(/^└ {2}.*$/gm)).toStrictEqual(["└  Done", "└  Done"]);
+    expect(out.match(/^└ {2}.*$/gm)).toStrictEqual(["└  Done"]);
     expect(captured.err).toContain("Logged in as new@example.com");
   });
 

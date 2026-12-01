@@ -80,7 +80,7 @@ describe("users open", () => {
     expect(ui.out).toContain("Opening user");
   });
 
-  test("inside an open frame, such as the users menu's, draws its own frame nested in it", async () => {
+  test("inside an open frame, such as the users menu's, draws its own nested frame, whose close ends both", async () => {
     const { platform, opened } = setup(linked);
 
     const exit = await runCommandEffect(
@@ -99,7 +99,7 @@ describe("users open", () => {
     expect(opened()).toEqual([LINKED_URL]);
     const out = Bun.stripANSI(ui.out);
     expect(out.match(/^┌ {2}.*$/gm)).toStrictEqual(["┌  Managing users", "┌  Opening user"]);
-    expect(out.match(/^└ {2}.*$/gm)).toStrictEqual(["└  Done", "└  Done"]);
+    expect(out.match(/^└ {2}.*$/gm)).toStrictEqual(["└  Done"]);
   });
 
   test.each([
