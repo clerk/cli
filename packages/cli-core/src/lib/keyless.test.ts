@@ -207,18 +207,18 @@ describe("createAccountlessApp", () => {
   });
 
   test("sends CLERK_ACCOUNTLESS_SOURCE as the source when set", async () => {
-    process.env.CLERK_ACCOUNTLESS_SOURCE = "cli-eval";
+    process.env.CLERK_ACCOUNTLESS_SOURCE = "clerk-eval";
     const body = captureBody();
     await createAccountlessApp("nextjs");
-    expect(body().get("source")).toBe("cli-eval");
+    expect(body().get("source")).toBe("clerk-eval");
   });
 
   test("trims CLERK_ACCOUNTLESS_SOURCE and falls back to cli when blank", async () => {
     const body = captureBody();
 
-    process.env.CLERK_ACCOUNTLESS_SOURCE = "  cli-eval\n";
+    process.env.CLERK_ACCOUNTLESS_SOURCE = "  clerk-eval\n";
     await createAccountlessApp();
-    expect(body().get("source")).toBe("cli-eval");
+    expect(body().get("source")).toBe("clerk-eval");
 
     process.env.CLERK_ACCOUNTLESS_SOURCE = "   ";
     await createAccountlessApp();

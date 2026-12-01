@@ -15,7 +15,7 @@ const CREATE_TIMEOUT_MS = 15_000;
 /**
  * Attribution written to `applications.from_source` for apps `clerk init`
  * creates. Data reads it as `from_source` to count CLI onboarding. Automated
- * runs (agent evals, CI) should set `CLERK_ACCOUNTLESS_SOURCE` (e.g. `cli-eval`)
+ * runs (agent evals, CI) should set `CLERK_ACCOUNTLESS_SOURCE` (e.g. `clerk-eval`)
  * to keep their apps out of those metrics. It is an env var rather than a flag so
  * an agent following the public setup prompt never sees it. The backend accepts
  * any value matching `^[a-z0-9._-]{1,36}$` and rejects anything else with a 422.
