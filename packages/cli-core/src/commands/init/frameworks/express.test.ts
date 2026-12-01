@@ -1,12 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import {
-  APP,
-  commandLines,
-  type InitScenario,
-  makeInitWorld,
-  runInit,
-} from "../../../test/lib/init-platform.ts";
+import { APP, commandLines, initProject } from "../../../test/lib/init-platform.ts";
 import { failureOf } from "../../../test/lib/platform.ts";
 import {
   findAction,
@@ -14,8 +8,6 @@ import {
   planInProject,
   runInProject,
 } from "../../../test/lib/scaffold-platform.ts";
-import { captureLog } from "../../../test/lib/effect.ts";
-import type { InitOptions } from "../init.ts";
 import { express } from "./express.ts";
 import type { FileAction, ProjectContext } from "./types.ts";
 
@@ -530,18 +522,7 @@ describe("clerk init in an in-memory Express project", () => {
   const PACKAGE_JSON = JSON.stringify({ name: "api", dependencies: { express: "5.0.0" } });
   const DETECTED = ["", "Detected Express", "", "Installing @clerk/express for Express...", ""];
 
-  /** A fresh in-memory project to run `clerk init` in, with `log.*` output captured. */
-  const setup = Effect.gen(function* () {
-    const captured = yield* captureLog;
-    const world = makeInitWorld();
-    return {
-      captured,
-      world,
-      run: (options: InitOptions = {}, scenario: InitScenario = {}) =>
-        runInit(world, options, { mode: "agent", onPath: ["npm"], ...scenario }),
-      err: () => Bun.stripANSI(captured.err),
-    };
-  });
+  const setup = initProject({ onPath: ["npm"] });
 
   it.effect("an agent's run wires the entry and adds the types reference", () =>
     Effect.gen(function* () {

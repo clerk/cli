@@ -1,5 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
-import { type CapturedOutput, captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
+import {
+  type CapturedOutput,
+  captureLog,
+  captureLogOnly,
+  captureUi,
+  runCommand,
+} from "../../test/lib/effect.ts";
 import { Exit, Effect } from "effect";
 import { type Profile } from "../../startup/config.ts";
 import {
@@ -12,12 +18,6 @@ import {
 import { securityAuditProgram } from "./audit.ts";
 import { INSECURE_CONFIG, INSECURE_OAUTH_CONFIG } from "./fixtures.ts";
 import type { AuditOptions, AuditReport } from "./types.ts";
-
-/** The log output of a test, with ui output kept off the terminal. */
-const output = Effect.gen(function* () {
-  yield* captureUi;
-  return yield* captureLog;
-});
 
 const CONFIG_DIR = "/fake-clerk";
 const CONFIG_PATH = `${CONFIG_DIR}/config.json`;
@@ -85,7 +85,7 @@ describe("security audit", () => {
 
   it.effect("errors when no profile is linked", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { exit } = yield* run();
       expect(failureOf(exit)).toMatchObject({ _tag: "NotLinkedError" });
       expect(messageOf(exit)).toContain("No Clerk project linked");
@@ -94,7 +94,7 @@ describe("security audit", () => {
 
   it.effect("refuses an accountless target", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { exit, requests } = yield* run({}, { env: { CLERK_SECRET_KEY: "sk_test_local" } });
       expect(failureOf(exit)).toMatchObject({ _tag: "ClaimRequiredError" });
       expect(messageOf(exit)).toContain("claimed application");
@@ -104,7 +104,7 @@ describe("security audit", () => {
 
   it.effect("emits the JSON envelope with --json", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { exit } = yield* run({ json: true }, { linked: true });
       expect(Exit.isSuccess(exit)).toBe(true);
 
@@ -147,7 +147,7 @@ describe("security audit", () => {
 
   it.effect("agent mode forces JSON, rewrites docs URLs, and adds --yes to the fix command", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* run({}, { linked: true, mode: "agent" });
 
       const parsed = report(captured);
@@ -159,7 +159,7 @@ describe("security audit", () => {
 
   it.effect("orders findings by severity then status", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* run({ json: true }, { linked: true });
       const statuses = report(captured).findings.map((f) => `${f.severity}:${f.status}`);
       const firstRecommended = statuses.findIndex((s) => s.startsWith("recommended"));
@@ -183,7 +183,7 @@ describe("security audit", () => {
 
   it.effect("renders a grouped human report", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* run({}, { linked: true });
       expect(captured.err).toContain("Grade F");
       expect(captured.err).toContain("Critical");
@@ -198,7 +198,7 @@ describe("security audit", () => {
 
   it.effect("resolves the environment type for a literal instance id", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* run(
         { json: true, instance: "ins_prod" },
         { linked: true, config: INSECURE_OAUTH_CONFIG },
@@ -211,7 +211,7 @@ describe("security audit", () => {
 
   it.effect("rejects a literal instance id the application does not own", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { exit } = yield* run({ json: true, instance: "ins_other" }, { linked: true });
       expect(messageOf(exit)).toContain("does not belong to application app_1");
     }),
@@ -219,7 +219,7 @@ describe("security audit", () => {
 
   it.effect("targets an app directly with --app", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* run({ json: true, app: "app_1", instance: "prod" });
       expect(report(captured).instance.instanceId).toBe("ins_prod");
       expect(report(captured).fixCommand).toContain(" --app app_1 --instance ins_prod");

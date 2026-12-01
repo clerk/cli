@@ -4,11 +4,11 @@
  * answer, and the run is driven to its end, or to the Ctrl-C a script asks for.
  */
 
-import { Clock, Duration, Effect, Fiber } from "effect";
+import { Clock, Duration, Effect, Exit, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import type { MainServices } from "../../lib/runtime.ts";
 import { testMainLayer } from "../../test/lib/effect.ts";
-import { jsonResponse, type RecordedRequest } from "../../test/lib/platform.ts";
+import { jsonResponse, type RecordedRequest, reportedFailureOf } from "../../test/lib/platform.ts";
 import { usersPlatform, type UsersPlatformOptions } from "../../test/lib/users.ts";
 
 export { USERS_CWD as LOGS_CWD } from "../../test/lib/users.ts";
@@ -17,6 +17,9 @@ export const ANSI_ESCAPE_PATTERN = new RegExp(String.raw`\x1b\[[0-9;]*m`, "g");
 
 /** `text` without its colors. */
 export const plain = (text: string) => text.replace(ANSI_ESCAPE_PATTERN, "");
+
+/** The message of the failure a command exited with, as the CLI reports it. */
+export const messageOf = (exit: Exit.Exit<unknown, unknown>) => reportedFailureOf(exit).message;
 
 /** The lines of `text` without their colors and the frame's gutter. */
 export const framedLines = (text: string) =>

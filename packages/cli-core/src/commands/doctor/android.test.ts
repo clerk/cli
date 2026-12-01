@@ -1,8 +1,8 @@
 import { expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import type { ResolvedProfile } from "../../lib/config.ts";
 import { captureLog } from "../../test/lib/effect.ts";
 import { runAndroidDoctorChecks } from "./android.ts";
+import { linked } from "./test-helpers.ts";
 import {
   androidProject,
   createAndroidFixture,
@@ -12,13 +12,6 @@ import {
   runAndroidEffect,
   writeProjectFile,
 } from "../init/android/test-helpers.ts";
-
-const linked = (root: string): ResolvedProfile => ({
-  path: root,
-  resolvedVia: "directory",
-  availableRemote: undefined,
-  profile: { workspaceId: "", appId: "app_test", instances: { development: "ins_test" } },
-});
 
 it.effect("several application modules report the selection and the module remedy", () =>
   Effect.gen(function* () {

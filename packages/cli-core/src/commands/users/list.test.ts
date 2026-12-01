@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
+import { captureLog, captureLogOnly, captureUi, runCommand } from "../../test/lib/effect.ts";
 import { Exit, Effect } from "effect";
 import { failureOf, jsonResponse } from "../../test/lib/platform.ts";
 import {
@@ -12,12 +12,6 @@ import {
 } from "../../test/lib/users.ts";
 import { NoSecretKeyError } from "../../lib/errors.ts";
 import { usersListProgram, type UsersListOptions } from "./list.ts";
-
-/** The log output of a test, with ui output kept off the terminal. */
-const output = Effect.gen(function* () {
-  yield* captureUi;
-  return yield* captureLog;
-});
 
 const ALICE = {
   id: "user_123",
@@ -68,7 +62,7 @@ describe("users list", () => {
 
   it.effect("serializes filters and pagination into the query, asking for one extra row", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, usersRequests } = setup();
 
       yield* run({
@@ -98,7 +92,7 @@ describe("users list", () => {
 
   it.effect("defaults to a page of 100", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, usersRequests } = setup();
 
       yield* run();
@@ -109,7 +103,7 @@ describe("users list", () => {
 
   it.effect("warns when no users come back", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setup({ users: () => jsonResponse([]) });
 
       yield* run();
@@ -136,7 +130,7 @@ describe("users list", () => {
 
   it.effect("flags hasMore and drops the extra row when BAPI returns limit + 1", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setup({ users: () => jsonResponse([ALICE, BOB, { id: "user_789" }]) });
 
       yield* run({ limit: 2, json: true });
@@ -147,7 +141,7 @@ describe("users list", () => {
 
   it.effect("hints at the next --offset when more results are available", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setup({ users: () => jsonResponse([ALICE, BOB, { id: "user_789" }]) });
 
       yield* run({ limit: 2, offset: 10 });
@@ -158,7 +152,7 @@ describe("users list", () => {
 
   it.effect("falls back to the app picker in human mode when no secret key resolves", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, usersRequests, platform } = setup({
         profiles: {},
         apps: { app_picked: [DEV_INSTANCE] },
@@ -175,7 +169,7 @@ describe("users list", () => {
 
   it.effect("keeps the no-secret-key error in agent mode without picking", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, platform } = setup({ profiles: {} });
 
       const exit = yield* run({}, "agent");
@@ -192,7 +186,7 @@ describe("users list", () => {
     { label: "--instance", options: { instance: "prod" } },
   ])("keeps the original error without picking when $label is set", ({ options }) =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, platform } = setup({ profiles: {} });
 
       const exit = yield* run(options);
@@ -204,7 +198,7 @@ describe("users list", () => {
 
   it.effect("an exported CLERK_SECRET_KEY counts as an explicit target", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, usersRequests } = setup({
         profiles: {},
         env: { CLERK_SECRET_KEY: "sk_test_env" },

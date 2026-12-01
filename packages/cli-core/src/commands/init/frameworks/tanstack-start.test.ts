@@ -1,21 +1,15 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import {
-  ACCOUNTLESS_APP,
-  commandLines,
-  type InitScenario,
-  makeInitWorld,
-  runInit,
-} from "../../../test/lib/init-platform.ts";
+import { ACCOUNTLESS_APP, commandLines, initProject } from "../../../test/lib/init-platform.ts";
 import { failureOf } from "../../../test/lib/platform.ts";
 import {
   findAction,
   PROJECT,
   planInProject,
   runInProject,
+  VITE_ROUTE_ENV_ACTION,
+  VITE_ROUTE_VARS,
 } from "../../../test/lib/scaffold-platform.ts";
-import { captureLog } from "../../../test/lib/effect.ts";
-import type { InitOptions } from "../init.ts";
 import { tanstackStart } from "./tanstack-start.ts";
 import type { FileAction, ProjectContext } from "./types.ts";
 
@@ -133,19 +127,6 @@ const authRoutes = (base: string, ext: "tsx" | "jsx", tailwind = false): FileAct
   },
 ];
 
-const ROUTE_VARS = `VITE_CLERK_SIGN_IN_URL=/sign-in
-VITE_CLERK_SIGN_UP_URL=/sign-up
-VITE_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL=/
-VITE_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL=/
-`;
-
-const ENV_ACTION: FileAction = {
-  path: ".env",
-  type: "modify",
-  content: ROUTE_VARS,
-  description: "Add sign-in/sign-up route env vars",
-};
-
 describe("the whole plan", () => {
   it.effect("a create-start project gets a start file, the provider, routes, and route vars", () =>
     Effect.gen(function* () {
@@ -164,7 +145,7 @@ describe("the whole plan", () => {
             description: "Add ClerkProvider import and wrap body contents",
           },
           ...authRoutes("src/routes", "tsx"),
-          ENV_ACTION,
+          VITE_ROUTE_ENV_ACTION,
         ],
         postInstructions: [],
       });
@@ -201,7 +182,7 @@ export const startInstance = createStart(() => {
             description: "Add ClerkProvider import and wrap body contents",
           },
           ...authRoutes("src/routes", "tsx"),
-          ENV_ACTION,
+          VITE_ROUTE_ENV_ACTION,
         ],
         postInstructions: [],
       });
@@ -216,7 +197,7 @@ export const startInstance = createStart(() => {
           "src/start.ts": START_FILE,
           "src/routes/sign-in.$.tsx": "export {};\n",
           "src/routes/sign-up.$.tsx": "export {};\n",
-          ".env": ROUTE_VARS,
+          ".env": VITE_ROUTE_VARS,
         }),
       ).toEqual({
         actions: [
@@ -291,7 +272,7 @@ function RootDocument({ children }: { children: React.ReactNode }) {
             description: "Add ClerkProvider, wrap body contents, and add auth header",
           },
           ...authRoutes("src/routes", "tsx", true),
-          ENV_ACTION,
+          VITE_ROUTE_ENV_ACTION,
         ],
         postInstructions: [],
       });
@@ -331,7 +312,7 @@ export const startInstance = createStart(() => ({ requestMiddleware: [csrfMiddle
             description: "Add ClerkProvider import and wrap body contents",
           },
           ...authRoutes("app/routes", "jsx"),
-          ENV_ACTION,
+          VITE_ROUTE_ENV_ACTION,
         ],
         postInstructions: [],
       });
@@ -355,7 +336,7 @@ export const startInstance = createStart(() => ({ requestMiddleware: [csrfMiddle
             skipReason: "Needs @tanstack/react-start ^1.168.10 for CSRF middleware",
           },
           ...authRoutes("src/routes", "tsx"),
-          ENV_ACTION,
+          VITE_ROUTE_ENV_ACTION,
         ],
         postInstructions: [
           "Upgrade @tanstack/react-start to ^1.168.10 and @tanstack/react-router to ^1.170.7 before adding CSRF middleware",
@@ -1075,18 +1056,7 @@ describe("clerk init in an in-memory TanStack Start project", () => {
     "",
   ];
 
-  /** A fresh in-memory project to run `clerk init` in, with `log.*` output captured. */
-  const setup = Effect.gen(function* () {
-    const captured = yield* captureLog;
-    const world = makeInitWorld();
-    return {
-      captured,
-      world,
-      run: (options: InitOptions = {}, scenario: InitScenario = {}) =>
-        runInit(world, options, { mode: "agent", onPath: ["npm"], ...scenario }),
-      err: () => Bun.stripANSI(captured.err),
-    };
-  });
+  const setup = initProject({ onPath: ["npm"] });
 
   it.effect(
     "an agent's run adds the start file, provider, and routes and writes accountless keys",
@@ -1109,7 +1079,7 @@ describe("clerk init in an in-memory TanStack Start project", () => {
         expect(world.read("src/routes/sign-in.$.tsx")).toBe(authRoute("sign-in"));
         expect(world.read("src/routes/sign-up.$.tsx")).toBe(authRoute("sign-up"));
         expect(world.read(".env.local")).toBe(
-          `${ROUTE_VARS}\n# Clerk\nVITE_CLERK_PUBLISHABLE_KEY=${ACCOUNTLESS_APP.publishable_key}\nCLERK_SECRET_KEY=${ACCOUNTLESS_APP.secret_key}\n`,
+          `${VITE_ROUTE_VARS}\n# Clerk\nVITE_CLERK_PUBLISHABLE_KEY=${ACCOUNTLESS_APP.publishable_key}\nCLERK_SECRET_KEY=${ACCOUNTLESS_APP.secret_key}\n`,
         );
         expect(captured.out).toBe("");
         expect(err()).toBe(

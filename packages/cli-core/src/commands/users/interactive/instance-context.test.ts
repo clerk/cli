@@ -7,13 +7,12 @@ import {
   type FakePlatformOptions,
   jsonResponse,
   notARepo,
-  type RecordedRequest,
+  pathOf,
   reportedFailureOf,
 } from "../../../test/lib/platform.ts";
 import {
   DEV_INSTANCE,
   FAPI_HOST,
-  PK_LIVE,
   PK_TEST,
   PROD_INSTANCE,
   USERS_CONFIG_DIR,
@@ -39,8 +38,6 @@ const linked: Profile = {
   appName: "Linked",
   instances: { development: "ins_dev" },
 };
-
-const pathOf = (request: RecordedRequest) => new URL(request.url).pathname;
 
 function setup(
   {

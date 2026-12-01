@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
   captureLog,
+  captureLogOnly,
   captureUi,
   runCommand,
   testMainLayer,
@@ -21,12 +22,6 @@ import {
   setCurrentEnv,
 } from "../../startup/environment.ts";
 import { authLogoutProgram } from "./logout.ts";
-
-/** The log output of a test, with ui output kept off the terminal. */
-const output = Effect.gen(function* () {
-  yield* captureUi;
-  return yield* captureLog;
-});
 
 const CONFIG_DIR = "/clerk";
 const CONFIG_PATH = `${CONFIG_DIR}/config.json`;
@@ -64,7 +59,7 @@ const readConfig = (platform: ReturnType<typeof fakePlatform>) =>
 describe("auth logout (Effect)", () => {
   it.effect("revokes the stored refresh token, deletes it locally, and clears auth config", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const platform = setup({
         files: { [CONFIG_PATH]: SIGNED_IN_CONFIG, [CREDENTIALS_PATH]: "x" },
       });
@@ -84,7 +79,7 @@ describe("auth logout (Effect)", () => {
     "RFC 7009 §2.1: the revoke request carries the token, a registered token_type_hint, and client_id",
     () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const platform = setup();
 
         yield* runLogout(platform);
@@ -101,7 +96,7 @@ describe("auth logout (Effect)", () => {
 
   it.effect("prints success message", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* runLogout(setup());
 
       expect(captured.err).toContain("Logged out successfully");
@@ -123,7 +118,7 @@ describe("auth logout (Effect)", () => {
     "reports success when there was no session to revoke (%s mode)",
     ([mode]) =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const platform = setup({ keychain: {} });
 
         expect(yield* runLogout(platform, mode)).toStrictEqual(Exit.void);
@@ -156,7 +151,7 @@ describe("auth logout (Effect)", () => {
 
   it.effect.each(FAILURES)("warns instead of claiming success when %s", ([, options]) =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const platform = setup(options);
 
       expect(yield* runLogout(platform)).toStrictEqual(Exit.void);
@@ -170,7 +165,7 @@ describe("auth logout (Effect)", () => {
 
   it.effect("warns and still deletes locally when the credential store is unreadable", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const platform = setup({
         keychain: {},
         files: { [CONFIG_PATH]: SIGNED_IN_CONFIG, [CREDENTIALS_PATH]: storedSession() },
@@ -217,7 +212,7 @@ describe("auth logout (Effect)", () => {
 
   it.effect("warns that a platform API key still authenticates", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* runLogout(setup({ env: { ...ENV, CLERK_PLATFORM_API_KEY: "ak_test" } }));
 
       expect(captured.err).toContain("CLERK_PLATFORM_API_KEY");
@@ -226,7 +221,7 @@ describe("auth logout (Effect)", () => {
 
   it.effect("an empty CLERK_PLATFORM_API_KEY is not warned about", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* runLogout(setup({ env: { ...ENV, CLERK_PLATFORM_API_KEY: "" } }));
 
       expect(captured.err).not.toContain("CLERK_PLATFORM_API_KEY");
@@ -235,7 +230,7 @@ describe("auth logout (Effect)", () => {
 
   it.effect("a session in the encoding earlier versions wrote is revoked and deleted", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const legacy = {
         accessToken: "oat_legacy",
         refreshToken: "ort_legacy",
@@ -271,7 +266,7 @@ describe("auth logout (Effect)", () => {
       "touches only that environment's keychain entry, credentials file, and auth entry",
       () =>
         Effect.gen(function* () {
-          yield* output;
+          yield* captureLogOnly;
           yield* staging;
           const platform = setup({
             files: {
@@ -305,7 +300,7 @@ describe("auth logout (Effect)", () => {
 
   it.effect("--verbose shows the oauth, credentials, and config lines", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* withLogLevel("debug");
 
       yield* runLogout(setup());
@@ -320,7 +315,7 @@ describe("auth logout (Effect)", () => {
 
   it.effect("--verbose explains a refused revocation", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* withLogLevel("debug");
 
       yield* runLogout(

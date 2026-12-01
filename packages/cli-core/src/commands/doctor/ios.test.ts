@@ -1,18 +1,11 @@
 import { expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import type { ResolvedProfile } from "../../lib/config.ts";
 import { captureLog } from "../../test/lib/effect.ts";
 import { capabilityFixture } from "../init/ios/capability-test-helpers.ts";
 import { runNativeEffect } from "../init/ios/native-platform-test-helpers.ts";
 import { nativeProject } from "../init/ios/native-project-test-helpers.ts";
 import { runIOSDoctorChecks } from "./ios.ts";
-
-const linked = (root: string): ResolvedProfile => ({
-  path: root,
-  resolvedVia: "directory",
-  availableRemote: undefined,
-  profile: { workspaceId: "", appId: "app_test", instances: { development: "ins_test" } },
-});
+import { linked } from "./test-helpers.ts";
 
 it.effect("without Xcode, the Xcode checks become one warning", () =>
   Effect.gen(function* () {

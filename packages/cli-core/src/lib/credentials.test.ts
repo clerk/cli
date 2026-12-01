@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Clock, Effect, Exit, Fiber, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
-import { captureLog, withLogLevel } from "../test/lib/effect.ts";
+import { captureDebugLog } from "../test/lib/effect.ts";
 import {
   fakeEnvironment,
   fakePlatform,
@@ -179,12 +179,6 @@ const SESSION_EXPIRED = Option.some(
   new AuthRequiredError({ reason: "session_expired", message: undefined }),
 );
 
-/** The `log.*` output of a test, at debug level. */
-const debugOutput = Effect.gen(function* () {
-  yield* withLogLevel("debug");
-  return yield* captureLog;
-});
-
 describe("Credentials", () => {
   it.effect("no stored credentials yields none", () =>
     Effect.gen(function* () {
@@ -270,7 +264,7 @@ describe("Credentials", () => {
       ["expires within the 30s leeway", NOW + 29_000],
     ] as const)("that %s is refreshed, stored, and its new token used", ([, expiresAt]) =>
       Effect.gen(function* () {
-        const captured = yield* debugOutput;
+        const captured = yield* captureDebugLog;
         const store = holding(expired({ expiresAt }));
         const exchange = fakeExchange(Effect.succeed(REFRESHED));
 
@@ -312,7 +306,7 @@ describe("Credentials", () => {
 
     it.effect("whose refreshed session cannot be stored fails with the store error", () =>
       Effect.gen(function* () {
-        const captured = yield* debugOutput;
+        const captured = yield* captureDebugLog;
         const failure = new CredentialStoreError({
           path: "/x/credentials",
           cause: new Error("EACCES"),
@@ -333,7 +327,7 @@ describe("Credentials", () => {
     describe("refused with invalid_grant", () => {
       it.effect("recovers the session another process saved, re-reading at 0, 25 and 75ms", () =>
         Effect.gen(function* () {
-          const captured = yield* debugOutput;
+          const captured = yield* captureDebugLog;
           const newer = session({ accessToken: "oat_sibling", refreshToken: "ort_sibling" });
           const store = replacedAfter(expired(), 75, Option.some(newer));
 
@@ -352,7 +346,7 @@ describe("Credentials", () => {
 
       it.effect("deletes the credentials and fails once the 25, 50 and 100ms retries run out", () =>
         Effect.gen(function* () {
-          const captured = yield* debugOutput;
+          const captured = yield* captureDebugLog;
           const store = holding(expired());
 
           expect(
@@ -378,7 +372,7 @@ describe("Credentials", () => {
 
       it.effect("keeps waiting past a newer session that has itself expired", () =>
         Effect.gen(function* () {
-          const captured = yield* debugOutput;
+          const captured = yield* captureDebugLog;
           const store = replacedAfter(
             expired(),
             25,
@@ -417,7 +411,7 @@ describe("Credentials", () => {
         ["dies", Effect.die(new Error("keyring crashed"))],
       ] as const)("cleans up and fails when re-reading the store %s", ([, reread]) =>
         Effect.gen(function* () {
-          const captured = yield* debugOutput;
+          const captured = yield* captureDebugLog;
           const value = expired();
           const reads = { count: 0 };
           const deletes = { count: 0 };
@@ -470,7 +464,7 @@ describe("Credentials", () => {
         [404, "not found"],
       ] as const)("%d %s fails with session_expired and leaves the store alone", ([status, body]) =>
         Effect.gen(function* () {
-          const captured = yield* debugOutput;
+          const captured = yield* captureDebugLog;
           const store = holding(expired());
 
           expect(
@@ -645,7 +639,7 @@ describe("Session", () => {
 
   it.effect("snapshotForRevocation reads an unreadable store as nothing to revoke", () =>
     Effect.gen(function* () {
-      const captured = yield* debugOutput;
+      const captured = yield* captureDebugLog;
       const store = {
         layer: Layer.succeed(
           CredentialStore,

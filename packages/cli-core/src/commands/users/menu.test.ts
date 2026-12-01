@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
+import { captureLog, captureLogOnly, captureUi, runCommand } from "../../test/lib/effect.ts";
 import { Exit, Effect } from "effect";
 import { failureOf, jsonResponse } from "../../test/lib/platform.ts";
 import { frameClose } from "../../test/lib/stubs.ts";
@@ -8,12 +8,6 @@ import { UsageError, UserAbortError } from "../../lib/errors.ts";
 import { UserAbortError as StartupUserAbortError } from "../../startup/errors.ts";
 import type { SelectOptions } from "../../lib/prompts.ts";
 import { usersMenuProgram } from "./menu.ts";
-
-/** The log output of a test, with ui output kept off the terminal. */
-const output = Effect.gen(function* () {
-  yield* captureUi;
-  return yield* captureLog;
-});
 
 describe("users menu", () => {
   it.effect("runs the chosen action inside one frame with the targeting flags", () =>
@@ -89,7 +83,7 @@ describe("users menu", () => {
 
   it.effect("agent mode lists the actions and asks for a subcommand", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const platform = usersPlatform();
 
       const exit = yield* runCommand(usersMenuProgram(), platform.layer, "agent");

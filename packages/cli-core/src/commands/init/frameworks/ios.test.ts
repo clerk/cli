@@ -1,15 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import {
-  APP,
-  commandLines,
-  type InitScenario,
-  makeInitWorld,
-  runInit,
-} from "../../../test/lib/init-platform.ts";
+import { APP, commandLines, initProject } from "../../../test/lib/init-platform.ts";
 import { PROJECT, planInProject } from "../../../test/lib/scaffold-platform.ts";
-import { captureLog } from "../../../test/lib/effect.ts";
-import type { InitOptions } from "../init.ts";
 import { ios } from "./ios.ts";
 import type { ProjectContext } from "./types.ts";
 
@@ -113,18 +105,7 @@ it.effect("without Xcode, plans exactly the manual quickstart", () =>
 describe("clerk init in an in-memory iOS project", () => {
   const PROJECT_FILES = { "MyApp.xcodeproj/project.pbxproj": "// !$*UTF8*$!\n" };
 
-  /** A fresh in-memory project to run `clerk init` in, with `log.*` output captured. */
-  const setup = Effect.gen(function* () {
-    const captured = yield* captureLog;
-    const world = makeInitWorld();
-    return {
-      captured,
-      world,
-      run: (options: InitOptions = {}, scenario: InitScenario = {}) =>
-        runInit(world, options, { mode: "agent", ...scenario }),
-      err: () => Bun.stripANSI(captured.err),
-    };
-  });
+  const setup = initProject();
 
   it.effect("without Xcode, a linked run prints the manual quickstart and pulls the key", () =>
     Effect.gen(function* () {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
-import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
+import { captureLogAndUi, runCommand } from "../../test/lib/effect.ts";
 import {
   reportedFailureOf,
   fakePlatform,
@@ -78,17 +78,10 @@ const runSchema = Effect.fn("runSchema")(function* (
   return { exit, files: platform.files, requests: platform.requests };
 });
 
-/** The `log.*` and `ui.*` output of a test. */
-const output = Effect.gen(function* () {
-  const uiCapture = yield* captureUi;
-  const captured = yield* captureLog;
-  return { captured, uiCapture };
-});
-
 describe("config schema (Effect)", () => {
   it.effect("prints the schema JSON to stdout for the linked development instance", () =>
     Effect.gen(function* () {
-      const { captured, uiCapture } = yield* output;
+      const { captured, uiCapture } = yield* captureLogAndUi;
       const { exit, requests } = yield* runSchema({}, { profiles: { [CWD]: devProfile } });
 
       expect(Exit.isSuccess(exit)).toBe(true);
@@ -102,7 +95,7 @@ describe("config schema (Effect)", () => {
 
   it.effect("says which instance it is pulling from", () =>
     Effect.gen(function* () {
-      const { captured } = yield* output;
+      const { captured } = yield* captureLogAndUi;
       yield* runSchema({ instance: "prod" }, { profiles: { [CWD]: devProfile } });
 
       expect(captured.err).toContain("Pulling config schema from app_1 (production)...");
@@ -111,7 +104,7 @@ describe("config schema (Effect)", () => {
 
   it.effect("--instance with a literal ID passes through", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogAndUi;
       const { requests } = yield* runSchema(
         { instance: "ins_custom_123" },
         { profiles: { [CWD]: devProfile } },
@@ -123,7 +116,7 @@ describe("config schema (Effect)", () => {
 
   it.effect("--keys become repeated query params, split on commas and trimmed", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogAndUi;
       const { requests } = yield* runSchema(
         { keys: ["session, auth_email"] },
         { profiles: { [CWD]: devProfile } },
@@ -138,7 +131,7 @@ describe("config schema (Effect)", () => {
 
   it.effect("--app works without a linked profile", () =>
     Effect.gen(function* () {
-      const { captured } = yield* output;
+      const { captured } = yield* captureLogAndUi;
       const { requests } = yield* runSchema({ app: "app_1" });
 
       expect(captured.out).toBe(JSON.stringify(SCHEMA, null, 2));
@@ -151,7 +144,7 @@ describe("config schema (Effect)", () => {
 
   it.effect("--output writes the schema to a file instead of stdout", () =>
     Effect.gen(function* () {
-      const { captured } = yield* output;
+      const { captured } = yield* captureLogAndUi;
       const { files } = yield* runSchema(
         { output: "/out/schema.json" },
         { profiles: { [CWD]: devProfile } },
@@ -165,7 +158,7 @@ describe("config schema (Effect)", () => {
 
   it.effect("an API error fails with the fetch context", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogAndUi;
       const { exit } = yield* runSchema(
         {},
         {
@@ -183,7 +176,7 @@ describe("config schema (Effect)", () => {
 
   it.effect("errors when no profile is linked", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogAndUi;
       const { exit } = yield* runSchema();
 
       expect(reportedFailureOf(exit)).toMatchObject({
@@ -195,7 +188,7 @@ describe("config schema (Effect)", () => {
 
   it.effect("errors when not authenticated", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogAndUi;
       const { exit } = yield* runSchema({}, { profiles: { [CWD]: devProfile }, apiKey: false });
 
       expect(reportedFailureOf(exit)).toMatchObject({
@@ -214,7 +207,7 @@ describe("config schema (Effect)", () => {
 
   it.effect("a keyless project is told the schema needs a claimed application", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogAndUi;
       const { exit, requests } = yield* runSchema(
         {},
         { envFile: "CLERK_SECRET_KEY=sk_test_keyless\n", apiKey: false, respond: workspace(null) },
@@ -235,7 +228,7 @@ describe("config schema (Effect)", () => {
 
   it.effect("a claimed application reached by its secret key is pointed at the account", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogAndUi;
       const { exit } = yield* runSchema(
         {},
         {
@@ -253,7 +246,7 @@ describe("config schema (Effect)", () => {
 
   it.effect("agent mode prints the JSON with no frame", () =>
     Effect.gen(function* () {
-      const { captured, uiCapture } = yield* output;
+      const { captured, uiCapture } = yield* captureLogAndUi;
       yield* runSchema({}, { profiles: { [CWD]: devProfile }, mode: "agent" });
 
       expect(captured.out).toBe(JSON.stringify(SCHEMA, null, 2));

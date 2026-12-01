@@ -141,6 +141,33 @@ export const withLogLevel = (level: LogLevel): Effect.Effect<void, never, Scope.
     (previous) => Effect.sync(() => setLogLevel(previous)),
   ).pipe(Effect.asVoid);
 
+/** The `log.*` output of a test, with `ui.*` output captured only to keep it off the terminal. */
+export const captureLogOnly: Effect.Effect<CapturedOutput, never, Scope.Scope> = Effect.gen(
+  function* () {
+    yield* captureUi;
+    return yield* captureLog;
+  },
+);
+
+/** The `log.*` and `ui.*` output of a test. */
+export const captureLogAndUi: Effect.Effect<
+  { readonly captured: CapturedOutput; readonly uiCapture: CapturedUi },
+  never,
+  Scope.Scope
+> = Effect.gen(function* () {
+  const uiCapture = yield* captureUi;
+  const captured = yield* captureLog;
+  return { captured, uiCapture };
+});
+
+/** The `log.*` output of a test, at debug level. */
+export const captureDebugLog: Effect.Effect<CapturedOutput, never, Scope.Scope> = Effect.gen(
+  function* () {
+    yield* withLogLevel("debug");
+    return yield* captureLog;
+  },
+);
+
 /**
  * Forces the interaction mode until the scope closes, as `--mode` does, then
  * puts back whatever was forced before (or nothing). The startup renderers read

@@ -18,10 +18,8 @@ import {
   runAndroidEffect,
   type NativeAndroidAPI,
   failureMessage,
+  failure,
 } from "./test-helpers.ts";
-
-/** The error `effect` fails with. */
-const failure = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.flip(effect);
 
 const context: RemoteContext = {
   applicationId: "app_test",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { captureLog, captureUi, testMainLayer } from "../../test/lib/effect.ts";
+import { captureLog, captureLogOnly, captureUi, testMainLayer } from "../../test/lib/effect.ts";
 import { Cause, Effect, Exit } from "effect";
 import { HttpClientError } from "effect/http";
 import { Bapi } from "../../lib/bapi.ts";
@@ -31,12 +31,6 @@ import {
   runLogs,
   STOP,
 } from "./test-helpers.ts";
-
-/** The log output of a test, with ui output kept off the terminal. */
-const output = Effect.gen(function* () {
-  yield* captureUi;
-  return yield* captureLog;
-});
 
 const NOW = Date.UTC(2026, 10, 9, 15, 30, 0);
 /** A minute before {@link NOW}: event times in the tests are offsets from it. */
@@ -129,7 +123,7 @@ describe("logs --follow", () => {
     "prints the backfill oldest first, then polls from the lookback before the newest event_time",
     () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { exit, requestedUrl } = yield* runFollow({ json: true }, 2, {
           answers: [
             page([makeLog("log_2", T + 2_000), makeLog("log_1", T + 1_000)]),
@@ -154,7 +148,7 @@ describe("logs --follow", () => {
 
   it.effect("requests at the pinned API version with the resolved key", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { requests } = yield* runFollow({ json: true }, 1);
 
       for (const request of requests()) {
@@ -166,7 +160,7 @@ describe("logs --follow", () => {
 
   it.effect("waits the interval between polls, 2s by default", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { sleeps } = yield* runFollow({ json: true }, 2);
       expect(sleeps).toEqual([2_000, 2_000, 2_000]);
     }),
@@ -174,7 +168,7 @@ describe("logs --follow", () => {
 
   it.effect("honors --interval", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { sleeps } = yield* runFollow({ json: true, interval: 5_000 }, 1);
       expect(sleeps).toEqual([5_000, 5_000]);
     }),
@@ -182,7 +176,7 @@ describe("logs --follow", () => {
 
   it.effect("bounds only the backfill with --limit", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { requestedUrl } = yield* runFollow({ json: true, limit: 7 }, 1, {
         answers: [page([makeLog("log_1", T + 1_000)])],
       });
@@ -194,7 +188,7 @@ describe("logs --follow", () => {
 
   it.effect("dedupes the logs a poll returns again by ID", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { requestedUrl } = yield* runFollow({ json: true }, 2, {
         answers: [
           page([makeLog("log_b", T + 5_000), makeLog("log_a", T + 5_000)]),
@@ -217,7 +211,7 @@ describe("logs --follow", () => {
 
   it.effect("prints every log of a poll in chronological order", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* runFollow({ json: true }, 1, {
         answers: [
           page([makeLog("log_1", T + 1_000)]),
@@ -235,7 +229,7 @@ describe("logs --follow", () => {
 
   it.effect("keeps paging a poll while next_page_status is unknown", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { requests, requestedUrl } = yield* runFollow({ json: true }, 1, {
         answers: [
           page([makeLog("log_1", T + 1_000)]),
@@ -260,7 +254,7 @@ describe("logs --follow", () => {
 
   it.effect("follows from the end of the searched window when the backfill is empty", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { requestedUrl } = yield* runFollow({ json: true }, 1, {
         answers: [
           page([], { next_page_status: "false", searched_to: T + 9_000 }),
@@ -279,7 +273,7 @@ describe("logs --follow", () => {
     "anchors an empty backfill at the API's Date, not at searched_to, which runs 5 minutes ahead",
     () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         // A first page searches up to 5 minutes past the API's clock.
         const serverNow = NOW - 30_000;
         const { requestedUrl } = yield* runFollow({ json: true }, 1, {
@@ -304,7 +298,7 @@ describe("logs --follow", () => {
 
   it.effect("anchors an empty backfill at the local clock when the response has no Date", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { requestedUrl } = yield* runFollow({ json: true }, 1, {
         answers: [page([], { next_page_status: "false", searched_to: NOW + 5 * 60_000 }), page([])],
       });
@@ -317,7 +311,7 @@ describe("logs --follow", () => {
     "sends the time range and filters on the backfill and the event filters on every poll",
     () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { requestedUrl } = yield* runFollow(
           { json: true, since: 3_600_000, type: "user.created", user: "user_123" },
           1,
@@ -334,7 +328,7 @@ describe("logs --follow", () => {
 
   it.effect("prints a log that arrives late, inside the lookback window, once", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { requestedUrl } = yield* runFollow({ json: true }, 2, {
         answers: [
           page([makeLog("log_new", T + 20_000)]),
@@ -352,7 +346,7 @@ describe("logs --follow", () => {
 
   it.effect("doesn't refetch or reprint a log older than the lookback window", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { requestedUrl } = yield* runFollow({ json: true }, 1, {
         answers: [
           page([makeLog("log_2", T + 30_000), makeLog("log_1", T + 1_000)]),
@@ -368,7 +362,7 @@ describe("logs --follow", () => {
 
   it.effect("looks back no more than 5 minutes before the API's Date after a quiet stretch", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const lastLog = NOW - 60 * 60_000;
       const { requestedUrl } = yield* runFollow({ json: true, since: 2 * 60 * 60_000 }, 2, {
         answers: [
@@ -391,7 +385,7 @@ describe("logs --follow", () => {
     "keeps the 5-minute floor moving with the local clock when responses have no Date",
     () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const interval = 60_000;
         // Ctrl-C during the 11th sleep.
         const { requests, requestedUrl } = yield* runFollow({ json: true, interval }, 10, {
@@ -418,7 +412,7 @@ describe("logs --follow", () => {
 
   it.effect("still prints a log that arrives late after a quiet stretch, once", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { requestedUrl } = yield* runFollow({ json: true, since: 2 * 60 * 60_000 }, 2, {
         answers: [
           pageAt(NOW, [makeLog("log_old", NOW - 60 * 60_000)]),
@@ -437,7 +431,7 @@ describe("logs --follow", () => {
 
   it.effect("looks back from the newest log while it is within 5 minutes of the API's Date", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { requestedUrl } = yield* runFollow({ json: true }, 1, {
         answers: [pageAt(NOW, [makeLog("log_1", NOW - 4 * 60_000)]), pageAt(NOW, [])],
       });
@@ -450,7 +444,7 @@ describe("logs --follow", () => {
 
   it.effect("doesn't look back past the oldest log of a backfill --limit cut short", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { requestedUrl } = yield* runFollow({ json: true, limit: 2 }, 1, {
         answers: [
           page([makeLog("log_3", T + 5_000), makeLog("log_2", T + 4_000)], {
@@ -468,7 +462,7 @@ describe("logs --follow", () => {
 
   it.effect("doesn't look back past --since", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { requestedUrl } = yield* runFollow({ json: true, since: 5_000 }, 1, {
         answers: [page([makeLog("log_1", NOW - 1_000)])],
       });
@@ -479,7 +473,7 @@ describe("logs --follow", () => {
 
   it.effect("finishes a poll that hit the request cap before moving on", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       let calls = 0;
       const { sleeps, requestedUrl } = yield* runFollow({ json: true }, 2, {
         fallback: () => {
@@ -512,7 +506,7 @@ describe("logs --follow", () => {
 
   it.effect("prints the pages a poll fetched before Ctrl-C interrupted it", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { exit } = yield* runFollow({ json: true }, 5, {
         answers: [
           page([makeLog("log_1", T + 1_000)]),
@@ -528,7 +522,7 @@ describe("logs --follow", () => {
 
   it.effect("prints the backfill pages fetched before Ctrl-C interrupted it", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { exit } = yield* runFollow({ json: true, limit: 5 }, 5, {
         answers: [
           page([makeLog("log_2", T + 2_000), makeLog("log_1", T + 1_000)], {
@@ -548,7 +542,7 @@ describe("logs --follow", () => {
     "prints the pages a poll fetched before a later page failed, then exits with the error",
     () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { exit } = yield* runFollow({ json: true }, 1, {
           answers: [
             page([makeLog("log_1", T + 1_000)]),
@@ -569,7 +563,7 @@ describe("logs --follow", () => {
     "prints the pages a poll fetched before it repeated its cursor, then exits with the error",
     () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { exit } = yield* runFollow({ json: true }, 1, {
           answers: [
             page([makeLog("log_1", T + 1_000)]),
@@ -591,7 +585,7 @@ describe("logs --follow", () => {
 
   it.effect("gives up with the last error after 5 minutes of transient failures", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { exit, requests } = yield* runFollow({ json: true, interval: 5_000 }, 5, {
         answers: [page([])],
         fallback: () => apiError(503),
@@ -632,7 +626,7 @@ describe("logs --follow", () => {
 
   it.effect("restarts the 5 minutes after a successful request", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const failures = (count: number) => Array.from({ length: count }, () => apiError(503));
       // 13 failures wait 1+2+4+8+16+30*8 = 271s, short of the limit; then a success.
       const { exit } = yield* runFollow({ json: true, interval: 5_000 }, 2, {
@@ -653,7 +647,7 @@ describe("logs --follow", () => {
 
   it.effect("prints NDJSON: one log object per line", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const entry = makeLog("log_1", T + 1_000);
       yield* runFollow({ json: true }, 0, { answers: [page([entry, makeLog("log_0", T + 500)])] });
 
@@ -666,7 +660,7 @@ describe("logs --follow", () => {
 
   it.effect("prints NDJSON in agent mode without --json", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* runFollow({}, 0, { answers: [page([makeLog("log_1", T + 1_000)])], mode: "agent" });
 
       expect(printedIds(captured.out)).toEqual(["log_1"]);
@@ -675,7 +669,7 @@ describe("logs --follow", () => {
 
   it.effect("prints fixed-width lines under a header to stderr in human mode", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* runFollow({}, 0, {
         answers: [
           page([
@@ -715,7 +709,7 @@ describe("logs --follow", () => {
 
   it.effect("puts the PAYLOAD column last with --fields", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* runFollow({ type: "user.created", fields: "user_id" }, 0, {
         answers: [page([makeLog("log_1", NOW, { payload: { user_id: "user_123" } })])],
       });
@@ -728,7 +722,7 @@ describe("logs --follow", () => {
 
   it.effect("retries a transient failure with backoff and a warning, then keeps following", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       // An interval the backoff can't be mistaken for.
       const { sleeps } = yield* runFollow({ json: true, interval: 5_000 }, 1, {
         answers: [
@@ -753,7 +747,7 @@ describe("logs --follow", () => {
 
   it.effect("retries a failed backfill request too", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* runFollow({ json: true }, 0, {
         answers: [apiError(500), page([makeLog("log_1", T + 1_000)])],
       });
@@ -765,7 +759,7 @@ describe("logs --follow", () => {
 
   it.effect("waits out a 429's Retry-After", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { sleeps } = yield* runFollow({ json: true }, 1, {
         answers: [page([]), apiError(429, { "retry-after": "7" }), page([])],
       });
@@ -777,7 +771,7 @@ describe("logs --follow", () => {
 
   it.effect.each([401, 403, 400, 404])("exits with the API error on a %d", (status) =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { exit, requests } = yield* runFollow({ json: true }, 5, {
         answers: [page([makeLog("log_1", T + 1_000)]), apiError(status)],
       });
@@ -791,7 +785,7 @@ describe("logs --follow", () => {
 
   it.effect("exits with the API error when the backfill is unauthorized", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { exit } = yield* runFollow({ json: true }, 5, { answers: [apiError(401)] });
 
       expect(statusOf(exit)).toBe(401);
@@ -802,7 +796,7 @@ describe("logs --follow", () => {
 
   it.effect("stops when Ctrl-C lands during the interval", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { exit, requests } = yield* runFollow({ json: true }, 0, {
         answers: [page([makeLog("log_1", T + 1_000)])],
       });
@@ -814,7 +808,7 @@ describe("logs --follow", () => {
 
   it.effect("stops when Ctrl-C lands during an in-flight poll", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { exit } = yield* runFollow({ json: true }, 5, {
         answers: [page([makeLog("log_1", T + 1_000)]), STOP],
       });
@@ -827,7 +821,7 @@ describe("logs --follow", () => {
 
   it.effect("abandons the request in flight on Ctrl-C instead of waiting out its timeout", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { exit, requests, sleeps } = yield* runFollow({ json: true }, 5, {
         answers: [page([]), STOP],
       });
@@ -840,7 +834,7 @@ describe("logs --follow", () => {
 
   it.effect("leaves Ctrl-C to the CLI's handler, installing none of its own", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const before = process.listeners("SIGINT");
 
       const { exit } = yield* runFollow({ json: true }, 1, {
@@ -859,7 +853,7 @@ describe("logs --follow", () => {
     { label: "an array item", data: [[]] },
   ])("stops with a clean error when a poll's data holds $label", ({ data }) =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { exit, requests } = yield* runFollow({ json: true }, 5, {
         answers: [page([makeLog("log_1", T + 1_000)]), page(data)],
       });
@@ -873,7 +867,7 @@ describe("logs --follow", () => {
 
   it.effect("stops with an error when a poll repeats its cursor", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { exit } = yield* runFollow({ json: true }, 5, {
         answers: [
           page([]),
@@ -924,7 +918,7 @@ describe("logs --follow", () => {
     "rejects $label before resolving a key or calling the API",
     ({ options, message }) =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { exit, platform } = yield* runFollow({ json: true, ...options }, 0);
 
         expect(failureOf(exit)).toBeInstanceOf(UsageError);
@@ -935,7 +929,7 @@ describe("logs --follow", () => {
 
   it.effect("rejects --interval without --follow", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const platform = logsPlatform();
 
       const exit = yield* runLogs(

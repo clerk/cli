@@ -25,10 +25,8 @@ import {
   type AndroidDependencies,
   type AndroidScenario,
   failureMessage,
+  failure,
 } from "./test-helpers.ts";
-
-/** The error `effect` fails with. */
-const failure = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.flip(effect);
 
 function fixture(options: Parameters<typeof createAndroidFixture>[0] = {}) {
   const root = createAndroidFixture(options);

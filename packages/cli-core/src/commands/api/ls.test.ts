@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import { OPENAPI_SPEC_URLS } from "../../startup/constants.ts";
 import { apiPlatform, cachedCatalog, catalogCachePath, MINIMAL_SPEC } from "../../test/lib/api.ts";
-import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
+import { captureLogOnly, runCommand } from "../../test/lib/effect.ts";
 import { apiProgram } from "./api.ts";
 
 const LONG_PATH_SPEC = `
@@ -32,16 +32,10 @@ function runLs(
   return runCommand(apiProgram("ls", filter, options), platform.layer, "agent");
 }
 
-/** The `log.*` output of a test, with `ui.*` output kept off the terminal. */
-const output = Effect.gen(function* () {
-  yield* captureUi;
-  return yield* captureLog;
-});
-
 describe("api ls", () => {
   it.effect("prints all endpoints in table format", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const exit = yield* runLs(undefined);
 
       expect(exit).toEqual(Exit.succeed("success"));
@@ -57,7 +51,7 @@ describe("api ls", () => {
 
   it.effect("filters endpoints by keyword", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* runLs("organizations");
 
       expect(captured.out).toContain("/organizations");
@@ -67,7 +61,7 @@ describe("api ls", () => {
 
   it.effect("shows message when no matches", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* runLs("zzzzz");
 
       expect(captured.out).toBe("");
@@ -77,7 +71,7 @@ describe("api ls", () => {
 
   it.effect("uses platform catalog when --platform set", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* runLs(
         undefined,
         { platform: true },
@@ -90,7 +84,7 @@ describe("api ls", () => {
 
   it.effect("a corrupt cache is a miss: the catalog is fetched again", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const platform = apiPlatform({
         files: { [catalogCachePath()]: "{not json" },
         respond: () => new Response(MINIMAL_SPEC),
@@ -106,7 +100,7 @@ describe("api ls", () => {
 
   it.effect("long path (>=50 chars) is separated from summary by at least two spaces", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const longPath = "/organizations/{organization_id}/memberships/{user_id}";
 
       yield* runLs(undefined, {}, cachedCatalog(LONG_PATH_SPEC));
@@ -270,7 +264,7 @@ describe("api ls <path> shows request body fields", () => {
     "prints Backend body fields with types and required markers ($mode mode)",
     ({ mode }) =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { platform, run } = runLsFetching("/users", { mode });
         expect(yield* run).toEqual(Exit.succeed("success"));
 
@@ -291,7 +285,7 @@ describe("api ls <path> shows request body fields", () => {
 
   it.effect("leaves endpoints without a body as a single row", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* runLsFetching("/users").run;
 
       const out = lines(captured.out);
@@ -304,7 +298,7 @@ describe("api ls <path> shows request body fields", () => {
 
   it.effect("keyword filters list rows only, without body fields", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* runLsFetching("users").run;
 
       expect(captured.out).toContain("Create a new user");
@@ -314,7 +308,7 @@ describe("api ls <path> shows request body fields", () => {
 
   it.effect("accepts a /v1-prefixed path", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* runLsFetching("/v1/users").run;
 
       expect(lines(captured.out)).toContain("Body (application/json, required):");
@@ -323,7 +317,7 @@ describe("api ls <path> shows request body fields", () => {
 
   it.effect("refetches a fresh catalog cached before body fields were kept", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const legacy = {
         endpoints: [
           {
@@ -351,7 +345,7 @@ describe("api ls <path> shows request body fields", () => {
 
   it.effect("marks a body that declares no fields", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* runLsFetching("/users/{user_id}/logout").run;
 
       const out = lines(captured.out);
@@ -363,7 +357,7 @@ describe("api ls <path> shows request body fields", () => {
 
   it.effect("describes the items of an array body", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       yield* runLsFetching("/invitations/bulk").run;
 
       const out = lines(captured.out);
@@ -379,7 +373,7 @@ describe("api ls <path> shows request body fields", () => {
 
   it.effect("prints Platform body fields resolved through $ref and allOf", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const path = "/platform/applications/{applicationID}/instances/{envOrInsID}/oauth_resources";
       const { platform, run } = runLsFetching(path, { platform: true });
       yield* run;

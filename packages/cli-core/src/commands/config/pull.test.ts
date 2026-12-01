@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
-import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
+import { captureLogAndUi, runCommand } from "../../test/lib/effect.ts";
 import {
   reportedFailureOf,
   fakePlatform,
@@ -107,13 +107,6 @@ const runPull = Effect.fn("runPull")(function* (
   return { exit, files: platform.files, requests: platform.requests };
 });
 
-/** The `log.*` and `ui.*` output of a test. */
-const output = Effect.gen(function* () {
-  const uiCapture = yield* captureUi;
-  const captured = yield* captureLog;
-  return { captured, uiCapture };
-});
-
 const requestLines = (requests: ReadonlyArray<RecordedRequest>) =>
   requests.map((r) => `${r.method} ${r.url}`);
 
@@ -121,7 +114,7 @@ describe("config pull (Effect)", () => {
   describe("linked project", () => {
     it.effect("prints the config JSON to stdout", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         const { exit, requests } = yield* runPull({}, { profiles: { [CWD]: devProfile } });
 
         expect(Exit.isSuccess(exit)).toBe(true);
@@ -134,7 +127,7 @@ describe("config pull (Effect)", () => {
 
     it.effect("frames the run and shows the target in the spinner", () =>
       Effect.gen(function* () {
-        const { uiCapture } = yield* output;
+        const { uiCapture } = yield* captureLogAndUi;
         yield* runPull({}, { profiles: { [CWD]: { ...devProfile, appName: "My SaaS App" } } });
 
         expect(uiCapture.out).toContain("Pulling configuration");
@@ -144,7 +137,7 @@ describe("config pull (Effect)", () => {
 
     it.effect("--instance prod targets the production instance", () =>
       Effect.gen(function* () {
-        const { uiCapture } = yield* output;
+        const { uiCapture } = yield* captureLogAndUi;
         const { requests } = yield* runPull(
           { instance: "prod" },
           {
@@ -164,7 +157,7 @@ describe("config pull (Effect)", () => {
 
     it.effect("--instance with a literal ID passes through", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { requests } = yield* runPull(
           { instance: "ins_custom_123" },
           { profiles: { [CWD]: devProfile } },
@@ -176,7 +169,7 @@ describe("config pull (Effect)", () => {
 
     it.effect("--keys become repeated query params, split on commas and trimmed", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { requests } = yield* runPull(
           { keys: ["session, auth_email", "sign_up"] },
           { profiles: { [CWD]: devProfile } },
@@ -192,7 +185,7 @@ describe("config pull (Effect)", () => {
 
     it.effect("--output writes the config to a file instead of stdout", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         const { files } = yield* runPull(
           { output: "/out/config.json" },
           { profiles: { [CWD]: devProfile } },
@@ -206,7 +199,7 @@ describe("config pull (Effect)", () => {
 
     it.effect("an unwritable --output fails with the system error", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit } = yield* runPull(
           { output: "/out/config.json" },
           { profiles: { [CWD]: devProfile }, unwritable: ["/out/config.json"] },
@@ -218,7 +211,7 @@ describe("config pull (Effect)", () => {
 
     it.effect("an API error fails with the fetch context", () =>
       Effect.gen(function* () {
-        const { uiCapture } = yield* output;
+        const { uiCapture } = yield* captureLogAndUi;
         const { exit } = yield* runPull(
           {},
           {
@@ -237,7 +230,7 @@ describe("config pull (Effect)", () => {
 
     it.effect("errors when the linked profile has no production instance", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit } = yield* runPull({ instance: "prod" }, { profiles: { [CWD]: devProfile } });
 
         expect(reportedFailureOf(exit)).toMatchObject({
@@ -249,7 +242,7 @@ describe("config pull (Effect)", () => {
 
     it.effect("errors when not authenticated", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit } = yield* runPull({}, { profiles: { [CWD]: devProfile }, apiKey: false });
 
         expect(reportedFailureOf(exit)).toMatchObject({
@@ -260,7 +253,7 @@ describe("config pull (Effect)", () => {
 
     it.effect("agent mode prints the JSON with no frame or spinner", () =>
       Effect.gen(function* () {
-        const { captured, uiCapture } = yield* output;
+        const { captured, uiCapture } = yield* captureLogAndUi;
         yield* runPull({}, { profiles: { [CWD]: devProfile }, mode: "agent" });
 
         expect(captured.out).toBe(JSON.stringify(CONFIG, null, 2));
@@ -271,7 +264,7 @@ describe("config pull (Effect)", () => {
 
   it.effect("--app works without a linked profile", () =>
     Effect.gen(function* () {
-      const { captured } = yield* output;
+      const { captured } = yield* captureLogAndUi;
       const { requests } = yield* runPull({ app: "app_1" });
 
       expect(captured.out).toBe(JSON.stringify(CONFIG, null, 2));
@@ -284,7 +277,7 @@ describe("config pull (Effect)", () => {
 
   it.effect("errors when no profile is linked and no secret key is on disk", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogAndUi;
       const { exit } = yield* runPull();
 
       expect(reportedFailureOf(exit)).toMatchObject({
@@ -299,7 +292,7 @@ describe("config pull (Effect)", () => {
 
     it.effect("prints the BAPI envelope of the readable groups without an account", () =>
       Effect.gen(function* () {
-        const { captured, uiCapture } = yield* output;
+        const { captured, uiCapture } = yield* captureLogAndUi;
         const { requests } = yield* runPull({}, { envFile, apiKey: false });
 
         expect(captured.out).toBe(JSON.stringify(KEYLESS_ENVELOPE, null, 2));
@@ -317,7 +310,7 @@ describe("config pull (Effect)", () => {
 
     it.effect("--keys reads only the named groups", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         const { requests } = yield* runPull({ keys: ["protect", "instance"] }, { envFile });
 
         expect(captured.out).toBe(
@@ -336,7 +329,7 @@ describe("config pull (Effect)", () => {
 
     it.effect("warns that a write-only group cannot be read and omits it", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         const { requests } = yield* runPull({ keys: ["restrictions"] }, { envFile });
 
         expect(captured.out).toBe("{}");
@@ -349,7 +342,7 @@ describe("config pull (Effect)", () => {
 
     it.effect("rejects keys that are not keyless groups", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit, requests } = yield* runPull({ keys: ["session"] }, { envFile });
 
         expect(reportedFailureOf(exit)).toMatchObject({
@@ -370,7 +363,7 @@ describe("config pull (Effect)", () => {
 
     it.effect("a claimed application says what the secret key left out", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         yield* runPull({}, { envFile, respond: claimed });
 
         expect(captured.err).toContain(
@@ -382,7 +375,7 @@ describe("config pull (Effect)", () => {
 
     it.effect("an unclaimed application says nothing extra", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         yield* runPull({}, { envFile });
 
         expect(captured.err).not.toContain("belongs to a Clerk account");
@@ -392,7 +385,7 @@ describe("config pull (Effect)", () => {
     // `--keys` names the groups, so "only reads" them is no news.
     it.effect("--keys of a claimed application says nothing extra", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         yield* runPull({ keys: ["protect"] }, { envFile, respond: claimed });
 
         expect(captured.err).not.toContain("belongs to a Clerk account");
@@ -401,7 +394,7 @@ describe("config pull (Effect)", () => {
 
     it.effect("an unknown key on a claimed application is worded for the account", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit } = yield* runPull({ keys: ["session"] }, { envFile, respond: claimed });
 
         const { message } = reportedFailureOf(exit) as { message: string };
@@ -412,7 +405,7 @@ describe("config pull (Effect)", () => {
 
     it.effect("a BAPI error names the group being fetched", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit } = yield* runPull(
           {},
           { envFile, respond: () => new Response('{"errors":[]}', { status: 500 }) },
@@ -427,7 +420,7 @@ describe("config pull (Effect)", () => {
 
     it.effect("says the keyless view covers less when an account is available", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         yield* runPull({}, { envFile });
 
         expect(captured.err).toContain("This directory isn't linked to an application");
@@ -436,7 +429,7 @@ describe("config pull (Effect)", () => {
 
     it.effect("--output writes the envelope to a file", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { files } = yield* runPull({ output: "/out/config.json" }, { envFile });
 
         expect(files["/out/config.json"]).toBe(JSON.stringify(KEYLESS_ENVELOPE, null, 2) + "\n");

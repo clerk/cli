@@ -15,7 +15,7 @@ import { dirname, join } from "node:path";
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option, PlatformError } from "effect";
 import { fakeEnvironment, inMemoryFileSystem } from "../test/lib/platform.ts";
-import { captureLog, withLogLevel } from "../test/lib/effect.ts";
+import { captureDebugLog } from "../test/lib/effect.ts";
 import { fakeHostCapability } from "../test/lib/host-capability.ts";
 import { readConfig, setProfile, writeConfig } from "../startup/config.ts";
 import { CliConfig } from "./config.ts";
@@ -89,12 +89,6 @@ const flags = Effect.gen(function* () {
   };
 });
 
-/** The `log.*` output of a test, at debug level. */
-const debugOutput = Effect.gen(function* () {
-  yield* withLogLevel("debug");
-  return yield* captureLog;
-});
-
 /**
  * A real temporary config directory, removed when the scope closes. The
  * legacy reader and writer find it through `CLERK_CONFIG_DIR` (stubbed for
@@ -163,7 +157,7 @@ describe("CliConfig", () => {
 
   it.effect("logs the config read", () =>
     Effect.gen(function* () {
-      const captured = yield* debugOutput;
+      const captured = yield* captureDebugLog;
       yield* run(inMemoryFileSystem({}), read);
 
       expect(captured.err).toContain(`config: reading ${CONFIG_PATH}`);
@@ -231,7 +225,7 @@ describe("CliConfig", () => {
 
   it.effect("writes pretty JSON with a trailing newline, logged under --verbose", () =>
     Effect.gen(function* () {
-      const captured = yield* debugOutput;
+      const captured = yield* captureDebugLog;
       const files: Record<string, string> = {};
 
       yield* run(

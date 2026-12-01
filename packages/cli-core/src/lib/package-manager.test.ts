@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import { runCommand } from "../test/lib/effect.ts";
-import { fakePlatform, type FakePlatformOptions } from "../test/lib/platform.ts";
+import { fakePlatform, type FakePlatformOptions, valueOf } from "../test/lib/platform.ts";
 import { isNonEmpty } from "./helpers/arrays.ts";
 import {
   KNOWN_RUNNERS,
@@ -33,11 +33,6 @@ const withPackageManagers = Effect.fn("withPackageManagers")(function* <A, E>(
   const exit = yield* runCommand(Effect.flatMap(PackageManagers, use), platform.layer, "human");
   return { exit, platform };
 });
-
-const valueOf = <A, E>(exit: Exit.Exit<A, E>) => {
-  if (!Exit.isSuccess(exit)) throw new Error(`expected success, got ${String(exit.cause)}`);
-  return exit.value;
-};
 
 describe("PackageManagers", () => {
   describe("detect", () => {

@@ -14,7 +14,7 @@ import type { Application } from "../../lib/plapi.ts";
 import { currentTelemetryStage, startCommandTelemetry } from "../../startup/telemetry.ts";
 import { PASTE_REDIRECT_PROMPT } from "../../commands/auth/login.ts";
 import { type InitOptions, initProgram } from "../../commands/init/init.ts";
-import { runCommand } from "./effect.ts";
+import { captureLog, runCommand } from "./effect.ts";
 import {
   failureOf,
   fakePlatform,
@@ -284,6 +284,24 @@ export const runInit = Effect.fn("runInit")(function* (
     prompted: platform.prompted,
   };
 });
+
+/**
+ * A fresh in-memory project to run `clerk init` in, with `log.*` output
+ * captured. `run` runs in agent mode with `defaults`, which a test's own
+ * scenario overrides.
+ */
+export const initProject = (defaults: InitScenario = {}) =>
+  Effect.gen(function* () {
+    const captured = yield* captureLog;
+    const world = makeInitWorld();
+    return {
+      captured,
+      world,
+      run: (options: InitOptions = {}, scenario: InitScenario = {}) =>
+        runInit(world, options, { mode: "agent", ...defaults, ...scenario }),
+      err: () => Bun.stripANSI(captured.err),
+    };
+  });
 
 /**
  * The spawned commands, as command lines.

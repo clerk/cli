@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
+import { captureLog, captureLogOnly, captureUi, runCommand } from "../../test/lib/effect.ts";
 import {
   fakePlatform,
   jsonResponse,
@@ -11,12 +11,6 @@ import {
 } from "../../test/lib/platform.ts";
 import type { Application } from "../../lib/plapi.ts";
 import { appsCreateProgram } from "./create.ts";
-
-/** The log output of a test, with ui output kept off the terminal. */
-const output = Effect.gen(function* () {
-  yield* captureUi;
-  return yield* captureLog;
-});
 
 const mockApp: Application = {
   application_id: "app_abc123",
@@ -81,7 +75,7 @@ function runCreate(
 describe("apps create (Effect)", () => {
   it.effect("creates the application, then fetches it", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { requests } = yield* runCreate("My SaaS App", {});
 
       expect(requests).toEqual([
@@ -94,7 +88,7 @@ describe("apps create (Effect)", () => {
   describe("human output", () => {
     it.effect("shows created app name and id", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runCreate("My SaaS App", {});
 
         expect(captured.err).toContain("Created");
@@ -105,7 +99,7 @@ describe("apps create (Effect)", () => {
 
     it.effect("falls back to app id when name is absent", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runCreate(
           "Some Name",
           {},
@@ -157,7 +151,7 @@ describe("apps create (Effect)", () => {
   describe("JSON output", () => {
     it.effect("outputs JSON when --json flag is set", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runCreate("My SaaS App", { json: true });
 
         const parsed = JSON.parse(captured.out);
@@ -169,7 +163,7 @@ describe("apps create (Effect)", () => {
 
     it.effect("outputs JSON in agent mode", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runCreate("My SaaS App", {}, { mode: "agent" });
 
         const parsed = JSON.parse(captured.out);
@@ -191,7 +185,7 @@ describe("apps create (Effect)", () => {
 
     it.effect("strips secret_key from JSON", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runCreate("My SaaS App", { json: true });
 
         const parsed = JSON.parse(captured.out);
@@ -214,7 +208,7 @@ describe("apps create (Effect)", () => {
   describe("error handling", () => {
     it.effect("propagates a create failure with its context, without fetching", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { exit, requests } = yield* runCreate(
           "Bad App",
           {},

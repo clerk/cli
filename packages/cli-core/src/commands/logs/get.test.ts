@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { captureLog, captureUi } from "../../test/lib/effect.ts";
+import { captureLog, captureLogOnly, captureUi } from "../../test/lib/effect.ts";
 import { Effect, Exit } from "effect";
 import { BapiRequestError, BapiResponseError, LogsError, UsageError } from "../../lib/errors.ts";
 import { EXIT_CODE } from "../../startup/errors.ts";
@@ -16,13 +16,8 @@ import {
   page,
   plain,
   runLogs,
+  messageOf,
 } from "./test-helpers.ts";
-
-/** The log output of a test, with ui output kept off the terminal. */
-const output = Effect.gen(function* () {
-  yield* captureUi;
-  return yield* captureLog;
-});
 
 const GROUP_ID = "sua_2xYzAbC123";
 const STARTED_AT = Date.UTC(2026, 10, 9, 15, 30, 0);
@@ -67,8 +62,6 @@ function setup(answers: Answer[] = [], platformOptions: LogsPlatformOptions = {}
   ) => runLogs(logsGetProgram(id, { cwd: LOGS_CWD, ...options }), platform, mode);
   return { platform, run, requestedUrl: platform.requestedUrl, requests: platform.logsRequests };
 }
-
-const messageOf = (exit: Exit.Exit<unknown, unknown>) => reportedFailureOf(exit).message;
 
 describe("parseLogLookup", () => {
   it.each<[string, "sign_in" | "sign_up"]>([
@@ -129,7 +122,7 @@ describe("logs get", () => {
     "requests the group's events with the pinned API version, the default limit and no started_at",
     () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { run, requests, requestedUrl } = setup();
 
         yield* run(GROUP_ID, { json: true });
@@ -146,7 +139,7 @@ describe("logs get", () => {
 
   it.effect("resolves the secret key from the targeting options", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, requests } = setup([], {
         env: { CLERK_SECRET_KEY: "" },
         apps: { app_1: [DEV_INSTANCE, PROD_INSTANCE] },
@@ -160,7 +153,7 @@ describe("logs get", () => {
 
   it.effect("prefers --secret-key over the other targeting options", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, requests } = setup();
 
       yield* run(GROUP_ID, { json: true, secretKey: "sk_test_x", app: "app_1", instance: "prod" });
@@ -183,7 +176,7 @@ describe("logs get", () => {
 
   it.effect("passes --limit and --cursor (as starting_after) through", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, requestedUrl } = setup();
 
       yield* run(GROUP_ID, { json: true, limit: 10, cursor: "cur_events" });
@@ -197,7 +190,7 @@ describe("logs get", () => {
 
   it.effect("sends the event filters", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, requestedUrl } = setup();
 
       yield* run(GROUP_ID, {
@@ -221,7 +214,7 @@ describe("logs get", () => {
 
   it.effect("rejects invalid filters before resolving a key or calling the API", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, platform } = setup();
 
       const exit = yield* run(GROUP_ID, { user: "user_1", actor: "user_2" });
@@ -233,7 +226,7 @@ describe("logs get", () => {
 
   it.effect("rejects a log ID as not supported yet, before any request", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, platform } = setup();
 
       const exit = yield* run("019d8e31-a1bc-7e07-9347-0fd20b25c475", { json: true });
@@ -250,7 +243,7 @@ describe("logs get", () => {
 
   it.effect("rejects an invalid ID before any request", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, platform } = setup();
 
       const exit = yield* run("user_123", { json: true });
@@ -262,7 +255,7 @@ describe("logs get", () => {
 
   it.effect("turns a 404 into a log-group-not-found error naming the targeted instance", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run } = setup([notFound()], {
         env: { CLERK_SECRET_KEY: "" },
         apps: { app_1: [DEV_INSTANCE] },
@@ -284,7 +277,7 @@ describe("logs get", () => {
 
   it.effect("names the linked application on a 404", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run } = setup([notFound()], {
         env: { CLERK_SECRET_KEY: "" },
         profiles: { [LOGS_CWD]: LINKED_PROFILE },
@@ -304,7 +297,7 @@ describe("logs get", () => {
 
   it.effect("names the secret key's instance on a 404 when --secret-key picked it", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run } = setup([notFound()]);
 
       const exit = yield* run(GROUP_ID, { json: true, secretKey: "sk_test_x" });
@@ -317,7 +310,7 @@ describe("logs get", () => {
 
   it.effect("names the secret key's instance on a 404 when CLERK_SECRET_KEY picked it", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, platform } = setup([notFound()], {
         env: { CLERK_SECRET_KEY: "sk_test_env" },
         apps: { app_linked: [DEV_INSTANCE] },
@@ -334,7 +327,7 @@ describe("logs get", () => {
 
   it.effect("passes other API errors through", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run } = setup([apiError(422, {}, "bad")]);
 
       const exit = yield* run(GROUP_ID, { json: true });
@@ -348,7 +341,7 @@ describe("logs get", () => {
 
   it.effect("rejects a body without a data array", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run } = setup([body({ cursor: {} })]);
 
       const exit = yield* run(GROUP_ID, { json: true });
@@ -360,7 +353,7 @@ describe("logs get", () => {
 
   it.effect("prints a { data, cursor } envelope with a null next on the last page", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setup();
 
       yield* run(GROUP_ID, { json: true });
@@ -374,7 +367,7 @@ describe("logs get", () => {
 
   it.effect("prints the next cursor when the group has more logs", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setup([
         page([makeLog("log_1")], { next_page_status: "true", starting_after: "cur_next" }),
       ]);
@@ -387,7 +380,7 @@ describe("logs get", () => {
 
   it.effect("makes one request even when the group has more logs", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, requests } = setup([
         page([makeLog("log_1")], { next_page_status: "true", starting_after: "cur_next" }),
       ]);
@@ -400,7 +393,7 @@ describe("logs get", () => {
 
   it.effect("outputs JSON in agent mode", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setup();
 
       yield* run(GROUP_ID, {}, "agent");
@@ -460,7 +453,7 @@ describe("logs get", () => {
     { label: "the group has more logs", options: {}, status: "true", shown: false },
   ])("shows the subject ($shown) when $label", ({ options, status, shown }) =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setup([
         page([makeLog("log_1"), makeLog("log_2", { subject: "user_123" })], {
           next_page_status: status,
@@ -476,7 +469,7 @@ describe("logs get", () => {
 
   it.effect("adds a PAYLOAD column with the requested fields when --fields is set", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setup([
         page([makeLog("log_1", { payload: { sign_up_id: GROUP_ID } })], {
           next_page_status: "false",
@@ -493,7 +486,7 @@ describe("logs get", () => {
 
   it.effect("takes the group type from the ID prefix when no log is returned", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setup([page([], { next_page_status: "false" })]);
 
       yield* run("sia_abc");

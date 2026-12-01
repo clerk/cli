@@ -1,4 +1,5 @@
 import { describe, expect, it, test } from "@effect/vitest";
+import { appleOAuthSchema, basicOAuthSchema, oauthSchema } from "./test-helpers.ts";
 import { Effect } from "effect";
 import { captureLog, runCommand } from "../../test/lib/effect.ts";
 import { fakePlatform } from "../../test/lib/platform.ts";
@@ -14,41 +15,6 @@ import {
   type OAuthProviderDescriptor,
 } from "./providers.ts";
 import type { IOSApplication, InstanceConfigSchema } from "../../lib/plapi.ts";
-
-const oauthSchema = (properties: Record<string, unknown>) => ({
-  type: "object",
-  description: "OAuth SSO connection configuration",
-  properties: {
-    enabled: { type: "boolean", default: false },
-    authenticatable: { type: "boolean", default: true },
-    block_email_subaddresses: { type: "boolean", default: false },
-    ...properties,
-  },
-});
-
-const basicOAuthSchema = oauthSchema({
-  client_id: { type: "string", description: "OAuth client ID" },
-  client_secret: {
-    type: "string",
-    description: "OAuth client secret",
-    "x-clerk-sensitive": true,
-  },
-});
-
-const appleOAuthSchema = oauthSchema({
-  client_id: { type: "string", description: "Apple Services ID" },
-  client_secret: {
-    type: "string",
-    description: "Apple Private Key",
-    "x-clerk-sensitive": true,
-  },
-  key_id: { type: "string", description: "Apple Key ID" },
-  team_id: { type: "string", description: "Apple Team ID" },
-  bundle_id: {
-    type: "string",
-    description: "iOS app Bundle ID for native Sign in with Apple",
-  },
-});
 
 const schemaResponse = (properties: Record<string, unknown>): InstanceConfigSchema => ({
   $schema: "https://json-schema.org/draft/2020-12/schema",

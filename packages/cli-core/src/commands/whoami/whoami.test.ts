@@ -2,13 +2,14 @@ import { describe, expect, it } from "@effect/vitest";
 import { Cause, Effect, Exit } from "effect";
 import type { Profile } from "../../startup/config.ts";
 import { ERROR_CODE } from "../../startup/errors.ts";
-import { captureLog, captureUi, runCommand, withLogLevel } from "../../test/lib/effect.ts";
+import { captureLogOnly, runCommand, withLogLevel } from "../../test/lib/effect.ts";
 import {
   asApiFailure,
   fakePlatform,
   jsonResponse,
   notARepo,
   type RecordedRequest,
+  pathOf,
   reportedFailureOf,
   SESSION_KEYCHAIN_KEY,
   storedSession,
@@ -32,8 +33,6 @@ const KEYLESS_ENV_LOCAL =
 
 /** A publishable key whose Frontend API host is `keyless-app.clerk.accounts.dev`. */
 const PK_FOR_KEYLESS_APP = `pk_test_${Buffer.from("keyless-app.clerk.accounts.dev$").toString("base64")}`;
-
-const pathOf = (request: RecordedRequest) => new URL(request.url).pathname;
 
 interface RunOptions {
   /** Whether a valid OAuth session is stored. */
@@ -99,17 +98,11 @@ const runWhoami = Effect.fn("runWhoami")(function* (
   return { exit, requests: platform.requests.map((r) => `${r.method} ${pathOf(r)}`) };
 });
 
-/** The `log.*` output of a test, with `ui.*` output kept off the terminal. */
-const output = Effect.gen(function* () {
-  yield* captureUi;
-  return yield* captureLog;
-});
-
 describe("whoami (Effect)", () => {
   describe("signed in", () => {
     it.effect("prints only the email on stdout, with the unlinked next steps", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runWhoami({}, { signedIn: true });
 
         expect(captured.out.trim()).toBe("alice@example.com");
@@ -121,7 +114,7 @@ describe("whoami (Effect)", () => {
     // OIDC only returns `email` under the `email` scope.
     it.effect("prints the user ID when the userinfo response has no email", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runWhoami(
           {},
           { signedIn: true, respond: (request) => noEmailUserInfo(request) ?? respondOk(request) },
@@ -133,7 +126,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("names the linked application on stderr", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runWhoami({}, { signedIn: true, profiles: { [CWD]: linkedProfile } });
 
         expect(captured.out.trim()).toBe("alice@example.com");
@@ -145,7 +138,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("falls back to the app ID when the profile has no name", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runWhoami(
           {},
           { signedIn: true, profiles: { [CWD]: { ...linkedProfile, appName: undefined } } },
@@ -159,7 +152,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("a config file that can't be parsed reads as unlinked", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { exit } = yield* runWhoami({}, { signedIn: true, configFile: "{not json" });
 
         expect(exit._tag).toBe("Success");
@@ -170,7 +163,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("warns when unlinked and the project holds a secret key", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runWhoami(
           {},
           { signedIn: true, project: { ".env.local": "CLERK_SECRET_KEY=sk_test_xxx\n" } },
@@ -184,7 +177,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("warns when linked but an exported CLERK_SECRET_KEY overrides the profile", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runWhoami(
           {},
           {
@@ -202,7 +195,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("a linked directory's env files don't trigger the override warning", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runWhoami(
           {},
           {
@@ -219,7 +212,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("a rejected access token reports an expired session", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { exit } = yield* runWhoami(
           {},
           {
@@ -242,7 +235,7 @@ describe("whoami (Effect)", () => {
   describe("--json and agent mode", () => {
     it.effect("emits the linked details and no human output", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runWhoami({ json: true }, { signedIn: true, profiles: { [CWD]: linkedProfile } });
 
         expect(JSON.parse(captured.out)).toEqual({
@@ -264,7 +257,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("sets linked to null when not linked", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runWhoami({ json: true }, { signedIn: true });
 
         expect(JSON.parse(captured.out)).toEqual({
@@ -278,7 +271,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("leaves email out when the userinfo response has none", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runWhoami(
           { json: true },
           { signedIn: true, respond: (request) => noEmailUserInfo(request) ?? respondOk(request) },
@@ -294,7 +287,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("normalizes missing optional fields to null", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runWhoami(
           { json: true },
           {
@@ -318,7 +311,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("reports the override source when linked but overridden", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runWhoami(
           { json: true },
           {
@@ -334,7 +327,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("agent mode emits JSON without --json", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runWhoami({}, { signedIn: true, profiles: { [CWD]: linkedProfile }, mode: "agent" });
 
         const payload = JSON.parse(captured.out);
@@ -348,7 +341,7 @@ describe("whoami (Effect)", () => {
   describe("signed out", () => {
     it.effect("no credentials and no keyless keys reports not logged in", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { exit, requests } = yield* runWhoami();
 
         const error = reportedFailureOf(exit);
@@ -361,7 +354,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("stored credentials that aren't a session report an expired session", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { exit } = yield* runWhoami({}, { stored: "legacy-raw-token" });
 
         expect(reportedFailureOf(exit).message).toMatch(/Session expired/);
@@ -381,7 +374,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("reports the keyless instance when there is no account at all", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runWhoami({ json: true }, { project: keylessProject });
 
         expect(JSON.parse(captured.out)).toEqual({
@@ -396,7 +389,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("reads the keys an SDK minted for itself", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runWhoami(
           { json: true },
           {
@@ -419,7 +412,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("authenticates the instance lookup with the local secret key", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const platform = fakePlatform({
           env: { CLERK_BACKEND_API_URL: BAPI_URL, CLERK_CONFIG_DIR: CONFIG_DIR },
           files: { [`${CWD}/.env.local`]: KEYLESS_ENV_LOCAL },
@@ -436,7 +429,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("a matching key pair is not flagged", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runWhoami(
           { json: true },
           {
@@ -455,7 +448,7 @@ describe("whoami (Effect)", () => {
       "warns and flags the payload when the publishable key belongs to a different app",
       () =>
         Effect.gen(function* () {
-          const captured = yield* output;
+          const captured = yield* captureLogOnly;
           const otherApp = `pk_test_${Buffer.from("other-app.clerk.accounts.dev$").toString("base64")}`;
           yield* runWhoami(
             { json: true },
@@ -473,7 +466,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("a failed pairing check doesn't block reporting the identity", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runWhoami(
           { json: true },
           {
@@ -496,7 +489,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("a /v1/domains body it can't read doesn't block reporting the identity", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* withLogLevel("debug");
         yield* runWhoami(
           { json: true },
@@ -526,7 +519,7 @@ describe("whoami (Effect)", () => {
       ["a body that isn't JSON names nothing", "oops", { instanceId: null, environmentType: null }],
     ])("/v1/instance: %s", ([, body, expected]) =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runWhoami(
           { json: true },
           {
@@ -546,7 +539,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("a null /v1/instance body fails reading it", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { exit } = yield* runWhoami(
           { json: true },
           {
@@ -563,7 +556,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("no pairing check runs without a local publishable key", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { requests } = yield* runWhoami(
           { json: true },
           { project: { ".env.local": "CLERK_SECRET_KEY=sk_test_keyless\n" } },
@@ -579,7 +572,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("a rejected secret key names the key's source", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { exit } = yield* runWhoami(
           { json: true },
           {
@@ -600,7 +593,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("falls back to keyless when the stored session can no longer be refreshed", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { requests } = yield* runWhoami(
           { json: true },
           {
@@ -628,7 +621,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("an unrefreshable session with no keyless keys reports an expired session", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { exit } = yield* runWhoami(
           {},
           {
@@ -651,7 +644,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("human output names the instance and where its key came from", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runWhoami({}, { project: keylessProject });
 
         expect(captured.out.trim()).toBe("ins_keyless_1");
@@ -663,7 +656,7 @@ describe("whoami (Effect)", () => {
 
     it.effect("a linked directory never takes the keyless path", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { exit } = yield* runWhoami(
           {},
           { profiles: { [CWD]: linkedProfile }, project: keylessProject },

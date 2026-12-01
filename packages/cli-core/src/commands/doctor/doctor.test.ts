@@ -4,7 +4,7 @@ import { Effect, Exit } from "effect";
 import type { Profile } from "../../startup/config.ts";
 import { ERROR_CODE } from "../../startup/errors.ts";
 import { toFailure } from "../../lib/errors.ts";
-import { captureLog, captureUi, type CapturedOutput, runCommand } from "../../test/lib/effect.ts";
+import { captureLogAndUi, type CapturedOutput, runCommand } from "../../test/lib/effect.ts";
 import {
   failureOf,
   fakePlatform,
@@ -97,19 +97,12 @@ const reportedFailureOf = (exit: Exit.Exit<unknown, unknown>) => {
   return { message: error.message, code: error.kind === "cli" ? error.code : undefined };
 };
 
-/** The `ui.*` and `log.*` output of a test. */
-const output = Effect.gen(function* () {
-  const uiCapture = yield* captureUi;
-  const captured = yield* captureLog;
-  return { captured, uiCapture };
-});
-
 const jsonResults = (captured: CapturedOutput) => JSON.parse(captured.out) as CheckResult[];
 
 describe("doctor", () => {
   it.effect("a run with no failing check succeeds and closes the frame as passing", () =>
     Effect.gen(function* () {
-      const { captured, uiCapture } = yield* output;
+      const { captured, uiCapture } = yield* captureLogAndUi;
       const { exit } = yield* runDoctor();
 
       expect(exit).toStrictEqual(Exit.succeed(undefined));
@@ -121,7 +114,7 @@ describe("doctor", () => {
 
   it.effect("a check that found a problem fails with doctor_failed", () =>
     Effect.gen(function* () {
-      const { captured, uiCapture } = yield* output;
+      const { captured, uiCapture } = yield* captureLogAndUi;
       const { exit } = yield* runDoctor({}, { files: { [CONFIG_PATH]: "{}" }, project: {} });
 
       expect(reportedFailureOf(exit)).toStrictEqual({
@@ -137,7 +130,7 @@ describe("doctor", () => {
 
   it.effect("a crashed check is named on screen and fails with doctor_check_crashed", () =>
     Effect.gen(function* () {
-      const { captured } = yield* output;
+      const { captured } = yield* captureLogAndUi;
       const { exit } = yield* runDoctor({}, { unreadable: [CONFIG_PATH] });
 
       const failure = reportedFailureOf(exit);
@@ -150,7 +143,7 @@ describe("doctor", () => {
 
   it.effect("other checks still answer when one crashes", () =>
     Effect.gen(function* () {
-      const { captured } = yield* output;
+      const { captured } = yield* captureLogAndUi;
       yield* runDoctor({ json: true }, { unreadable: [CONFIG_PATH] });
 
       const results = jsonResults(captured);
@@ -164,7 +157,7 @@ describe("doctor", () => {
 
   it.effect("an agent gets the host execution check first; a human does not get it", () =>
     Effect.gen(function* () {
-      const { captured } = yield* output;
+      const { captured } = yield* captureLogAndUi;
       yield* runDoctor({ json: true }, { mode: "agent" });
       const agentNames = jsonResults(captured).map((r) => r.name);
       captured.clear();
@@ -179,7 +172,7 @@ describe("doctor", () => {
 
   it.effect("--json prints every result with fix labels, and no frame", () =>
     Effect.gen(function* () {
-      const { captured, uiCapture } = yield* output;
+      const { captured, uiCapture } = yield* captureLogAndUi;
       yield* runDoctor({ json: true }, { project: {} });
 
       const envVars = jsonResults(captured).find((r) => r.name === CHECK_NAME.envVars);
@@ -190,7 +183,7 @@ describe("doctor", () => {
 
   it.effect("--spotlight leaves passing results out", () =>
     Effect.gen(function* () {
-      const { captured } = yield* output;
+      const { captured } = yield* captureLogAndUi;
       yield* runDoctor({ json: true, spotlight: true });
 
       const results = jsonResults(captured);
@@ -201,7 +194,7 @@ describe("doctor", () => {
 
   it.effect("--verbose shows each result's detail", () =>
     Effect.gen(function* () {
-      const { captured } = yield* output;
+      const { captured } = yield* captureLogAndUi;
       yield* runDoctor({ verbose: true });
 
       expect(captured.err).toContain("Dev instance: ins_dev");
@@ -218,7 +211,7 @@ describe("doctor", () => {
 
     it.effect("an Xcode selection adds the Apple checks and skips the env file check", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         yield* runDoctor({ json: true, xcodeTarget: "MyApp" }, { xcode: true });
 
         expect(xcodeProject(captured)).toMatchObject({
@@ -231,7 +224,7 @@ describe("doctor", () => {
 
     it.effect("an Xcode project in the directory is detected without a selection", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         yield* runDoctor(
           { json: true },
           { xcode: true, files: { [`${CWD}/App.xcodeproj/project.pbxproj`]: "" } },
@@ -244,7 +237,7 @@ describe("doctor", () => {
 
     it.effect("without Xcode, an iOS project keeps the env file check init falls back to", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         yield* runDoctor({ json: true, xcodeTarget: "MyApp" });
 
         expect(names(captured)).toContain(CHECK_NAME.envVars);
@@ -257,7 +250,7 @@ describe("doctor", () => {
 
     it.effect("a native check that crashes is reported as the crashed Xcode check", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         // The Apple checks resolve the linked profile through git first.
         const { exit } = yield* runDoctor(
           { json: true, xcodeTarget: "MyApp" },
@@ -280,7 +273,7 @@ describe("doctor", () => {
 
     it.effect("--app-id-prefix selects the Apple checks like the Xcode flags", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         yield* runDoctor({ json: true, appIdPrefix: "LEGACY1234" }, { xcode: true });
 
         expect(xcodeProject(captured)).toBeDefined();
@@ -290,7 +283,7 @@ describe("doctor", () => {
 
     it.effect("--app-id-prefix must be a 10-character App ID Prefix", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit } = yield* runDoctor(
           { xcodeTarget: "MyApp", appIdPrefix: "short", json: true },
           { xcode: true },
@@ -305,7 +298,7 @@ describe("doctor", () => {
 
     it.effect("other projects keep the usual checks", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         yield* runDoctor({ json: true }, { xcode: true });
 
         expect(names(captured)).toContain(CHECK_NAME.envVars);
@@ -324,7 +317,7 @@ describe("doctor", () => {
 
     it.effect("an Android selection adds the Android checks and skips the env file check", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         yield* runDoctor({ json: true, androidModule: "app", androidPackage: "com.example.app" });
 
         expect(androidProject(captured)).toMatchObject({ status: "fail" });
@@ -335,7 +328,7 @@ describe("doctor", () => {
 
     it.effect("a detected Android project gets the same checks", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         yield* runDoctor(
           { json: true },
           { files: { [`${CWD}/app/src/main/AndroidManifest.xml`]: "<manifest />" } },
@@ -348,7 +341,7 @@ describe("doctor", () => {
 
     it.effect("other projects keep the usual checks", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         yield* runDoctor({ json: true });
 
         expect(names(captured)).toContain(CHECK_NAME.envVars);
@@ -359,7 +352,7 @@ describe("doctor", () => {
 
   it.effect("an agent without --json gets the report with no escape codes", () =>
     Effect.gen(function* () {
-      const { captured } = yield* output;
+      const { captured } = yield* captureLogAndUi;
       // A failing check (not linked) and a warning (no env file), both styled for a person.
       const { exit } = yield* runDoctor(
         {},
@@ -376,7 +369,7 @@ describe("doctor", () => {
   describe("--fix", () => {
     it.effect("runs an accepted fix, then verifies with a fresh pass", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         const { exit, platform } = yield* runDoctor(
           { fix: true },
           { project: {}, confirms: [true] },
@@ -396,7 +389,7 @@ describe("doctor", () => {
 
     it.effect("a declined fix is not run", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         const { platform } = yield* runDoctor({ fix: true }, { project: {}, confirms: [false] });
 
         expect(platform.files[join(CWD, ".env.local")]).toBeUndefined();
@@ -406,7 +399,7 @@ describe("doctor", () => {
 
     it.effect("a failed fix is reported, and the verify pass decides the outcome", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         const { exit } = yield* runDoctor(
           { fix: true },
           {
@@ -427,7 +420,7 @@ describe("doctor", () => {
 
     it.effect("fails when a check still fails after the fixes", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit } = yield* runDoctor(
           { fix: true },
           { files: { [CONFIG_PATH]: "{}" }, project: {}, confirms: [false, false] },
@@ -442,7 +435,7 @@ describe("doctor", () => {
 
     it.effect("offers each distinct fix once", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { platform } = yield* runDoctor(
           { fix: true },
           {
@@ -467,7 +460,7 @@ describe("doctor", () => {
       ["--json", { json: true }, "human"],
     ] as const)("is ignored in %s", ([, options, mode]) =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { platform } = yield* runDoctor({ fix: true, ...options }, { project: {}, mode });
 
         expect(platform.prompted).toEqual([]);

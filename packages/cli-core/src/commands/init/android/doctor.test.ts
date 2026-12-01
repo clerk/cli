@@ -18,6 +18,7 @@ import {
   readProjectFile,
   runAndroidEffect,
   writeProjectFile,
+  releaseOnlyRegistration,
 } from "./test-helpers.ts";
 
 function fixture(options: Parameters<typeof createAndroidFixture>[0] = {}) {
@@ -46,14 +47,6 @@ const status = (report: Report) =>
   Object.fromEntries(report.checks.map((check) => [check.name, check.status]));
 const checkNamed = (report: Report, name: string) =>
   report.checks.find((check) => check.name === name);
-/** A registration of the package that lists a release fingerprint but not this machine's. */
-const releaseOnlyRegistration = () => ({
-  object: "android_application" as const,
-  id: "androidapp_1",
-  namespace: "android_app",
-  package_name: "com.example.myapp",
-  fingerprints: [RELEASE_FINGERPRINT],
-});
 
 describe("Android doctor", () => {
   it.effect("an unconfigured project fails the local checks with remedies", () =>
