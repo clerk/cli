@@ -193,26 +193,30 @@ async function enabledClaudePlugins(
     join(configDir, "settings.json"),
   ];
   const settings = await Promise.all(settingsPaths.map(readJson));
-  /** The settings file that decides whether `plugin` is enabled, when one enables it. */
-  const enabledBy = (plugin: string): string | undefined => {
+  /** Index of the settings file that enables `plugin`, or -1 when none does. */
+  const enabledBy = (plugin: string): number => {
     for (const [i, file] of settings.entries()) {
       const value =
         isRecord(file) && isRecord(file.enabledPlugins) ? file.enabledPlugins[plugin] : undefined;
-      if (typeof value === "boolean") return value ? settingsPaths[i] : undefined;
+      if (typeof value === "boolean") return value ? i : -1;
     }
-    return undefined;
+    return -1;
   };
 
   const found: { plugin: string; skillsDir: string }[] = [];
   for (const [plugin, installs] of Object.entries(plugins)) {
-    const settingsPath = enabledBy(plugin);
-    if (!Array.isArray(installs) || !settingsPath) continue;
+    const decidedBy = enabledBy(plugin);
+    if (!Array.isArray(installs) || decidedBy === -1) continue;
     // Claude Code reads enabledPlugins at session start too, so a plugin
-    // enabled mid-session isn't loaded yet. A settings file changed since the
-    // session started can't prove when it was enabled.
-    if (!unchangedSince(settingsPath, sessionStart)) {
+    // enabled mid-session isn't loaded yet. A change since the session started
+    // to the file that enables it, or to a more specific one that may have
+    // dropped a disable, means it can't be proven loaded.
+    const changed = settingsPaths
+      .slice(0, decidedBy + 1)
+      .find((path) => changedSince(path, sessionStart));
+    if (changed) {
       log.debug(
-        `skills: ${settingsPath} changed after this session started, so ${plugin} may not be loaded`,
+        `skills: ${changed} changed after this session started, so ${plugin} may not be loaded`,
       );
       continue;
     }
@@ -243,10 +247,11 @@ function appliesTo(install: PluginInstall, cwd: string): boolean {
   return false;
 }
 
-function unchangedSince(path: string, sessionStart: number | undefined): boolean {
-  if (sessionStart === undefined) return false;
+/** Whether `path` exists and changed after `sessionStart`, or the start is unknown. */
+function changedSince(path: string, sessionStart: number | undefined): boolean {
+  if (sessionStart === undefined) return true;
   try {
-    return statSync(path).mtimeMs <= sessionStart;
+    return statSync(path).mtimeMs > sessionStart;
   } catch {
     return false;
   }

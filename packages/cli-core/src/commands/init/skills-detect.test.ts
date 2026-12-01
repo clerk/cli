@@ -228,6 +228,13 @@ describe("findExistingSkills", () => {
     expect((await find())?.missing).toEqual(SKILLS);
   });
 
+  test("doesn't count a plugin when a more specific settings file changed after this session started", async () => {
+    await installPlugin(SKILLS);
+    // The project disabled the plugin at session start, then dropped that entry mid-session.
+    await Bun.write(join(cwd, ".claude", "settings.json"), JSON.stringify({}));
+    expect((await find())?.missing).toEqual(SKILLS);
+  });
+
   test("doesn't count a plugin when the session start or install time is unknown", async () => {
     await installPlugin(SKILLS);
     const unknownStart = await findExistingSkills(SKILLS, {
