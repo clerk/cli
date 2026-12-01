@@ -34,6 +34,8 @@ const inspect = (root: string, extra: Partial<InspectOptions> = {}) =>
     }),
     { root },
   );
+const editFile = (root: string, path: string, change: (source: string) => string) =>
+  writeProjectFile(root, path, change(readProjectFile(root, path)!));
 const removeProjectFile = (root: string, path: string) => projectAt(root).remove(join(root, path));
 
 describe("Android project inspection", () => {
@@ -142,14 +144,8 @@ describe("Android project inspection", () => {
   it.effect("requires a literal namespace", () =>
     Effect.gen(function* () {
       const root = fixture();
-      const path = "app/build.gradle.kts";
-      writeProjectFile(
-        root,
-        path,
-        readProjectFile(root, path)!.replace(
-          'namespace = "com.example.myapp"',
-          "namespace = project.name",
-        ),
+      editFile(root, "app/build.gradle.kts", (source) =>
+        source.replace('namespace = "com.example.myapp"', "namespace = project.name"),
       );
       expect(yield* failureMessage(inspect(root))).toContain("android.namespace");
     }),
@@ -171,11 +167,8 @@ describe("Android project inspection", () => {
   it.effect("reads plugin versions from settings.gradle pluginManagement", () =>
     Effect.gen(function* () {
       const root = fixture({ kotlin: false, agp: "9.2.1" });
-      const path = "app/build.gradle.kts";
-      writeProjectFile(
-        root,
-        path,
-        readProjectFile(root, path)!.replace(
+      editFile(root, "app/build.gradle.kts", (source) =>
+        source.replace(
           'id("com.android.application")',
           'id("com.android.application")\n    id("org.jetbrains.kotlin.android")',
         ),
@@ -213,11 +206,8 @@ describe("Android project inspection", () => {
         "settings.gradle.kts",
         'pluginManagement { includeBuild("build-logic") }\ninclude(":app")\n',
       );
-      const path = "app/build.gradle.kts";
-      writeProjectFile(
-        root,
-        path,
-        readProjectFile(root, path)!.replace(
+      editFile(root, "app/build.gradle.kts", (source) =>
+        source.replace(
           'id("com.android.application")',
           'id("com.android.application")\n    id("myapp.android.application")',
         ),
@@ -250,11 +240,8 @@ describe("Android project inspection", () => {
     [
       "an unrecognized plugin id",
       (root: string) => {
-        const path = "app/build.gradle.kts";
-        writeProjectFile(
-          root,
-          path,
-          readProjectFile(root, path)!.replace(
+        editFile(root, "app/build.gradle.kts", (source) =>
+          source.replace(
             'id("com.android.application")',
             'id("com.android.application")\n    id("com.example.conventions")',
           ),
@@ -314,11 +301,8 @@ describe("Android project inspection", () => {
     ([_label, androidPrefix]) =>
       Effect.gen(function* () {
         const root = fixture();
-        const path = "app/build.gradle.kts";
-        writeProjectFile(
-          root,
-          path,
-          readProjectFile(root, path)!.replace("android {", androidPrefix),
+        editFile(root, "app/build.gradle.kts", (source) =>
+          source.replace("android {", androidPrefix),
         );
         expect((yield* inspect(root)).selection.debugSigning).toBe("custom");
       }),
@@ -327,11 +311,8 @@ describe("Android project inspection", () => {
   it.effect("a release signing config leaves debug signing default", () =>
     Effect.gen(function* () {
       const root = fixture();
-      const path = "app/build.gradle.kts";
-      writeProjectFile(
-        root,
-        path,
-        readProjectFile(root, path)!.replace(
+      editFile(root, "app/build.gradle.kts", (source) =>
+        source.replace(
           "android {",
           'android {\n    signingConfigs {\n        create("release") {\n            storeFile = file("release.keystore")\n        }\n    }\n    buildTypes {\n        release {\n            signingConfig = signingConfigs.getByName("release")\n        }\n    }',
         ),
@@ -343,11 +324,8 @@ describe("Android project inspection", () => {
   it.effect("a minSdk assigned twice is unknown, since Gradle keeps the later one", () =>
     Effect.gen(function* () {
       const root = fixture();
-      const path = "app/build.gradle.kts";
-      writeProjectFile(
-        root,
-        path,
-        readProjectFile(root, path)!.replace(
+      editFile(root, "app/build.gradle.kts", (source) =>
+        source.replace(
           "minSdk = 24",
           'minSdk = 21\n        minSdk = rootProject.extra["minSdk"] as Int',
         ),
@@ -359,14 +337,8 @@ describe("Android project inspection", () => {
   it.effect("an unreadable minSdk is reported, not refused", () =>
     Effect.gen(function* () {
       const root = fixture();
-      const path = "app/build.gradle.kts";
-      writeProjectFile(
-        root,
-        path,
-        readProjectFile(root, path)!.replace(
-          "minSdk = 24",
-          "minSdk = libs.versions.minSdk.get().toInt()",
-        ),
+      editFile(root, "app/build.gradle.kts", (source) =>
+        source.replace("minSdk = 24", "minSdk = libs.versions.minSdk.get().toInt()"),
       );
       expect((yield* inspect(root)).minSdk).toEqual({ source: "unknown" });
     }),

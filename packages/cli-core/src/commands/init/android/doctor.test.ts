@@ -44,6 +44,16 @@ const options = (root: string, remote = true) => ({
 type Report = Effect.Success<ReturnType<typeof doctor>>;
 const status = (report: Report) =>
   Object.fromEntries(report.checks.map((check) => [check.name, check.status]));
+const checkNamed = (report: Report, name: string) =>
+  report.checks.find((check) => check.name === name);
+/** A registration of the package that lists a release fingerprint but not this machine's. */
+const releaseOnlyRegistration = () => ({
+  object: "android_application" as const,
+  id: "androidapp_1",
+  namespace: "android_app",
+  package_name: "com.example.myapp",
+  fingerprints: [RELEASE_FINGERPRINT],
+});
 
 describe("Android doctor", () => {
   it.effect("an unconfigured project fails the local checks with remedies", () =>
@@ -89,9 +99,7 @@ describe("Android doctor", () => {
           .filter((check) => !check.name.startsWith("Google"))
           .every((check) => check.status === "pass"),
       ).toBe(true);
-      expect(
-        report.checks.find((check) => check.name === "Debug signing fingerprint")?.message,
-      ).toContain(DEBUG_FINGERPRINT);
+      expect(checkNamed(report, "Debug signing fingerprint")?.message).toContain(DEBUG_FINGERPRINT);
       expect(report.status).toBe("needs-verification");
       expect(JSON.stringify(report)).not.toContain("pk_test_");
     }),
@@ -101,15 +109,9 @@ describe("Android doctor", () => {
     Effect.gen(function* () {
       const f = fixture();
       f.state.enabled = true;
-      f.state.registrations.push({
-        object: "android_application",
-        id: "androidapp_1",
-        namespace: "android_app",
-        package_name: "com.example.myapp",
-        fingerprints: [RELEASE_FINGERPRINT],
-      });
+      f.state.registrations.push(releaseOnlyRegistration());
       const report = yield* runAndroidEffect(doctor(options(f.root)), f.dependencies);
-      const registration = report.checks.find((check) => check.name === "Native registration")!;
+      const registration = checkNamed(report, "Native registration")!;
       expect(registration.status).toBe("fail");
       expect(registration.message).toContain(DEBUG_FINGERPRINT);
       expect(registration.remedy).toContain("Native Applications page");
@@ -156,18 +158,12 @@ describe("Android doctor", () => {
     Effect.gen(function* () {
       const f = fixture({ application: "custom-initialized", internetPermission: true });
       f.state.enabled = true;
-      f.state.registrations.push({
-        object: "android_application",
-        id: "androidapp_1",
-        namespace: "android_app",
-        package_name: "com.example.myapp",
-        fingerprints: [RELEASE_FINGERPRINT],
-      });
+      f.state.registrations.push(releaseOnlyRegistration());
       const report = yield* runAndroidEffect(
         doctor({ ...options(f.root), fingerprints: [RELEASE_FINGERPRINT] }),
         { root: f.root, api: f.dependencies.api, debugKeystore: keystore("no-keystore") },
       );
-      const check = report.checks.find((item) => item.name === "Debug signing fingerprint")!;
+      const check = checkNamed(report, "Debug signing fingerprint")!;
       expect(check.status).toBe("warn");
       expect(check.message).toContain("No debug keystore");
       expect(report.identity.issues).toEqual([]);
@@ -226,9 +222,7 @@ describe("Android doctor: Sign in with Google", () => {
         });
         expect(status(report)["Google connection"]).toBe("warn");
         expect(status(report)["Google Web client ID"]).toBe("warn");
-        expect(report.checks.find((check) => check.name === "Google connection")?.remedy).toContain(
-          "--sign-in-with-google",
-        );
+        expect(checkNamed(report, "Google connection")?.remedy).toContain("--sign-in-with-google");
         expect(status(report)["Google Cloud Android client"]).toBeUndefined();
       }),
   );
@@ -260,9 +254,7 @@ describe("Android doctor: Sign in with Google", () => {
       expect(status(report)["Google connection"]).toBe("pass");
       expect(status(report)["Google Web client ID"]).toBe("fail");
       expect(status(report)["Google Cloud Android client"]).toBe("warn");
-      expect(
-        report.checks.find((check) => check.name === "Google Cloud Android client")?.message,
-      ).toContain(DEBUG_SHA1);
+      expect(checkNamed(report, "Google Cloud Android client")?.message).toContain(DEBUG_SHA1);
     }),
   );
 
@@ -297,7 +289,7 @@ describe("Android doctor: Sign in with Google", () => {
           },
         },
       });
-      expect(report.checks.find((check) => check.name === "Google connection")).toMatchObject({
+      expect(checkNamed(report, "Google connection")).toMatchObject({
         status: "warn",
         message: expect.stringContaining("forbidden"),
       });

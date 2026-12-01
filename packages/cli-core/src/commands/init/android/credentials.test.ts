@@ -14,6 +14,11 @@ import {
   failureMessage,
 } from "./test-helpers.ts";
 
+/** A Google Cloud download for a Web client. */
+const WEB_CLIENT_DOWNLOAD = JSON.stringify({
+  web: { client_id: FAKE_GOOGLE_CLIENT_ID, client_secret: FAKE_GOOGLE_CLIENT_SECRET },
+});
+
 /** A file holding `contents` in a new in-memory project, answering the project root and its path. */
 function file(contents: string): { root: string; path: string } {
   const project = androidProject();
@@ -116,11 +121,7 @@ describe("Google Web client credentials", () => {
 
   it.effect("refuses a --google-client-id that differs from the download's", () =>
     Effect.gen(function* () {
-      const download = file(
-        JSON.stringify({
-          web: { client_id: FAKE_GOOGLE_CLIENT_ID, client_secret: FAKE_GOOGLE_CLIENT_SECRET },
-        }),
-      );
+      const download = file(WEB_CLIENT_DOWNLOAD);
       expect(
         yield* failureMessage(
           fromFlags(download, { googleClientId: "999-other.apps.googleusercontent.com" }),
@@ -141,11 +142,7 @@ describe("Google Web client credentials", () => {
         clientId: FAKE_GOOGLE_CLIENT_ID,
         clientSecret: FAKE_GOOGLE_CLIENT_SECRET,
       });
-      const download = file(
-        JSON.stringify({
-          web: { client_id: FAKE_GOOGLE_CLIENT_ID, client_secret: FAKE_GOOGLE_CLIENT_SECRET },
-        }),
-      );
+      const download = file(WEB_CLIENT_DOWNLOAD);
       expect((yield* fromFlags(download, {}))?.clientId).toBe(FAKE_GOOGLE_CLIENT_ID);
       expect(
         yield* failureMessage(
@@ -161,11 +158,7 @@ describe("Google Web client credentials", () => {
 
   it.effect("an empty --google-client-id falls back to the client ID in the download", () =>
     Effect.gen(function* () {
-      const download = file(
-        JSON.stringify({
-          web: { client_id: FAKE_GOOGLE_CLIENT_ID, client_secret: FAKE_GOOGLE_CLIENT_SECRET },
-        }),
-      );
+      const download = file(WEB_CLIENT_DOWNLOAD);
       expect(yield* fromFlags(download, { googleClientId: " " })).toEqual({
         clientId: FAKE_GOOGLE_CLIENT_ID,
         clientSecret: FAKE_GOOGLE_CLIENT_SECRET,

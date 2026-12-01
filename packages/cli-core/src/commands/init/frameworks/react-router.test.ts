@@ -8,7 +8,12 @@ import {
   runInit,
 } from "../../../test/lib/init-platform.ts";
 import { failureOf } from "../../../test/lib/platform.ts";
-import { PROJECT, planInProject, runInProject } from "../../../test/lib/scaffold-platform.ts";
+import {
+  findAction,
+  PROJECT,
+  planInProject,
+  runInProject,
+} from "../../../test/lib/scaffold-platform.ts";
 import { captureLog } from "../../../test/lib/effect.ts";
 import type { InitOptions } from "../init.ts";
 import { reactRouter } from "./react-router.ts";
@@ -486,9 +491,9 @@ export default function Root() {
 }
 `,
     });
-    const rootAction = result.actions.find((action) => action.path === "app/root.tsx");
+    const rootAction = findAction(result.actions, "app/root.tsx");
 
-    if (rootAction?.type !== "modify") {
+    if (rootAction.type !== "modify") {
       throw new Error("Expected root action to modify app/root.tsx");
     }
 
@@ -646,10 +651,10 @@ export default [
 ] satisfies RouteConfig;
 `,
     });
-    const routesAction = result.actions.find((action) => action.path === "app/routes.ts");
+    const routesAction = findAction(result.actions, "app/routes.ts");
 
     // Should be skipped, not modified again
-    expect(routesAction?.type).toBe("skip");
+    expect(routesAction.type).toBe("skip");
   }),
 );
 
@@ -681,10 +686,10 @@ export default function Root() { return <Outlet />; }
 export default [index("routes/home.jsx")] satisfies RouteConfig;
 `,
     });
-    const routesAction = result.actions.find((action) => action.path === "app/routes.ts");
+    const routesAction = findAction(result.actions, "app/routes.ts");
 
-    expect(routesAction?.type).toBe("modify");
-    if (routesAction?.type !== "modify") throw new Error("Expected modify");
+    expect(routesAction.type).toBe("modify");
+    if (routesAction.type !== "modify") throw new Error("Expected modify");
 
     expect(routesAction.content).toContain('route("sign-in/*", "routes/sign-in.jsx")');
     expect(routesAction.content).toContain('route("sign-up/*", "routes/sign-up.jsx")');
@@ -708,9 +713,9 @@ export default [
 ] satisfies RouteConfig;
 `,
     });
-    const routesAction = result.actions.find((action) => action.path === "app/routes.ts");
+    const routesAction = findAction(result.actions, "app/routes.ts");
 
-    expect(routesAction?.type).toBe("skip");
+    expect(routesAction.type).toBe("skip");
   }),
 );
 
@@ -728,10 +733,10 @@ export default [
 ] satisfies RouteConfig;
 `,
     });
-    const routesAction = result.actions.find((action) => action.path === "app/routes.ts");
+    const routesAction = findAction(result.actions, "app/routes.ts");
 
-    expect(routesAction?.type).toBe("modify");
-    if (routesAction?.type !== "modify") throw new Error("Expected modify");
+    expect(routesAction.type).toBe("modify");
+    if (routesAction.type !== "modify") throw new Error("Expected modify");
 
     // sign-in already present — only sign-up injected, no duplicate sign-in.
     // A single route("sign-in/*", "routes/sign-in.tsx") entry contains "sign-in" twice
@@ -755,10 +760,10 @@ export default function Root() {
 `,
       },
     );
-    const rootAction = result.actions.find((action) => action.path === "app/root.tsx");
+    const rootAction = findAction(result.actions, "app/root.tsx");
 
-    expect(rootAction?.type).toBe("modify");
-    if (rootAction?.type !== "modify") throw new Error("Expected modify action");
+    expect(rootAction.type).toBe("modify");
+    if (rootAction.type !== "modify") throw new Error("Expected modify action");
 
     expect(rootAction.content).toContain('<Show when="signed-out">');
     expect(rootAction.content).toContain("<SignInButton />");
@@ -783,10 +788,10 @@ export default function Root() {
 }
 `,
     });
-    const rootAction = result.actions.find((action) => action.path === "app/root.tsx");
+    const rootAction = findAction(result.actions, "app/root.tsx");
 
-    expect(rootAction?.type).toBe("modify");
-    if (rootAction?.type !== "modify") throw new Error("Expected modify action");
+    expect(rootAction.type).toBe("modify");
+    if (rootAction.type !== "modify") throw new Error("Expected modify action");
 
     expect(rootAction.content).toContain("ClerkProvider");
     expect(rootAction.content).not.toContain("<Show");
@@ -804,10 +809,10 @@ export default {
 } satisfies Config;
 `,
     });
-    const configAction = result.actions.find((action) => action.path === "react-router.config.ts");
+    const configAction = findAction(result.actions, "react-router.config.ts");
 
-    expect(configAction?.type).toBe("modify");
-    if (configAction?.type !== "modify") throw new Error("Expected config modify action");
+    expect(configAction.type).toBe("modify");
+    if (configAction.type !== "modify") throw new Error("Expected config modify action");
 
     expect(configAction.content).toContain("v8_middleware: true");
     expect(configAction.content.endsWith("\n")).toBe(true);
@@ -842,11 +847,11 @@ export default function Root() { return <Outlet />; }
 export default [index("routes/home.tsx")] satisfies RouteConfig;
 `,
     });
-    const routesAction = result.actions.find((action) => action.path === "app/routes.ts");
+    const routesAction = findAction(result.actions, "app/routes.ts");
 
-    expect(routesAction?.type).toBe("modify");
+    expect(routesAction.type).toBe("modify");
 
-    if (routesAction?.type !== "modify") {
+    if (routesAction.type !== "modify") {
       throw new Error("Expected routes action to modify app/routes.ts");
     }
 
@@ -870,10 +875,10 @@ export default defineConfig({
 });
 `,
     });
-    const viteAction = result.actions.find((action) => action.path === "vite.config.ts");
+    const viteAction = findAction(result.actions, "vite.config.ts");
 
-    expect(viteAction?.type).toBe("modify");
-    if (viteAction?.type !== "modify") throw new Error("Expected vite config modify action");
+    expect(viteAction.type).toBe("modify");
+    if (viteAction.type !== "modify") throw new Error("Expected vite config modify action");
 
     expect(viteAction.content).toContain("noExternal");
     expect(viteAction.content).toContain("@clerk/react-router");
@@ -894,10 +899,10 @@ export default defineConfig({
 });
 `,
     });
-    const viteAction = result.actions.find((action) => action.path === "vite.config.ts");
+    const viteAction = findAction(result.actions, "vite.config.ts");
 
-    expect(viteAction?.type).toBe("modify");
-    if (viteAction?.type !== "modify") throw new Error("Expected vite config modify action");
+    expect(viteAction.type).toBe("modify");
+    if (viteAction.type !== "modify") throw new Error("Expected vite config modify action");
 
     expect(viteAction.content).toContain("some-other-pkg");
     expect(viteAction.content).toContain("@clerk/react-router");
@@ -917,9 +922,9 @@ export default defineConfig({
 });
 `,
     });
-    const viteAction = result.actions.find((action) => action.path === "vite.config.ts");
+    const viteAction = findAction(result.actions, "vite.config.ts");
 
-    expect(viteAction?.type).toBe("skip");
+    expect(viteAction.type).toBe("skip");
   }),
 );
 

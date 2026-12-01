@@ -32,6 +32,7 @@ import {
   runAndroidExitEffect,
   writeProjectFile,
   failureMessage,
+  type AndroidDependencies,
 } from "./test-helpers.ts";
 
 /** The error `effect` fails with. */
@@ -57,6 +58,20 @@ const editFile = (root: string, path: string, change: (source: string) => string
   writeProjectFile(root, path, change(read(root, path)!));
 const isGit = (spawned: SpawnedCommand, subcommand: string) =>
   spawned.command === "git" && spawned.args.includes(subcommand);
+/** Prepares setup with `options` and applies the preview it returns. */
+const prepareAndApply = (options: SetupOptions, deps: AndroidDependencies) =>
+  Effect.gen(function* () {
+    const preview = yield* runAndroidEffect(prepareSetup(options), deps);
+    return yield* runAndroidEffect(applySetup(preview), deps);
+  });
+/** A registration of the package that lists a release fingerprint but not this machine's. */
+const releaseOnlyRegistration = () => ({
+  object: "android_application" as const,
+  id: "androidapp_1",
+  namespace: "android_app",
+  package_name: "com.example.myapp",
+  fingerprints: [RELEASE_FINGERPRINT],
+});
 
 describe("Android setup workflow", () => {
   it.effect("sets up a plain project: local edits, registration, Native API, handoff", () =>
@@ -104,10 +119,7 @@ describe("Android setup workflow", () => {
       // Clean tracked files were backed up and the backups removed once git could restore them.
       expect(projectEntries(root)).not.toContain(".clerk");
       // A rerun changes nothing and reports the same status.
-      const again = yield* runAndroidEffect(
-        applySetup(yield* runAndroidEffect(prepareSetup(setup(root)), deps)),
-        deps,
-      );
+      const again = yield* prepareAndApply(setup(root), deps);
       expect(again).toMatchObject({
         status: "requires-build-and-verification",
         local: "unchanged",
@@ -124,13 +136,7 @@ describe("Android setup workflow", () => {
       Effect.gen(function* () {
         const root = fixture();
         const { api, state } = fakeNativeAPI();
-        state.registrations.push({
-          object: "android_application",
-          id: "androidapp_1",
-          namespace: "android_app",
-          package_name: "com.example.myapp",
-          fingerprints: [RELEASE_FINGERPRINT],
-        });
+        state.registrations.push(releaseOnlyRegistration());
         const deps = { root, api, debugKeystore: keystore() };
         const preview = yield* runAndroidEffect(prepareSetup(setup(root)), deps);
         expect(preview.remote?.blocker).toContain(DEBUG_FINGERPRINT);
@@ -165,10 +171,7 @@ describe("Android setup workflow", () => {
       projectAt(root).gitCommit();
       const { api } = fakeNativeAPI();
       const deps = { root, api, debugKeystore: keystore() };
-      const result = yield* runAndroidEffect(
-        applySetup(yield* runAndroidEffect(prepareSetup(setup(root)), deps)),
-        deps,
-      );
+      const result = yield* prepareAndApply(setup(root), deps);
       expect(
         result.handoff.tasks.find((task) => task.id === "build-module")?.instructions,
       ).toContain("./gradlew :phone:assembleDebug");
@@ -180,13 +183,7 @@ describe("Android setup workflow", () => {
     Effect.gen(function* () {
       const root = fixture();
       const { api, state } = fakeNativeAPI();
-      state.registrations.push({
-        object: "android_application",
-        id: "androidapp_1",
-        namespace: "android_app",
-        package_name: "com.example.myapp",
-        fingerprints: [RELEASE_FINGERPRINT],
-      });
+      state.registrations.push(releaseOnlyRegistration());
       const deps = { root, api, debugKeystore: keystore() };
       const preview = yield* runAndroidEffect(prepareSetup(setup(root)), deps);
       // The Dashboard added the fingerprint between preview and apply: registration is verified.
@@ -248,13 +245,7 @@ describe("Android setup workflow", () => {
       const root = fixture();
       const { api, state } = fakeNativeAPI();
       state.enabled = true;
-      state.registrations.push({
-        object: "android_application",
-        id: "androidapp_1",
-        namespace: "android_app",
-        package_name: "com.example.myapp",
-        fingerprints: [RELEASE_FINGERPRINT],
-      });
+      state.registrations.push(releaseOnlyRegistration());
       const preview = yield* runAndroidEffect(prepareSetup(setup(root)), {
         root,
         api,
@@ -275,10 +266,7 @@ describe("Android setup workflow", () => {
         const run = (root: string) =>
           Effect.gen(function* () {
             const deps = { root, api, debugKeystore: keystore() };
-            return yield* runAndroidEffect(
-              applySetup(yield* runAndroidEffect(prepareSetup(setup(root)), deps)),
-              deps,
-            );
+            return yield* prepareAndApply(setup(root), deps);
           });
         const source = "app/src/main/java/com/example/myapp/CustomApp.kt";
         const matching = fixture({ application: "custom-initialized" });
@@ -405,12 +393,12 @@ describe("Android setup workflow", () => {
       const hidden = (spawned: SpawnedCommand) => spawned.args.at(-1) === "app/build.gradle.kts";
       // git status reports nothing for the file, and git ls-files -v marks it "h", not "H".
       const scenario = {
-        spawn: (spawned: SpawnedCommand) =>
-          isGit(spawned, "status") && hidden(spawned)
-            ? { stdout: "" }
-            : isGit(spawned, "ls-files") && hidden(spawned)
-              ? { stdout: "h app/build.gradle.kts\n" }
-              : undefined,
+        spawn: (spawned: SpawnedCommand) => {
+          if (!hidden(spawned)) return undefined;
+          if (isGit(spawned, "status")) return { stdout: "" };
+          if (isGit(spawned, "ls-files")) return { stdout: "h app/build.gradle.kts\n" };
+          return undefined;
+        },
       };
       const { api } = fakeNativeAPI();
       const deps = { root, api, debugKeystore: keystore() };
@@ -472,10 +460,7 @@ describe("Android setup workflow", () => {
       const { api, state } = fakeNativeAPI();
       state.failEnable = true;
       const deps = { root, api, debugKeystore: keystore() };
-      const result = yield* runAndroidEffect(
-        applySetup(yield* runAndroidEffect(prepareSetup(setup(root)), deps)),
-        deps,
-      );
+      const result = yield* prepareAndApply(setup(root), deps);
       expect(result).toMatchObject({
         status: "incomplete",
         local: "updated",
@@ -555,10 +540,7 @@ describe("Android setup workflow", () => {
       const root = fixture({ catalog: true });
       const { api } = fakeNativeAPI();
       const deps = { root, api, debugKeystore: keystore() };
-      const result = yield* runAndroidEffect(
-        applySetup(yield* runAndroidEffect(prepareSetup(setup(root, { sdk: "ui" })), deps)),
-        deps,
-      );
+      const result = yield* prepareAndApply(setup(root, { sdk: "ui" }), deps);
       expect(result.changedFiles[0]).toBe("gradle/libs.versions.toml");
       expect(read(root, "app/build.gradle.kts")).toContain("implementation(libs.clerk.android.ui)");
       expect(result.handoff.tasks.find((task) => task.id === "optional-sign-in-ui")).toMatchObject({
@@ -617,13 +599,7 @@ describe("native Sign in with Google", () => {
     Effect.gen(function* () {
       const root = fixture();
       const { api, state } = fakeNativeAPI();
-      state.registrations.push({
-        object: "android_application",
-        id: "androidapp_1",
-        namespace: "android_app",
-        package_name: "com.example.myapp",
-        fingerprints: [RELEASE_FINGERPRINT],
-      });
+      state.registrations.push(releaseOnlyRegistration());
       const google = fakeGoogleAPI({ enabled: false });
       const deps = { root, api, googleAPI: google.api, debugKeystore: keystore() };
       const preview = yield* runAndroidEffect(
@@ -711,13 +687,8 @@ describe("native Sign in with Google", () => {
       const { api } = fakeNativeAPI();
       const google = fakeGoogleAPI({ enabled: true, client_id: FAKE_GOOGLE_CLIENT_ID });
       const deps = { root, api, googleAPI: google.api, debugKeystore: keystore() };
-      const result = yield* runAndroidEffect(
-        applySetup(
-          yield* runAndroidEffect(
-            prepareSetup(setup(root, { signInWithGoogle: true, googleCredentials })),
-            deps,
-          ),
-        ),
+      const result = yield* prepareAndApply(
+        setup(root, { signInWithGoogle: true, googleCredentials }),
         deps,
       );
       expect(result.google).toBe("verified");
@@ -731,12 +702,7 @@ describe("native Sign in with Google", () => {
       const { api } = fakeNativeAPI();
       const google = fakeGoogleAPI({ enabled: true, client_id: FAKE_GOOGLE_CLIENT_ID });
       const deps = { root, api, googleAPI: google.api, debugKeystore: keystore() };
-      const result = yield* runAndroidEffect(
-        applySetup(
-          yield* runAndroidEffect(prepareSetup(setup(root, { signInWithGoogle: true })), deps),
-        ),
-        deps,
-      );
+      const result = yield* prepareAndApply(setup(root, { signInWithGoogle: true }), deps);
       expect(result.google).toBe("verified");
       expect(google.state.events).toEqual([]);
     }),
@@ -816,13 +782,8 @@ describe("native Sign in with Google", () => {
       const google = fakeGoogleAPI({ enabled: false });
       google.state.failPatch = true;
       const deps = { root, api, googleAPI: google.api, debugKeystore: keystore() };
-      const result = yield* runAndroidEffect(
-        applySetup(
-          yield* runAndroidEffect(
-            prepareSetup(setup(root, { signInWithGoogle: true, googleCredentials })),
-            deps,
-          ),
-        ),
+      const result = yield* prepareAndApply(
+        setup(root, { signInWithGoogle: true, googleCredentials }),
         deps,
       );
       expect(result).toMatchObject({
