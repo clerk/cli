@@ -265,7 +265,7 @@ describe("generateCompletions", () => {
     });
 
     test("completes --source with the built-in migrate sources", () => {
-      const result = generateCompletions(createProgram(), ["migrate", "import", "--source", ""]);
+      const result = complete("migrate", "import", "--source", "");
       // A source you wrote is a path, so the shell's file completion stays on.
       expect(result.directive).toBe(0);
       const names = result.completions.map((c) => c.name);
@@ -355,7 +355,7 @@ describe("generateCompletions", () => {
     });
 
     test("migrate sources: suggests the built-in sources", () => {
-      const result = generateCompletions(createProgram(), ["migrate", "sources", ""]);
+      const result = complete("migrate", "sources", "");
       expect(result.directive).toBe(0);
       const names = result.completions.map((c) => c.name);
       expect(names).toContain("supabase");

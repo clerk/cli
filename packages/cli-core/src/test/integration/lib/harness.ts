@@ -304,8 +304,6 @@ const exitWith = (code: number): never => {
 };
 
 async function execCLI(...args: string[]): Promise<CLIResult> {
-  const program = createProgram();
-
   if (!output) {
     throw new Error("clerk() called outside a test that uses useIntegrationTestHarness()");
   }
@@ -317,15 +315,11 @@ async function execCLI(...args: string[]): Promise<CLIResult> {
   _resetInterruptState();
 
   let exitCode = 0;
-
   try {
-    await runProgram(program, args, { exit: exitWith });
+    await runProgram(createProgram(), args, { exit: exitWith });
   } catch (error: unknown) {
-    if (error instanceof ProcessExit) {
-      exitCode = error.code;
-    } else {
-      throw error;
-    }
+    if (!(error instanceof ProcessExit)) throw error;
+    exitCode = error.code;
   }
 
   return { stdout: output.out, stderr: output.err, exitCode };
