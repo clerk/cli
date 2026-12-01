@@ -1,4 +1,5 @@
 import type { Program } from "../../cli-program.ts";
+import { command, option } from "../../startup/command-spec.ts";
 import {
   ATTACHED_FIELD_PHRASES,
   FEEDBACK_EXAMPLES,
@@ -31,6 +32,45 @@ const DESCRIPTION =
   "rather than cut. A telemetry opt-out " +
   "(`clerk telemetry disable`, CLERK_TELEMETRY_DISABLED or DO_NOT_TRACK) blocks the " +
   "send; file at https://github.com/clerk/cli/issues instead.";
+
+export const feedbackCommand = command("feedback", {
+  summary:
+    "Report a wrong result, a confusing error, a missing capability or a needed improvement to Clerk",
+  description: DESCRIPTION,
+  options: {
+    goal: option("--goal <text>", "What you were trying to do (required)"),
+    attempted: option("--attempted <text>", "What you ran and what you expected (required)"),
+    issue: option("--issue <text>", "What went wrong or was confusing (required)"),
+    outcome: option(
+      "--outcome <outcome>",
+      `How it ended: ${FEEDBACK_OUTCOMES.join(", ")} (required)`,
+    ),
+    command: option(
+      "--command <path>",
+      'The CLI command involved, as typed after `clerk` (e.g. "users list"); arguments and flags after it are dropped',
+    ),
+    errorText: option("--error-text <text>", "The exact error you saw"),
+    errorCode: option(
+      "--error-code <code>",
+      "The code from the error output (e.g. not_linked); case does not matter, and it is sent in lowercase",
+    ),
+    suggestion: option("--suggestion <text>", "What would have helped"),
+    dryRun: option(
+      "--dry-run",
+      "Show the report that would be sent and whether a real run would send it now, without sending it",
+    ),
+    yes: option("--yes", "Skip the confirmation prompt"),
+  },
+  examples: FEEDBACK_EXAMPLES,
+  action: async (_args, options) => {
+    // Loaded on demand so other commands don't pay Effect's startup cost.
+    const { feedback } = await import("./feedback.ts");
+    // `--command` is still validated against Commander's tree, so build it.
+    // Stopgap until the handler resolves the path against the spec tree.
+    const { createProgram } = await import("../../cli-program.ts");
+    await feedback(options, createProgram());
+  },
+});
 
 export function registerFeedback(program: Program): void {
   program
