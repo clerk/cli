@@ -1,4 +1,4 @@
-import { test, expect, beforeEach, vi } from "vitest";
+import { test, expect, beforeEach, onTestFinished, vi } from "vitest";
 
 // The controlling terminal is opened with `createReadStream`; tests that run
 // without a TTY substitute the stream.
@@ -6,7 +6,7 @@ vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
   return { ...fs, createReadStream: vi.fn(fs.createReadStream) };
 });
-import { captureLog } from "../test/lib/stubs.ts";
+import { type CapturedLogs, setActiveCapture } from "./log.ts";
 
 // Sentinel for cancellation. Tests choose this symbol; the mocked
 // @clack/prompts.isCancel below treats it as the clack cancel signal.
@@ -34,13 +34,6 @@ vi.mock("@clack/prompts", () => ({
     return passwordResult;
   },
   isCancel: (value: unknown): value is symbol => value === cancelSymbol,
-  // Stubs for other exports so this mock doesn't break sibling test files
-  // that share this process and may import @clack/prompts.
-  intro: () => {},
-  outro: () => {},
-  cancel: () => {},
-  log: { info: () => {}, warn: () => {}, error: () => {}, success: () => {} },
-  spinner: () => ({ start: () => {}, stop: () => {}, message: () => {} }),
 }));
 
 const { confirm, text, password } = await import("./prompts.ts");
@@ -145,17 +138,17 @@ test("text maps true validation results to clack success", async () => {
 
 test("text re-prompts when async validation rejects a submitted value", async () => {
   textResults = ["missing.json", "valid.json"];
-  const captured = captureLog();
+  const captured: CapturedLogs = { stdout: [], stderr: [] };
+  setActiveCapture(captured);
+  onTestFinished(() => setActiveCapture(null));
 
-  const result = await captured.run(() =>
-    text({
-      message: "Path?",
-      validate: async (value) => (value === "valid.json" ? true : "File not found"),
-    }),
-  );
+  const result = await text({
+    message: "Path?",
+    validate: async (value) => (value === "valid.json" ? true : "File not found"),
+  });
 
   expect(result).toBe("valid.json");
-  expect(captured.err).toContain("File not found");
+  expect(captured.stderr.join("\n")).toContain("File not found");
 });
 
 test("password passes message to clack and returns the typed value", async () => {

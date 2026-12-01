@@ -30,15 +30,6 @@ vi.mock("@clack/prompts", () => ({
     return autocompleteResult;
   },
   isCancel: (value: unknown): value is symbol => value === cancelSymbol,
-  // Stubs for sibling tests that may share this process.
-  confirm: async () => true,
-  text: async () => "",
-  password: async () => "",
-  intro: () => {},
-  outro: () => {},
-  cancel: () => {},
-  log: { info: () => {}, warn: () => {}, error: () => {}, success: () => {} },
-  spinner: () => ({ start: () => {}, stop: () => {}, message: () => {} }),
 }));
 
 const { select, search, filterChoices, normalizeChoices, Separator } = await import("./listage.ts");
