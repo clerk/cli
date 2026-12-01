@@ -11,6 +11,7 @@
 import { isRecord } from "../../lib/objects.ts";
 import { errorMessage } from "../../lib/errors.ts";
 import { loggedFetch } from "../../lib/fetch.ts";
+import { stripControlCharacters } from "../../lib/control-characters.ts";
 import { CURRENT_VERSION } from "../../lib/version.ts";
 // Type-only: erased at compile, so the SDK stays a devDependency and is never
 // bundled — it exists purely as a TS gate keeping this request spec-valid.
@@ -71,17 +72,6 @@ function parseHandshake(contentType: string, body: string): unknown {
   return data === "" ? undefined : safeJsonParse(data);
 }
 
-// Strip control chars so a server-supplied name can't smuggle terminal escape
-// sequences into `doctor` output.
-function stripControl(value: string): string {
-  let out = "";
-  for (const char of value) {
-    const code = char.codePointAt(0)!;
-    if (code >= 0x20 && code !== 0x7f) out += char;
-  }
-  return out;
-}
-
 // A valid `initialize` result carries `serverInfo.name`; its presence is what
 // distinguishes a real MCP server from a URL that merely returns 200.
 function readServerName(payload: unknown): string | undefined {
@@ -91,7 +81,9 @@ function readServerName(payload: unknown): string | undefined {
   const serverInfo = (result as { serverInfo?: unknown }).serverInfo;
   if (!isRecord(serverInfo)) return undefined;
   const name = (serverInfo as { name?: unknown }).name;
-  return typeof name === "string" ? stripControl(name) : undefined;
+  // Strip control chars so a server-supplied name can't smuggle terminal escape
+  // sequences into `doctor` output.
+  return typeof name === "string" ? stripControlCharacters(name) : undefined;
 }
 
 export async function probeMcp(url: string): Promise<McpProbeResult> {

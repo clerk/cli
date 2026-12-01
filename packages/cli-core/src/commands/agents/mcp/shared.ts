@@ -10,6 +10,7 @@
  */
 
 import { fetchApplicationInstance, resolveAppContext } from "../../../lib/config.ts";
+import { stripControlCharacters } from "../../../lib/control-characters.ts";
 import {
   CliError,
   ERROR_CODE,
@@ -97,7 +98,9 @@ export async function resolveMcpInstance(options: McpTargetOptions): Promise<Mcp
     applicationId,
     instanceId,
     issuer: issuerFromPublishableKey(instance.publishable_key),
-    label: `${app.name || applicationId} (${instanceLabel})`,
+    // Printed in every subcommand's output, so a name set in the Dashboard can't
+    // carry terminal escape sequences into it.
+    label: stripControlCharacters(`${app.name || applicationId} (${instanceLabel})`),
   };
 }
 

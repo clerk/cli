@@ -1,10 +1,11 @@
 import { log } from "../../../lib/log.ts";
 import { green, red } from "../../../lib/color.ts";
+import { stripControlCharacters } from "../../../lib/control-characters.ts";
 import { CliError, ERROR_CODE, errorMessage, throwUsageError } from "../../../lib/errors.ts";
 import { loggedFetch } from "../../../lib/fetch.ts";
 import { withSpinner } from "../../../lib/spinner.ts";
 import type { OAuthResource } from "../../../lib/plapi.ts";
-import { protectedResourceMetadataUrl, sameResource } from "./resource-url.ts";
+import { protectedResourceMetadataUrl, resourceUrlProblem, sameResource } from "./resource-url.ts";
 import {
   authorizationServer,
   isLegacyMcpServer,
@@ -68,8 +69,10 @@ function fail(name: CheckName, message: string): McpCheck {
   return { name, status: "fail", message };
 }
 
+// Stored URIs reach error messages and next steps, so strip what configure would
+// have refused: a Dashboard registration can hold control characters.
 function uriList(resources: OAuthResource[]): string {
-  return resources.map((r) => r.uri).join(", ");
+  return resources.map((r) => stripControlCharacters(r.uri)).join(", ");
 }
 
 /**
@@ -146,7 +149,8 @@ function settingChecks(blockers: McpBlocker[]): McpCheck[] {
 }
 
 /**
- * Reads the server's protected resource metadata with one unauthenticated GET.
+ * Reads the server's protected resource metadata with one unauthenticated GET,
+ * unless the URI has `problem`, one `configure` would have refused it for.
  * RFC 9728 §3 puts it at the well-known URL derived from the resource, and §3.3
  * says metadata whose `resource` is not identical to that resource must not be
  * used. Redirects are not followed, so a redirect to the MCP endpoint is
@@ -155,15 +159,16 @@ function settingChecks(blockers: McpBlocker[]): McpCheck[] {
 async function metadataCheck(
   uri: string | undefined,
   issuer: string | undefined,
+  problem: string | undefined,
 ): Promise<McpCheck> {
   const name = "protected_resource_metadata";
   if (!uri) return fail(name, "No marked MCP server to read protected resource metadata for.");
   // Without the issuer the metadata can't be validated, so fail as the connector does.
   if (!issuer) return fail(name, "This instance's issuer could not be determined.");
-  if (!URL.canParse(uri)) {
+  if (problem) {
     return fail(
       name,
-      `${uri} is not a URL the URL parser accepts, so its protected resource metadata URL can't be derived.`,
+      `${uri} is not a valid MCP server URL: it ${problem}. Its protected resource metadata is not read and no setup prompt is given. Register a valid URL with \`clerk agents mcp configure <url>\`.`,
     );
   }
   const url = protectedResourceMetadataUrl(uri);
@@ -259,14 +264,17 @@ async function checkMcpServer(
     wanted && !server ? legacyServers.find((s) => sameResource(s.uri, wanted)) : undefined;
   // Report the URL as PLAPI stored it, since that is the audience tokens carry.
   const uri = server?.uri ?? legacy?.uri ?? wanted;
-  // The registry stores some URIs the URL parser refuses (a port above 65535),
-  // and the outputs below derive the well-known URL from a parsed one.
-  const parseable = uri !== undefined && URL.canParse(uri);
+  // The registry stores some URIs configure would refuse: a port above 65535 the
+  // URL parser rejects, or anything a Dashboard registration wasn't validated for.
+  // The metadata URL and the setup prompt an agent follows are built only from a
+  // URI that passes configure's validation.
+  const problem = uri === undefined ? undefined : resourceUrlProblem(uri);
+  const valid = uri !== undefined && !problem;
 
   const checks = [
     registrationCheck(server, legacy, legacyServers),
     ...settingChecks(blockers),
-    await metadataCheck(uri, target.issuer),
+    await metadataCheck(uri, target.issuer, problem),
   ];
 
   return {
@@ -274,7 +282,7 @@ async function checkMcpServer(
     instance_id: target.instanceId,
     resource_url: uri ?? null,
     mcp_server: server ? serverSummary(server) : null,
-    authorization_server: parseable ? authorizationServer(target, uri) : null,
+    authorization_server: valid ? authorizationServer(target, uri) : null,
     configuration: {
       status: configurationStatus(servers, legacyServers),
       mcp_servers: servers.map(serverSummary),
@@ -285,21 +293,27 @@ async function checkMcpServer(
     checks,
     passed: checks.every((c) => c.status === "pass"),
     next_steps: nextSteps(checks, legacyServers),
-    setup_prompt: parseable ? setupPrompt(target, uri) : null,
+    setup_prompt: valid ? setupPrompt(target, uri) : null,
   };
 }
 
+/**
+ * Prints the result for a person. Messages quote URIs as PLAPI stored them, so
+ * control characters are stripped before they reach the terminal; JSON output
+ * escapes them instead.
+ */
 function printHuman(result: CheckResult, target: McpInstance): void {
-  log.info(`Checking ${result.resource_url ?? "MCP server"} on ${target.label}`);
+  const resource = result.resource_url ? stripControlCharacters(result.resource_url) : "MCP server";
+  log.info(`Checking ${resource} on ${target.label}`);
   log.blank();
   for (const check of result.checks) {
     log.info(
-      `  ${check.status === "pass" ? green("✓") : red("✗")} ${check.name}: ${check.message}`,
+      `  ${check.status === "pass" ? green("✓") : red("✗")} ${check.name}: ${stripControlCharacters(check.message)}`,
     );
   }
   for (const step of result.next_steps) {
     log.blank();
-    log.warn(step);
+    log.warn(stripControlCharacters(step));
   }
   if (!result.passed && result.setup_prompt) {
     log.blank();
