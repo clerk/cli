@@ -9,8 +9,21 @@
  * Every test file runs in its own forked worker, so module state, env and
  * `process.exitCode` never carry over between files.
  */
+import { mkdirSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { defineConfig } from "vitest/config";
+import { REPOSITORY_SELECTING_GIT_VARS } from "./packages/cli-core/src/lib/git.ts";
 import { bunFileImports } from "./packages/cli-core/src/test/vite-bun-file-imports.ts";
+
+// Set here, in the process that forks the workers, as well as in each file's
+// setup: a child that `Bun.spawn` starts without an `env` (Effect's process
+// spawner, which runs `git`) gets the env its worker started with, not the one
+// the setup built. Each file's sandbox is made directly under `tmpdir()`, so
+// this is the same ceiling the setup sets, and git run in a sandbox never
+// finds a checkout that encloses TMPDIR.
+mkdirSync(tmpdir(), { recursive: true });
+for (const key of REPOSITORY_SELECTING_GIT_VARS) delete process.env[key];
+process.env.GIT_CEILING_DIRECTORIES = realpathSync(tmpdir());
 
 export default defineConfig({
   plugins: [bunFileImports()],
