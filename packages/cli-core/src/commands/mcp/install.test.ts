@@ -34,6 +34,9 @@ const LEGACY_SHAPE = { command: "clerk", args: ["mcp", "run"] };
 const CURSOR_CONFIG = homePath(".cursor", "mcp.json");
 const CODEX_CONFIG = homePath(".codex", "config.toml");
 
+// Cursor and Warp detected by their config dirs, so the picker offers both.
+const CURSOR_AND_WARP_DETECTED = { [homePath(".cursor", "x")]: "", [homePath(".warp", "x")]: "" };
+
 const cursorConfig = (servers: Record<string, unknown>) => ({
   [CURSOR_CONFIG]: JSON.stringify({ mcpServers: servers }),
 });
@@ -174,7 +177,7 @@ describe("mcp install", () => {
         const { multiselected } = yield* runInstall(
           { json: true },
           {
-            files: { [homePath(".cursor", "x")]: "", [homePath(".warp", "x")]: "" },
+            files: CURSOR_AND_WARP_DETECTED,
             multiselects: [["cursor"]],
           },
         );
@@ -418,7 +421,7 @@ describe("mcp install", () => {
       yield* runInstall(
         { json: true },
         {
-          files: { [homePath(".cursor", "x")]: "", [homePath(".warp", "x")]: "" },
+          files: CURSOR_AND_WARP_DETECTED,
           multiselects: [[]],
         },
       );
@@ -438,7 +441,7 @@ describe("mcp install", () => {
       yield* runInstall(
         {},
         {
-          files: { [homePath(".cursor", "x")]: "", [homePath(".warp", "x")]: "" },
+          files: CURSOR_AND_WARP_DETECTED,
           multiselects: [[]],
         },
       );

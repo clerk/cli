@@ -1,16 +1,15 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Cause, Effect, Exit } from "effect";
 import type { Profile } from "../../startup/config.ts";
-import { toFailure } from "../../lib/errors.ts";
 import { ERROR_CODE } from "../../startup/errors.ts";
 import { captureLog, captureUi, runCommand, withLogLevel } from "../../test/lib/effect.ts";
 import {
   asApiFailure,
-  failureOf,
   fakePlatform,
   jsonResponse,
   notARepo,
   type RecordedRequest,
+  reportedFailureOf,
   SESSION_KEYCHAIN_KEY,
   storedSession,
 } from "../../test/lib/platform.ts";
@@ -105,11 +104,6 @@ const output = Effect.gen(function* () {
   yield* captureUi;
   return yield* captureLog;
 });
-
-/**
- * The error the global handler would receive for a failed run.
- */
-const reportedFailureOf = <A, E>(exit: Exit.Exit<A, E>) => toFailure(failureOf(exit));
 
 describe("whoami (Effect)", () => {
   describe("signed in", () => {

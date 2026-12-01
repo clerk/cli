@@ -7,6 +7,17 @@ import { apiFailure, CommandFailure } from "./startup/failure.ts";
 import { telemetryResultForError } from "./startup/telemetry.ts";
 import { captureLog, forceMode } from "./test/lib/effect.ts";
 
+type AnyCommand = ReturnType<typeof createProgram>["commands"][number];
+
+/** The command at `path` in a fresh program, such as `commandAt("users", "list")`. */
+function commandAt(...path: string[]): AnyCommand {
+  return path.reduce((parent, name) => {
+    const command = parent.commands.find((candidate) => candidate.name() === name);
+    if (!command) throw new Error(`No \`${name}\` command under \`${parent.name()}\``);
+    return command;
+  }, createProgram() as AnyCommand);
+}
+
 test("registers users as a top-level command", () => {
   const program = createProgram();
   const users = program.commands.find((command) => command.name() === "users");
@@ -20,18 +31,13 @@ test("does not register the removed clerk skill command", () => {
 });
 
 test("registers users create and list as subcommands", () => {
-  const program = createProgram();
-  const users = program.commands.find((command) => command.name() === "users")!;
-  const names = users.commands.map((command) => command.name());
+  const names = commandAt("users").commands.map((command) => command.name());
 
   expect(names).toEqual(expect.arrayContaining(["create", "list"]));
 });
 
 test("users list exposes common filters and pagination options", () => {
-  const program = createProgram();
-  const users = program.commands.find((command) => command.name() === "users")!;
-  const list = users.commands.find((command) => command.name() === "list")!;
-  const optionNames = list.options.map((option) => option.long);
+  const optionNames = commandAt("users", "list").options.map((option) => option.long);
 
   expect(optionNames).toEqual(
     expect.arrayContaining([
@@ -53,9 +59,7 @@ test("users list exposes common filters and pagination options", () => {
 });
 
 test("deploy exposes the domain and confirmation options", () => {
-  const program = createProgram();
-  const deploy = program.commands.find((command) => command.name() === "deploy")!;
-  const optionNames = deploy.options.map((option) => option.long);
+  const optionNames = commandAt("deploy").options.map((option) => option.long);
 
   expect(optionNames).toEqual(["--domain", "--yes"]);
 });
@@ -123,10 +127,7 @@ test("deploy status refuses the flags that only create", async () => {
 });
 
 test("deploy status exposes wait option", () => {
-  const program = createProgram();
-  const deploy = program.commands.find((command) => command.name() === "deploy")!;
-  const status = deploy.commands.find((command) => command.name() === "status")!;
-  const optionNames = status.options.map((option) => option.long);
+  const optionNames = commandAt("deploy", "status").options.map((option) => option.long);
 
   expect(optionNames).toContain("--wait");
 });
@@ -173,10 +174,7 @@ describe("parseIntegerOption (via users list --limit / --offset)", () => {
 });
 
 test("users create exposes --json output, curated flags, and -d/--data for inline request bodies", () => {
-  const program = createProgram();
-  const users = program.commands.find((command) => command.name() === "users")!;
-  const create = users.commands.find((command) => command.name() === "create")!;
-  const optionNames = create.options.map((option) => option.long);
+  const optionNames = commandAt("users", "create").options.map((option) => option.long);
 
   expect(optionNames).toEqual(
     expect.arrayContaining([
@@ -197,16 +195,12 @@ test("users create exposes --json output, curated flags, and -d/--data for inlin
 });
 
 test("users parent command exposes targeting flags inherited by subcommands", () => {
-  const program = createProgram();
-  const users = program.commands.find((command) => command.name() === "users")!;
-  const optionNames = users.options.map((option) => option.long);
+  const optionNames = commandAt("users").options.map((option) => option.long);
 
   expect(optionNames).toEqual(expect.arrayContaining(["--secret-key", "--app", "--instance"]));
 });
 
 describe("help output ordering", () => {
-  type AnyCommand = ReturnType<typeof createProgram>["commands"][number];
-
   function collectCommands(cmd: AnyCommand, path: string): { path: string; cmd: AnyCommand }[] {
     return [
       { path, cmd },
@@ -234,10 +228,7 @@ describe("help output ordering", () => {
 });
 
 test("users create documents -d and --file for raw BAPI request bodies", () => {
-  const program = createProgram();
-  const users = program.commands.find((command) => command.name() === "users")!;
-  const create = users.commands.find((command) => command.name() === "create")!;
-  const help = create.helpInformation();
+  const help = commandAt("users", "create").helpInformation();
 
   expect(help).toContain("-d, --data");
   expect(help).toContain("--file");
@@ -250,9 +241,7 @@ describe("users --help", () => {
   it.effect("points bulk imports to clerk migrate", () =>
     Effect.gen(function* () {
       const captured = yield* captureLog;
-      const program = createProgram();
-      const users = program.commands.find((command) => command.name() === "users")!;
-      users.outputHelp();
+      commandAt("users").outputHelp();
 
       expect(
         captured.out
@@ -271,10 +260,7 @@ describe("users --help", () => {
   it.effect("leaves the hint off the subcommands", () =>
     Effect.gen(function* () {
       const captured = yield* captureLog;
-      const program = createProgram();
-      const users = program.commands.find((command) => command.name() === "users")!;
-      const list = users.commands.find((command) => command.name() === "list")!;
-      list.outputHelp();
+      commandAt("users", "list").outputHelp();
 
       expect(captured.out).not.toContain("clerk migrate");
     }),
@@ -726,13 +712,11 @@ describe("reportError", () => {
       ["non-Error throw", "just a string"],
     ];
 
-    for (const [name, error] of fixtures) {
-      it.effect(name, () =>
-        Effect.gen(function* () {
-          yield* reporting;
-          expect(reportError(error, false)).toBe(telemetryResultForError(error).exitCode);
-        }),
-      );
-    }
+    it.effect.each(fixtures)("%s", ([, error]) =>
+      Effect.gen(function* () {
+        yield* reporting;
+        expect(reportError(error, false)).toBe(telemetryResultForError(error).exitCode);
+      }),
+    );
   });
 });

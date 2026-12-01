@@ -3,7 +3,7 @@ import {
   captureLog,
   captureUi,
   forceMode,
-  testMainLayer,
+  runCommand,
   withLogLevel,
 } from "../../test/lib/effect.ts";
 import { createHash } from "node:crypto";
@@ -19,14 +19,14 @@ import {
   SESSION_KEYCHAIN_KEY,
   type SpawnedCommand,
   storedSession,
-  failureOf,
+  reportedFailureOf,
   isClaim,
   isRevoke,
   unansweredUntilAborted,
 } from "../../test/lib/platform.ts";
 import { AUTH_TIMEOUT_MS, DEFAULT_FIRST_APPLICATION_NAME } from "../../startup/constants.ts";
 import { ERROR_CODE, EXIT_CODE, UserAbortError } from "../../startup/errors.ts";
-import { UserAbortError as TaggedUserAbortError, toFailure } from "../../lib/errors.ts";
+import { UserAbortError as TaggedUserAbortError } from "../../lib/errors.ts";
 import type { TextOptions } from "../../lib/prompts.ts";
 import { _resetInterruptState, beginInterrupt } from "../../startup/signals.ts";
 import { intro, outro } from "../../startup/spinner.ts";
@@ -121,10 +121,7 @@ function oauthServer(request: RecordedRequest): Response | undefined {
  */
 function browser(launch: ProcessResult = {}) {
   const seen: { url?: URL } = {};
-  let opened!: (url: URL) => void;
-  const launched = new Promise<URL>((resolve) => {
-    opened = resolve;
-  });
+  const { promise: launched, resolve: opened } = Promise.withResolvers<URL>();
   const spawn = ({ command, args }: SpawnedCommand): ProcessResult => {
     if (command === "git") return { exitCode: 128 };
     // Every launcher is handed the URL, whether or not it is installed.
@@ -228,26 +225,25 @@ const login = Effect.fn("login")(function* (scenario: Scenario = {}) {
     ...platformOptions,
   });
 
-  const exit = yield* Effect.gen(function* () {
-    const fiber = yield* Effect.forkChild(authLoginProgram({ cwd: PROJECT, ...options }));
-    const authorize = yield* Effect.race(
-      Effect.map(
-        Effect.promise(() => opener.launched),
-        (url) => Option.some(url),
-      ),
-      Effect.as(Fiber.await(fiber), Option.none<URL>()),
-    );
-    if (Option.isSome(authorize)) yield* drive(authorize.value, fiber, platform);
-    return yield* Fiber.join(fiber);
-  }).pipe(Effect.provide(testMainLayer(platform.layer, mode)), Effect.exit);
+  const exit = yield* runCommand(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(authLoginProgram({ cwd: PROJECT, ...options }));
+      const authorize = yield* Effect.race(
+        Effect.map(
+          Effect.promise(() => opener.launched),
+          (url) => Option.some(url),
+        ),
+        Effect.as(Fiber.await(fiber), Option.none<URL>()),
+      );
+      if (Option.isSome(authorize)) yield* drive(authorize.value, fiber, platform);
+      return yield* Fiber.join(fiber);
+    }),
+    platform.layer,
+    mode,
+  );
 
   return { exit, platform, authorizeUrl: opener.seen.url };
 });
-
-/**
- * What the global handler reports for a failed run.
- */
-const reportedFailureOf = (exit: Exit.Exit<unknown, unknown>) => toFailure(failureOf(exit));
 
 const tokenRequestOf = (platform: ReturnType<typeof fakePlatform>) => {
   const [request] = platform.requests.filter(isTokenRequest);
@@ -713,10 +709,7 @@ describe("auth login (Effect)", () => {
      */
     function pasting(paste: (redirectTo: URL) => string = (redirectTo) => redirectTo.href) {
       const asked: TextOptions[] = [];
-      let opened!: (authorize: URL) => void;
-      const authorize = new Promise<URL>((resolve) => {
-        opened = resolve;
-      });
+      const { promise: authorize, resolve: opened } = Promise.withResolvers<URL>();
       const scenario: Scenario = {
         stdinIsTerminal: true,
         drive: (url) =>

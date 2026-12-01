@@ -566,9 +566,6 @@ const resumeAfterDnsHandoff = Effect.fn("resumeAfterDnsHandoff")(function* (
   return yield* runDeploy(server, answers, first.files);
 });
 
-/** The `log.*` output of a test; the spinner and outro write through it too. */
-const output = captureLog;
-
 // What the warehouse sees for each way a deploy run can end. These assert the
 // payload rather than the failure, because the error code and the pause step
 // travel by different routes — the code on the error, the step through the
@@ -606,7 +603,7 @@ describe("what telemetry records for each ending", () => {
   // is where the user was.
   it.effect("a skipped OAuth provider is a paused deploy at the oauth step", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload, error } = yield* resumeTelemetry({ selects: ["skip"] });
 
       expect(error?.message).toContain("Deploy paused at: Google OAuth credential setup");
@@ -620,7 +617,7 @@ describe("what telemetry records for each ending", () => {
 
   it.effect("Ctrl-C at the OAuth prompt is a cancelled deploy at the oauth step", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload } = yield* resumeTelemetry({ selects: [ABORT] });
 
       expect(payload.outcome).toBe("abort");
@@ -639,7 +636,7 @@ describe("what telemetry records for each ending", () => {
   // agreement is the invariant.
   it.effect("a fresh run that skips OAuth is at domain_pending, and `deploy status` agrees", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const server = deployServer({
         statuses: [ALL_PENDING],
         trigger: () => jsonResponse(ALL_PENDING),
@@ -669,7 +666,7 @@ describe("what telemetry records for each ending", () => {
 
   it.effect("Ctrl-C at the DNS retry prompt is a cancelled deploy at the dns step", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload } = yield* deployTelemetry(
         deployServer({
           production: { instanceId: "ins_prod_123" },
@@ -689,7 +686,7 @@ describe("what telemetry records for each ending", () => {
 
   it.effect("Ctrl-C at the BIND zone export is a cancelled deploy at the dns step", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload } = yield* deployTelemetry(deployServer(), {
         confirms: [true, true, ABORT],
         texts: ["example.com"],
@@ -707,7 +704,7 @@ describe("what telemetry records for each ending", () => {
   // is a wait on Clerk rather than a step anyone stopped on.
   it.effect("waiting on Clerk after every component verified is finalizing, at no step", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload } = yield* deployTelemetry(
         deployServer({
           production: { instanceId: "ins_prod_123" },
@@ -729,7 +726,7 @@ describe("what telemetry records for each ending", () => {
   // move real successes into the failure series.
   it.effect("choosing skip at DNS verification is a success with no code", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { payload, error } = yield* deployTelemetry(
         deployServer({ developmentConfig: {}, statuses: [ALL_PENDING] }),
         { confirms: [true, true, false], texts: ["example.com"], selects: ["skip"] },
@@ -747,7 +744,7 @@ describe("what telemetry records for each ending", () => {
 
   it.effect("a failure that is not a pause keeps its own code", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload } = yield* deployTelemetry(
         deployServer({ create: () => jsonResponse({ id: "ins_prod_mock", active_domain: null }) }),
         { confirms: [true, true], texts: ["example.com"] },
@@ -773,7 +770,7 @@ describe("what telemetry records for each ending", () => {
     "an unnameable production instance during OAuth setup is deploy_instance_unresolved",
     () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLog;
         const { payload } = yield* deployTelemetry(deployServer({ create: createWithoutId }), {
           confirms: [true, true, false],
           texts: ["example.com"],
@@ -789,7 +786,7 @@ describe("what telemetry records for each ending", () => {
     "an unnameable production instance at the next steps is deploy_instance_unresolved",
     () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLog;
         const { payload } = yield* deployTelemetry(
           deployServer({ create: createWithoutId, developmentConfig: {}, statuses: [ALL_PENDING] }),
           { confirms: [true, true, false], texts: ["example.com"], selects: ["skip"] },
@@ -816,7 +813,7 @@ describe("what telemetry records as the stage", () => {
 
   it.effect("declining the plan is a success at not_started", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload } = yield* deployTelemetry(deployServer(), { confirms: [false] });
 
       expect(payload.outcome).toBe("success");
@@ -828,7 +825,7 @@ describe("what telemetry records as the stage", () => {
 
   it.effect("declining instance creation is a success at not_started", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload } = yield* deployTelemetry(deployServer(), {
         confirms: [true, false],
         texts: ["example.com"],
@@ -842,7 +839,7 @@ describe("what telemetry records as the stage", () => {
 
   it.effect("Ctrl-C before the instance exists is an abort at not_started", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload } = yield* deployTelemetry(deployServer(), { confirms: [ABORT] });
       expect(payload.outcome).toBe("abort");
       expect(payload.exit_code).toBe(EXIT_CODE.SUCCESS);
@@ -859,7 +856,7 @@ describe("what telemetry records as the stage", () => {
     "a failed local write after creation records the state the create response established",
     () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLog;
         const { payload } = yield* deployTelemetry(deployServer(), {
           confirms: [true, true],
           texts: ["example.com"],
@@ -889,7 +886,7 @@ describe("what telemetry records as the stage", () => {
 
   it.effect("a create conflict whose resume cannot read the domain records no stage", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload } = yield* deployTelemetry(createConflict({ statuses: [serverError()] }), {
         ...CONFLICT_ANSWERS,
         confirms: [true, true, false],
@@ -903,7 +900,7 @@ describe("what telemetry records as the stage", () => {
 
   it.effect("a create conflict whose refresh finds no instance records no stage", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload } = yield* deployTelemetry(
         createConflict({ productionVisibleFrom: Number.POSITIVE_INFINITY }),
         CONFLICT_ANSWERS,
@@ -918,7 +915,7 @@ describe("what telemetry records as the stage", () => {
   );
   it.effect("a create conflict whose resume reads the deploy records what it observed", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload } = yield* deployTelemetry(createConflict(), CONFLICT_ANSWERS);
 
       expect(payload.outcome).toBe("success");
@@ -929,7 +926,7 @@ describe("what telemetry records as the stage", () => {
 
   it.effect("completing the last OAuth provider on a verified domain ends at complete", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload } = yield* deployTelemetry(
         deployServer({ production: { instanceId: "ins_prod_123" } }),
         {
@@ -950,7 +947,7 @@ describe("what telemetry records as the stage", () => {
   // mid-way has read nothing about OAuth.
   it.effect("a fresh run that saves one provider and skips the next observes nothing yet", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload } = yield* deployTelemetry(
         deployServer({
           developmentConfig: {
@@ -975,7 +972,7 @@ describe("what telemetry records as the stage", () => {
 
   it.effect("a fresh run that saves every provider and skips DNS observes oauth alone", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload } = yield* deployTelemetry(deployServer(), {
         confirms: [true, true, false],
         texts: ["example.com", "fake-client-id-12345"],
@@ -990,7 +987,7 @@ describe("what telemetry records as the stage", () => {
 
   it.effect("a failed poll after a live resume read keeps what the read observed", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload, error } = yield* deployTelemetry(
         deployServer({
           production: { instanceId: "ins_prod_123" },
@@ -1013,7 +1010,7 @@ describe("what telemetry records as the stage", () => {
   // no production domain, so the deploy is still provisioning one.
   it.effect("a resume with no production domain yet records domain_provisioning", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload } = yield* deployTelemetry(
         deployServer({ production: { instanceId: "ins_prod_123" }, domains: [] }),
         {},
@@ -1031,7 +1028,7 @@ describe("what telemetry records as the stage", () => {
   // as a DNS stall.
   it.effect("a resume whose domain read failed records no stage when DNS is then skipped", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const result = yield* deployTelemetry(
         deployServer({
           production: { instanceId: "ins_prod_123" },
@@ -1052,7 +1049,7 @@ describe("what telemetry records as the stage", () => {
 
   it.effect("a resume whose domain read failed records what a later successful poll observes", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload } = yield* deployTelemetry(
         deployServer({
           production: { instanceId: "ins_prod_123" },
@@ -1074,7 +1071,7 @@ describe("what telemetry records as the stage", () => {
   // get there is from the poll that completed before the interrupt.
   it.effect("Ctrl-C mid-poll records what the last completed poll observed", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const server = deployServer({
         production: { instanceId: "ins_prod_123" },
         productionConfig: GOOGLE_CONFIGURED,
@@ -1094,7 +1091,7 @@ describe("what telemetry records as the stage", () => {
 
   it.effect("not linked fails before any state and records null", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const telemetry = yield* captureTelemetry("deploy");
       const { error } = yield* runDeploy(deployServer(), {}, {});
       const payload = yield* telemetry.payload({ failure: error });
@@ -1105,7 +1102,7 @@ describe("what telemetry records as the stage", () => {
   );
   it.effect("a failure before the wizard starts records null", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload, error } = yield* deployTelemetry(
         deployServer({
           application: () => jsonResponse({ errors: [{ code: "authentication_invalid" }] }, 401),
@@ -1122,7 +1119,7 @@ describe("what telemetry records as the stage", () => {
   // the stage is the only thing that says how far the deploy got.
   it.effect("agent mode with no production instance is a success at not_started", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload } = yield* deployTelemetry(deployServer(), { mode: "agent" });
 
       expect(payload.outcome).toBe("success");
@@ -1137,7 +1134,7 @@ describe("what telemetry records as the stage", () => {
   // of its id must not drop what that read observed.
   it.effect("agent mode records the last read's stage when saving the id fails", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload, error } = yield* deployTelemetry(
         deployServer({
           production: {},
@@ -1159,7 +1156,7 @@ describe("what telemetry records as the stage", () => {
     "agent mode --domain records the created instance even when the read after it fails",
     () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLog;
         let reads = 0;
         const { payload, error } = yield* deployTelemetry(
           deployServer({
@@ -1175,7 +1172,7 @@ describe("what telemetry records as the stage", () => {
 
   it.effect("agent mode --domain that finds an instance it cannot read records no stage", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload } = yield* deployTelemetry(
         deployServer({ create: productionInstanceExists }),
         {
@@ -1191,7 +1188,7 @@ describe("what telemetry records as the stage", () => {
 
   it.effect("agent mode --domain that fails to create stays at not_started", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload } = yield* deployTelemetry(
         deployServer({
           create: () =>
@@ -1207,7 +1204,7 @@ describe("what telemetry records as the stage", () => {
 
   it.effect("agent mode on a finished deploy is a success at complete", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { payload } = yield* deployTelemetry(
         deployServer({ production: {}, productionConfig: GOOGLE_CONFIGURED }),
         { mode: "agent" },
@@ -1221,7 +1218,7 @@ describe("what telemetry records as the stage", () => {
 describe("agent mode", () => {
   it.effect("without --domain, not_started creates nothing and says how to create", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { prompted, requests } = yield* runDeploy(deployServer(), { mode: "agent" });
 
       const payload = JSON.parse(captured.out);
@@ -1241,7 +1238,7 @@ describe("agent mode", () => {
 
   it.effect("a complete deploy prints a no-action handoff without writing anything", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { requests } = yield* runDeploy(
         deployServer({ production: {}, productionConfig: GOOGLE_CONFIGURED }),
         { mode: "agent" },
@@ -1260,7 +1257,7 @@ describe("agent mode", () => {
 
   it.effect("a failed domain status read fails the run and prints nothing", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { error, requests, prompted } = yield* runDeploy(
         deployServer({ production: {}, statuses: [serverError()] }),
         { mode: "agent" },
@@ -1277,7 +1274,7 @@ describe("agent mode", () => {
 
   it.effect("--domain creates the production instance and reports the DNS records to add", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { requests, prompted, profile } = yield* runDeploy(
         deployServer({
           statuses: [ALL_PENDING],
@@ -1316,7 +1313,7 @@ describe("agent mode", () => {
 
   it.effect("--domain resumes an existing deploy on that domain without creating", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { requests, profile } = yield* runDeploy(
         deployServer({ production: {} }),
         agentDomain("example.com"),
@@ -1330,7 +1327,7 @@ describe("agent mode", () => {
 
   it.effect("--domain fails when the existing deploy is on another domain", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { error, requests } = yield* runDeploy(
         deployServer({ production: {} }),
         agentDomain("other.com"),
@@ -1361,7 +1358,7 @@ describe("agent mode", () => {
     "--domain %s fails on a found instance whose domain is still provisioning",
     (domain) =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLog;
         const { error, requests } = yield* runDeploy(
           deployServer({ production: {}, domains: [] }),
           agentDomain(domain),
@@ -1376,7 +1373,7 @@ describe("agent mode", () => {
 
   it.effect("--domain fails when a lost create race leaves a provisioning instance", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { error } = yield* runDeploy(
         deployServer({
           production: {},
@@ -1395,7 +1392,7 @@ describe("agent mode", () => {
 
   it.effect("--domain reports provisioning when this run created the instance", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       yield* runDeploy(
         deployServer({
           domains: [],
@@ -1415,7 +1412,7 @@ describe("agent mode", () => {
 
   it.effect("--domain resumes when the create loses a race to another one", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { profile } = yield* runDeploy(
         deployServer({
           production: {},
@@ -1434,7 +1431,7 @@ describe("agent mode", () => {
   // `--instance prod` unresolved for the commands the report names next.
   it.effect("--domain saves an instance a lost create race finds only on the last read", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { profile } = yield* runDeploy(
         deployServer({
           production: {},
@@ -1453,7 +1450,7 @@ describe("agent mode", () => {
   // returned is the instance either way.
   it.effect("--domain reports the instance it created before the application lists it", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { profile } = yield* runDeploy(
         deployServer({ productionVisibleFrom: Number.POSITIVE_INFINITY, statuses: [ALL_PENDING] }),
         agentDomain("example.com"),
@@ -1476,7 +1473,7 @@ describe("agent mode", () => {
     "%s reads a deleted instance's leftover profile id as not_started",
     ([_name, status]) =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLog;
         yield* runDeploy(
           deployServer({ domains: [] }),
           { mode: "agent", status },
@@ -1494,7 +1491,7 @@ describe("agent mode", () => {
   // read.
   it.effect("--domain reports the instance Clerk lists over the one its create returned", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { profile } = yield* runDeploy(
         deployServer({
           create: (domain, state) => {
@@ -1521,7 +1518,7 @@ describe("agent mode", () => {
   // An empty id names no instance, wherever it comes from.
   it.effect("--domain treats a create response without an id as no instance", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { error, profile } = yield* runDeploy(
         deployServer({ create: createdWithoutId }),
         agentDomain("example.com"),
@@ -1535,7 +1532,7 @@ describe("agent mode", () => {
 
   it.effect("--domain reads past a listed production entry without an id", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const server = deployServer();
       const listed = server.respond;
       const { requests } = yield* runDeploy(
@@ -1566,7 +1563,7 @@ describe("agent mode", () => {
   // is on the requested domain, however Clerk then spells it.
   it.effect("--domain reports its own create without comparing the domain Clerk returns", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       yield* runDeploy(
         deployServer({
           create: (_domain, state) => {
@@ -1593,7 +1590,7 @@ describe("agent mode", () => {
     "--domain resumes an existing instance whose domain Clerk spells %j",
     (spelling) =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLog;
         const { requests } = yield* runDeploy(
           deployServer({ production: { domain: spelling } }),
           agentDomain("example.com"),
@@ -1606,7 +1603,7 @@ describe("agent mode", () => {
 
   it.effect("a failed read after the create says the instance exists", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { error, profile } = yield* runDeploy(
         deployServer({ statuses: [serverError()] }),
         agentDomain("example.com"),
@@ -1625,7 +1622,7 @@ describe("agent mode", () => {
   // instance exists, so that would send the caller off to fix nothing.
   it.effect("a 404 on the read after the create says the instance was created", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { error, profile } = yield* runDeploy(
         deployServer({ statuses: [resourceNotFound()] }),
         agentDomain("example.com"),
@@ -1642,7 +1639,7 @@ describe("agent mode", () => {
   );
   it.effect("a 404 on the read of an instance it found says the instance exists", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { error, requests } = yield* runDeploy(
         deployServer({ production: {}, statuses: [resourceNotFound()] }),
         agentDomain("example.com"),
@@ -1662,7 +1659,7 @@ describe("agent mode", () => {
   );
   it.effect("an instance Clerk says exists but does not return is an error, not not_started", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { error } = yield* runDeploy(
         deployServer({ create: productionInstanceExists }),
         agentDomain("example.com"),
@@ -1677,7 +1674,7 @@ describe("agent mode", () => {
   // the default reading: the application is gone.
   it.effect("a 404 on the create still says to re-link", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { error } = yield* runDeploy(
         deployServer({ create: resourceNotFound }),
         agentDomain("example.com"),
@@ -1689,7 +1686,7 @@ describe("agent mode", () => {
   );
   it.effect("a plan that cannot cover development's features fails without a report", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { error } = yield* runDeploy(
         deployServer({
           create: () =>
@@ -1717,7 +1714,7 @@ describe("agent mode", () => {
     "rejects --domain %j before reading anything",
     (domain) =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLog;
         const { error, requests } = yield* runDeploy(deployServer(), agentDomain(domain));
 
         expect(error?.exitCode).toBe(EXIT_CODE.USAGE);
@@ -1727,7 +1724,7 @@ describe("agent mode", () => {
 
   it.effect("says why it refuses a hosting provider's domain", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { error } = yield* runDeploy(deployServer(), agentDomain("my-app.replit.app"));
 
       expect(error?.message).toBe(
@@ -1740,7 +1737,7 @@ describe("agent mode", () => {
 describe("a fresh deploy", () => {
   it.effect("creates the production instance by cloning development, without a preflight", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const server = deployServer();
       yield* runDeploy(server, DNS_HANDOFF);
 
@@ -1754,7 +1751,7 @@ describe("a fresh deploy", () => {
 
   it.effect("checks for an existing production instance before reading development config", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       yield* runDeploy(deployServer(), DNS_HANDOFF);
       const err = stripAnsi(captured.err);
 
@@ -1768,7 +1765,7 @@ describe("a fresh deploy", () => {
     "plans the OAuth providers enabled in development and warns about unsupported ones",
     () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLog;
         const { requests } = yield* runDeploy(
           deployServer({
             developmentConfig: {
@@ -1801,7 +1798,7 @@ describe("a fresh deploy", () => {
 
   it.effect("warns when an enabled provider's schema is not usable", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       yield* runDeploy(
         deployServer({
           developmentConfig: { connection_oauth_discord: { enabled: true } },
@@ -1825,7 +1822,7 @@ describe("a fresh deploy", () => {
 
   it.effect("discovers every provider the schema supports, asking for their schemas by key", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { requests } = yield* runDeploy(
         deployServer({
           developmentConfig: {
@@ -1859,7 +1856,7 @@ describe("a fresh deploy", () => {
 
   it.effect("frames the wizard and confirms a concise plan", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { prompted } = yield* runDeploy(deployServer(), DNS_HANDOFF);
       const err = stripAnsi(captured.err);
 
@@ -1874,7 +1871,7 @@ describe("a fresh deploy", () => {
 
   it.effect("asks directly for a production domain the user owns", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { asked } = yield* runDeploy(deployServer(), DNS_HANDOFF);
       const domainPrompt = asked.texts[0]!;
       expect(domainPrompt.message).toContain("Production domain");
@@ -1890,7 +1887,7 @@ describe("a fresh deploy", () => {
 
   it.effect.each(HOSTING_DOMAINS)("the domain prompt refuses %j", (domain) =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { asked } = yield* runDeploy(deployServer(), DNS_HANDOFF);
 
       expect(asked.texts[0]!.validate?.(domain)).toContain(HOSTING_DOMAIN_REASON);
@@ -1899,7 +1896,7 @@ describe("a fresh deploy", () => {
 
   it.effect("trims the production domain before creating the instance", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const server = deployServer();
       yield* runDeploy(server, { ...DNS_HANDOFF, texts: [" example.com "] });
 
@@ -1912,7 +1909,7 @@ describe("a fresh deploy", () => {
     ["at the domain prompt", { confirms: [true], texts: [ABORT] }],
   ] as const)("Ctrl-C %s pauses before any change is made", ([_label, answers]) =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { error, profile } = yield* runDeploy(deployServer(), answers);
 
       expect(error).toMatchObject({ kind: "abort" });
@@ -1926,7 +1923,7 @@ describe("a fresh deploy", () => {
 
   it.effect("declining instance creation does not create one", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const server = deployServer();
       const { error } = yield* runDeploy(server, {
         confirms: [true, false],
@@ -1946,7 +1943,7 @@ describe("a fresh deploy", () => {
 
   it.effect("an instance created without a domain fails with deploy_domain_missing", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { error } = yield* runDeploy(
         deployServer({ create: () => jsonResponse({ id: "ins_prod_mock", active_domain: null }) }),
         { confirms: [true, true], texts: ["example.com"] },
@@ -1966,7 +1963,7 @@ describe("a fresh deploy", () => {
 
   it.effect("hands the DNS records over before OAuth without asking to verify them", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { prompted } = yield* runDeploy(deployServer(), DNS_HANDOFF);
       const err = stripAnsi(captured.err);
 
@@ -1991,7 +1988,7 @@ describe("a fresh deploy", () => {
   );
   it.effect("names the Clerk production instance and where it lives once created", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       yield* runDeploy(deployServer({ createdCnameTargets: [] }), {
         confirms: [true, true],
         texts: ["example.com"],
@@ -2006,7 +2003,7 @@ describe("a fresh deploy", () => {
 
   it.effect("Ctrl-C at the DNS handoff pauses at DNS verification", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { error } = yield* runDeploy(deployServer(), {
         confirms: [true, true, ABORT],
         texts: ["example.com"],
@@ -2030,7 +2027,7 @@ describe("a fresh deploy", () => {
 
   it.effect("verifies DNS by triggering a check and polling the domain status until complete", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { requests, profile } = yield* runDeploy(
         deployServer({ statuses: [ALL_PENDING, COMPLETE] }),
         VERIFY_AFTER_OAUTH,
@@ -2053,7 +2050,7 @@ describe("a fresh deploy", () => {
 
   it.effect("prints the production next steps after a successful deploy", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       yield* runDeploy(deployServer(), VERIFY_AFTER_OAUTH);
       const err = stripAnsi(captured.err);
 
@@ -2073,7 +2070,7 @@ describe("a fresh deploy", () => {
 
   it.effect("polls five more times with one shared budget before verifying", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { requests } = yield* runDeploy(
         deployServer({
           statuses: [ALL_PENDING, ALL_PENDING, ALL_PENDING, ALL_PENDING, ALL_PENDING, COMPLETE],
@@ -2088,7 +2085,7 @@ describe("a fresh deploy", () => {
 
   it.effect("after the retries run out, the user can skip verification and still finish", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { requests, error } = yield* runDeploy(deployServer({ statuses: [ALL_PENDING] }), {
         ...VERIFY_AFTER_OAUTH,
         selects: ["have-credentials", "check", "skip"],
@@ -2120,7 +2117,7 @@ describe("a fresh deploy", () => {
 
   it.effect("does not reprint DNS records when only SSL remains pending", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       yield* runDeploy(
         deployServer({
           statuses: [domainStatus({ status: "incomplete", dns: true, ssl: false, mail: true })],
@@ -2139,7 +2136,7 @@ describe("a fresh deploy", () => {
 
   it.effect("without a record list or providers, points straight at the DNS check", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       yield* runDeploy(
         deployServer({ developmentConfig: {}, createdCnameTargets: [], statuses: [ALL_PENDING] }),
         { confirms: [true, true], texts: ["example.com"], selects: ["skip"] },
@@ -2156,7 +2153,7 @@ describe("a fresh deploy", () => {
     "says the record list is missing before and after the check when Clerk returned none",
     () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLog;
         yield* runDeploy(deployServer({ createdCnameTargets: [], statuses: [ALL_PENDING] }), {
           confirms: [true, true],
           texts: ["example.com", "google-client-id.apps.googleusercontent.com"],
@@ -2188,7 +2185,7 @@ describe("a fresh deploy", () => {
 
   it.effect("a create conflict resumes the existing deploy and links its instance", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const server = deployServer({
         production: { instanceId: "ins_prod_recovered" },
         productionVisibleFrom: 2,
@@ -2220,7 +2217,7 @@ describe("a fresh deploy", () => {
     [400, "home_url_taken", ERROR_CODE.HOME_URL_TAKEN],
   ] as const)("a %d %s create fails with its deploy code", ([status, code, expected]) =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { error } = yield* runDeploy(
         deployServer({ create: () => jsonResponse({ errors: [{ code, message: code }] }, status) }),
         { confirms: [true, true], texts: ["example.com"] },
@@ -2243,7 +2240,7 @@ describe("a fresh deploy", () => {
 
   it.effect("a typed domain that loses a create race to another domain is refused", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const server = typedDomainLosesRace({ provisioning: false });
       const { error, asked } = yield* runDeploy(server, {
         confirms: [true, true],
@@ -2265,7 +2262,7 @@ describe("a fresh deploy", () => {
 
   it.effect("a typed domain that matches the instance another run made resumes it", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       yield* runDeploy(typedDomainLosesRace({ provisioning: false }), {
         confirms: [true, true],
         texts: ["example.com"],
@@ -2280,7 +2277,7 @@ describe("a fresh deploy", () => {
 
   it.effect("a typed domain can't be checked while the winning instance's domain provisions", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { error } = yield* runDeploy(typedDomainLosesRace({ provisioning: true }), {
         confirms: [true, true],
         texts: ["other.com"],
@@ -2302,7 +2299,7 @@ describe("a fresh deploy", () => {
   // check --domain against it.
   it.effect("a create conflict whose refresh finds no instance fails as unresolved", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { error } = yield* runDeploy(deployServer({ create: productionInstanceExists }), {
         options: { domain: "other.com", yes: true },
       });
@@ -2320,7 +2317,7 @@ describe("a fresh deploy", () => {
 
   it.effect("a DNS-check 404 after its own create leaves out the deleted-instance hint", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { error, requests } = yield* runDeploy(
         // No OAuth setup, so DNS comes next.
         deployServer({ developmentConfig: {}, trigger: resourceNotFound }),
@@ -2335,7 +2332,7 @@ describe("a fresh deploy", () => {
 
   it.effect("a DNS-check 404 on a resumed deploy keeps the deleted-instance hint", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { error, requests } = yield* runDeploy(
         deployServer({
           production: {},
@@ -2359,7 +2356,7 @@ describe("a fresh deploy", () => {
   // the profile isn't given one that `--instance prod` resolves to nothing.
   it.effect("a create response without an id saves no production id", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { error, profile } = yield* runDeploy(deployServer({ create: createdWithoutId }), {
         confirms: [true, true, false],
         texts: ["example.com"],
@@ -2375,7 +2372,7 @@ describe("a fresh deploy", () => {
   // since deleted.
   it.effect("a create without an id never falls back to a leftover profile id", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { error } = yield* runDeploy(
         deployServer({
           // No OAuth setup, so it reaches the next steps.
@@ -2395,7 +2392,7 @@ describe("a fresh deploy", () => {
 
   it.effect("a create that returns no domain says to wait for it before rerunning", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { error } = yield* runDeploy(deployServer({ create: createdWithoutDomain }), {
         options: { domain: "example.com", yes: true },
       });
@@ -2409,7 +2406,7 @@ describe("a fresh deploy", () => {
 
   it.effect("--domain and --yes skip the domain prompt and both confirmations", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { prompted, asked, requests } = yield* runDeploy(deployServer(), {
         options: { domain: "example.com", yes: true },
         // The zone-file offer, then pause at OAuth.
@@ -2430,7 +2427,7 @@ describe("a fresh deploy", () => {
 
   it.effect("--domain fails when resuming a deploy on another domain", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const server = deployServer({ production: {} });
       const { error, asked } = yield* runDeploy(
         server,
@@ -2451,7 +2448,7 @@ describe("a fresh deploy", () => {
     "--domain %s fails on an existing instance whose domain is still provisioning",
     (domain) =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLog;
         const { error, requests } = yield* runDeploy(
           deployServer({ production: {}, domains: [] }),
           { options: { domain } },
@@ -2505,7 +2502,7 @@ describe("a fresh deploy", () => {
       ["plain", "human", PLAIN],
     ] as const)("%s folder in %s mode", ([state, mode, expected]) =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLog;
         const server = deployServer();
         const { error } = yield* runDeploy(server, { mode }, unlinkedFolder(state));
         expect(error).toMatchObject({
@@ -2520,7 +2517,7 @@ describe("a fresh deploy", () => {
 
   it.effect("an unlinked directory fails with not_linked before reading the application", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const server = deployServer();
       const { error } = yield* runDeploy(server, {}, {});
 
@@ -2549,7 +2546,7 @@ describe("OAuth setup", () => {
 
   it.effect("Google credentials can come from a downloaded JSON file", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const server = deployServer({ production: {} });
       const { asked, prompted } = yield* runDeploy(
         server,
@@ -2579,7 +2576,7 @@ describe("OAuth setup", () => {
   );
   it.effect("the Google JSON path is asked for again until the file is a client download", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const server = deployServer({ production: {} });
       yield* runDeploy(
         server,
@@ -2613,7 +2610,7 @@ describe("OAuth setup", () => {
     "the Google walkthrough opens the guide, then asks again without another walkthrough",
     () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLog;
         const { asked, spawned } = yield* runDeploy(
           deployServer({ production: {} }),
           { selects: ["walkthrough", "google-json"], texts: ["client_secret_google.json"] },
@@ -2637,7 +2634,7 @@ describe("OAuth setup", () => {
     "other providers' walkthrough asks again without the walkthrough or the JSON import",
     () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLog;
         const server = deployServer({
           production: { instanceId: "ins_prod_github" },
           developmentConfig: { connection_oauth_github: { enabled: true } },
@@ -2688,7 +2685,7 @@ describe("OAuth setup", () => {
 
   it.effect("the walkthrough prints the Frontend API redirect URI from the created domain", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       yield* runDeploy(deployServer(FAPI_DOMAIN), WALKTHROUGH_ON_A_FRESH_DEPLOY);
       const err = stripAnsi(captured.err);
 
@@ -2698,7 +2695,7 @@ describe("OAuth setup", () => {
   );
   it.effect("the Google walkthrough says the consent screen's app name is what users see", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       yield* runDeploy(deployServer(FAPI_DOMAIN), WALKTHROUGH_ON_A_FRESH_DEPLOY);
       const err = stripAnsi(captured.err);
 
@@ -2719,7 +2716,7 @@ describe("OAuth setup", () => {
 
   it.effect("Linear's actor is chosen from a select prompt", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const server = deployServer({
         production: {},
         developmentConfig: { connection_oauth_linear: { enabled: true } },
@@ -2745,7 +2742,7 @@ describe("OAuth setup", () => {
 
   it.effect("the Apple .p8 path is asked for again until it names a PEM private key", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const server = deployServer({
         production: { instanceId: "ins_prod_apple" },
         developmentConfig: { connection_oauth_apple: { enabled: true } },
@@ -2793,7 +2790,7 @@ describe("OAuth setup", () => {
 
   it.effect("a saved provider's confirmation stays attached to it before the next provider", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const server = deployServer({
         production: { instanceId: "ins_prod_multi" },
         developmentConfig: {
@@ -2835,7 +2832,7 @@ describe("OAuth setup", () => {
 
   it.effect("saves credentials to the production instance from live deploy state", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const server = deployServer({
         production: { instanceId: "ins_prod_created_456" },
         productionConfig: {},
@@ -2874,7 +2871,7 @@ describe("OAuth setup", () => {
 
   it.effect("Ctrl-C at a provider pauses at its credential setup", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { error } = yield* resumeAfterDnsHandoff(captured, {}, { selects: [ABORT] });
 
       expect(error?.message).toContain("Deploy paused at: Google OAuth credential setup");
@@ -2888,7 +2885,7 @@ describe("OAuth setup", () => {
 
   it.effect("a skipped provider pauses, and the next run resumes at it", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const server = deployServer();
       const first = yield* runDeploy(server, DNS_HANDOFF);
       captured.clear();
@@ -2916,7 +2913,7 @@ describe("OAuth setup", () => {
 
   it.effect("a resume skips the providers production already has credentials for", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const server = deployServer({
         developmentConfig: {
           connection_oauth_google: { enabled: true },
@@ -2977,7 +2974,7 @@ describe("native-only Sign in with Apple", () => {
     });
   it.effect("needs no prompts once the production registration is ready", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const server = nativeApple({ iosApplications: [registration] });
       const { prompted, error } = yield* runDeploy(server);
 
@@ -2990,7 +2987,7 @@ describe("native-only Sign in with Apple", () => {
 
   it.effect("pauses with production guidance when the user declines web credentials", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const server = nativeApple();
       const { prompted, error } = yield* runDeploy(server, { confirms: [false] });
 
@@ -3007,7 +3004,7 @@ describe("native-only Sign in with Apple", () => {
 
   it.effect("explains a production Apple connection cloned without its Bundle ID", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const server = nativeApple({
         productionConfig: { connection_oauth_apple: { enabled: true, authenticatable: true } },
       });
@@ -3021,7 +3018,7 @@ describe("native-only Sign in with Apple", () => {
 
   it.effect("saves hosted credentials unchanged when the user adds web sign-in", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const key = "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----\n";
       const server = nativeApple();
       yield* runDeploy(
@@ -3054,7 +3051,7 @@ describe("native-only Sign in with Apple", () => {
 describe("resuming an existing deploy", () => {
   it.effect("is a no-op once the API reports the deploy complete", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const server = deployServer({
         production: { instanceId: "ins_prod_from_api" },
         productionConfig: GOOGLE_CONFIGURED,
@@ -3076,7 +3073,7 @@ describe("resuming an existing deploy", () => {
 
   it.effect("warns about unsupported providers before declaring nothing left to do", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       yield* runDeploy(
         deployServer({
           production: { instanceId: "ins_prod_unsupported" },
@@ -3104,7 +3101,7 @@ describe("resuming an existing deploy", () => {
 
   it.effect("treats redacted sensitive credentials as present", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { prompted } = yield* runDeploy(
         deployServer({
           production: { instanceId: "ins_prod_discord" },
@@ -3126,7 +3123,7 @@ describe("resuming an existing deploy", () => {
 
   it.effect("resumes OAuth then DNS verification from live API state", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { asked } = yield* runDeploy(
         deployServer({
           production: { instanceId: "ins_prod_123" },
@@ -3156,7 +3153,7 @@ describe("resuming an existing deploy", () => {
 
   it.effect("can skip DNS verification after saving credentials", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const server = deployServer({
         production: { instanceId: "ins_prod_123" },
         productionConfig: {},
@@ -3182,7 +3179,7 @@ describe("resuming an existing deploy", () => {
 
   it.effect("a first run that skipped OAuth resumes and finishes", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const server = deployServer({ statuses: [ALL_PENDING, COMPLETE] });
       const first = yield* runDeploy(server, DNS_HANDOFF);
       expect(stripAnsi(captured.err)).toContain("Configure Google OAuth for production");
@@ -3218,7 +3215,7 @@ describe("resuming an existing deploy", () => {
 
   it.effect("prints the records before the verification prompt", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       yield* runDeploy(pendingResume(), { confirms: [false], selects: ["skip"] });
       const err = stripAnsi(captured.err);
 
@@ -3230,7 +3227,7 @@ describe("resuming an existing deploy", () => {
 
   it.effect("writes the BIND zone file when the user accepts the export", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { files } = yield* runDeploy(pendingResume(), { confirms: [true], selects: ["skip"] });
       const err = stripAnsi(captured.err);
 
@@ -3244,7 +3241,7 @@ describe("resuming an existing deploy", () => {
 
   it.effect("writes no zone file when the user declines the export", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { files } = yield* runDeploy(pendingResume(), { confirms: [false], selects: ["skip"] });
 
       expect(files[`${CWD}/clerk-example.com.zone`]).toBeUndefined();
@@ -3253,7 +3250,7 @@ describe("resuming an existing deploy", () => {
   );
   it.effect("offers no export when the domain has no records", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLog;
       const { prompted } = yield* runDeploy(
         pendingResume({ production: { instanceId: "ins_prod_123", cnameTargets: [] } }),
         { selects: ["skip"] },
@@ -3272,7 +3269,7 @@ describe("resuming an existing deploy", () => {
 
   it.effect("names the specific pending components when the retries run out", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       yield* runDeploy(pendingResume({ statuses: [dnsVerifiedOnly] }), {
         confirms: [false],
         selects: ["check", "skip"],
@@ -3290,7 +3287,7 @@ describe("resuming an existing deploy", () => {
   ];
   it.effect("prints only the records still outstanding, with the hedged heading", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       yield* runDeploy(
         pendingResume({
           production: { instanceId: "ins_prod_123", cnameTargets: twoRecords },
@@ -3316,7 +3313,7 @@ describe("resuming an existing deploy", () => {
 
   it.effect("exports every record even when the screen lists only the outstanding ones", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { files } = yield* runDeploy(
         pendingResume({
           production: { instanceId: "ins_prod_123", cnameTargets: twoRecords },
@@ -3334,7 +3331,7 @@ describe("resuming an existing deploy", () => {
 
   it.effect("still offers the export when only SSL is pending", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { files } = yield* runDeploy(
         pendingResume({
           statuses: [domainStatus({ status: "incomplete", dns: true, ssl: false, mail: true })],
@@ -3364,7 +3361,7 @@ describe("resuming an existing deploy", () => {
 
   it.effect("while Clerk is finalizing, says so and does not promise a retry", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       yield* runDeploy(pendingResume({ statuses: [allVerifiedButIncomplete] }), {
         confirms: [false],
         selects: ["skip"],
@@ -3379,7 +3376,7 @@ describe("resuming an existing deploy", () => {
 
   it.effect("checking while Clerk is finalizing pauses rather than promising a retry", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { error } = yield* runDeploy(pendingResume({ statuses: [allVerifiedButIncomplete] }), {
         confirms: [false],
         selects: ["check"],
@@ -3397,7 +3394,7 @@ describe("resuming an existing deploy", () => {
 
   it.effect("Ctrl-C at the retry prompt pauses at DNS verification", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { error } = yield* runDeploy(pendingResume(), {
         confirms: [false],
         selects: ["check", ABORT],
@@ -3413,7 +3410,7 @@ describe("resuming an existing deploy", () => {
 
   it.effect("with no record list from Clerk, tells the user to find and add the records", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { prompted } = yield* runDeploy(
         pendingResume({
           production: { instanceId: "ins_prod_123", cnameTargets: [] },
@@ -3434,7 +3431,7 @@ describe("resuming an existing deploy", () => {
 
   it.effect("treats absent components as pending", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       yield* runDeploy(
         pendingResume({
           statuses: [domainStatus({ status: "incomplete", ssl: true, mail: true })],
@@ -3450,7 +3447,7 @@ describe("resuming an existing deploy", () => {
 
   it.effect("a failed domain status read can be retried from the screen", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { error } = yield* runDeploy(pendingResume({ statuses: [serverError(), COMPLETE] }), {
         confirms: [false],
         selects: ["check"],
@@ -3463,7 +3460,7 @@ describe("resuming an existing deploy", () => {
 
   it.effect("with no production domain yet, says to run it again later", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { error } = yield* runDeploy(
         deployServer({ production: { instanceId: "ins_prod_123" }, domains: [] }),
       );
@@ -3479,7 +3476,7 @@ describe("resuming an existing deploy", () => {
 
   it.effect("Ctrl-C while polling closes paused with the resume hint", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLog;
       const { exit } = yield* runDeploy(
         deployServer({
           production: { instanceId: "ins_prod_123" },

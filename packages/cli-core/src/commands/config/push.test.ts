@@ -2,14 +2,13 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
 import {
-  failureOf,
+  reportedFailureOf,
   fakePlatform,
   jsonResponse,
   notARepo,
   type RecordedRequest,
 } from "../../test/lib/platform.ts";
 import type { Profile } from "../../startup/config.ts";
-import { toFailure } from "../../lib/errors.ts";
 import { ERROR_CODE, EXIT_CODE } from "../../startup/errors.ts";
 import { configPatchProgram, configPutProgram } from "./push.ts";
 
@@ -135,8 +134,6 @@ const output = Effect.gen(function* () {
   const captured = yield* captureLog;
   return { captured, uiCapture };
 });
-
-const reportedFailureOf = <A, E>(exit: Exit.Exit<A, E>) => toFailure(failureOf(exit));
 
 const requestLines = (requests: ReadonlyArray<RecordedRequest>) =>
   requests.map((r) => `${r.method} ${r.url}`);

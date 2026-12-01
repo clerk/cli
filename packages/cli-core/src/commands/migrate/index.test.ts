@@ -4,11 +4,12 @@ import { beforeAll, describe, expect, test } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { getMode, setMode } from "../../startup/mode.ts";
+import { getMode } from "../../startup/mode.ts";
 import { createProgram } from "../../cli-program.ts";
 import { exportPlatformKeys } from "./export/registry.ts";
 import { isAssumeYes, setAssumeYes } from "./lib/assume-yes.ts";
-import { captureTelemetry } from "../../test/lib/effect.ts";
+import { tempDir } from "./test-helpers.ts";
+import { captureTelemetry, forceMode } from "../../test/lib/effect.ts";
 
 function findCommand(names: string[]) {
   let current = createProgram().commands.find((cmd) => cmd.name() === names[0]);
@@ -234,42 +235,38 @@ describe("the migrate group's -y hook", () => {
 
   // `--json` means nobody reads a prompt, and agent mode is how every prompt in
   // this tree already knows to stand down.
-  test("--json runs the command in agent mode", async () => {
-    const original = getMode();
-    try {
-      setMode("human");
-      await parse(["migrate", "import", missing, "--json", "--secret-key", "sk_test_x"]);
+  it.effect("--json runs the command in agent mode", () =>
+    Effect.gen(function* () {
+      yield* forceMode("human");
+      yield* Effect.promise(() =>
+        parse(["migrate", "import", missing, "--json", "--secret-key", "sk_test_x"]),
+      );
       expect(getMode()).toBe("agent");
-    } finally {
-      setMode(original);
-    }
-  });
+    }),
+  );
 
   // The export group declares --json too, and takes the flag; the hook has to
   // read the group's options as well as the subcommand's.
-  test("--json on an export subcommand runs it in agent mode", async () => {
-    const original = getMode();
-    try {
-      setMode("human");
-      await parse(["migrate", "export", "supabase", "--json", "--db-url", missingDb]);
+  it.effect("--json on an export subcommand runs it in agent mode", () =>
+    Effect.gen(function* () {
+      yield* forceMode("human");
+      yield* Effect.promise(() =>
+        parse(["migrate", "export", "supabase", "--json", "--db-url", missingDb]),
+      );
       expect(getMode()).toBe("agent");
-    } finally {
-      setMode(original);
-    }
-  });
+    }),
+  );
 
-  test("an explicit --mode wins over --json", async () => {
-    const original = getMode();
-    const runsDir = fs.mkdtempSync(path.join(os.tmpdir(), "clerk-migrate-json-"));
-    try {
-      setMode("agent");
-      await parse(["--mode", "human", "migrate", "runs", "--json", "--runs-dir", runsDir]);
+  it.effect("an explicit --mode wins over --json", () =>
+    Effect.gen(function* () {
+      yield* forceMode("agent");
+      const runsDir = yield* tempDir("clerk-migrate-json-");
+      yield* Effect.promise(() =>
+        parse(["--mode", "human", "migrate", "runs", "--json", "--runs-dir", runsDir]),
+      );
       expect(getMode()).toBe("human");
-    } finally {
-      setMode(original);
-      fs.rmSync(runsDir, { recursive: true, force: true });
-    }
-  });
+    }),
+  );
 
   test("export refuses an --output that is not .json, before reading anything", async () => {
     const program = createProgram();

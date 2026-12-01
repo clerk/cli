@@ -2,16 +2,15 @@ import { describe, expect, it } from "@effect/vitest";
 import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
 import { Exit, Effect } from "effect";
 import {
-  failureOf,
   fakePlatform,
   jsonResponse,
   notARepo,
   type ProcessResult,
   type RecordedRequest,
+  reportedFailureOf,
   type SpawnedCommand,
 } from "../../test/lib/platform.ts";
 import { type Profile } from "../../startup/config.ts";
-import { toFailure } from "../../lib/errors.ts";
 import { ERROR_CODE, EXIT_CODE } from "../../startup/errors.ts";
 import { billingDisableProgram, billingEnableProgram } from "./billing.ts";
 
@@ -126,8 +125,6 @@ const run = Effect.fn("run")(function* (
 });
 
 const isSkillsAdd = ({ args }: SpawnedCommand) => args.includes("skills") && args.includes("add");
-
-const reportedFailureOf = <A, E>(exit: Exit.Exit<A, E>) => toFailure(failureOf(exit));
 
 const writesOf = (requests: ReadonlyArray<RecordedRequest>) =>
   requests.filter((r) => r.method !== "GET");

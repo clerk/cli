@@ -192,10 +192,7 @@ describe("auth logout (Effect)", () => {
       Effect.gen(function* () {
         const ui = yield* captureUi;
         yield* captureLog;
-        let requested!: () => void;
-        const revoking = new Promise<void>((resolve) => {
-          requested = resolve;
-        });
+        const { promise: revoking, resolve: requested } = Promise.withResolvers<void>();
         const platform = setup({
           respond: (request) => {
             if (!isRevoke(request)) return undefined;

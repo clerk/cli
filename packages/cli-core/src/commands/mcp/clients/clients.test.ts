@@ -39,6 +39,7 @@ const LEGACY_SHAPE = { command: "clerk", args: ["mcp", "run"] };
 
 const CLAUDE_CONFIG = homePath(".claude.json");
 const CODEX_CONFIG = homePath(".codex", "config.toml");
+const CURSOR_CONFIG = homePath(".cursor", "mcp.json");
 const FX_CONFIG = homePath(".fx", "mcp.json");
 // No VS Code dir exists in the fake filesystem, so the XDG fallback applies.
 const VSCODE_CONFIG = homePath(".config", "Code", "User", "mcp.json");
@@ -254,12 +255,10 @@ describe("McpClients", () => {
     it.effect.each(fileCases)("$name detects via its config dir", ({ client }) =>
       Effect.gen(function* () {
         yield* captureLog;
-        const { exit } = yield* withClients(
-          (clients) =>
-            Effect.flatMap(clients.configPath(client), (path) =>
-              Effect.map(clients.detect(client), (detected) => ({ path, detected })),
-            ),
-          {},
+        const { exit } = yield* withClients((clients) =>
+          Effect.flatMap(clients.configPath(client), (path) =>
+            Effect.map(clients.detect(client), (detected) => ({ path, detected })),
+          ),
         );
         expect(valueOf(exit).detected).toBe(false);
 
@@ -274,17 +273,16 @@ describe("McpClients", () => {
     it.effect("upsert preserves unrelated keys and overwrites the named entry", () =>
       Effect.gen(function* () {
         yield* captureLog;
-        const path = homePath(".cursor", "mcp.json");
         const { files } = yield* withClients((clients) => clients.upsert(cursorClient, ENTRY), {
           files: {
-            [path]: JSON.stringify({
+            [CURSOR_CONFIG]: JSON.stringify({
               theme: "dark",
               mcpServers: { clerk: LEGACY_SHAPE, other: { url: "https://x.test/mcp" } },
             }),
           },
         });
 
-        expect(readJson(files, path)).toEqual({
+        expect(readJson(files, CURSOR_CONFIG)).toEqual({
           theme: "dark",
           mcpServers: { clerk: { url: DEFAULT_MCP_URL }, other: { url: "https://x.test/mcp" } },
         });
@@ -294,12 +292,11 @@ describe("McpClients", () => {
     it.effect("writes an entry whose name shadows an inherited Object property", () =>
       Effect.gen(function* () {
         yield* captureLog;
-        const path = homePath(".cursor", "mcp.json");
         const { files } = yield* withClients((clients) =>
           clients.upsert(cursorClient, { name: "constructor", url: DEFAULT_MCP_URL }),
         );
 
-        expect(readJson(files, path)).toEqual({
+        expect(readJson(files, CURSOR_CONFIG)).toEqual({
           mcpServers: { constructor: { url: DEFAULT_MCP_URL } },
         });
       }),
@@ -322,7 +319,7 @@ describe("McpClients", () => {
       Effect.gen(function* () {
         yield* captureLog;
         const { exit } = yield* withClients((clients) => clients.list(cursorClient), {
-          files: { [homePath(".cursor", "mcp.json")]: text },
+          files: { [CURSOR_CONFIG]: text },
         });
 
         expect(reportedFailure(exit)).toMatchObject({ code: "mcp_client_config_invalid" });
@@ -333,32 +330,30 @@ describe("McpClients", () => {
     it.effect("an unreadable config is mcp_client_config_invalid naming the file", () =>
       Effect.gen(function* () {
         yield* captureLog;
-        const path = homePath(".cursor", "mcp.json");
         const { exit } = yield* withClients((clients) => clients.list(cursorClient), {
-          files: { [path]: "{}" },
-          unreadable: [path],
+          files: { [CURSOR_CONFIG]: "{}" },
+          unreadable: [CURSOR_CONFIG],
         });
 
         expect(reportedFailure(exit)).toMatchObject({ code: "mcp_client_config_invalid" });
-        expect(reportedFailure(exit).message).toContain(`Could not read ${path}`);
+        expect(reportedFailure(exit).message).toContain(`Could not read ${CURSOR_CONFIG}`);
       }),
     );
 
     it.effect("refuses to modify a config that is not writable", () =>
       Effect.gen(function* () {
         yield* captureLog;
-        const path = homePath(".cursor", "mcp.json");
         const { exit, files } = yield* withClients(
           (clients) => clients.upsert(cursorClient, ENTRY),
           {
-            files: { [path]: "{}" },
-            unwritable: [path],
+            files: { [CURSOR_CONFIG]: "{}" },
+            unwritable: [CURSOR_CONFIG],
           },
         );
 
         expect(reportedFailure(exit)).toMatchObject({ code: "mcp_client_config_invalid" });
         expect(reportedFailure(exit).message).toContain("not writable");
-        expect(files[path]).toBe("{}");
+        expect(files[CURSOR_CONFIG]).toBe("{}");
       }),
     );
 
@@ -406,7 +401,7 @@ describe("McpClients", () => {
       {
         name: "a read-only JSON config",
         client: { ...cursorClient, config: { ...cursorClient.config, writable: false } },
-        path: homePath(".cursor", "mcp.json"),
+        path: CURSOR_CONFIG,
         text: JSON.stringify({ mcpServers: { clerk: { url: DEFAULT_MCP_URL } } }),
       },
       {
@@ -443,10 +438,9 @@ describe("McpClients", () => {
     it.effect("returns clerk-named, clerk-host, and legacy entries, ignoring unrelated ones", () =>
       Effect.gen(function* () {
         yield* captureLog;
-        const path = homePath(".cursor", "mcp.json");
         const { exit } = yield* withClients((clients) => clients.list(cursorClient), {
           files: {
-            [path]: JSON.stringify({
+            [CURSOR_CONFIG]: JSON.stringify({
               mcpServers: {
                 clerk: { url: "http://localhost:9000/mcp" },
                 staging: { url: "https://mcp.staging.clerk.com/mcp" },
@@ -461,14 +455,14 @@ describe("McpClients", () => {
         expect(valueOf(exit)).toEqual([
           {
             client: "cursor",
-            configPath: path,
+            configPath: CURSOR_CONFIG,
             name: "clerk",
             url: "http://localhost:9000/mcp",
             legacy: false,
           },
           {
             client: "cursor",
-            configPath: path,
+            configPath: CURSOR_CONFIG,
             name: "staging",
             url: "https://mcp.staging.clerk.com/mcp",
             legacy: false,
@@ -476,7 +470,7 @@ describe("McpClients", () => {
           // A legacy entry stores no URL; it reports the one it would have resolved to.
           {
             client: "cursor",
-            configPath: path,
+            configPath: CURSOR_CONFIG,
             name: "bridge",
             url: DEFAULT_MCP_URL,
             legacy: true,
@@ -486,7 +480,7 @@ describe("McpClients", () => {
     );
 
     it.effect.each([
-      { name: "cursor", client: cursorClient, path: homePath(".cursor", "mcp.json") },
+      { name: "cursor", client: cursorClient, path: CURSOR_CONFIG },
       {
         name: "windsurf",
         client: windsurfClient,
@@ -527,14 +521,19 @@ describe("McpClients", () => {
       Effect.gen(function* () {
         yield* captureLog;
         const override = "http://localhost:8787/mcp";
-        const path = homePath(".cursor", "mcp.json");
         const { exit } = yield* withClients((clients) => clients.list(cursorClient), {
           env: { CLERK_MCP_URL: override },
-          files: { [path]: JSON.stringify({ mcpServers: { clerk: LEGACY_SHAPE } }) },
+          files: { [CURSOR_CONFIG]: JSON.stringify({ mcpServers: { clerk: LEGACY_SHAPE } }) },
         });
 
         expect(valueOf(exit)).toEqual([
-          { client: "cursor", configPath: path, name: "clerk", url: override, legacy: true },
+          {
+            client: "cursor",
+            configPath: CURSOR_CONFIG,
+            name: "clerk",
+            url: override,
+            legacy: true,
+          },
         ]);
       }),
     );

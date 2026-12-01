@@ -9,11 +9,9 @@
 import { describe, expect, test } from "vitest";
 import type { Command } from "commander";
 import { createProgram } from "../../cli-program.ts";
+import { plain } from "./test-helpers.ts";
 
 const README = await Bun.file(new URL("./README.md", import.meta.url)).text();
-
-const ANSI_ESCAPE_PATTERN = new RegExp(String.raw`\x1b\[[0-9;]*m`, "g");
-const stripAnsi = (value: string): string => value.replace(ANSI_ESCAPE_PATTERN, "");
 
 /** The `logs` command, or one of its subcommands, rendered at 80 columns. */
 function logsCommand(...path: string[]): Command {
@@ -27,7 +25,7 @@ function logsCommand(...path: string[]): Command {
 }
 
 function helpOf(...path: string[]): string {
-  return stripAnsi(logsCommand(...path).helpInformation());
+  return plain(logsCommand(...path).helpInformation());
 }
 
 /** The commands of a help screen's Examples section, without the `$ `. */
