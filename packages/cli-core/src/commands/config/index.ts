@@ -1,9 +1,9 @@
 import { Command } from "effect/cli";
-import { action, repeatedFlag, stringFlag, switchFlag } from "../../lib/command.ts";
+import { action, idFlag, repeatedFlag, stringFlag, switchFlag } from "../../lib/command.ts";
 
 const target = () => ({
-  app: stringFlag("app", "Application ID to target (works from any directory)"),
-  instance: stringFlag("instance", "Instance to target (dev, prod, or a full instance ID)"),
+  app: idFlag("app", "Application ID to target (works from any directory)"),
+  instance: idFlag("instance", "Instance to target (dev, prod, or a full instance ID)"),
 });
 
 const writeOptions = () => ({

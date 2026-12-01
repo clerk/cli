@@ -1,9 +1,9 @@
 import { Command } from "effect/cli";
-import { action, stringFlag } from "../../lib/command.ts";
+import { action, idFlag } from "../../lib/command.ts";
 
 export const linkCommand = Command.make(
   "link",
-  { app: stringFlag("app", "Application ID to link (skips interactive picker)") },
+  { app: idFlag("app", "Application ID to link (skips interactive picker)") },
   action("link", async (options) =>
     // Only the `clerk link` command claims the app a signed-out `clerk init` created.
     (await import("./link.ts")).link({ ...options, claimKeylessApp: true }),

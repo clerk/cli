@@ -1,5 +1,12 @@
 import { Argument, Command, Flag } from "effect/cli";
-import { action, optional, optionalArgument, stringFlag, switchFlag } from "../../lib/command.ts";
+import {
+  action,
+  idFlag,
+  optional,
+  optionalArgument,
+  stringFlag,
+  switchFlag,
+} from "../../lib/command.ts";
 
 export const apiCommand = Command.make(
   "api",
@@ -29,9 +36,9 @@ export const apiCommand = Command.make(
     ),
     file: stringFlag("file", "Read request body from a file"),
     include: switchFlag("include", "Show response headers"),
-    app: stringFlag("app", "Application ID to target when resolving keys"),
+    app: idFlag("app", "Application ID to target when resolving keys"),
     secretKey: stringFlag("secret-key", "Override the secret key"),
-    instance: stringFlag("instance", "Instance to target (dev, prod, or instance ID)"),
+    instance: idFlag("instance", "Instance to target (dev, prod, or instance ID)"),
     platform: switchFlag(
       "platform",
       "Use the Platform API (applications and instances) instead of the Backend API; has its own endpoint list",

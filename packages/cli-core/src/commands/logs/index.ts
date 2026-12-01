@@ -8,6 +8,7 @@ import {
   repeatedFlag,
   stringFlag,
   switchFlag,
+  idFlag,
 } from "../../lib/command.ts";
 import type { LogsFollowOptions } from "./follow.ts";
 import {
@@ -101,8 +102,8 @@ const filterFlags = {
 /** Which app and instance every `logs` command reads; shared with each subcommand. */
 const targeting = {
   secretKey: stringFlag("secret-key", "Backend API secret key to use"),
-  app: stringFlag("app", "Application ID to target (works from any directory)"),
-  instance: stringFlag("instance", "Instance to target (dev, prod, or a full instance ID)"),
+  app: idFlag("app", "Application ID to target (works from any directory)"),
+  instance: idFlag("instance", "Instance to target (dev, prod, or a full instance ID)"),
 };
 
 const listFlags = {

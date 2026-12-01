@@ -1,10 +1,10 @@
 import { Argument, Command } from "effect/cli";
-import { action, optionalArgument, stringFlag, switchFlag } from "../../lib/command.ts";
+import { action, idFlag, optionalArgument, switchFlag } from "../../lib/command.ts";
 
 /** The target and output options every `clerk agents mcp` subcommand takes. */
 const target = () => ({
-  app: stringFlag("app", "Application ID to target (works from any directory)"),
-  instance: stringFlag("instance", "Instance to target (dev, prod, or a full instance ID)"),
+  app: idFlag("app", "Application ID to target (works from any directory)"),
+  instance: idFlag("instance", "Instance to target (dev, prod, or a full instance ID)"),
   json: switchFlag("json", "Output the result as JSON"),
 });
 

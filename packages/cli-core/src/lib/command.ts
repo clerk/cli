@@ -96,6 +96,42 @@ export const optional = <A>(flag: Flag.Flag<A>): Flag.Flag<A | undefined> =>
 export const stringFlag = (name: string, description: string): Flag.Flag<string | undefined> =>
   optional(Flag.String(name).pipe(Flag.withDescription(description)));
 
+// "." and ".." can't be an ID: in a request path they address another resource.
+const requireId = (value: string, label: string) => {
+  if (value === "." || value === "..") {
+    throw new Error(`Invalid ${label} value "${value}". Must be an ID.`);
+  }
+  return value;
+};
+
+/**
+ * A string flag naming a resource that goes in a request path, such as
+ * `--app`. An empty value reads as the flag left out, as for any string flag.
+ */
+export const idFlag = (name: string, description: string): Flag.Flag<string | undefined> =>
+  optional(
+    Flag.String(name).pipe(
+      Flag.withDescription(description),
+      Flag.mapTryCatch(
+        (value) => requireId(value, `--${name}`),
+        (error) => (error instanceof Error ? error.message : String(error)),
+      ),
+    ),
+  );
+
+/** A required positional ID that goes in a request path; it can't be empty either. */
+export const idArgument = (name: string, description: string): Argument.Argument<string> =>
+  Argument.String(name).pipe(
+    Argument.withDescription(description),
+    Argument.mapTryCatch(
+      (value) => {
+        if (!value) throw new Error(`Invalid <${name}> value "". Must be an ID.`);
+        return requireId(value, `<${name}>`);
+      },
+      (error) => (error instanceof Error ? error.message : String(error)),
+    ),
+  );
+
 /** A string flag that may repeat (`--tag a --tag b`): every value, in order. */
 export const repeatedFlag = (name: string, description: string): Flag.Flag<string[]> =>
   Flag.String(name).pipe(

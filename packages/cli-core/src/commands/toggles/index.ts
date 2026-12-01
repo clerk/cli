@@ -1,9 +1,16 @@
 import { Command, Flag } from "effect/cli";
-import { action, booleanFlag, repeatedFlag, stringFlag, switchFlag } from "../../lib/command.ts";
+import {
+  action,
+  idFlag,
+  booleanFlag,
+  repeatedFlag,
+  stringFlag,
+  switchFlag,
+} from "../../lib/command.ts";
 
 const target = () => ({
-  app: stringFlag("app", "Application ID to target"),
-  instance: stringFlag("instance", "Instance to target (dev, prod, or instance ID)"),
+  app: idFlag("app", "Application ID to target"),
+  instance: idFlag("instance", "Instance to target (dev, prod, or instance ID)"),
 });
 
 const billingFor = () =>

@@ -12,6 +12,7 @@ import {
   optional,
   stringFlag,
   switchFlag,
+  idFlag,
 } from "../../lib/command.ts";
 import { markMigrateRequests } from "../../startup/fetch.ts";
 import { setMode } from "../../startup/mode.ts";
@@ -42,8 +43,8 @@ export const jsonFlag = (description: string) => switchFlag("json", description)
 /** Which app and instance a command targets. */
 export const targetingFlags = () => ({
   secretKey: stringFlag("secret-key", "Backend API secret key to use"),
-  app: stringFlag("app", "Application ID to target (works from any directory)"),
-  instance: stringFlag("instance", "Instance to target (dev, prod, or a full instance ID)"),
+  app: idFlag("app", "Application ID to target (works from any directory)"),
+  instance: idFlag("instance", "Instance to target (dev, prod, or a full instance ID)"),
 });
 
 /** The flags the setup reads; a command that declares none of them reads as absent. */

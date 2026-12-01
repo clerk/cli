@@ -84,9 +84,25 @@ describe("runOperation", () => {
         const error = yield* Effect.flip(run(Platform.getApplication({ applicationID })));
 
         expect(error).toBeInstanceOf(UsageError);
-        expect((error as UsageError).message).toContain("applicationID");
+        expect((error as UsageError).message).toBe(
+          `Invalid application ID value ${JSON.stringify(applicationID)}. Run \`clerk link\` if it came from this project's link.`,
+        );
         expect(seen).toEqual([]);
       }),
+  );
+
+  it.effect("names a refused instance ID in words, not by its SDK member", () =>
+    Effect.gen(function* () {
+      const { run } = setup(() => new Response("{}"));
+
+      const error = yield* Effect.flip(
+        run(Platform.getConfig({ applicationID: "app_1", envOrInsID: ".." })),
+      );
+
+      expect((error as UsageError).message).toBe(
+        'Invalid instance ID value "..". Run `clerk link` if it came from this project\'s link.',
+      );
+    }),
   );
 
   it.effect(

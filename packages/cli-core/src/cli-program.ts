@@ -357,7 +357,9 @@ export async function runProgram(
  */
 function parseMessage(error: EffectCliError.CliError): string {
   return error._tag === "InvalidValue" &&
-    error.expected.startsWith(`Invalid --${error.option} value `)
+    [`--${error.option}`, `<${error.option}>`].some((label) =>
+      error.expected.startsWith(`Invalid ${label} value `),
+    )
     ? error.expected
     : error.message;
 }

@@ -53,8 +53,33 @@ const asOldClients = (request: HttpClientRequest.HttpClientRequest) =>
   );
 
 // The SDK refuses a path parameter it cannot put in the URL before sending.
-const isInvalidInput = (error: unknown): error is { readonly message: string } =>
+const isInvalidInput = (
+  error: unknown,
+): error is { readonly member: string; readonly message: string } =>
   typeof error === "object" && error !== null && "_tag" in error && error._tag === "InvalidInput";
+
+// What the user calls each path parameter. IDs typed as flags or arguments are
+// refused where they're parsed (`isPathSegment`), so these come from the
+// project's link or from an earlier response.
+const PATH_PARAMETERS: Record<string, string> = {
+  applicationID: "application ID",
+  envOrInsID: "instance ID",
+  resourceID: "OAuth resource ID",
+  domainIDOrName: "domain ID",
+  user_id: "user ID",
+  session_id: "session ID",
+};
+const LINKED_PARAMETERS = new Set(["applicationID", "envOrInsID"]);
+
+const invalidInputMessage = (error: { readonly member: string; readonly message: string }) => {
+  const name = PATH_PARAMETERS[error.member];
+  const value = /cannot be ("(?:[^"\\]|\\.)*")/.exec(error.message)?.[1];
+  if (!name || !value) return error.message;
+  const hint = LINKED_PARAMETERS.has(error.member)
+    ? " Run `clerk link` if it came from this project's link."
+    : "";
+  return `Invalid ${name} value ${value}.${hint}`;
+};
 
 // Callers that retry (the migrate commands' 429 handling) do it themselves.
 const noRetries = Layer.succeed(ClerkRetry.Retry, { while: () => false });
@@ -115,7 +140,7 @@ export const runOperation = <A, E, C, F>(
       return yield* Effect.fail(outcome.failure);
     }
     if (outcome._tag === "Failure" && isInvalidInput(outcome.failure)) {
-      return yield* new UsageError({ message: outcome.failure.message });
+      return yield* new UsageError({ message: invalidInputMessage(outcome.failure) });
     }
     return yield* Effect.die(
       outcome._tag === "Failure" ? outcome.failure : new Error("The operation sent no request"),
