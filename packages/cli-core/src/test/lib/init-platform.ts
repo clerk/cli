@@ -27,7 +27,6 @@ import {
   storedSession,
 } from "./platform.ts";
 import { inProject, PROJECT } from "./scaffold-platform.ts";
-import { fakeTelemetryCommand } from "./stubs.ts";
 
 export const PLAPI_URL = "https://plapi.clerk.test";
 export const BAPI_URL = "https://bapi.clerk.test";
@@ -265,7 +264,7 @@ export const runInit = Effect.fn("runInit")(function* (
   deliver = platform.deliver;
   files = platform.files;
 
-  startCommandTelemetry(fakeTelemetryCommand("init"));
+  startCommandTelemetry("init", []);
   const program = initProgram(options, cwd ?? world.project);
   // "detect" forces no mode: every forced run puts the mode back when it ends.
   const exit =

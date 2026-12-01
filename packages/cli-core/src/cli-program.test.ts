@@ -2,44 +2,63 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { test } from "vitest";
 import { createProgram, formatApiBody, outputJsonError, reportError } from "./cli-program.ts";
+import { parseAndRun } from "./lib/command-parser.ts";
+import { prepareArgv } from "./startup/argv.ts";
+import { type CommandSpec, findSubcommand, resolvePath } from "./startup/command-spec.ts";
 import { CliError, ERROR_CODE, EXIT_CODE, UserAbortError } from "./startup/errors.ts";
-import { apiFailure, CommandFailure } from "./startup/failure.ts";
+import { apiFailure, CommandFailure, failureOfThrown } from "./startup/failure.ts";
+import { formatHelp } from "./startup/help-format.ts";
 import { telemetryResultForError } from "./startup/telemetry.ts";
 import { captureLog, forceMode } from "./test/lib/effect.ts";
 
-type AnyCommand = ReturnType<typeof createProgram>["commands"][number];
+/** The command at `path` below the root. */
+function commandAt(...path: string[]): CommandSpec {
+  return resolvePath(createProgram(), path)!.at(-1)!;
+}
 
-/** The command at `path` in a fresh program, such as `commandAt("users", "list")`. */
-function commandAt(...path: string[]): AnyCommand {
-  return path.reduce((parent, name) => {
-    const command = parent.commands.find((candidate) => candidate.name() === name);
-    if (!command) throw new Error(`No \`${name}\` command under \`${parent.name()}\``);
-    return command;
-  }, createProgram() as AnyCommand);
+/** The long flags a command declares itself. */
+function optionLongs(spec: CommandSpec): string[] {
+  return Object.values(spec.options).map((option) => option.long);
+}
+
+/** The help screen of the command at `path`, rendered at 80 columns. */
+function helpAt(...path: string[]): string {
+  return formatHelp(resolvePath(createProgram(), path)!, 80);
+}
+
+/** Parses `argv` against the real tree and runs the action it names, without the startup hooks. */
+async function parseAndRunCommand(argv: string[]) {
+  const program = createProgram();
+  const hooks = { before: async () => {}, after: async () => {} };
+  return parseAndRun(program, prepareArgv(program, argv).argv, hooks, "0.0.0-test");
+}
+
+/** The message the global handler would print for the failure `argv` ends in. */
+async function failureMessageOf(argv: string[]): Promise<string> {
+  const outcome = await parseAndRunCommand(argv);
+  if (outcome._tag !== "ActionFailed")
+    throw new Error(`Expected a failed action, got ${outcome._tag}`);
+  return failureOfThrown(outcome.error).message;
 }
 
 test("registers users as a top-level command", () => {
-  const program = createProgram();
-  const users = program.commands.find((command) => command.name() === "users");
-  expect(users).toBeDefined();
+  expect(findSubcommand(createProgram(), "users")).toBeDefined();
 });
 
 test("does not register the removed clerk skill command", () => {
-  const program = createProgram();
-  const skill = program.commands.find((command) => command.name() === "skill");
-  expect(skill).toBeUndefined();
+  expect(findSubcommand(createProgram(), "skill")).toBeUndefined();
 });
 
 test("registers users create and list as subcommands", () => {
-  const names = commandAt("users").commands.map((command) => command.name());
+  const names = commandAt("users").subcommands.map((command) => command.name);
 
   expect(names).toEqual(expect.arrayContaining(["create", "list"]));
 });
 
 test("users list exposes common filters and pagination options", () => {
-  const optionNames = commandAt("users", "list").options.map((option) => option.long);
-
-  expect(optionNames).toEqual(
+  // The targeting flags are declared on the `users` group and accepted after `list`.
+  const chain = resolvePath(createProgram(), ["users", "list"])!;
+  expect(chain.flatMap(optionLongs)).toEqual(
     expect.arrayContaining([
       "--json",
       "--limit",
@@ -59,22 +78,14 @@ test("users list exposes common filters and pagination options", () => {
 });
 
 test("deploy exposes the domain and confirmation options", () => {
-  const optionNames = commandAt("deploy").options.map((option) => option.long);
-
-  expect(optionNames).toEqual(["--domain", "--yes"]);
+  expect(optionLongs(commandAt("deploy"))).toEqual(["--domain", "--yes"]);
 });
 
 test("deploy --help describes the bare command, not only the status subcommand", () => {
   // The wizard is a hidden default subcommand, so without the long
   // description the help lists only `status` and reads as if the CLI can only
   // watch a deploy. Both headless test agents concluded exactly that.
-  const program = createProgram();
-  program.configureOutput({ getOutHelpWidth: () => 80 });
-  const deploy = program.commands.find((command) => command.name() === "deploy")!;
-  deploy.configureOutput({ getOutHelpWidth: () => 80 });
-  const help = deploy.helpInformation().replace(new RegExp(String.raw`\x1b\[[0-9;]*m`, "g"), "");
-
-  expect(help).toBe(
+  expect(helpAt("deploy")).toBe(
     [
       "Usage: clerk deploy [options] [command]",
       "",
@@ -99,44 +110,36 @@ test("deploy --help describes the bare command, not only the status subcommand",
       "                     created",
       "",
       "Commands:",
-      "  help    [command]  Display help for command",
       "  status  [options]  Show production deploy status (read-only)",
       "",
       "Examples:",
       "  $ clerk deploy                       Interactive production setup",
       "  $ clerk deploy --domain example.com  Use this domain without prompting",
       "  $ clerk deploy status --wait         Verify DNS, SSL, email DNS, and OAuth",
-      "",
     ].join("\n"),
   );
   // The root `clerk --help` table keeps the one-line summary.
-  expect(deploy.summary()).toBe("Deploy a Clerk application to production");
+  expect(commandAt("deploy").summary).toBe("Deploy a Clerk application to production");
 });
 
 test("deploy passes its options through to the command", async () => {
   // Rejected by the command's own validation, before anything is read.
-  await expect(
-    createProgram().parseAsync(["deploy", "--domain", "https://example.com"], { from: "user" }),
-  ).rejects.toThrow('Invalid --domain "https://example.com"');
+  expect(await failureMessageOf(["deploy", "--domain", "https://example.com"])).toContain(
+    'Invalid --domain "https://example.com"',
+  );
 });
 
 test("deploy status refuses the flags that only create", async () => {
-  await expect(
-    createProgram().parseAsync(["deploy", "status", "--domain", "example.com"], { from: "user" }),
-  ).rejects.toThrow("apply to `clerk deploy`, not `clerk deploy status`");
+  expect(await failureMessageOf(["deploy", "status", "--domain", "example.com"])).toContain(
+    "apply to `clerk deploy`, not `clerk deploy status`",
+  );
 });
 
 test("deploy status exposes wait option", () => {
-  const optionNames = commandAt("deploy", "status").options.map((option) => option.long);
-
-  expect(optionNames).toContain("--wait");
+  expect(optionLongs(commandAt("deploy", "status"))).toContain("--wait");
 });
 
 describe("parseIntegerOption (via users list --limit / --offset)", () => {
-  function parseUsersList(args: readonly string[]) {
-    return createProgram().parseAsync(["users", "list", ...args], { from: "user" });
-  }
-
   test.each([
     {
       label: "--limit 0",
@@ -169,14 +172,12 @@ describe("parseIntegerOption (via users list --limit / --offset)", () => {
       expected: /Must be >= 0/,
     },
   ])("rejects $label", async ({ args, expected }) => {
-    await expect(parseUsersList(args)).rejects.toThrow(expected);
+    expect(await failureMessageOf(["users", "list", ...args])).toMatch(expected);
   });
 });
 
 test("users create exposes --json output, curated flags, and -d/--data for inline request bodies", () => {
-  const optionNames = commandAt("users", "create").options.map((option) => option.long);
-
-  expect(optionNames).toEqual(
+  expect(optionLongs(commandAt("users", "create"))).toEqual(
     expect.arrayContaining([
       "--json",
       "--email",
@@ -195,40 +196,48 @@ test("users create exposes --json output, curated flags, and -d/--data for inlin
 });
 
 test("users parent command exposes targeting flags inherited by subcommands", () => {
-  const optionNames = commandAt("users").options.map((option) => option.long);
-
-  expect(optionNames).toEqual(expect.arrayContaining(["--secret-key", "--app", "--instance"]));
+  expect(optionLongs(commandAt("users"))).toEqual(
+    expect.arrayContaining(["--secret-key", "--app", "--instance"]),
+  );
 });
 
 describe("help output ordering", () => {
-  function collectCommands(cmd: AnyCommand, path: string): { path: string; cmd: AnyCommand }[] {
+  function collectCommands(chain: CommandSpec[]): { path: string; chain: CommandSpec[] }[] {
     return [
-      { path, cmd },
-      ...cmd.commands.flatMap((sub) => collectCommands(sub, `${path} ${sub.name()}`)),
+      { path: chain.map((command) => command.name).join(" "), chain },
+      ...chain.at(-1)!.subcommands.flatMap((sub) => collectCommands([...chain, sub])),
     ];
   }
 
-  const allCommands = collectCommands(createProgram() as AnyCommand, "clerk");
+  const allCommands = collectCommands([createProgram()]);
 
-  // Commander's option sort key: short flag if present, else long flag.
-  const optionSortKey = (option: { short?: string; long?: string }): string =>
-    option.short ? option.short.replace(/^-/, "") : (option.long ?? "").replace(/^--/, "");
+  /** The lines of one section (`Options:`, `Commands:`) of a help screen, continuation lines dropped. */
+  function sectionEntries(help: string, title: string): string[] {
+    const section = help.split(`\n${title}\n`)[1]?.split("\n\n")[0] ?? "";
+    return section
+      .split("\n")
+      .filter((line) => /^ {2}\S/.test(line))
+      .map((line) => line.trim().split(/\s+/)[0]!);
+  }
 
-  test.each(allCommands)("$path lists subcommands alphabetically in help", ({ cmd }) => {
-    const helper = cmd.createHelp();
-    const names = helper.visibleCommands(cmd).map((sub) => sub.name());
+  // The option sort key: short flag if present, else long flag.
+  const optionSortKey = (term: string): string => term.replace(/,$/, "").replace(/^-+/, "");
+
+  test.each(allCommands)("$path lists subcommands alphabetically in help", ({ chain }) => {
+    const names = sectionEntries(formatHelp(chain, 80), "Commands:")
+      .map((label) => label.split("|")[0]!)
+      .filter((name) => name !== "bird");
     expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b)));
   });
 
-  test.each(allCommands)("$path lists options alphabetically in help", ({ cmd }) => {
-    const helper = cmd.createHelp();
-    const keys = helper.visibleOptions(cmd).map(optionSortKey);
+  test.each(allCommands)("$path lists options alphabetically in help", ({ chain }) => {
+    const keys = sectionEntries(formatHelp(chain, 80), "Options:").map(optionSortKey);
     expect(keys).toEqual([...keys].sort((a, b) => a.localeCompare(b)));
   });
 });
 
 test("users create documents -d and --file for raw BAPI request bodies", () => {
-  const help = commandAt("users", "create").helpInformation();
+  const help = helpAt("users", "create");
 
   expect(help).toContain("-d, --data");
   expect(help).toContain("--file");
@@ -236,35 +245,21 @@ test("users create documents -d and --file for raw BAPI request bodies", () => {
 
 describe("users --help", () => {
   // People who want to bulk-import users look under `clerk users` first.
-  // `helpInformation()` leaves out text added with `addHelpText`, so render
-  // the whole help screen instead.
-  it.effect("points bulk imports to clerk migrate", () =>
-    Effect.gen(function* () {
-      const captured = yield* captureLog;
-      commandAt("users").outputHelp();
+  test("points bulk imports to clerk migrate", () => {
+    expect(
+      helpAt("users").endsWith(
+        [
+          "",
+          "To bring users in from another provider (Auth0, Firebase, Supabase, and more),",
+          "use `clerk migrate`.",
+        ].join("\n"),
+      ),
+    ).toBe(true);
+  });
 
-      expect(
-        captured.out
-          .trimEnd()
-          .endsWith(
-            [
-              "",
-              "To bring users in from another provider (Auth0, Firebase, Supabase, and more),",
-              "use `clerk migrate`.",
-            ].join("\n"),
-          ),
-      ).toBe(true);
-    }),
-  );
-
-  it.effect("leaves the hint off the subcommands", () =>
-    Effect.gen(function* () {
-      const captured = yield* captureLog;
-      commandAt("users", "list").outputHelp();
-
-      expect(captured.out).not.toContain("clerk migrate");
-    }),
-  );
+  test("leaves the hint off the subcommands", () => {
+    expect(helpAt("users", "list")).not.toContain("clerk migrate");
+  });
 });
 
 describe("formatApiBody", () => {

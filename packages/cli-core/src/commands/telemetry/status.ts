@@ -36,7 +36,7 @@ export const telemetryStatusProgram = Effect.fn("telemetry.status")(function* ()
 });
 
 /**
- * Commander action for `clerk telemetry status`.
+ * The action for `clerk telemetry status`.
  */
 export async function telemetryStatus(): Promise<void> {
   await runCliEffect(telemetryStatusProgram(), MainLayer);

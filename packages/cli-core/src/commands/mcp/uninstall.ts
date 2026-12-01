@@ -148,7 +148,7 @@ export const mcpUninstallProgram = Effect.fn("mcp.uninstall")(
 );
 
 /**
- * Commander action for `clerk mcp uninstall`.
+ * The action for `clerk mcp uninstall`.
  */
 export async function mcpUninstall(options: McpOptions = {}): Promise<void> {
   await runCliEffect(mcpUninstallProgram(options), MainLayer);

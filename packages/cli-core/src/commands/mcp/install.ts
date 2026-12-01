@@ -138,7 +138,7 @@ export const mcpInstallProgram = Effect.fn("mcp.install")(
 );
 
 /**
- * Commander action for `clerk mcp install`.
+ * The action for `clerk mcp install`.
  */
 export async function mcpInstall(options: McpOptions = {}): Promise<void> {
   await runCliEffect(mcpInstallProgram(options), MainLayer);

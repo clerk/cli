@@ -27,7 +27,7 @@ export const telemetryEnableProgram = Effect.fn("telemetry.enable")(function* ()
 });
 
 /**
- * Commander action for `clerk telemetry enable`.
+ * The action for `clerk telemetry enable`.
  */
 export async function telemetryEnable(): Promise<void> {
   await runCliEffect(telemetryEnableProgram(), MainLayer);

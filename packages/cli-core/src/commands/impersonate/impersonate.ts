@@ -212,7 +212,7 @@ export const impersonateProgram = Effect.fn("impersonate")(function* (
 });
 
 /**
- * Commander action for `clerk impersonate`.
+ * The action for `clerk impersonate`.
  */
 export async function impersonate(options: ImpersonateOptions = {}): Promise<void> {
   await runCliEffect(impersonateProgram(options), MainLayer);

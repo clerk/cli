@@ -7,25 +7,20 @@
  */
 
 import { describe, expect, test } from "vitest";
-import type { Command } from "commander";
 import { createProgram } from "../../cli-program.ts";
-import { plain } from "./test-helpers.ts";
+import { type CommandSpec, findSubcommand, resolvePath } from "../../startup/command-spec.ts";
+import { formatHelp } from "../../startup/help-format.ts";
 
 const README = await Bun.file(new URL("./README.md", import.meta.url)).text();
 
-/** The `logs` command, or one of its subcommands, rendered at 80 columns. */
-function logsCommand(...path: string[]): Command {
-  const program = createProgram() as Command;
-  let command = program.commands.find((candidate) => candidate.name() === "logs")!;
-  for (const name of path) {
-    command = command.commands.find((candidate) => candidate.name() === name)!;
-  }
-  command.configureOutput({ getOutHelpWidth: () => 80 });
-  return command;
+/** The chain down to the `logs` command, or one of its subcommands. */
+function logsChain(...path: string[]): CommandSpec[] {
+  return resolvePath(createProgram(), ["logs", ...path])!;
 }
 
+/** The help of the `logs` command, or one of its subcommands, rendered at 80 columns. */
 function helpOf(...path: string[]): string {
-  return plain(logsCommand(...path).helpInformation());
+  return formatHelp(logsChain(...path), 80);
 }
 
 /** The commands of a help screen's Examples section, without the `$ `. */
@@ -52,11 +47,11 @@ function readmeDiscoveryFlow(markdown: string): string[] {
 }
 
 /** Walks as deep as the tree allows; the first flag or positional stops it. */
-function resolve(tokens: string[]): { command: Command; rest: string[] } {
-  let command = createProgram() as Command;
+function resolve(tokens: string[]): { command: CommandSpec; rest: string[] } {
+  let command = createProgram();
   let index = 0;
   for (; index < tokens.length; index++) {
-    const child = command.commands.find((candidate) => candidate.name() === tokens[index]);
+    const child = findSubcommand(command, tokens[index]!);
     if (!child) break;
     command = child;
   }
@@ -64,14 +59,14 @@ function resolve(tokens: string[]): { command: Command; rest: string[] } {
 }
 
 /** The flags a command accepts, including those of its default subcommand. */
-function flagsOf(command: Command): string[] {
-  const own = command.options.flatMap(
+function flagsOf(command: CommandSpec): string[] {
+  const own = Object.values(command.options).flatMap(
     (option) => [option.short, option.long].filter(Boolean) as string[],
   );
-  const defaultChild = command.commands.find(
-    // Commander records the default subcommand on the parent, not the child.
-    (child) => child.name() === (command as any)._defaultCommandName,
-  );
+  const defaultChild =
+    command.defaultSubcommand === undefined
+      ? undefined
+      : findSubcommand(command, command.defaultSubcommand);
   return defaultChild ? [...own, ...flagsOf(defaultChild)] : own;
 }
 
@@ -111,7 +106,6 @@ describe("clerk logs --help", () => {
         "Commands:",
         "  get     [options] [id]          Show the logs of a log group (a sign-in or",
         "                                  sign-up), oldest first",
-        "  help    [command]               Display help for command",
         "  list    [options]               List logs, newest first, or follow new ones",
         "                                  with --follow",
         "  schema  [options] [event-type]  List every log event type, or show the payload",
@@ -125,13 +119,12 @@ describe("clerk logs --help", () => {
         "  $ clerk logs get sia_123 --json                                                       The logs of one sign-in (sua_... for a sign-up)",
         "  $ clerk logs --follow --json                                                          Stream new logs as NDJSON, one per line",
         "  $ clerk logs --cursor <cursor> --json                                                 The next page, from a previous cursor.next",
-        "",
       ].join("\n"),
     );
   });
 
   test("keeps the one-line summary for the root help table", () => {
-    expect(logsCommand().summary()).toBe("Read your instance's Application Logs");
+    expect(logsChain().at(-1)!.summary).toBe("Read your instance's Application Logs");
   });
 
   test.each([["list"], ["get"], ["schema"]])(
@@ -161,12 +154,12 @@ describe("clerk logs examples", () => {
     "`%s` uses only flags the command accepts",
     (example) => {
       const { command, rest } = resolve(words(example));
-      expect(command.name()).not.toBe("clerk");
+      expect(command.name).not.toBe("clerk");
       const flags = rest.filter((token) => token.startsWith("--")).map((t) => t.split("=")[0]!);
       expect(flags.filter((flag) => !flagsOf(command).includes(flag))).toEqual([]);
       const firstFlag = rest.findIndex((token) => token.startsWith("-"));
       const positionals = firstFlag === -1 ? rest : rest.slice(0, firstFlag);
-      expect(positionals.length).toBeLessThanOrEqual(command.registeredArguments.length);
+      expect(positionals.length).toBeLessThanOrEqual(Object.keys(command.arguments).length);
     },
   );
 

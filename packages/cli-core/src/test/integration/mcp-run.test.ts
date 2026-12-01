@@ -7,6 +7,8 @@ import { describe, expect, test } from "vitest";
 import { clerk, useIntegrationTestHarness } from "./lib/harness.ts";
 import { generateCompletions } from "../../commands/completion/__complete.ts";
 import { createProgram } from "../../cli-program.ts";
+import { resolvePath } from "../../startup/command-spec.ts";
+import { formatHelp } from "../../startup/help-format.ts";
 
 useIntegrationTestHarness();
 
@@ -29,8 +31,7 @@ describe("clerk mcp run (removed)", () => {
   });
 
   test("is hidden from `clerk mcp --help`", () => {
-    const mcp = createProgram().commands.find((command) => command.name() === "mcp");
-    const help = mcp?.helpInformation() ?? "";
+    const help = formatHelp(resolvePath(createProgram(), ["mcp"])!, 80);
     expect(help).toContain("install");
     expect(help).not.toMatch(/^\s+run\b/m);
   });

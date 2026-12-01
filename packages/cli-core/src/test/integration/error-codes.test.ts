@@ -50,11 +50,11 @@ test("usage_error code for invalid mode flag", async () => {
 });
 
 test.each([
-  [["--file", "--verbose"], "option '--file <path>' argument missing"],
-  [["--file", "--verbose", "--instance", "dev"], "too many arguments for 'pull'"],
+  [["--file", "--verbose"], "Missing value for flag --file"],
+  [["--file", "--verbose", "--instance", "dev"], "Missing value for flag --file"],
 ])("a root flag right after --file is not taken as its value: %j", async (args, message) => {
   const result = await clerk.raw("env", "pull", ...args);
-  expect(result.exitCode).toBe(1);
+  expect(result.exitCode).toBe(2);
   expect(result.stderr).toContain(message);
 });
 

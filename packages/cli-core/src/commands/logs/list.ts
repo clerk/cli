@@ -333,7 +333,7 @@ export const logsListProgram = Effect.fn("logs.list")(function* (options: LogsLi
 export type LogsRequestError = BapiRequestError | HttpClientError.HttpClientError;
 
 /**
- * Commander action for `clerk logs list`.
+ * The action for `clerk logs list`.
  */
 export async function list(options: LogsListOptions = {}): Promise<void> {
   await runCliEffect(logsListProgram(options), MainLayer);

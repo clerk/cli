@@ -381,6 +381,12 @@ export function findSubcommand(parent: CommandSpec, word: string): CommandSpec |
 }
 
 /** The chain of commands from the root that `path` names, or undefined when one is unknown. */
+/**
+ * Root commands that only print (`clerk help`): they run without the startup
+ * work around an action and record no usage event.
+ */
+export const BARE_COMMANDS: ReadonlySet<string> = new Set(["help"]);
+
 export function resolvePath(root: CommandSpec, path: readonly string[]): CommandSpec[] | undefined {
   const chain = [root];
   for (const word of path) {

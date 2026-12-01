@@ -5,7 +5,7 @@ import { CLI_SIGINT_HANDLER } from "./startup/signals.ts";
 // to install its own graceful-drain SIGINT handling.
 process.on("SIGINT", CLI_SIGINT_HANDLER);
 
-// Fast path for shell completion — intercept before Commander parses
+// Fast path for shell completion — intercept before the parser runs
 // to avoid validation errors on partial input from Tab presses.
 const args = process.argv.slice(2);
 if (args[0] === "__complete") {

@@ -441,7 +441,7 @@ export const linkProgram = Effect.fn("link")(function* (options: LinkOptions = {
 });
 
 /**
- * Commander action for `clerk link`, and the entry point `init` and `doctor`
+ * The action for `clerk link`, and the entry point `init` and `doctor`
  * call mid-flow. Inside an open frame, link draws none of its own.
  */
 export async function link(options: LinkOptions = {}): Promise<void> {

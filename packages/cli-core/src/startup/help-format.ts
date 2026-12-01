@@ -67,9 +67,7 @@ function section(
 }
 
 function optionTerm(spec: OptionSpec): string {
-  const long = spec.metavar
-    ? `${spec.long} <${spec.metavar}${spec.repeatable ? "..." : ""}>`
-    : spec.long;
+  const long = spec.metavar ? `${spec.long} <${spec.metavar}>` : spec.long;
   return spec.short ? `${spec.short}, ${long}` : long;
 }
 

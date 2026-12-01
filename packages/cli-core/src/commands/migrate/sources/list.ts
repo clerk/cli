@@ -241,7 +241,7 @@ export const sourcesProgram = Effect.fn("migrate.sources")(function* (
 });
 
 /**
- * Commander action for `clerk migrate sources`.
+ * The action for `clerk migrate sources`.
  */
 export async function list(key: string | undefined, options: SourcesOptions = {}): Promise<void> {
   await runCliEffect(sourcesProgram(key, options), MainLayer);

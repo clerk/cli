@@ -38,7 +38,7 @@ Run 'clerk completion --help' for full setup instructions.`,
 });
 
 /**
- * Commander action for `clerk completion`.
+ * The action for `clerk completion`.
  */
 export async function completion(shell?: string): Promise<void> {
   await runCliEffect(completionProgram(shell), MainLayer);

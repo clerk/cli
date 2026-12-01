@@ -1,5 +1,5 @@
 /**
- * The boundary between Commander actions and Effect programs.
+ * The boundary between command actions and Effect programs.
  *
  * Layers read the CLI's global state (forced mode, active environment) when
  * they are built, which happens inside {@link runCliEffect}, after the
@@ -150,7 +150,7 @@ export const MainLayer = Layer.suspend(() =>
 export type MainServices = Layer.Success<typeof MainLayer>;
 
 /**
- * Run a command program from a Commander action. A failure rejects as a
+ * Run a command program from a command's action. A failure rejects as a
  * `CommandFailure` carrying what `toFailure` makes of it, which the global
  * handler renders, so `E` is limited to {@link CliFailure}.
  *

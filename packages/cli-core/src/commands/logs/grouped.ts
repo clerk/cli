@@ -24,7 +24,7 @@ import {
   type LogListItem,
 } from "./shared.ts";
 
-export { collectChoice, GROUP_STATUS_CHOICES, GROUP_TYPE_CHOICES } from "./options.ts";
+export { GROUP_STATUS_CHOICES, GROUP_TYPE_CHOICES } from "./options.ts";
 
 /** The API's per-request maximum in the grouped view. */
 export const GROUPED_MAX_LIMIT = 100;

@@ -5,29 +5,36 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { getMode } from "../../startup/mode.ts";
-import { createProgram } from "../../cli-program.ts";
+import { createProgram, runProgram } from "../../cli-program.ts";
+import { prepareArgv } from "../../startup/argv.ts";
+import { resolvePath, type CommandSpec } from "../../startup/command-spec.ts";
+import { parseAndRun } from "../../lib/command-parser.ts";
 import { exportPlatformKeys } from "./export/registry.ts";
 import { isAssumeYes, setAssumeYes } from "./lib/assume-yes.ts";
 import { tempDir } from "./test-helpers.ts";
-import { captureTelemetry, forceMode } from "../../test/lib/effect.ts";
+import { captureLog, captureTelemetry, forceMode } from "../../test/lib/effect.ts";
 
-function findCommand(names: string[]) {
-  let current = createProgram().commands.find((cmd) => cmd.name() === names[0]);
-  for (const name of names.slice(1)) {
-    current = current?.commands.find((cmd) => cmd.name() === name);
-  }
-  return current;
+function findCommand(names: string[]): CommandSpec | undefined {
+  return resolvePath(createProgram(), names)?.at(-1);
 }
+
+const longs = (spec: CommandSpec | undefined) =>
+  Object.values(spec?.options ?? {}).map((option) => option.long);
+
+const findLong = (spec: CommandSpec | undefined, long: string) =>
+  Object.values(spec?.options ?? {}).find((option) => option.long === long);
+
+const firstArgument = (spec: CommandSpec | undefined) => Object.values(spec?.arguments ?? {})[0];
 
 describe("registerMigrate", () => {
   test("registers migrate as a top-level command group", () => {
     const migrate = findCommand(["migrate"]);
     expect(migrate).toBeDefined();
-    expect(migrate?.description()).toContain("Migrate users");
+    expect(migrate?.description).toContain("Migrate users");
   });
 
   test("registers import, export, undo, runs and sources", () => {
-    expect(findCommand(["migrate"])?.commands.map((cmd) => cmd.name())).toEqual([
+    expect(findCommand(["migrate"])?.subcommands.map((cmd) => cmd.name)).toEqual([
       "import",
       "export",
       "undo",
@@ -37,12 +44,11 @@ describe("registerMigrate", () => {
   });
 
   test("leaves migrate with no default subcommand", () => {
-    const migrate = findCommand(["migrate"]) as unknown as { _defaultCommandName?: string };
-    expect(migrate._defaultCommandName).toBeFalsy();
+    expect(findCommand(["migrate"])?.defaultSubcommand).toBeUndefined();
   });
 
   test("migrate import takes exactly its flags", () => {
-    expect(findCommand(["migrate", "import"])?.options.map((option) => option.long)).toEqual([
+    expect(longs(findCommand(["migrate", "import"]))).toEqual([
       "--source",
       "--dry-run",
       "--allow-partial",
@@ -67,7 +73,7 @@ describe("registerMigrate", () => {
     // Help order is not registry order, so compare as sets.
     expect(
       findCommand(["migrate", "export"])
-        ?.commands.map((cmd) => cmd.name())
+        ?.subcommands.map((cmd) => cmd.name)
         .sort(),
     ).toEqual(exportPlatformKeys().sort());
   });
@@ -75,29 +81,27 @@ describe("registerMigrate", () => {
   // Bare `migrate export` runs the picker rather than defaulting to a
   // platform, so nobody exports from the wrong place by pressing enter.
   test("leaves export with no default subcommand", () => {
-    const group = findCommand(["migrate", "export"]) as unknown as {
-      _defaultCommandName?: string;
-    };
-    expect(group._defaultCommandName).toBeFalsy();
+    expect(findCommand(["migrate", "export"])?.defaultSubcommand).toBeUndefined();
   });
 
   test("migrate export takes exactly its flags", () => {
-    expect(findCommand(["migrate", "export"])?.options.map((option) => option.long)).toEqual([
-      "--runs-dir",
-      "--json",
-    ]);
+    expect(longs(findCommand(["migrate", "export"]))).toEqual(["--runs-dir", "--json"]);
   });
 
   test("migrate export clerk takes exactly its flags", () => {
-    expect(
-      findCommand(["migrate", "export", "clerk"])?.options.map((option) => option.long),
-    ).toEqual(["--output", "--yes", "--runs-dir", "--json", "--secret-key", "--app", "--instance"]);
+    expect(longs(findCommand(["migrate", "export", "clerk"]))).toEqual([
+      "--output",
+      "--yes",
+      "--runs-dir",
+      "--json",
+      "--secret-key",
+      "--app",
+      "--instance",
+    ]);
   });
 
   test("migrate export auth0 takes exactly its flags", () => {
-    expect(
-      findCommand(["migrate", "export", "auth0"])?.options.map((option) => option.long),
-    ).toEqual([
+    expect(longs(findCommand(["migrate", "export", "auth0"]))).toEqual([
       "--domain",
       "--client-id",
       "--client-secret",
@@ -113,21 +117,28 @@ describe("registerMigrate", () => {
     ["authjs", ["--trust-oauth-emails"]],
     ["betterauth", []],
   ])("migrate export %s takes exactly its flags", (platform, own) => {
-    expect(
-      findCommand(["migrate", "export", platform])?.options.map((option) => option.long),
-    ).toEqual(["--db-url", "--output", "--yes", "--runs-dir", "--json", ...own]);
+    expect(longs(findCommand(["migrate", "export", platform]))).toEqual([
+      "--db-url",
+      "--output",
+      "--yes",
+      "--runs-dir",
+      "--json",
+      ...own,
+    ]);
   });
 
   test("migrate export firebase takes exactly its flags", () => {
-    expect(
-      findCommand(["migrate", "export", "firebase"])?.options.map((option) => option.long),
-    ).toEqual(["--service-account", "--output", "--yes", "--runs-dir", "--json"]);
+    expect(longs(findCommand(["migrate", "export", "firebase"]))).toEqual([
+      "--service-account",
+      "--output",
+      "--yes",
+      "--runs-dir",
+      "--json",
+    ]);
   });
 
   test("migrate export workos takes exactly its flags", () => {
-    expect(
-      findCommand(["migrate", "export", "workos"])?.options.map((option) => option.long),
-    ).toEqual([
+    expect(longs(findCommand(["migrate", "export", "workos"]))).toEqual([
       "--api-key",
       "--with-identities",
       "--no-with-identities",
@@ -141,29 +152,26 @@ describe("registerMigrate", () => {
   test.each(exportPlatformKeys())(
     "migrate export %s names the run folder as the default output",
     (platform) => {
-      const output = findCommand(["migrate", "export", platform])?.options.find(
-        (option) => option.long === "--output",
-      );
+      const output = findLong(findCommand(["migrate", "export", platform]), "--output");
       expect(output?.description).toContain("instead of the run folder");
     },
   );
 
   test("registers runs with an optional run ID", () => {
     const runsCommand = findCommand(["migrate", "runs"]);
-    expect(runsCommand?.registeredArguments[0]?.required).toBe(false);
-    expect(runsCommand?.options.map((option) => option.long)).toEqual(["--json", "--runs-dir"]);
+    expect(firstArgument(runsCommand)?.required).toBe(false);
+    expect(longs(runsCommand)).toEqual(["--json", "--runs-dir"]);
   });
 
   test("registers sources with an optional source and --json", () => {
     const sourcesCommand = findCommand(["migrate", "sources"]);
-    expect(sourcesCommand?.registeredArguments[0]?.required).toBe(false);
-    expect(sourcesCommand?.options.map((option) => option.long)).toEqual(["--json"]);
+    expect(firstArgument(sourcesCommand)?.required).toBe(false);
+    expect(longs(sourcesCommand)).toEqual(["--json"]);
   });
-
   test("registers undo with a required run ID and its flags", () => {
     const undoCommand = findCommand(["migrate", "undo"]);
-    expect(undoCommand?.registeredArguments[0]?.required).toBe(true);
-    expect(undoCommand?.options.map((option) => option.long)).toEqual([
+    expect(firstArgument(undoCommand)?.required).toBe(true);
+    expect(longs(undoCommand)).toEqual([
       "--dry-run",
       "--yes",
       "--include-signed-in",
@@ -175,29 +183,29 @@ describe("registerMigrate", () => {
     ]);
   });
 
-  // It also takes a path, so it cannot use `.choices()`: completion offers the
+  // It also takes a path, so it cannot use `choices`: completion offers the
   // built-in keys through `KNOWN_OPTION_VALUES` instead.
   test("--source accepts any value, so a path to a source you wrote gets through", () => {
-    const option = findCommand(["migrate", "import"])?.options.find((o) => o.long === "--source");
-    expect(option?.argChoices).toBeUndefined();
+    const option = findLong(findCommand(["migrate", "import"]), "--source");
+    expect(option?.choices).toBeUndefined();
   });
 
   test("takes the file, or the export run that wrote it, as an optional argument", () => {
-    const [argument] = findCommand(["migrate", "import"])?.registeredArguments ?? [];
-    expect(argument?.name()).toBe("file|export-run-id");
+    const argument = firstArgument(findCommand(["migrate", "import"]));
+    expect(argument?.name).toBe("file|export-run-id");
     expect(argument?.required).toBe(false);
   });
 
   test("exposes -y as the short form of --yes", () => {
-    const option = findCommand(["migrate", "import"])?.options.find((o) => o.long === "--yes");
+    const option = findLong(findCommand(["migrate", "import"]), "--yes");
     expect(option?.short).toBe("-y");
   });
 });
 
 /**
  * The hook is the only link between the parsed flag and the code that reads
- * it below the action. If it stopped firing — a Commander upgrade that dropped
- * hook inheritance, an action registered outside the group — the behaviour
+ * it below the action. If it stopped firing — a parser change that dropped
+ * group `before` hooks, an action registered outside the group — the behaviour
  * would silently revert and every unit test around it would still pass,
  * because they set the flag directly.
  */
@@ -210,37 +218,43 @@ describe("the migrate group's -y hook", () => {
     missingDb = path.join(dir, "none.sqlite");
   });
 
-  async function parse(argv: string[]) {
-    const program = createProgram();
-    // `exitOverride` so a usage error inside the action throws here instead of
-    // taking the test runner down with it; the hook has already run by then.
-    program.exitOverride();
-    try {
-      await program.parseAsync(["node", "clerk", ...argv]);
-    } catch {
-      // The action is allowed to fail — only the hook's effect is under test.
-    }
-    return isAssumeYes();
-  }
+  // A full run, with an `exit` that records the code instead of ending the
+  // worker. The action is allowed to fail — only the hook's effect is under test.
+  const run = (argv: string[]) =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      let exitCode: number | undefined;
+      const exit = ((code: number) => {
+        exitCode = code;
+      }) as (code: number) => never;
+      yield* Effect.promise(() => runProgram(createProgram(), argv, { exit }));
+      return { exitCode, err: captured.err };
+    });
 
-  test("records -y on import", async () => {
-    expect(await parse(["migrate", "import", missing, "-y", "--secret-key", "sk_test_x"])).toBe(
-      true,
-    );
-  });
+  const parse = (argv: string[]) => run(argv).pipe(Effect.map(() => isAssumeYes()));
 
-  test("records -y on an export", async () => {
-    expect(await parse(["migrate", "export", "supabase", "-y", "--db-url", missingDb])).toBe(true);
-  });
+  it.effect("records -y on import", () =>
+    Effect.gen(function* () {
+      expect(yield* parse(["migrate", "import", missing, "-y", "--secret-key", "sk_test_x"])).toBe(
+        true,
+      );
+    }),
+  );
+
+  it.effect("records -y on an export", () =>
+    Effect.gen(function* () {
+      expect(yield* parse(["migrate", "export", "supabase", "-y", "--db-url", missingDb])).toBe(
+        true,
+      );
+    }),
+  );
 
   // `--json` means nobody reads a prompt, and agent mode is how every prompt in
   // this tree already knows to stand down.
   it.effect("--json runs the command in agent mode", () =>
     Effect.gen(function* () {
       yield* forceMode("human");
-      yield* Effect.promise(() =>
-        parse(["migrate", "import", missing, "--json", "--secret-key", "sk_test_x"]),
-      );
+      yield* parse(["migrate", "import", missing, "--json", "--secret-key", "sk_test_x"]);
       expect(getMode()).toBe("agent");
     }),
   );
@@ -250,9 +264,7 @@ describe("the migrate group's -y hook", () => {
   it.effect("--json on an export subcommand runs it in agent mode", () =>
     Effect.gen(function* () {
       yield* forceMode("human");
-      yield* Effect.promise(() =>
-        parse(["migrate", "export", "supabase", "--json", "--db-url", missingDb]),
-      );
+      yield* parse(["migrate", "export", "supabase", "--json", "--db-url", missingDb]);
       expect(getMode()).toBe("agent");
     }),
   );
@@ -261,20 +273,14 @@ describe("the migrate group's -y hook", () => {
     Effect.gen(function* () {
       yield* forceMode("agent");
       const runsDir = yield* tempDir("clerk-migrate-json-");
-      yield* Effect.promise(() =>
-        parse(["--mode", "human", "migrate", "runs", "--json", "--runs-dir", runsDir]),
-      );
+      yield* parse(["--mode", "human", "migrate", "runs", "--json", "--runs-dir", runsDir]);
       expect(getMode()).toBe("human");
     }),
   );
 
-  test("export refuses an --output that is not .json, before reading anything", async () => {
-    const program = createProgram();
-    program.exitOverride();
-    await expect(
-      program.parseAsync([
-        "node",
-        "clerk",
+  it.effect("export refuses an --output that is not .json, before reading anything", () =>
+    Effect.gen(function* () {
+      const { exitCode, err } = yield* run([
         "migrate",
         "export",
         "supabase",
@@ -283,14 +289,18 @@ describe("the migrate group's -y hook", () => {
         "--output",
         "users.ndjson",
         "--json",
-      ]),
-    ).rejects.toThrow(/--output must end in \.json/);
-  });
+      ]);
+      expect(exitCode).toBe(2);
+      expect(err).toMatch(/--output must end in \.json/);
+    }),
+  );
 
-  test("records its absence, so a previous run cannot leak into this one", async () => {
-    setAssumeYes(true);
-    expect(await parse(["migrate", "import", missing, "--secret-key", "sk_test_x"])).toBe(false);
-  });
+  it.effect("records its absence, so a previous run cannot leak into this one", () =>
+    Effect.gen(function* () {
+      setAssumeYes(true);
+      expect(yield* parse(["migrate", "import", missing, "--secret-key", "sk_test_x"])).toBe(false);
+    }),
+  );
 });
 
 describe("what the migrate hooks record for telemetry", () => {
@@ -302,16 +312,21 @@ describe("what the migrate hooks record for telemetry", () => {
     missingDb = path.join(dir, "none.sqlite");
   });
 
-  // The action is allowed to fail: only what the hooks record is under test.
+  // Parses and runs without `runProgram`'s own telemetry around the action, so
+  // `captureTelemetry` owns the event. The action is allowed to fail: only what
+  // the hooks record is under test.
   const payloadOf = (argv: string[]) =>
     Effect.gen(function* () {
+      yield* captureLog;
       const program = createProgram();
-      program.exitOverride();
       const telemetry = yield* captureTelemetry("migrate");
+      const noop = async () => {};
       yield* Effect.promise(() =>
-        program.parseAsync(["node", "clerk", ...argv]).then(
-          () => undefined,
-          () => undefined,
+        parseAndRun(
+          program,
+          prepareArgv(program, argv).argv,
+          { before: noop, after: noop },
+          "0.0.0",
         ),
       );
       return yield* telemetry.payload({ result: { outcome: "error", exitCode: 1 } });
@@ -354,7 +369,6 @@ describe("what the migrate hooks record for telemetry", () => {
       expect(payload.stage).toBe("migrate_export_read");
     }),
   );
-
   it.effect("an export with a bad --output records no source or stage", () =>
     Effect.gen(function* () {
       const payload = yield* payloadOf([

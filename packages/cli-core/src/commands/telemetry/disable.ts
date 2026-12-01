@@ -12,7 +12,7 @@ export const telemetryDisableProgram = Effect.fn("telemetry.disable")(function* 
 });
 
 /**
- * Commander action for `clerk telemetry disable`.
+ * The action for `clerk telemetry disable`.
  */
 export async function telemetryDisable(): Promise<void> {
   await runCliEffect(telemetryDisableProgram(), MainLayer);

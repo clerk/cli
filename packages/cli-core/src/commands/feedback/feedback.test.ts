@@ -10,6 +10,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { join } from "node:path";
 import { Cause, Effect, Exit, Fiber, FileSystem, PlatformError } from "effect";
 import { createProgram } from "../../cli-program.ts";
+import { argument, command } from "../../startup/command-spec.ts";
 import { UserAbortError } from "../../lib/errors.ts";
 import { EMAIL_MARKER, REDACTED } from "../../lib/redact.ts";
 import { FEEDBACK_DAILY_LIMIT, GITHUB_ISSUES_URL } from "../../startup/constants.ts";
@@ -38,7 +39,6 @@ import {
   FEEDBACK_EVENT,
   feedbackProgram,
   resolveCommand,
-  type CommandTree,
   type FeedbackOptions,
   type FeedbackResult,
 } from "./feedback.ts";
@@ -49,6 +49,7 @@ const SENDS_PATH = `${CONFIG_DIR}/cache/feedback-sends.json`;
 const CAPTURE_URL = "https://capture.invalid/v1/event";
 const MACHINE_UUID = "00000000-0000-4000-8000-000000000000";
 const program = createProgram();
+const noop = () => {};
 
 const COMPLETE: FeedbackOptions = {
   goal: "pull the dev keys",
@@ -78,7 +79,6 @@ class World {
   respond: (request: RecordedRequest) => Response | Promise<Response> = () => new Response("{}");
   /** Wraps the in-memory FileSystem, to fail or stall one call. */
   fileSystem: (memory: FileSystem.FileSystem) => FileSystem.FileSystem = (memory) => memory;
-
   get config(): Record<string, unknown> {
     return JSON.parse(this.files[CONFIG_PATH] ?? "{}") as Record<string, unknown>;
   }
@@ -118,7 +118,6 @@ const fresh = Effect.gen(function* () {
 
 const exitOf = (options: FeedbackOptions, mode: Mode = "agent", extra: FakePlatformOptions = {}) =>
   runCommand(feedbackProgram(options, program), world.platform(extra).layer, mode);
-
 /** Run to completion in agent mode, and the one JSON line it printed last. */
 const run = Effect.fnUntraced(function* (options: FeedbackOptions) {
   const exit = yield* exitOf(options);
@@ -216,7 +215,7 @@ describe("resolveCommand", () => {
     // A word that is not a subcommand is the default child's argument.
     ["open users", "open dashboard"],
     // ...but only when the default child takes an argument. `deploy run` takes
-    // none, so `clerk deploy statsu` fails in Commander and no usage event
+    // none, so `clerk deploy statsu` fails to parse and no usage event
     // carries it; a typo there must not be recorded as a real `deploy run`.
     ["deploy statsu", null],
     // A group with its own argument is recorded as itself.
@@ -274,57 +273,45 @@ describe("resolveCommand", () => {
   );
 
   it("an alias resolves to the canonical name", () => {
-    const leaf: CommandTree = {
-      name: () => "list",
-      aliases: () => ["ls"],
-      commands: [],
-      parent: null,
-    };
-    const group: CommandTree = {
-      name: () => "users",
-      aliases: () => [],
-      commands: [leaf],
-      parent: null,
-    };
-    const root: CommandTree = {
-      name: () => "clerk",
-      aliases: () => [],
-      commands: [group],
-      parent: null,
-    };
+    const root = command("clerk", {
+      description: "",
+      subcommands: [
+        command("users", {
+          description: "",
+          subcommands: [command("list", { description: "", aliases: ["ls"], action: noop })],
+        }),
+      ],
+    });
     expect(resolveCommand(root, "users ls").path).toBe("users list");
   });
 
-  // Commander dispatches a group's default child before it considers the
-  // group's own action or arguments (`_parseCommand`), so a group with all
-  // three is recorded as its default child. No group in the real tree has
-  // all three, hence a small tree built for the test.
+  // The parser dispatches a group's default child before it considers the
+  // group's own action or arguments (`prepareArgv` inserts the child's name),
+  // so a group with all three is recorded as its default child. No group in
+  // the real tree has all three, hence a small tree built for the test.
   describe("a group with its own action, its own argument and a default child", () => {
-    const node = (
-      name: string,
-      extra: Partial<CommandTree> & { commands?: CommandTree[] } = {},
-    ): CommandTree => ({
-      name: () => name,
-      aliases: () => [],
-      commands: [],
-      parent: null,
-      ...extra,
-    });
-    const withArgument = node("takes", { registeredArguments: [{}] });
-    const withoutArgument = node("plain");
-    const root = node("clerk", {
-      commands: [
-        node("grp", {
-          commands: [withArgument],
-          registeredArguments: [{}],
-          _actionHandler: () => {},
-          _defaultCommandName: "takes",
+    const root = command("clerk", {
+      description: "",
+      subcommands: [
+        command("grp", {
+          description: "",
+          arguments: { word: argument("[word]", "") },
+          subcommands: [
+            command("takes", {
+              description: "",
+              arguments: { word: argument("[word]", "") },
+              action: noop,
+            }),
+          ],
+          defaultSubcommand: "takes",
+          action: noop,
         }),
-        node("strict", {
-          commands: [withoutArgument],
-          registeredArguments: [{}],
-          _actionHandler: () => {},
-          _defaultCommandName: "plain",
+        command("strict", {
+          description: "",
+          arguments: { word: argument("[word]", "") },
+          subcommands: [command("plain", { description: "", action: noop })],
+          defaultSubcommand: "plain",
+          action: noop,
         }),
       ],
     });
@@ -335,7 +322,7 @@ describe("resolveCommand", () => {
       // An unknown word goes to the default child, which takes an argument.
       ["grp foo", "grp takes"],
       ["strict", "strict plain"],
-      // The default child takes no argument, so Commander rejects the extra word.
+      // The default child takes no argument, so the parser rejects the extra word.
       ["strict foo", null],
     ])("%j → %j", (input, expected) => {
       expect(resolveCommand(root, input).path).toBe(expected);
@@ -838,7 +825,6 @@ describe("sending", () => {
       expect(yield* run(report)).toMatchObject({ sent: false, reason: "rate_limited" });
     }),
   );
-
   it.effect("a telemetry URL containing sandbox does not make a failed send uncounted", () =>
     Effect.gen(function* () {
       yield* fresh;
@@ -1397,7 +1383,6 @@ describe("an opt-out that lands during a human-mode prompt", () => {
       expect(world.config.machineUuid).toBeUndefined();
     }),
   );
-
   // Only the send path turns a failure into send_failed. A prompt or editor
   // that fails is the person's problem to see, with its own message.
   it.effect.each([

@@ -1,4 +1,3 @@
-import type { Program } from "../../cli-program.ts";
 import { command, option } from "../../startup/command-spec.ts";
 import {
   ATTACHED_FIELD_PHRASES,
@@ -65,43 +64,8 @@ export const feedbackCommand = command("feedback", {
   action: async (_args, options) => {
     // Loaded on demand so other commands don't pay Effect's startup cost.
     const { feedback } = await import("./feedback.ts");
-    // `--command` is still validated against Commander's tree, so build it.
-    // Stopgap until the handler resolves the path against the spec tree.
+    // `--command` is validated against the CLI's own command tree.
     const { createProgram } = await import("../../cli-program.ts");
     await feedback(options, createProgram());
   },
 });
-
-export function registerFeedback(program: Program): void {
-  program
-    .command("feedback")
-    .summary(
-      "Report a wrong result, a confusing error, a missing capability or a needed improvement to Clerk",
-    )
-    .description(DESCRIPTION)
-    .option("--goal <text>", "What you were trying to do (required)")
-    .option("--attempted <text>", "What you ran and what you expected (required)")
-    .option("--issue <text>", "What went wrong or was confusing (required)")
-    .option("--outcome <outcome>", `How it ended: ${FEEDBACK_OUTCOMES.join(", ")} (required)`)
-    .option(
-      "--command <path>",
-      'The CLI command involved, as typed after `clerk` (e.g. "users list"); arguments and flags after it are dropped',
-    )
-    .option("--error-text <text>", "The exact error you saw")
-    .option(
-      "--error-code <code>",
-      "The code from the error output (e.g. not_linked); case does not matter, and it is sent in lowercase",
-    )
-    .option("--suggestion <text>", "What would have helped")
-    .option(
-      "--dry-run",
-      "Show the report that would be sent and whether a real run would send it now, without sending it",
-    )
-    .option("--yes", "Skip the confirmation prompt")
-    .setExamples(FEEDBACK_EXAMPLES)
-    .action(async (options, command) => {
-      // Loaded on demand so other commands don't pay Effect's startup cost.
-      const { feedback } = await import("./feedback.ts");
-      await feedback(options, command);
-    });
-}

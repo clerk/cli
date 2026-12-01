@@ -62,7 +62,7 @@ export const unlinkProgram = Effect.fn("unlink")(function* (options: UnlinkOptio
 });
 
 /**
- * Commander action for `clerk unlink`.
+ * The action for `clerk unlink`.
  */
 export async function unlink(options: UnlinkOptions = {}): Promise<void> {
   return runCliEffect(unlinkProgram(options), MainLayer);

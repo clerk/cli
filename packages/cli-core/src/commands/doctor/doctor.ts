@@ -282,7 +282,7 @@ export const doctorProgram = Effect.fn("doctor")(
 );
 
 /**
- * Commander action for `clerk doctor`.
+ * The action for `clerk doctor`.
  */
 export async function doctor(options: DoctorOptions = {}): Promise<void> {
   await runCliEffect(doctorProgram(options), MainLayer);

@@ -308,7 +308,7 @@ options, suggested, features? }`. Pass the values with `--<flag>` to `fix`;
 Findings are ordered critical, recommended, good-to-have, and within a severity
 unmet, blocked, met.
 
-Check ids are validated by the command rather than by Commander's `.choices()`
+Check ids are validated by the command rather than by the spec's `choices`
 so an unknown id produces a structured usage error listing the valid ids;
 tab completion for the ids is registered separately in `completion/__complete.ts`.
 

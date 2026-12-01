@@ -1,4 +1,10 @@
-import type { CommandUnknownOpts, Option } from "@commander-js/extra-typings";
+import {
+  type CommandSpec,
+  findOption,
+  findSubcommand,
+  option,
+  type OptionSpec,
+} from "../../startup/command-spec.ts";
 import { FEEDBACK_OUTCOME_CHOICES } from "../feedback/options.ts";
 import { sources } from "../migrate/sources/registry.ts";
 import { CHECKS, findCheck } from "../security/catalog.ts";
@@ -56,7 +62,7 @@ const SOURCE_COMPLETIONS: Completion[] = sources.map((entry) => ({
 }));
 
 /**
- * Hardcoded option-value completions for options that don't use Commander's `.choices()`.
+ * Hardcoded option-value completions for options that don't use the spec's `choices`.
  * Keys are the long or short flag (e.g., "--mode", "-X").
  */
 const KNOWN_OPTION_VALUES: Record<string, Completion[]> = {
@@ -84,8 +90,8 @@ const KNOWN_OPTION_VALUES: Record<string, Completion[]> = {
     { name: "users", description: "Users only" },
     { name: "orgs,users", description: "Both organizations and users" },
   ],
-  // Kept off `.choices()` so an invalid value gets the handler's usage error
-  // (JSON envelope, exit 2) rather than Commander's plain text and exit 1.
+  // Kept off `choices` so an invalid value gets the handler's usage error,
+  // with the command's examples, rather than the parser's.
   "--outcome": FEEDBACK_OUTCOME_CHOICES.map((choice) => ({
     name: choice.value,
     description: choice.description,
@@ -94,7 +100,7 @@ const KNOWN_OPTION_VALUES: Record<string, Completion[]> = {
 
 /**
  * Positional-argument completions for commands where the argument accepts
- * arbitrary values (no Commander `.choices()`) but we still want to suggest
+ * arbitrary values (no `choices`) but we still want to suggest
  * known candidates on tab. Keys are the space-joined command path relative
  * to root, e.g. "open dashboard".
  */
@@ -112,7 +118,7 @@ const KNOWN_POSITIONAL_COMPLETIONS: Record<string, Completion[]> = {
  * Outputs tab-separated completions to stdout, one per line,
  * followed by a Cobra-style directive on the final line.
  */
-export function completeHandler(program: CommandUnknownOpts, args: string[]): void {
+export function completeHandler(program: CommandSpec, args: string[]): void {
   const result = generateCompletions(program, args);
   for (const c of result.completions) {
     process.stdout.write(`${c.name}\t${c.description}\n`);
@@ -128,11 +134,11 @@ export function completeHandler(program: CommandUnknownOpts, args: string[]): vo
  * a space). Example: for `clerk auth lo<TAB>`, args = ["auth", "lo"].
  * For `clerk auth <TAB>`, args = ["auth", ""].
  */
-export function generateCompletions(root: CommandUnknownOpts, args: string[]): CompletionResult {
+export function generateCompletions(root: CommandSpec, args: string[]): CompletionResult {
   const partial = args.at(-1) ?? "";
   const preceding = args.slice(0, -1);
-  const { command, usedOptions, positionalCount } = walkCommandTree(root, preceding);
-  const pendingValue = findPendingOptionValue(command, preceding);
+  const { chain, usedOptions, positionalCount } = walkCommandTree(root, preceding);
+  const pendingValue = findPendingOptionValue(chain, preceding);
 
   if (pendingValue) {
     return completeOptionValue(pendingValue.option, pendingValue.flag, partial);
@@ -140,15 +146,15 @@ export function generateCompletions(root: CommandUnknownOpts, args: string[]): C
 
   // When partial starts with -, only show options (user is typing a flag)
   if (partial.startsWith("-")) {
-    return completeOptions(command, partial, usedOptions);
+    return completeOptions(chain, partial, usedOptions);
   }
 
   // Combine subcommands + argument choices + options
-  const argument = completeArguments(command, partial, positionalCount);
+  const argument = completeArguments(chain, partial, positionalCount);
   const completions = [
-    ...completeSubcommands(command, partial).completions,
+    ...completeSubcommands(chain.at(-1)!, partial).completions,
     ...argument.completions,
-    ...completeOptions(command, "", usedOptions).completions,
+    ...completeOptions(chain, "", usedOptions).completions,
   ];
 
   // The argument decides file completion: on only for one that can be a path.
@@ -158,29 +164,29 @@ export function generateCompletions(root: CommandUnknownOpts, args: string[]): C
 // ── Tree walking ─────────────────────────────────────────────────────────────
 
 function walkCommandTree(
-  root: CommandUnknownOpts,
+  root: CommandSpec,
   words: string[],
-): { command: CommandUnknownOpts; usedOptions: Set<string>; positionalCount: number } {
-  let command = root;
+): { chain: CommandSpec[]; usedOptions: Set<string>; positionalCount: number } {
+  const chain = [root];
   const usedOptions = new Set<string>();
   let positionalCount = 0;
   let i = 0;
 
   while (i < words.length) {
     const word = words[i]!;
-    const sub = findSubcommand(command, word);
+    const sub = findSubcommand(chain.at(-1)!, word);
 
     if (sub) {
-      command = sub;
+      chain.push(sub);
       positionalCount = 0; // reset for the new subcommand
       i += 1;
       continue;
     }
 
-    const opt = findOption(command, word);
+    const opt = findOption(chain, word)?.spec;
     if (opt) {
       markOptionUsed(usedOptions, opt);
-      i += optionTakesValue(opt) ? 2 : 1;
+      i += opt.value === "required" ? 2 : 1;
       continue;
     }
 
@@ -189,52 +195,45 @@ function walkCommandTree(
     i += 1;
   }
 
-  return { command, usedOptions, positionalCount };
+  return { chain, usedOptions, positionalCount };
 }
 
-function findSubcommand(cmd: CommandUnknownOpts, word: string): CommandUnknownOpts | undefined {
-  return cmd.commands.find((c) => c.name() === word || c.aliases().includes(word));
-}
+/** The root's `-v, --version`, which the parser adds rather than the spec declaring it. */
+const VERSION_OPTION = option("-v, --version", "Output the version number");
 
-function* walkOptions(cmd: CommandUnknownOpts): Generator<Option> {
-  let current: CommandUnknownOpts | null = cmd;
-  while (current) {
-    yield* current.options;
-    current = current.parent;
+/** Every option on the chain, the nearest command's first, then the root's `--version`. */
+function* walkOptions(chain: readonly CommandSpec[]): Generator<OptionSpec> {
+  for (let i = chain.length - 1; i > 0; i--) {
+    yield* Object.values(chain[i]!.options);
   }
-}
-
-function findOption(cmd: CommandUnknownOpts, word: string): Option | undefined {
-  for (const opt of walkOptions(cmd)) {
-    if (opt.long === word || opt.short === word) return opt;
-  }
-  return undefined;
+  yield VERSION_OPTION;
+  yield* Object.values(chain[0]!.options);
 }
 
 function findPendingOptionValue(
-  cmd: CommandUnknownOpts,
+  chain: readonly CommandSpec[],
   words: string[],
-): { option: Option; flag: string } | null {
+): { option: OptionSpec; flag: string } | null {
   const flag = words.at(-1);
   if (!flag) return null;
 
-  const opt = findOption(cmd, flag);
-  if (!opt || !optionTakesValue(opt)) return null;
+  const opt = findOption(chain, flag)?.spec;
+  if (!opt || opt.value !== "required") return null;
 
   return { option: opt, flag };
 }
 
 // ── Completion generators ────────────────────────────────────────────────────
 
-function completeSubcommands(cmd: CommandUnknownOpts, partial: string): CompletionResult {
+function completeSubcommands(cmd: CommandSpec, partial: string): CompletionResult {
   const completions: Completion[] = [];
 
-  for (const sub of cmd.commands) {
-    if (isHidden(sub)) continue;
+  for (const sub of cmd.subcommands) {
+    if (sub.hidden) continue;
 
-    const desc = sub.description();
-    pushCompletion(completions, sub.name(), desc, partial);
-    for (const alias of sub.aliases()) {
+    const desc = sub.description;
+    pushCompletion(completions, sub.name, desc, partial);
+    for (const alias of sub.aliases) {
       pushCompletion(completions, alias, desc, partial);
     }
   }
@@ -243,11 +242,11 @@ function completeSubcommands(cmd: CommandUnknownOpts, partial: string): Completi
 }
 
 function completeArguments(
-  cmd: CommandUnknownOpts,
+  chain: readonly CommandSpec[],
   partial: string,
   consumedCount: number,
 ): CompletionResult {
-  const registeredArgs = cmd.registeredArguments;
+  const registeredArgs = Object.values(chain.at(-1)!.arguments);
   const last = registeredArgs.at(-1);
   const arg =
     consumedCount < registeredArgs.length
@@ -257,9 +256,9 @@ function completeArguments(
         : undefined;
   if (!arg) return EMPTY_NO_FILE;
 
-  // Prefer strict Commander choices when available.
-  if (arg?.argChoices) {
-    const completions = arg.argChoices
+  // Prefer strict choices when available.
+  if (arg.choices) {
+    const completions = arg.choices
       .filter((c) => c.startsWith(partial))
       .map((c) => ({ name: c, description: arg.description ?? "" }));
     return noFileComp(completions);
@@ -267,7 +266,10 @@ function completeArguments(
 
   // Fall back to the positional completion registry for commands that
   // accept free-form values but still want tab suggestions.
-  const path = commandPath(cmd);
+  const path = chain
+    .slice(1)
+    .map((c) => c.name)
+    .join(" ");
   const registered = KNOWN_POSITIONAL_COMPLETIONS[path];
   if (registered) {
     return matching(registered, partial);
@@ -276,68 +278,44 @@ function completeArguments(
   return EMPTY_NO_FILE;
 }
 
-function commandPath(cmd: CommandUnknownOpts): string {
-  const parts: string[] = [];
-  let current: CommandUnknownOpts | null = cmd;
-  while (current && current.parent) {
-    parts.unshift(current.name());
-    current = current.parent;
-  }
-  return parts.join(" ");
-}
-
 function completeOptions(
-  cmd: CommandUnknownOpts,
+  chain: readonly CommandSpec[],
   partial: string,
   usedOptions: Set<string>,
 ): CompletionResult {
   const completions: Completion[] = [];
   const seen = new Set<string>();
 
-  for (const opt of walkOptions(cmd)) {
+  for (const opt of walkOptions(chain)) {
     if (opt.hidden || isOptionUsed(opt, usedOptions)) continue;
-    if (opt.long) pushCompletion(completions, opt.long, opt.description, partial, seen);
+    pushCompletion(completions, opt.long, opt.description, partial, seen);
   }
 
   return noFileComp(completions);
 }
 
-function completeOptionValue(opt: Option, flag: string, partial: string): CompletionResult {
+function completeOptionValue(opt: OptionSpec, flag: string, partial: string): CompletionResult {
   const candidates = resolveOptionValues(opt, flag);
   if (!candidates) return EMPTY_DEFAULT;
 
   return matching(candidates, partial);
 }
 
-function resolveOptionValues(opt: Option, flag: string): Completion[] | undefined {
-  if (opt.argChoices) {
-    return opt.argChoices.map((c) => ({ name: c, description: "" }));
+function resolveOptionValues(opt: OptionSpec, flag: string): Completion[] | undefined {
+  if (opt.choices) {
+    return opt.choices.map((c) => ({ name: c, description: "" }));
   }
-  const byFlag = KNOWN_OPTION_VALUES[flag];
-  if (byFlag) return byFlag;
-  if (opt.long) return KNOWN_OPTION_VALUES[opt.long];
-  return undefined;
+  return KNOWN_OPTION_VALUES[flag] ?? KNOWN_OPTION_VALUES[opt.long];
 }
 
 // ── Small utilities ──────────────────────────────────────────────────────────
 
-function optionTakesValue(opt: Option): boolean {
-  return opt.required || opt.optional;
+function isOptionUsed(opt: OptionSpec, used: Set<string>): boolean {
+  return used.has(opt.long) || (opt.short !== undefined && used.has(opt.short));
 }
 
-function isHidden(cmd: CommandUnknownOpts): boolean {
-  return "_hidden" in cmd && Boolean(cmd._hidden);
-}
-
-function isOptionUsed(opt: Option, used: Set<string>): boolean {
-  return (
-    (opt.long !== undefined && used.has(opt.long)) ||
-    (opt.short !== undefined && used.has(opt.short))
-  );
-}
-
-function markOptionUsed(used: Set<string>, opt: Option): void {
-  if (opt.long) used.add(opt.long);
+function markOptionUsed(used: Set<string>, opt: OptionSpec): void {
+  used.add(opt.long);
   if (opt.short) used.add(opt.short);
 }
 

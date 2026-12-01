@@ -22,6 +22,7 @@ import { Mode } from "../../lib/mode.ts";
 import { answeredByYes, Prompts } from "../../lib/prompts.ts";
 import { redactAndCap } from "../../lib/redact.ts";
 import { MainLayer, runCliEffect } from "../../lib/runtime.ts";
+import { BARE_COMMANDS, type CommandSpec, findSubcommand } from "../../startup/command-spec.ts";
 import { Telemetry } from "../../lib/telemetry.ts";
 import {
   FEEDBACK_DAILY_LIMIT,
@@ -101,24 +102,8 @@ export interface FeedbackOptions {
   yes?: boolean;
 }
 
-/**
- * The slice of Commander's command tree that `--command` is validated
- * against. The underscored fields are Commander's own private state, read
- * the same way `__complete.ts` reads `_hidden`: which child runs when the
- * group is invoked bare, whether the group runs anything itself, and whether
- * a command is hidden from help (and so from the subcommands an error
- * suggests).
- */
-export type CommandTree = {
-  name(): string;
-  aliases(): string[];
-  commands: readonly CommandTree[];
-  parent: CommandTree | null;
-  registeredArguments?: readonly unknown[];
-  _defaultCommandName?: string | null;
-  _actionHandler?: unknown;
-  _hidden?: boolean;
-};
+/** The command tree that `--command` is validated against: the CLI's root spec. */
+export type CommandTree = CommandSpec;
 
 type SendFailureReason = "telemetry_disabled" | "dev_build" | "rate_limited" | "send_failed";
 
@@ -171,28 +156,28 @@ type CommandResolution =
   | { path: null; reason: "bare_group"; group: string; subcommands: string[] };
 
 function findChild(node: CommandTree, word: string): CommandTree | undefined {
-  return node.commands.find((c) => c.name() === word || c.aliases().includes(word));
+  return findSubcommand(node, word);
 }
 
 function hasOwnArguments(node: CommandTree): boolean {
-  return (node.registeredArguments?.length ?? 0) > 0;
+  return Object.keys(node.arguments).length > 0;
 }
 
 function defaultChild(node: CommandTree): CommandTree | undefined {
-  const name = node._defaultCommandName;
-  return name ? node.commands.find((c) => c.name() === name) : undefined;
+  const name = node.defaultSubcommand;
+  return name ? node.subcommands.find((c) => c.name === name) : undefined;
 }
 
 /**
  * Resolve `--command` to the spelling usage events record: the command whose
- * action ran (`commandPathOf` in `lib/telemetry.ts`). The input is the path
+ * action ran (`startCommandTelemetry` in `startup/telemetry.ts`). The input is the path
  * as typed after `clerk` (a leading `clerk` is fine); arguments and flags
  * after the command are dropped. A flag before the command is complete is an
- * error, because only Commander's option parsing knows whose flag it is:
+ * error, because only the parser knows whose flag it is:
  * `deploy --verbose status` runs `deploy status`, `open --print` runs
  * `open dashboard`.
  *
- * Walk rules, as Commander dispatches (`_parseCommand`): a word that names a
+ * Walk rules, as the parser dispatches: a word that names a
  * child is that child. Otherwise a group with a default child hands the word
  * to that child, which must take an argument (`open users` → `open
  * dashboard`; `deploy run` takes none, so `deploy statsu` is an error);
@@ -209,16 +194,16 @@ export function resolveCommand(tree: CommandTree, input: string): CommandResolut
   const parts: string[] = [];
   for (const word of words) {
     if (word.startsWith("-")) {
-      if (node.commands.length === 0) break;
+      if (node.subcommands.length === 0) break;
       return { path: null, reason: "unknown" };
     }
     const child = findChild(node, word);
     if (child) {
-      parts.push(child.name());
+      parts.push(child.name);
       node = child;
       continue;
     }
-    if (node.commands.length === 0) break;
+    if (node.subcommands.length === 0) break;
     const fallbackChild = defaultChild(node);
     if (fallbackChild) {
       if (hasOwnArguments(fallbackChild)) break;
@@ -227,29 +212,24 @@ export function resolveCommand(tree: CommandTree, input: string): CommandResolut
     if (hasOwnArguments(node)) break;
     return { path: null, reason: "unknown" };
   }
-  if (parts.length === 0) return { path: null, reason: "unknown" };
+  // `clerk help` only prints, so no usage event ever records it.
+  if (parts.length === 0 || BARE_COMMANDS.has(parts[0]!)) return { path: null, reason: "unknown" };
   const fallback = defaultChild(node);
   if (fallback) {
-    parts.push(fallback.name());
+    parts.push(fallback.name);
     node = fallback;
   }
-  if (node.commands.length > 0 && !node._actionHandler) {
+  if (node.subcommands.length > 0 && !node.action) {
     return {
       path: null,
       reason: "bare_group",
       group: parts.join(" "),
-      subcommands: node.commands
-        .filter((c) => !c._hidden)
-        .map((c) => `${parts.join(" ")} ${c.name()}`),
+      subcommands: node.subcommands
+        .filter((c) => !c.hidden)
+        .map((c) => `${parts.join(" ")} ${c.name}`),
     };
   }
   return { path: parts.join(" ") };
-}
-
-function rootOf(tree: CommandTree): CommandTree {
-  let node = tree;
-  while (node.parent) node = node.parent;
-  return node;
 }
 
 function trimmedOrUndefined(value: string | undefined): string | undefined {
@@ -283,9 +263,8 @@ const usageError = (message: string) => new UsageError({ message, examples: FEED
 /**
  * Step 1 in both modes: the shape of whatever was supplied. Presence of the
  * required fields is checked afterwards, differently per mode. Validated here
- * rather than with Commander's `.choices()`, which rejects a value with plain
- * text and exit 1 before any hook runs; a usage error from the handler gets
- * the JSON envelope, exit 2 and the examples.
+ * rather than with the spec's `choices`, whose parse error names only the
+ * accepted values; a usage error from the handler adds the examples.
  */
 const validateShape = Effect.fn("feedback.validateShape")(function* (
   options: FeedbackOptions,
@@ -828,7 +807,7 @@ export const feedbackProgram = Effect.fn("feedback")(function* (
   tree: CommandTree,
 ) {
   const log = yield* Log;
-  const fields = yield* validateShape(options, rootOf(tree));
+  const fields = yield* validateShape(options, tree);
 
   if ((yield* Mode).isAgent) {
     const complete = yield* requireFields(fields);
@@ -869,7 +848,7 @@ export const feedbackProgram = Effect.fn("feedback")(function* (
 });
 
 /**
- * Commander action for `clerk feedback`.
+ * The action for `clerk feedback`.
  */
 export async function feedback(options: FeedbackOptions, tree: CommandTree): Promise<void> {
   await runCliEffect(feedbackProgram(options, tree), MainLayer);

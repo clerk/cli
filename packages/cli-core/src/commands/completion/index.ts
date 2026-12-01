@@ -1,5 +1,3 @@
-import { createArgument } from "@commander-js/extra-typings";
-import type { Program } from "../../cli-program.ts";
 import { argument, command } from "../../startup/command-spec.ts";
 import { SUPPORTED_SHELLS } from "./scripts.ts";
 
@@ -47,29 +45,3 @@ export const completionCommand = command("completion", {
     await completion(shell);
   },
 });
-
-export function registerCompletion(program: Program): void {
-  program
-    .command("completion")
-    .description("Generate shell autocompletion script")
-    .addArgument(
-      createArgument("[shell]", `Shell type (${SUPPORTED_SHELLS.join(", ")})`).choices(
-        SUPPORTED_SHELLS,
-      ),
-    )
-    .setExamples([
-      { command: "clerk completion bash", description: "Output bash completion script" },
-      { command: "clerk completion zsh", description: "Output zsh completion script" },
-      { command: "clerk completion fish", description: "Output fish completion script" },
-      {
-        command: "clerk completion powershell",
-        description: "Output PowerShell completion script",
-      },
-    ])
-    .addHelpText("after", COMPLETION_HELP_TEXT)
-    .action(async (shell?: string) => {
-      // Loaded on demand so other commands don't pay Effect's startup cost.
-      const { completion } = await import("./completion.ts");
-      await completion(shell);
-    });
-}

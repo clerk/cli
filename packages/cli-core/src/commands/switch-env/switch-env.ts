@@ -101,7 +101,7 @@ export const switchEnvProgram = Effect.fn("switch-env")(
 );
 
 /**
- * Commander action for `clerk switch-env`.
+ * The action for `clerk switch-env`.
  */
 export async function switchEnv(environment: string | undefined): Promise<void> {
   await runCliEffect(switchEnvProgram(environment), MainLayer);

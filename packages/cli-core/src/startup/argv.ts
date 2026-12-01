@@ -62,19 +62,23 @@ function findOptionIn(commands: readonly CommandSpec[], word: string) {
   return undefined;
 }
 
+/** The root flags the parser adds rather than the spec declaring them. */
+const ROOT_BUILT_INS = new Set(["-h", "--help", "-v", "--version"]);
+
 /** Prepares `argv` (the words after the binary name) for parsing under `root`. */
 export function prepareArgv(root: CommandSpec, argv: readonly string[]): PreparedArgv {
   const out: string[] = [];
   const chain: CommandSpec[] = [root];
   const flags = new Set<string>();
   const isRootFlag = (word: string) =>
-    !/\s/.test(word) &&
-    Object.values(root.options).some(
-      (o) =>
-        word === o.long ||
-        word === o.short ||
-        (o.value === "required" && word.startsWith(`${o.long}=`)),
-    );
+    ROOT_BUILT_INS.has(word) ||
+    (!/\s/.test(word) &&
+      Object.values(root.options).some(
+        (o) =>
+          word === o.long ||
+          word === o.short ||
+          (o.value === "required" && word.startsWith(`${o.long}=`)),
+      ));
   let positionals = 0;
   // effect/cli keeps the first value of a flag given twice; the CLI has always kept the last.
   const lastValueAt = new Map<OptionSpec, number>();

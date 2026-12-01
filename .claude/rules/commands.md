@@ -28,7 +28,7 @@ A command can merge to `main`, and reach `@canary` and releases, before it's rea
 
 To gate a command:
 
-1. In its `register<Name>`, check `isExperimentEnabled(name, env)` before building the tree. When it's off, register a hidden stub instead, and return: `program.command(name, { hidden: true })` with `.helpOption(false)`, `.allowUnknownOption()`, `.allowExcessArguments()`, `.argument("[args...]")`, and an action that calls `requireExperiment(name, env)`. Override the stub's `helpInformation` to call `requireExperiment` too, so `clerk help <name>` refuses. The stub has no subcommands, so it stays out of `clerk --help` and completion, and every invocation exits 2 with `experiment_disabled`, naming the variable to set.
+1. In its `index.ts`, export a hidden stub in place of the full spec when `isExperimentEnabled(name, env)` is off: `command(name, { hidden: true, passThrough: true, arguments: { args: argument("[args...]", "") }, action: () => requireExperiment(name, env) })`. A pass-through command hands `--help` to its action too, so `clerk <name> --help` refuses. The stub has no subcommands, so it stays out of `clerk --help` and completion, and every invocation exits 2 with `experiment_disabled`, naming the variable to set.
 2. Set `CLERK_EXPERIMENTAL=<name>` in the command's tests and E2E runs.
 3. Say so in its README and every changeset: the command is experimental and needs `CLERK_EXPERIMENTAL=<name>`.
 

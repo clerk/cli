@@ -133,7 +133,7 @@ export const deployProgram = Effect.fn("deploy.run")(function* (options: DeployO
 });
 
 /**
- * Commander action for `clerk deploy`.
+ * The action for `clerk deploy`.
  */
 export async function deploy(options: DeployOptions = {}): Promise<void> {
   await runCliEffect(deployProgram(options), MainLayer);

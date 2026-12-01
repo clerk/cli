@@ -353,7 +353,7 @@ export const webhooksListenProgram = Effect.fn("webhooks.listen")(function* (
 export const LISTEN_EXIT_HOLD_MS = SHUTDOWN_DRAIN_MS;
 
 /**
- * Commander action for `clerk webhooks listen`.
+ * The action for `clerk webhooks listen`.
  */
 export async function webhooksListen(options: WebhooksListenOptions = {}): Promise<void> {
   await runCliEffect(webhooksListenProgram(options), MainLayer, {

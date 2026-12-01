@@ -205,7 +205,7 @@ test("--input-json before nested subcommand errors on non-root flags", async () 
   // the root program. Non-root flags like --json are unknown at the root level.
   const result = await clerk.raw("--input-json", '{"json":true}', "apps", "list");
   expect(result.exitCode).not.toBe(0);
-  expect(result.stderr).toContain("unknown option");
+  expect(result.stderr).toContain("Unrecognized flag: --json");
 });
 
 test("--input-json after nested subcommand targets that subcommand", async () => {

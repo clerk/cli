@@ -193,7 +193,7 @@ export const usersListProgram = Effect.fn("users.list")(
 );
 
 /**
- * Commander action for `clerk users list`.
+ * The action for `clerk users list`.
  */
 export async function list(options: UsersListOptions = {}): Promise<void> {
   await runCliEffect(usersListProgram(options), MainLayer);

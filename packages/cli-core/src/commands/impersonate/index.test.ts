@@ -1,24 +1,25 @@
 import { test, expect, describe } from "vitest";
 import { createProgram } from "../../cli-program.ts";
+import { findSubcommand, resolvePath } from "../../startup/command-spec.ts";
 
 describe("impersonate command wiring", () => {
   test("registers `impersonate` with `imp` alias and an optional `[user]` argument", () => {
-    const program = createProgram();
-    const impersonateCommand = program.commands.find((c) => c.name() === "impersonate");
+    const impersonateCommand = findSubcommand(createProgram(), "impersonate");
 
     expect(impersonateCommand).toBeDefined();
-    expect(impersonateCommand?.aliases()).toContain("imp");
-    expect(impersonateCommand?.registeredArguments[0]?.name()).toBe("user");
-    expect(impersonateCommand?.registeredArguments[0]?.required).toBe(false);
+    expect(impersonateCommand?.aliases).toContain("imp");
+    expect(findSubcommand(createProgram(), "imp")?.name).toBe("impersonate");
+    const [user] = Object.values(impersonateCommand?.arguments ?? {});
+    expect(user?.name).toBe("user");
+    expect(user?.required).toBe(false);
   });
 
   test("registers a required `revoke <actorTokenId>` subcommand", () => {
-    const program = createProgram();
-    const impersonateCommand = program.commands.find((c) => c.name() === "impersonate");
-    const revokeCommand = impersonateCommand?.commands.find((c) => c.name() === "revoke");
+    const revokeCommand = resolvePath(createProgram(), ["impersonate", "revoke"])?.at(-1);
 
-    expect(revokeCommand).toBeDefined();
-    expect(revokeCommand?.registeredArguments[0]?.name()).toBe("actorTokenId");
-    expect(revokeCommand?.registeredArguments[0]?.required).toBe(true);
+    expect(revokeCommand?.name).toBe("revoke");
+    const [actorTokenId] = Object.values(revokeCommand?.arguments ?? {});
+    expect(actorTokenId?.name).toBe("actorTokenId");
+    expect(actorTokenId?.required).toBe(true);
   });
 });

@@ -10,8 +10,8 @@
  */
 
 import { describe, expect, test } from "vitest";
-import type { Command } from "commander";
 import { createProgram } from "../../cli-program.ts";
+import { findSubcommand, type CommandSpec } from "../../startup/command-spec.ts";
 
 const README = await Bun.file(new URL("./README.md", import.meta.url)).text();
 
@@ -51,49 +51,46 @@ function documentedCommands(markdown: string): string[] {
   return [...found];
 }
 
-/** Walks as deep as the tree allows; the first flag or positional stops it. */
-function resolve(tokens: string[]): { command: Command; rest: string[] } {
-  let command = createProgram() as Command;
+/**
+ * Walks as deep as the tree allows; the first flag or positional stops it.
+ * `chain` runs from the root to `command`.
+ */
+function resolve(tokens: string[]): { command: CommandSpec; chain: CommandSpec[]; rest: string[] } {
+  const chain = [createProgram()];
   let index = 0;
   for (; index < tokens.length; index++) {
-    const child = command.commands.find(
-      (candidate) =>
-        candidate.name() === tokens[index] || candidate.aliases().includes(tokens[index]!),
-    );
+    const child = findSubcommand(chain.at(-1)!, tokens[index]!);
     if (!child) break;
-    command = child;
+    chain.push(child);
   }
-  return { command, rest: tokens.slice(index) };
+  return { command: chain.at(-1)!, chain, rest: tokens.slice(index) };
 }
 
 /**
  * The flags a command accepts, including those of a default subcommand.
  *
- * A group that registers a subcommand `isDefault` hands it everything after
- * the group name, so this has to see the same flags Commander does or every
- * such example reads as unsupported.
+ * A group with a `defaultSubcommand` hands it everything after the group
+ * name, so this has to see the same flags the parser does or every such
+ * example reads as unsupported.
  */
-function flagsOf(command: Command): string[] {
-  const own = command.options.flatMap(
+function flagsOf(command: CommandSpec): string[] {
+  const own = Object.values(command.options).flatMap(
     (option) => [option.short, option.long].filter(Boolean) as string[],
   );
-
-  const defaultChild = command.commands.find(
-    // Commander records the default subcommand on the parent, not the child.
-    (child) => child.name() === (command as any)._defaultCommandName,
-  );
+  const defaultChild =
+    command.defaultSubcommand === undefined
+      ? undefined
+      : findSubcommand(command, command.defaultSubcommand);
 
   return defaultChild ? [...own, ...flagsOf(defaultChild)] : own;
 }
 
 /** Every command under `migrate`, so no subcommand escapes the flag sweep. */
-function migrateTree(): { path: string; command: Command }[] {
-  const collected: { path: string; command: Command }[] = [];
-  const visit = (command: Command, path: string) => {
+function migrateTree(): { path: string; command: CommandSpec }[] {
+  const collected: { path: string; command: CommandSpec }[] = [];
+  const visit = (command: CommandSpec, path: string) => {
     collected.push({ path, command });
-    for (const child of command.commands) {
-      if (child.name() !== "help") visit(child, `${path} ${child.name()}`);
-    }
+    for (const child of command.subcommands) visit(child, `${path} ${child.name}`);
   };
   visit(resolve(["migrate"]).command, "migrate");
   return collected;
@@ -115,7 +112,7 @@ function words(example: string): string[] {
 /** One case per (example, flag) pair, so a failure names the exact flag. */
 const FLAG_USES: [string, string][] = EXAMPLES.flatMap((example) =>
   words(example)
-    // Every command accepts `--help`; Commander does not list it as an option.
+    // Every command accepts `--help`; no spec lists it as an option.
     .filter((token) => token.startsWith("-") && token !== "--help")
     .map((token) => [example, token.split("=")[0]!] as [string, string]),
 );
@@ -129,17 +126,15 @@ describe("migrate README", () => {
   });
 
   test.each(EXAMPLES)("`%s` resolves to a real command", (example) => {
-    // `help` is Commander's own subcommand on every group, not a registered one.
-    const tokens = words(example).filter((token) => token !== "help");
-    const { command, rest } = resolve(tokens);
+    const { command, chain, rest } = resolve(words(example));
     const firstFlag = rest.findIndex((token) => token.startsWith("-"));
     const positionals = firstFlag === -1 ? rest : rest.slice(0, firstFlag);
     // Leftover words before any flag are positionals — only some commands take
     // them, and a subcommand that does not exist lands here too.
-    if (positionals.length > 0) expect(command.registeredArguments.length).toBeGreaterThan(0);
-    // A parent means at least `migrate` resolved. Checking the name instead
-    // would be wrong: `migrate export clerk` is itself named `clerk`.
-    expect(command.parent).not.toBeNull();
+    if (positionals.length > 0) expect(Object.keys(command.arguments).length).toBeGreaterThan(0);
+    // A chain past the root means at least `migrate` resolved. Checking the name
+    // instead would be wrong: `migrate export clerk` is itself named `clerk`.
+    expect(chain.length).toBeGreaterThan(1);
   });
 
   test.each(FLAG_USES)("`%s` uses %s, which the command accepts", (example, flag) => {
@@ -148,7 +143,7 @@ describe("migrate README", () => {
   });
 
   // The README is organised around the commands, so each one gets a heading.
-  test.each(resolve(["migrate"]).command.commands.map((child) => child.name()))(
+  test.each(resolve(["migrate"]).command.subcommands.map((child) => child.name))(
     "has a section for `clerk migrate %s`",
     (name) => {
       expect(README).toContain(`### \`clerk migrate ${name}\``);

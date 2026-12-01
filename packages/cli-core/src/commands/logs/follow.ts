@@ -556,7 +556,7 @@ export const logsFollowProgram = Effect.fn("logs.follow")(function* (
 });
 
 /**
- * Commander action for `clerk logs --follow`.
+ * The action for `clerk logs --follow`.
  */
 export async function follow(options: LogsFollowOptions = {}): Promise<void> {
   await runCliEffect(logsFollowProgram(options), MainLayer);

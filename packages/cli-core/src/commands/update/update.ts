@@ -321,7 +321,7 @@ export const updateProgram = Effect.fn("update")(function* (options: UpdateOptio
 });
 
 /**
- * Commander action for `clerk update`.
+ * The action for `clerk update`.
  */
 export async function update(options: UpdateOptions): Promise<void> {
   await runCliEffect(updateProgram(options), MainLayer);

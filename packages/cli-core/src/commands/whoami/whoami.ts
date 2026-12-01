@@ -265,7 +265,7 @@ export const whoamiProgram = Effect.fn("whoami")(function* (options: WhoamiOptio
 });
 
 /**
- * Commander action for `clerk whoami`.
+ * The action for `clerk whoami`.
  */
 export async function whoami(options: WhoamiOptions = {}): Promise<void> {
   await runCliEffect(whoamiProgram(options), MainLayer);

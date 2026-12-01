@@ -191,7 +191,7 @@ export const envPullProgram = Effect.fn("env.pull")(function* (options: EnvPullO
 });
 
 /**
- * Commander action for `clerk env pull`. Load it with a dynamic `import()`
+ * The action for `clerk env pull`. Load it with a dynamic `import()`
  * so callers don't pay Effect's startup cost.
  */
 export async function pull(options: EnvPullOptions): Promise<void> {

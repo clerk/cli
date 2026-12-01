@@ -5,7 +5,7 @@ Registrar for the `enable` and `disable` feature-toggle command groups.
 This directory contains **no command logic of its own**. It exists because the
 `enable` and `disable` parent commands are each shared by multiple feature
 folders (`orgs`, `billing`), so neither feature folder cleanly owns the parent.
-`registerToggles(program)` builds both parents and wires each feature's
+`toggles/index.ts` builds both parent specs and wires each feature's
 enable/disable handlers under them, grouping by parent rather than by feature.
 
 ## Commands wired here

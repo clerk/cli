@@ -11,7 +11,7 @@ clerk open api-keys
 clerk open --print            # Print the URL instead of opening a browser
 ```
 
-`open` is Commander's default subcommand for the `open` group — `clerk open [subpath]` and `clerk open dashboard [subpath]` are equivalent.
+`dashboard` is the default subcommand of the `open` group — `clerk open [subpath]` and `clerk open dashboard [subpath]` are equivalent.
 
 ## Options
 

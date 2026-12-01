@@ -76,7 +76,7 @@ export const exportPickerProgram = Effect.fn("migrate.export.picker")(function* 
 });
 
 /**
- * Commander action for bare `clerk migrate export`.
+ * The action for bare `clerk migrate export`.
  */
 export async function exportPicker(options: Record<string, unknown> = {}): Promise<void> {
   await runExport(exportPickerProgram(options));

@@ -1,12 +1,12 @@
 /**
  * Records the CLI's surface to `surface.json`.
  *
- *   bun packages/cli-core/src/test/surface/record.ts [out.json]
+ *   bun packages/cli-core/src/test/surface/record.ts <out.json>
  *
  * The checked-in `surface.json` is the surface of the Commander
  * implementation, recorded before the move to `effect/cli`; it is the
- * reference the surface tests diff against, so don't overwrite it. Pass
- * another path to record the live surface for comparison.
+ * reference the surface tests diff against, so this script never writes it:
+ * it records the live surface to the path given, for comparison.
  */
 import path from "node:path";
 import { mkdtemp } from "node:fs/promises";
@@ -56,7 +56,12 @@ export async function recordExits(probes: readonly string[][]): Promise<SurfaceE
 }
 
 if (import.meta.main) {
-  const out = path.resolve(Bun.argv[2] ?? path.join(import.meta.dirname, "surface.json"));
+  const target = Bun.argv[2];
+  if (!target) throw new Error("Usage: record.ts <out.json>");
+  const out = path.resolve(target);
+  if (out === path.join(import.meta.dirname, "surface.json")) {
+    throw new Error("surface.json is the Commander reference; record to another path.");
+  }
   const commands = collectCommands();
   const surface: Surface = {
     commands,

@@ -50,7 +50,7 @@ export const appsCreateProgram = Effect.fn("apps.create")(
 );
 
 /**
- * Commander action for `clerk apps create`.
+ * The action for `clerk apps create`.
  */
 export async function create(name: string, options: AppsOptions = {}): Promise<void> {
   await runCliEffect(appsCreateProgram(name, options), MainLayer);

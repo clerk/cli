@@ -699,7 +699,7 @@ export const undoProgram = Effect.fn("migrate.undo")(function* (
 });
 
 /**
- * Commander action for `clerk migrate undo`.
+ * The action for `clerk migrate undo`.
  */
 export async function undo(runId: string, options: UndoOptions = {}): Promise<void> {
   const result: UndoResult = await runCliEffect(undoProgram(runId, options), MainLayer);
