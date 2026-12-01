@@ -59,8 +59,8 @@ const isInvalidInput = (
   typeof error === "object" && error !== null && "_tag" in error && error._tag === "InvalidInput";
 
 // What the user calls each path parameter. IDs typed as flags or arguments are
-// refused where they're parsed (`isPathSegment`), so these come from the
-// project's link or from an earlier response.
+// refused where they're parsed (`idFlag` and `idArgument` in `lib/command.ts`),
+// so these come from the project's link or from an earlier response.
 const PATH_PARAMETERS: Record<string, string> = {
   applicationID: "application ID",
   envOrInsID: "instance ID",
