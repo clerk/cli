@@ -162,6 +162,13 @@ describe("parseAndRun", () => {
     },
   );
 
+  test.each([[["-v", "-v"]], [["--version", "--verbose", "-v"]], [["logs", "-v", "--version"]]])(
+    "a repeated version flag %j still prints the version",
+    async (argv) => {
+      expect((await run(argv)).outcome).toEqual({ _tag: "Version" });
+    },
+  );
+
   test("a throwing action ends with its error", async () => {
     const { outcome } = await run(["fail"]);
     expect(outcome).toMatchObject({ _tag: "ActionFailed" });

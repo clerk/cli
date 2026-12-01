@@ -188,7 +188,8 @@ export function prepareArgv(root: CommandSpec, argv: readonly string[]): Prepare
         continue;
       }
       if ((word === "-v" || word === "--version") && words.length > 1) {
-        out.push("--version=true");
+        // effect/cli rejects a flag given twice; `-v -v` still prints the version.
+        if (!out.includes("--version=true")) out.push("--version=true");
         continue;
       }
       const [flag, attached] = splitAttached(word);
