@@ -1222,6 +1222,15 @@ export const storedSession = (accessToken = "oat_test") =>
     tokenType: "Bearer",
   });
 
+/** The pathname of a recorded request. */
+export const pathOf = (request: RecordedRequest) => new URL(request.url).pathname;
+
+/** The value a successful exit carries; throws for a failure. */
+export const valueOf = <A, E>(exit: Exit.Exit<A, E>) => {
+  if (!Exit.isSuccess(exit)) throw new Error(`expected success, got ${String(exit.cause)}`);
+  return exit.value;
+};
+
 /**
  * The typed error a failed exit carries, or `undefined` for a success or a
  * defect.

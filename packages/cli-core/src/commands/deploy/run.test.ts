@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import { appleOAuthSchema, basicOAuthSchema, oauthSchema } from "./test-helpers.ts";
 import { Effect, Exit, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import {
@@ -13,6 +14,7 @@ import {
   fakePlatform,
   jsonResponse,
   notARepo,
+  pathOf,
   type RecordedRequest,
 } from "../../test/lib/platform.ts";
 import type { SelectOptions, TextOptions } from "../../lib/prompts.ts";
@@ -88,40 +90,6 @@ function domainStatus({
 const COMPLETE = domainStatus({ status: "complete", dns: true, ssl: true, mail: true });
 const ALL_PENDING = domainStatus({ status: "incomplete", dns: false, ssl: false, mail: false });
 
-const oauthSchema = (properties: Record<string, unknown>) => ({
-  type: "object",
-  description: "OAuth SSO connection configuration",
-  properties: {
-    enabled: { type: "boolean", default: false },
-    authenticatable: { type: "boolean", default: true },
-    block_email_subaddresses: { type: "boolean", default: false },
-    ...properties,
-  },
-});
-
-const basicOAuthSchema = oauthSchema({
-  client_id: { type: "string", description: "OAuth client ID" },
-  client_secret: {
-    type: "string",
-    description: "OAuth client secret",
-    "x-clerk-sensitive": true,
-  },
-});
-
-const appleOAuthSchema = oauthSchema({
-  client_id: { type: "string", description: "Apple Services ID" },
-  client_secret: {
-    type: "string",
-    description: "Apple Private Key",
-    "x-clerk-sensitive": true,
-  },
-  key_id: { type: "string", description: "Apple Key ID" },
-  team_id: { type: "string", description: "Apple Team ID" },
-  bundle_id: {
-    type: "string",
-    description: "iOS app Bundle ID for native Sign in with Apple",
-  },
-});
 const linearOAuthSchema = oauthSchema({
   client_id: { type: "string", description: "Linear OAuth client ID" },
   client_secret: {
@@ -539,8 +507,6 @@ const runDeploy = Effect.fn("runDeploy")(function* (
     error: failure === undefined ? undefined : (toFailure(failure) as ReportedFailure),
   };
 });
-
-const pathOf = (request: RecordedRequest) => new URL(request.url).pathname;
 
 const requestLines = (requests: ReadonlyArray<RecordedRequest>) =>
   requests.map((r) => `${r.method} ${pathOf(r)}`);

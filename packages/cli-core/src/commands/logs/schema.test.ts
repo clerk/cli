@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
-import { captureLog, captureUi } from "../../test/lib/effect.ts";
-import { Exit, Effect } from "effect";
+import { captureLog, captureLogOnly, captureUi } from "../../test/lib/effect.ts";
+import { Effect } from "effect";
 import { BapiRequestError, LogsError, UsageError } from "../../lib/errors.ts";
 import { ERROR_CODE, EXIT_CODE } from "../../startup/errors.ts";
 import { asCliFailure, failureOf, reportedFailureOf } from "../../test/lib/platform.ts";
@@ -16,13 +16,8 @@ import {
   framedLines,
   plain,
   runLogs,
+  messageOf,
 } from "./test-helpers.ts";
-
-/** The log output of a test, with ui output kept off the terminal. */
-const output = Effect.gen(function* () {
-  yield* captureUi;
-  return yield* captureLog;
-});
 
 const CONCRETE_SCHEMA = {
   object: "log_schema",
@@ -58,8 +53,6 @@ function setup(
   return { platform, run, requestedUrl: platform.requestedUrl, requests: platform.logsRequests };
 }
 
-const messageOf = (exit: Exit.Exit<unknown, unknown>) => reportedFailureOf(exit).message;
-
 const UNEXPECTED = "The Logs API returned an unexpected response.";
 
 describe("logs schema", () => {
@@ -68,7 +61,7 @@ describe("logs schema", () => {
 
   it.effect("resolves the secret key from the targeting options", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, requests } = setupSchema([], {
         env: { CLERK_SECRET_KEY: "" },
         apps: { app_123: [DEV_INSTANCE, PROD_INSTANCE] },
@@ -82,7 +75,7 @@ describe("logs schema", () => {
 
   it.effect("prefers --secret-key over the other targeting options", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, requests } = setupSchema();
 
       yield* run("sign_in.completed", {
@@ -98,7 +91,7 @@ describe("logs schema", () => {
 
   it.effect("requests the schema with the pinned API version", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, requests, requestedUrl } = setupSchema();
 
       yield* run("sign_in.completed", { json: true });
@@ -118,7 +111,7 @@ describe("logs schema", () => {
     ["a family name", "sign_in", "type=sign_in"],
   ])("passes %s through as-is", ([_label, eventType, query]) =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, requestedUrl } = setupSchema();
 
       yield* run(eventType, { json: true });
@@ -150,7 +143,7 @@ describe("logs schema", () => {
     "rejects %s with a usage error before resolving a key or calling the API",
     ([_label, eventType, message]) =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { run, platform } = setupSchema();
 
         const exit = yield* run(eventType, { json: true });
@@ -165,7 +158,7 @@ describe("logs schema", () => {
 
   it.effect("propagates the API's 422 for an unknown type with the schema context", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setupSchema([apiError(422, {}, "unknown event type nope.created")]);
 
       const exit = yield* run("nope.created", { json: true });
@@ -184,7 +177,7 @@ describe("logs schema", () => {
     { label: "an array", body: [] },
   ])("fails when the response body is $label", ({ body: malformed }) =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setupSchema([body(malformed)]);
 
       const exit = yield* run("sign_in.completed", { json: true });
@@ -196,7 +189,7 @@ describe("logs schema", () => {
 
   it.effect("gives the unexpected-response error a code, so agent mode prints it as JSON", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run } = setupSchema([body(null)]);
 
       const exit = yield* run("sign_in.completed", { json: true });
@@ -222,7 +215,7 @@ describe("logs schema", () => {
     ["event_type is missing", { object: "log_schema", fields: [] }],
   ])("fails with the unexpected-response error when %s", ([_label, malformed]) =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setupSchema([body(malformed)]);
 
       const exit = yield* run("sign_in.completed");
@@ -234,7 +227,7 @@ describe("logs schema", () => {
 
   it.effect("prints a malformed object as-is with --json", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const malformed = { ...CONCRETE_SCHEMA, fields: "sign_in_id" };
       const { run } = setupSchema([body(malformed)]);
 
@@ -246,7 +239,7 @@ describe("logs schema", () => {
 
   it.effect("treats missing fields as no fields", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { fields: _fields, ...withoutFields } = CONCRETE_SCHEMA;
       const { run } = setupSchema([body(withoutFields)]);
 
@@ -261,7 +254,7 @@ describe("logs schema", () => {
     ["a wildcard", WILDCARD_SCHEMA],
   ])("prints the log_schema object as-is for %s with --json", ([_label, schema]) =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setupSchema([body(schema)]);
 
       yield* run(schema.event_type, { json: true });
@@ -272,7 +265,7 @@ describe("logs schema", () => {
 
   it.effect("prints JSON in agent mode without --json", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setupSchema();
 
       yield* run("sign_in.completed", {}, "agent");
@@ -302,7 +295,7 @@ describe("logs schema", () => {
 
   it.effect("prints a PATH / TYPE / OPTIONAL / ENUM table", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setupSchema();
 
       yield* run("sign_in.completed");
@@ -317,7 +310,7 @@ describe("logs schema", () => {
 
   it.effect("lists the matched event types for a wildcard", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setupSchema([body(WILDCARD_SCHEMA)]);
 
       yield* run("sign_in.*");
@@ -330,7 +323,7 @@ describe("logs schema", () => {
 
   it.effect("ends with a hint to filter on the first field", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setupSchema();
 
       yield* run("sign_in.completed");
@@ -343,7 +336,7 @@ describe("logs schema", () => {
 
   it.effect("quotes a wildcard event type in the hint", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setupSchema([body(WILDCARD_SCHEMA)]);
 
       yield* run("sign_in.*");
@@ -365,7 +358,7 @@ describe("logs schema", () => {
     ],
   ])("says so when %s has no fields", ([_label, schema, message]) =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setupSchema([body(schema)]);
 
       yield* run(schema.event_type);
@@ -428,7 +421,7 @@ describe("logs schema (no event type)", () => {
 
   it.effect("requests GET /logs/types with the pinned API version", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, requests, requestedUrl } = setupCatalog();
 
       yield* run(undefined, { json: true });
@@ -444,7 +437,7 @@ describe("logs schema (no event type)", () => {
 
   it.effect("resolves the secret key from the targeting options", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, requests } = setupCatalog([], {
         env: { CLERK_SECRET_KEY: "" },
         apps: { app_1: [DEV_INSTANCE, PROD_INSTANCE] },
@@ -458,7 +451,7 @@ describe("logs schema (no event type)", () => {
 
   it.effect("prefers --secret-key over the other targeting options", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, requests } = setupCatalog();
 
       yield* run(undefined, { json: true, secretKey: "sk_live_1", app: "app_1", instance: "prod" });
@@ -481,7 +474,7 @@ describe("logs schema (no event type)", () => {
 
   it.effect("prints the catalog as-is with --json, fields included", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setupCatalog();
 
       yield* run(undefined, { json: true });
@@ -493,7 +486,7 @@ describe("logs schema (no event type)", () => {
 
   it.effect("prints JSON in agent mode without --json", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setupCatalog();
 
       yield* run(undefined, {}, "agent");
@@ -568,7 +561,7 @@ describe("logs schema (no event type)", () => {
 
   it.effect("ends with the count and a hint to see a type's fields", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setupCatalog();
 
       yield* run(undefined);
@@ -581,7 +574,7 @@ describe("logs schema (no event type)", () => {
 
   it.effect("says event type, singular, for one", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setupCatalog([body({ ...CATALOG, data: [CATALOG.data[0]], total_count: 1 })]);
 
       yield* run(undefined);
@@ -592,7 +585,7 @@ describe("logs schema (no event type)", () => {
 
   it.effect("says so when the catalog is empty", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setupCatalog([body({ object: "list", data: [], total_count: 0 })]);
 
       yield* run(undefined);
@@ -613,7 +606,7 @@ describe("logs schema (no event type)", () => {
     { label: "data with a null item", body: { object: "list", data: [null] } },
   ])("fails in both modes when the response is $label", ({ body: malformed }) =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setup(malformed);
 
       expect(messageOf(yield* run(undefined, { json: true }))).toBe(UNEXPECTED);
@@ -624,7 +617,7 @@ describe("logs schema (no event type)", () => {
 
   it.effect("fails the table, but not --json, when an entry has no event_type", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const catalog = {
         object: "list",
         data: [{ object: "log_schema", fields: [] }],
@@ -642,7 +635,7 @@ describe("logs schema (no event type)", () => {
 
   it.effect("turns a 404 into an error saying the API can't list event types yet", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setupCatalog([
         new Response(
           JSON.stringify({ errors: [{ code: "resource_not_found", message: "not found" }] }),
@@ -664,7 +657,7 @@ describe("logs schema (no event type)", () => {
 
   it.effect.each([401, 403, 429, 500])("propagates a %d with the list context", (status) =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setupCatalog([apiError(status, {}, `failed with ${status}`)]);
 
       const exit = yield* run(undefined, { json: true });

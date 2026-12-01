@@ -86,6 +86,10 @@ export const writeProjectFile = (root: string, path: string, contents: string) =
   projectAt(root).files[join(root, path)] = contents;
 };
 
+/** Rewrite an existing project file, by its path relative to `root`, with `change`. */
+export const editFile = (root: string, path: string, change: (source: string) => string) =>
+  writeProjectFile(root, path, change(readProjectFile(root, path)!));
+
 /** The paths of a folder's files and folders, relative to it, without recursing. */
 export const projectEntries = (root: string, path = "."): string[] => {
   const base = join(root, path);
@@ -520,11 +524,23 @@ export async function runAndroid<A, E>(
   throw failure ?? new Error("The native setup program was interrupted.");
 }
 
+/** The error `effect` fails with. */
+export const failure = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.flip(effect);
+
 /** The message of the error `effect` fails with, as the CLI would print it. */
 export const failureMessage = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.flip(effect).pipe(
     Effect.map((error) => (error instanceof Error ? error.message : String(error))),
   );
+
+/** A registration of the package that lists a release fingerprint but not this machine's. */
+export const releaseOnlyRegistration = () => ({
+  object: "android_application" as const,
+  id: "androidapp_1",
+  namespace: "android_app",
+  package_name: "com.example.myapp",
+  fingerprints: [RELEASE_FINGERPRINT],
+});
 
 /** The `keytool` command lines a run spawned. */
 export const keytoolRuns = (spawned: ReadonlyArray<SpawnedCommand>) =>

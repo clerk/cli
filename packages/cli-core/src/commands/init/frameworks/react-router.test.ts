@@ -1,21 +1,15 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import {
-  ACCOUNTLESS_APP,
-  commandLines,
-  type InitScenario,
-  makeInitWorld,
-  runInit,
-} from "../../../test/lib/init-platform.ts";
+import { ACCOUNTLESS_APP, commandLines, initProject } from "../../../test/lib/init-platform.ts";
 import { failureOf } from "../../../test/lib/platform.ts";
 import {
   findAction,
   PROJECT,
   planInProject,
   runInProject,
+  VITE_ROUTE_ENV_ACTION,
+  VITE_ROUTE_VARS,
 } from "../../../test/lib/scaffold-platform.ts";
-import { captureLog } from "../../../test/lib/effect.ts";
-import type { InitOptions } from "../init.ts";
 import { reactRouter } from "./react-router.ts";
 import type { FileAction, ProjectContext } from "./types.ts";
 
@@ -85,19 +79,6 @@ const authRoutes = (ext: "tsx" | "jsx", tailwind = false): FileAction[] => [
     description: "Create sign-up route with <SignUp /> component",
   },
 ];
-
-const ROUTE_VARS = `VITE_CLERK_SIGN_IN_URL=/sign-in
-VITE_CLERK_SIGN_UP_URL=/sign-up
-VITE_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL=/
-VITE_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL=/
-`;
-
-const ENV_ACTION: FileAction = {
-  path: ".env",
-  type: "modify",
-  content: ROUTE_VARS,
-  description: "Add sign-in/sign-up route env vars",
-};
 
 const WIRED_ROOT = `import { ClerkProvider } from "@clerk/react-router";
 import { clerkMiddleware, rootAuthLoader } from "@clerk/react-router/server";
@@ -219,7 +200,7 @@ export default [index("routes/home.tsx"),
 `,
               description: "Wire sign-in and sign-up routes into app/routes.ts",
             },
-            ENV_ACTION,
+            VITE_ROUTE_ENV_ACTION,
           ],
           postInstructions: [],
         });
@@ -286,7 +267,7 @@ export default [index("routes/home.jsx"),
 `,
             description: "Wire sign-in and sign-up routes into app/routes.ts",
           },
-          ENV_ACTION,
+          VITE_ROUTE_ENV_ACTION,
         ],
         postInstructions: [],
       });
@@ -324,7 +305,7 @@ export default [
             "app/routes/sign-in.tsx": "export default function SignInPage() {}\n",
             "app/routes/sign-up.tsx": "export default function SignUpPage() {}\n",
             "react-router.config.ts": "export default {\n  future: { v8_middleware: true },\n};\n",
-            ".env": ROUTE_VARS,
+            ".env": VITE_ROUTE_VARS,
           },
         ),
       ).toEqual({
@@ -408,7 +389,7 @@ export default [index("routes/home.tsx"),
 `,
             description: "Wire sign-in and sign-up routes into app/routes.ts",
           },
-          ENV_ACTION,
+          VITE_ROUTE_ENV_ACTION,
         ],
         postInstructions: [],
       });
@@ -454,7 +435,7 @@ export default defineConfig({
               "Add ClerkProvider, clerkMiddleware, rootAuthLoader, and loaderData wiring",
           },
           ...authRoutes("tsx"),
-          ENV_ACTION,
+          VITE_ROUTE_ENV_ACTION,
         ],
         postInstructions: [],
       });
@@ -464,7 +445,7 @@ export default defineConfig({
   it.effect("a project without a root asks for the root wiring by hand", () =>
     Effect.gen(function* () {
       expect(yield* plan(makeCtx({ deps: { "react-router": "^7.9.0" } }))).toEqual({
-        actions: [...authRoutes("tsx"), ENV_ACTION],
+        actions: [...authRoutes("tsx"), VITE_ROUTE_ENV_ACTION],
         postInstructions: [
           "Add ClerkProvider, clerkMiddleware(), and rootAuthLoader() to your app/root.tsx. See: https://clerk.com/docs/react-router/getting-started/quickstart",
         ],
@@ -1010,18 +991,7 @@ describe("clerk init in an in-memory React Router project", () => {
     "",
   ];
 
-  /** A fresh in-memory project to run `clerk init` in, with `log.*` output captured. */
-  const setup = Effect.gen(function* () {
-    const captured = yield* captureLog;
-    const world = makeInitWorld();
-    return {
-      captured,
-      world,
-      run: (options: InitOptions = {}, scenario: InitScenario = {}) =>
-        runInit(world, options, { mode: "agent", onPath: ["npm"], ...scenario }),
-      err: () => Bun.stripANSI(captured.err),
-    };
-  });
+  const setup = initProject({ onPath: ["npm"] });
 
   it.effect("an agent's run wires the root and routes and writes accountless keys", () =>
     Effect.gen(function* () {
@@ -1040,7 +1010,7 @@ describe("clerk init in an in-memory React Router project", () => {
       expect(world.read("app/routes/sign-in.tsx")).toBe(authRoute("SignIn"));
       expect(world.read("app/routes/sign-up.tsx")).toBe(authRoute("SignUp"));
       expect(world.read(".env.local")).toBe(
-        `${ROUTE_VARS}\n# Clerk\nVITE_CLERK_PUBLISHABLE_KEY=${ACCOUNTLESS_APP.publishable_key}\nCLERK_SECRET_KEY=${ACCOUNTLESS_APP.secret_key}\n`,
+        `${VITE_ROUTE_VARS}\n# Clerk\nVITE_CLERK_PUBLISHABLE_KEY=${ACCOUNTLESS_APP.publishable_key}\nCLERK_SECRET_KEY=${ACCOUNTLESS_APP.secret_key}\n`,
       );
       expect(captured.out).toBe("");
       expect(err()).toBe(

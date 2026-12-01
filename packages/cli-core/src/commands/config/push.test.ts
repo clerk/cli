@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
-import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
+import { captureLogAndUi, runCommand } from "../../test/lib/effect.ts";
 import {
   reportedFailureOf,
   fakePlatform,
@@ -128,13 +128,6 @@ const run = Effect.fn("run")(function* (
   return { exit, requests: platform.requests, prompted: platform.prompted };
 });
 
-/** The `log.*` and `ui.*` output of a test. */
-const output = Effect.gen(function* () {
-  const uiCapture = yield* captureUi;
-  const captured = yield* captureLog;
-  return { captured, uiCapture };
-});
-
 const requestLines = (requests: ReadonlyArray<RecordedRequest>) =>
   requests.map((r) => `${r.method} ${r.url}`);
 
@@ -145,7 +138,7 @@ describe("config patch/put (Effect)", () => {
   describe("input", () => {
     it.effect("errors when no input source is provided", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit, requests } = yield* run("patch", {});
 
         expect(reportedFailureOf(exit)).toMatchObject({
@@ -159,7 +152,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("errors on invalid JSON input", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit } = yield* run("patch", { json: "not json" });
 
         expect(reportedFailureOf(exit)).toMatchObject({
@@ -172,7 +165,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("errors when JSON is an array", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit } = yield* run("patch", { json: "[1,2]" });
 
         expect(reportedFailureOf(exit)).toMatchObject({
@@ -184,7 +177,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("errors when --file points to a nonexistent file", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit } = yield* run("patch", { file: "/nope.json" });
 
         expect(reportedFailureOf(exit)).toMatchObject({
@@ -199,7 +192,7 @@ describe("config patch/put (Effect)", () => {
       "%s: --file naming a directory is a file not found",
       (command) =>
         Effect.gen(function* () {
-          yield* output;
+          yield* captureLogAndUi;
           const { exit, requests } = yield* run(
             command,
             { file: "/in", yes: true },
@@ -217,7 +210,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("an unreadable --file fails with exit 1, naming the file", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit, requests } = yield* run(
           "patch",
           { file: "/in/config.json", yes: true },
@@ -234,7 +227,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("reads config from --file", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { requests } = yield* run(
           "patch",
           { file: "/in/config.json", yes: true },
@@ -247,7 +240,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("--json takes priority over --file", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { requests } = yield* run(
           "patch",
           { json: '{"session":{"lifetime":1}}', file: "/in/config.json", yes: true },
@@ -260,7 +253,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("reads piped stdin when no flag is given", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { requests } = yield* run(
           "patch",
           { yes: true },
@@ -273,7 +266,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("errors when piped stdin is empty", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit } = yield* run("patch", {}, { stdin: "  \n", stdinIsTerminal: false });
 
         expect(reportedFailureOf(exit)).toMatchObject({
@@ -287,7 +280,7 @@ describe("config patch/put (Effect)", () => {
   describe("account target", () => {
     it.effect("errors when no profile is linked", () =>
       Effect.gen(function* () {
-        const { uiCapture } = yield* output;
+        const { uiCapture } = yield* captureLogAndUi;
         const { exit } = yield* run("patch", { json: PATCH_JSON }, { profiles: {} });
 
         expect(reportedFailureOf(exit)).toMatchObject({
@@ -299,7 +292,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("errors when not authenticated", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit } = yield* run("patch", { json: PATCH_JSON, yes: true }, { apiKey: false });
 
         expect(reportedFailureOf(exit)).toMatchObject({
@@ -310,7 +303,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("patch sends PATCH to the development instance and prints the result", () =>
       Effect.gen(function* () {
-        const { captured, uiCapture } = yield* output;
+        const { captured, uiCapture } = yield* captureLogAndUi;
         const { exit, requests } = yield* run("patch", { json: PATCH_JSON, yes: true });
 
         expect(Exit.isSuccess(exit)).toBe(true);
@@ -325,7 +318,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("prints the diff of what changes", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         yield* run("patch", { json: PATCH_JSON, yes: true });
 
         expect(captured.stderr).toContain("  session:");
@@ -337,7 +330,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("put sends PUT and says it is replacing", () =>
       Effect.gen(function* () {
-        const { captured, uiCapture } = yield* output;
+        const { captured, uiCapture } = yield* captureLogAndUi;
         const { requests } = yield* run("put", { json: JSON.stringify(UPDATED), yes: true });
 
         expect(requestLines(requests)).toEqual([`GET ${CONFIG_URL}`, `PUT ${CONFIG_URL}`]);
@@ -348,7 +341,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("--app works without a linked profile", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { requests } = yield* run(
           "patch",
           { app: "app_1", json: PATCH_JSON, yes: true },
@@ -365,7 +358,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("--instance prod targets the production instance", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { requests } = yield* run("patch", {
           json: PATCH_JSON,
           instance: "prod",
@@ -378,7 +371,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("--instance with a literal ID passes through", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { requests } = yield* run("patch", {
           json: PATCH_JSON,
           instance: "ins_custom",
@@ -393,7 +386,7 @@ describe("config patch/put (Effect)", () => {
       "%s strips config_version from the payload before sending",
       ([method]) =>
         Effect.gen(function* () {
-          yield* output;
+          yield* captureLogAndUi;
           const { requests } = yield* run(method, {
             json: JSON.stringify({ ...UPDATED, config_version: 7 }),
             yes: true,
@@ -407,7 +400,7 @@ describe("config patch/put (Effect)", () => {
       "%s sends ?destructive=true only with --destructive",
       ([method]) =>
         Effect.gen(function* () {
-          yield* output;
+          yield* captureLogAndUi;
           const json = JSON.stringify(UPDATED);
           const plain = yield* run(method, { json, yes: true });
           const destructive = yield* run(method, { json, yes: true, destructive: true });
@@ -419,7 +412,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("patch skips the write when the payload matches the current config", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         const { requests } = yield* run("patch", { json: '{"session":{"lifetime":604800}}' });
 
         expect(writesOf(requests)).toEqual([]);
@@ -429,7 +422,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("put skips the write when the payload matches the current config", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         const { requests } = yield* run("put", { json: JSON.stringify(CURRENT) });
 
         expect(writesOf(requests)).toEqual([]);
@@ -439,7 +432,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("put detects no changes when the current config has config_version", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         const { requests } = yield* run(
           "put",
           { json: JSON.stringify(CURRENT) },
@@ -458,7 +451,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("an API error fails with the push context", () =>
       Effect.gen(function* () {
-        const { uiCapture } = yield* output;
+        const { uiCapture } = yield* captureLogAndUi;
         const { exit } = yield* run(
           "patch",
           { json: PATCH_JSON, yes: true },
@@ -485,7 +478,7 @@ describe("config patch/put (Effect)", () => {
     "patch redacts secrets in the response it prints (dryRun: $dryRun)",
     ({ dryRun }) =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         const echoed = {
           connection_oauth_google: {
             enabled: true,
@@ -534,7 +527,7 @@ describe("config patch/put (Effect)", () => {
       "refuses a field that still holds its placeholder (dryRun: $dryRun)",
       ({ dryRun }) =>
         Effect.gen(function* () {
-          yield* output;
+          yield* captureLogAndUi;
           const { exit, writes } = yield* patchGoogle(
             { client_id: "client.apps.googleusercontent.com", client_secret: "<client_secret>" },
             dryRun,
@@ -552,7 +545,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("names every field still holding its placeholder", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit, writes } = yield* patchGoogle({
           client_id: "<client_id>",
           client_secret: "<client_secret>",
@@ -574,7 +567,7 @@ describe("config patch/put (Effect)", () => {
       "saves a client_secret of %j",
       (clientSecret) =>
         Effect.gen(function* () {
-          yield* output;
+          yield* captureLogAndUi;
           const { exit, writes } = yield* patchGoogle({
             client_id: "client.apps.googleusercontent.com",
             client_secret: clientSecret,
@@ -609,7 +602,7 @@ describe("config patch/put (Effect)", () => {
       { op: "put" as const, dryRun: true },
     ])("$op refuses a secret that is still [REDACTED] (dryRun: $dryRun)", ({ op, dryRun }) =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit, writes } = yield* push(
           op,
           {
@@ -635,7 +628,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("names every secret still holding [REDACTED]", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit, writes } = yield* push("patch", {
           connection_oauth_google: { enabled: true, client_secret: "[REDACTED]" },
           connection_oauth_apple: { enabled: true, client_secret: "[REDACTED]" },
@@ -663,7 +656,7 @@ describe("config patch/put (Effect)", () => {
       },
     ])("saves [REDACTED] $label", ({ payload }) =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit, writes } = yield* push("patch", payload);
 
         expect(Exit.isSuccess(exit)).toBe(true);
@@ -675,7 +668,7 @@ describe("config patch/put (Effect)", () => {
   describe("confirmation", () => {
     it.effect("asks before writing and writes when confirmed", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { requests, prompted } = yield* run(
           "patch",
           { json: PATCH_JSON },
@@ -689,7 +682,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("a declined prompt writes nothing and pauses", () =>
       Effect.gen(function* () {
-        const { uiCapture } = yield* output;
+        const { uiCapture } = yield* captureLogAndUi;
         const { exit, requests } = yield* run("patch", { json: PATCH_JSON }, { confirms: [false] });
 
         expect(reportedFailureOf(exit)).toMatchObject({ kind: "abort" });
@@ -700,7 +693,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("put warns that it overwrites everything before asking", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         yield* run("put", { json: JSON.stringify(UPDATED) }, { confirms: [true] });
 
         expect(captured.err).toContain("This will overwrite the entire instance configuration.");
@@ -709,7 +702,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("--yes skips the prompt", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         const { prompted } = yield* run("put", { json: JSON.stringify(UPDATED), yes: true });
 
         expect(prompted).toEqual([]);
@@ -719,7 +712,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("agent mode skips the prompt and the frame", () =>
       Effect.gen(function* () {
-        const { captured, uiCapture } = yield* output;
+        const { captured, uiCapture } = yield* captureLogAndUi;
         const { exit, prompted } = yield* run("patch", { json: PATCH_JSON }, { mode: "agent" });
 
         expect(Exit.isSuccess(exit)).toBe(true);
@@ -733,7 +726,7 @@ describe("config patch/put (Effect)", () => {
   describe("dry run", () => {
     it.effect("patch sends PATCH with ?dry_run=true and prints the projected result", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         const { requests, prompted } = yield* run("patch", { json: PATCH_JSON, dryRun: true });
 
         expect(requestLines(requests)).toEqual([
@@ -750,7 +743,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("put sends PUT with ?dry_run=true", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         const { requests } = yield* run("put", { json: JSON.stringify(UPDATED), dryRun: true });
 
         expect(writesOf(requests).map((r) => `${r.method} ${r.url}`)).toEqual([
@@ -762,7 +755,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("reports no changes without hitting the server", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         const { requests } = yield* run("patch", {
           json: '{"session":{"lifetime":604800}}',
           dryRun: true,
@@ -775,7 +768,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("surfaces server validation errors", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit } = yield* run(
           "patch",
           { json: PATCH_JSON, dryRun: true },
@@ -800,7 +793,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("patch applies the payload without an account", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         const { exit, requests } = yield* run(
           "patch",
           { json: keylessJson, yes: true },
@@ -816,7 +809,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("patch --dry-run sends nothing", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         const { exit, requests } = yield* run(
           "patch",
           { json: keylessJson, dryRun: true },
@@ -832,7 +825,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("patch rejects unreachable keys before showing a diff or touching the API", () =>
       Effect.gen(function* () {
-        const { captured, uiCapture } = yield* output;
+        const { captured, uiCapture } = yield* captureLogAndUi;
         const { exit, requests } = yield* run(
           "patch",
           { json: '{"session":{"lifetime":1}}', yes: true },
@@ -852,7 +845,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("put explains that a full replace needs a claimed application", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit, requests } = yield* run(
           "put",
           { json: '{"instance":{}}', yes: true },
@@ -891,7 +884,7 @@ describe("config patch/put (Effect)", () => {
       "patch tells a claimed application how to reach the setting, without calling it unclaimed",
       () =>
         Effect.gen(function* () {
-          yield* output;
+          yield* captureLogAndUi;
           const { exit } = yield* keylessRun("patch", usernamePatch, workspace("org_123"));
 
           const message = messageOf(exit);
@@ -911,7 +904,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("patch keeps the claim-the-app wording for an unclaimed application", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit } = yield* keylessRun("patch", usernamePatch, workspace(null));
 
         const message = messageOf(exit);
@@ -926,7 +919,7 @@ describe("config patch/put (Effect)", () => {
       "patch covers both cases when Clerk can't say whether the application is claimed",
       () =>
         Effect.gen(function* () {
-          yield* output;
+          yield* captureLogAndUi;
           const { exit } = yield* keylessRun("patch", usernamePatch, workspace("fail"));
 
           const message = messageOf(exit);
@@ -943,7 +936,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("put on a claimed application points at the account, not at claiming it", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const { exit } = yield* keylessRun("put", "{}", workspace("org_123"));
 
         const message = messageOf(exit);
@@ -955,7 +948,7 @@ describe("config patch/put (Effect)", () => {
     // A patch diffs against a pull, but the warning is the pull command's alone.
     it.effect("patch of a claimed application's instance doesn't warn about the pull", () =>
       Effect.gen(function* () {
-        const { captured } = yield* output;
+        const { captured } = yield* captureLogAndUi;
         const respond = (request: RecordedRequest) =>
           request.method === "GET" ? workspace("org_123")(request) : respondDefault(request);
 
@@ -968,7 +961,7 @@ describe("config patch/put (Effect)", () => {
 
     it.effect("a valid patch that doesn't touch instance never reads it", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogAndUi;
         const respond = () => jsonResponse({ object: "organization_settings", enabled: true });
 
         const { requests } = yield* keylessRun(

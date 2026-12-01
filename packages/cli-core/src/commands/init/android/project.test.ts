@@ -17,10 +17,9 @@ import {
   runAndroidEffect,
   writeProjectFile,
   failureMessage,
+  editFile,
+  failure,
 } from "./test-helpers.ts";
-
-/** The error `effect` fails with. */
-const failure = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.flip(effect);
 
 const fixture = (options: Parameters<typeof createAndroidFixture>[0] = {}) =>
   createAndroidFixture(options);
@@ -34,8 +33,6 @@ const inspect = (root: string, extra: Partial<InspectOptions> = {}) =>
     }),
     { root },
   );
-const editFile = (root: string, path: string, change: (source: string) => string) =>
-  writeProjectFile(root, path, change(readProjectFile(root, path)!));
 const removeProjectFile = (root: string, path: string) => projectAt(root).remove(join(root, path));
 
 describe("Android project inspection", () => {

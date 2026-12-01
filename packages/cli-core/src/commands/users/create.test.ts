@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
   captureLog,
+  captureLogOnly,
   captureTelemetry,
   captureUi,
   runCommand,
@@ -21,12 +22,6 @@ import {
 import { ERROR_CODE } from "../../startup/errors.ts";
 import { UsageError, UserAbortError } from "../../lib/errors.ts";
 import { type CreateUserOptions, usersCreateProgram } from "./create.ts";
-
-/** The log output of a test, with ui output kept off the terminal. */
-const output = Effect.gen(function* () {
-  yield* captureUi;
-  return yield* captureLog;
-});
 
 const CREATED = { id: "user_2", first_name: "Alice" };
 
@@ -54,7 +49,7 @@ const settings = (attributes: Record<string, { enabled: boolean; required: boole
 describe("users create", () => {
   it.effect("creates the user with curated flags overriding the raw payload", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, creates } = setup();
 
       const exit = yield* run({
@@ -94,7 +89,7 @@ describe("users create", () => {
     { label: "agent mode", options: {}, mode: "agent" as const },
   ])("prints the response body to stdout with $label", ({ options, mode }) =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setup();
 
       yield* run({ email: "alice@example.com", yes: true, ...options }, mode);
@@ -106,7 +101,7 @@ describe("users create", () => {
 
   it.effect("fails with a usage error and never prompts without input in agent mode", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, platform, creates } = setup();
 
       const exit = yield* run({}, "agent");
@@ -121,7 +116,7 @@ describe("users create", () => {
 
   it.effect("--dry-run previews a redacted payload without resolving a key or calling BAPI", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run, platform } = setup();
 
       const exit = yield* run({
@@ -145,7 +140,7 @@ describe("users create", () => {
   describe("confirmation", () => {
     it.effect("previews the redacted payload and creates once confirmed", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { run, platform, creates } = setup({ confirms: [true] });
 
         yield* run({ email: "alice@example.com", password: "Sup3rSecret!" });
@@ -159,7 +154,7 @@ describe("users create", () => {
 
     it.effect("a declined confirmation aborts without calling BAPI", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { run, creates } = setup({ confirms: [false] });
 
         const exit = yield* run({ email: "alice@example.com" });
@@ -174,7 +169,7 @@ describe("users create", () => {
       { label: "agent mode", options: {}, mode: "agent" as const },
     ])("is skipped with $label", ({ options, mode }) =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { run, platform, creates } = setup();
 
         yield* run({ email: "alice@example.com", ...options }, mode);
@@ -188,7 +183,7 @@ describe("users create", () => {
   describe("request body input", () => {
     it.effect("reads the body from --file", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { run, creates } = setup({
           files: { "/tmp/user.json": '{"email_address":["alice@example.com"]}' },
         });
@@ -201,7 +196,7 @@ describe("users create", () => {
 
     it.effect("a missing --file is a file_not_found usage error", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { run } = setup();
 
         const exit = yield* run({ file: "/tmp/missing.json", yes: true });
@@ -221,7 +216,7 @@ describe("users create", () => {
       ["null", "User payload must be a JSON object."],
     ])("rejects %s as invalid_json", ([data, message]) =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { run } = setup();
 
         const exit = yield* run({ data, yes: true });
@@ -258,7 +253,7 @@ describe("users create", () => {
     it.effect("prints the raw body to stdout in agent mode", () =>
       Effect.gen(function* () {
         yield* preserveExitCode;
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { run } = setup({ created: rejected });
 
         yield* run({ email: "alice@example.com", yes: true }, "agent");
@@ -291,7 +286,7 @@ describe("users create", () => {
         },
       ])("records $label as the telemetry error code", ({ created, code }) =>
         Effect.gen(function* () {
-          yield* output;
+          yield* captureLogOnly;
           const { run } = setup({ created });
 
           const telemetry = yield* captureTelemetry("users create");
@@ -306,7 +301,7 @@ describe("users create", () => {
 
       it.effect("a created user records success", () =>
         Effect.gen(function* () {
-          yield* output;
+          yield* captureLogOnly;
           const { run } = setup();
 
           const telemetry = yield* captureTelemetry("users create");
@@ -323,7 +318,7 @@ describe("users create", () => {
   describe("wizard", () => {
     it.effect("asks only for the attributes the instance enables, marking required ones", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { run, platform, creates } = setup({
           userSettings: settings({
             email_address: { enabled: true, required: true },
@@ -364,7 +359,7 @@ describe("users create", () => {
 
     it.effect("skips the dev browser on a production instance", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { run, platform } = setup({
           apps: { app_prod: [PROD_INSTANCE] },
           userSettings: settings({ email_address: { enabled: true, required: true } }),
@@ -384,7 +379,7 @@ describe("users create", () => {
 
     it.effect("asks the full curated set as optional when FAPI settings can't be read", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { run, platform, creates } = setup({
           texts: ["alice@example.com", "", "", "", ""],
           passwords: [""],
@@ -406,7 +401,7 @@ describe("users create", () => {
 
     it.effect("creates against the app picked when nothing is linked", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { run, platform, creates } = setup({
           profiles: {},
           apps: { app_picked: [DEV_INSTANCE] },
@@ -427,7 +422,7 @@ describe("users create", () => {
 
     it.effect("with --secret-key alone asks the full set and uses that key", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { run, platform, creates } = setup({
           profiles: {},
           texts: ["alice@example.com", "", "", "", ""],
@@ -443,7 +438,7 @@ describe("users create", () => {
 
     it.effect("fails with a usage error when every answer is empty", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { run, creates } = setup({ texts: ["", "", "", "", ""], passwords: [""] });
 
         const exit = yield* run({ yes: true });

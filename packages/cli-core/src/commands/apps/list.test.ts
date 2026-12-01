@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
+import { captureLog, captureLogOnly, captureUi, runCommand } from "../../test/lib/effect.ts";
 import { Exit, Effect } from "effect";
 import {
   fakePlatform,
@@ -10,12 +10,6 @@ import {
 } from "../../test/lib/platform.ts";
 import type { Application } from "../../lib/plapi.ts";
 import { appsListProgram } from "./list.ts";
-
-/** The log output of a test, with ui output kept off the terminal. */
-const output = Effect.gen(function* () {
-  yield* captureUi;
-  return yield* captureLog;
-});
 
 const mockApps: Application[] = [
   {
@@ -171,7 +165,7 @@ describe("apps list (Effect)", () => {
 
     it.effect("outputs JSON in agent mode", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runList({}, { mode: "agent" });
 
         const parsed = JSON.parse(captured.out);
@@ -181,7 +175,7 @@ describe("apps list (Effect)", () => {
 
     it.effect("strips secret_key from JSON", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runList({ json: true });
 
         expect(captured.out).not.toContain("sk_test_xxx");
@@ -218,7 +212,7 @@ describe("apps list (Effect)", () => {
 
     it.effect("outputs empty JSON array in agent mode", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runList({}, { mode: "agent", apps: jsonResponse([]) });
 
         const parsed = JSON.parse(captured.out);
@@ -230,7 +224,7 @@ describe("apps list (Effect)", () => {
   describe("requests", () => {
     it.effect("lists applications with the stored session's token", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { requests } = yield* runList({});
 
         expect(requests).toHaveLength(1);
@@ -246,7 +240,7 @@ describe("apps list (Effect)", () => {
   describe("errors", () => {
     it.effect("a PLAPI failure carries the Failed to list applications context", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { exit } = yield* runList(
           { json: true },
           { apps: new Response("", { status: 500 }) },
@@ -264,7 +258,7 @@ describe("apps list (Effect)", () => {
 
     it.effect("a wrongly typed required field fails, naming the field", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const apps = jsonResponse([
           { application_id: "app_1", instances: [{ instance_id: 7, environment_type: "dev" }] },
         ]);
@@ -283,7 +277,7 @@ describe("apps list (Effect)", () => {
   // The Platform API spec marks `publishable_key` optional on an instance.
   it.effect("--json lists an application whose instance has no publishable key", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const sparse = [
         {
           application_id: "app_1",

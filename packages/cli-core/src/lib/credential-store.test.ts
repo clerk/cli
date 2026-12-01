@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import { Effect, Exit, FileSystem, Layer, Option, PlatformError } from "effect";
-import { captureLog, withLogLevel } from "../test/lib/effect.ts";
+import { captureDebugLog } from "../test/lib/effect.ts";
 import { fakeHostCapability } from "../test/lib/host-capability.ts";
 import { fakeEnvironment } from "../test/lib/platform.ts";
 import { CREDENTIALS_FILE } from "../startup/constants.ts";
@@ -150,12 +150,6 @@ const session = Effect.gen(function* () {
   return yield* (yield* CredentialStore).session;
 });
 
-/** The `log.*` output of a test, at debug level. */
-const debugOutput = Effect.gen(function* () {
-  yield* withLogLevel("debug");
-  return yield* captureLog;
-});
-
 /** A real temporary config directory, removed when the scope closes. */
 const tempConfigDir = Effect.acquireRelease(
   Effect.promise(() => mkdtemp(join(tmpdir(), "clerk-credential-store-effect-"))),
@@ -170,7 +164,7 @@ const realFs = Effect.gen(function* () {
 describe("CredentialStore", () => {
   it.effect("a keychain hit wins without reading the file", () =>
     Effect.gen(function* () {
-      const captured = yield* debugOutput;
+      const captured = yield* captureDebugLog;
       const { run, hostCapability } = setup({
         keychain: { "oauth-access-token": LEGACY_SESSION },
         files: { [`${CONFIG_DIR}/credentials`]: "file-session" },
@@ -184,7 +178,7 @@ describe("CredentialStore", () => {
 
   it.effect("falls back to the credentials file, trimmed", () =>
     Effect.gen(function* () {
-      const captured = yield* debugOutput;
+      const captured = yield* captureDebugLog;
       const path = `${CONFIG_DIR}/credentials`;
       const { run, hostCapability } = setup({ files: { [path]: `${LEGACY_SESSION}\n` } });
 
@@ -203,7 +197,7 @@ describe("CredentialStore", () => {
 
   it.effect("no keychain entry and no file reads as none", () =>
     Effect.gen(function* () {
-      const captured = yield* debugOutput;
+      const captured = yield* captureDebugLog;
       const { run } = setup({});
 
       expect(yield* run(read)).toStrictEqual(Exit.succeed(Option.none()));
@@ -213,7 +207,7 @@ describe("CredentialStore", () => {
 
   it.effect("a blank credentials file reads as none", () =>
     Effect.gen(function* () {
-      const captured = yield* debugOutput;
+      const captured = yield* captureDebugLog;
       const { run } = setup({ files: { [`${CONFIG_DIR}/credentials`]: "  \n" } });
 
       expect(yield* run(read)).toStrictEqual(Exit.succeed(Option.none()));
@@ -223,7 +217,7 @@ describe("CredentialStore", () => {
 
   it.effect("a non-production environment uses its own account and file", () =>
     Effect.gen(function* () {
-      const captured = yield* debugOutput;
+      const captured = yield* captureDebugLog;
       const path = `${CONFIG_DIR}/credentials.staging`;
       const { run, keychainReads } = setup({
         envName: "staging",
@@ -238,7 +232,7 @@ describe("CredentialStore", () => {
 
   it.effect("with no config dir the file is the default credentials file", () =>
     Effect.gen(function* () {
-      const captured = yield* debugOutput;
+      const captured = yield* captureDebugLog;
       const { run } = setup({ configDir: Option.none() });
 
       yield* run(read);
@@ -325,7 +319,7 @@ describe("CredentialStore", () => {
 
     it.effect("saves to the keychain in the legacy encoding and removes a stale file", () =>
       Effect.gen(function* () {
-        const captured = yield* debugOutput;
+        const captured = yield* captureDebugLog;
         const { run, keychain, files, hostCapability } = setup({
           files: { [PATH]: "stale-session" },
         });
@@ -370,7 +364,7 @@ describe("CredentialStore", () => {
 
     it.effect("falls back to a 0600 file in a 0700 directory when the keychain refuses", () =>
       Effect.gen(function* () {
-        const captured = yield* debugOutput;
+        const captured = yield* captureDebugLog;
         const { run, keychain, files, fsOps, hostCapability } = setup({
           refuseKeychainWrites: true,
         });
@@ -444,7 +438,7 @@ describe("CredentialStore", () => {
 
     it.effect("removes the keychain entry, then the file", () =>
       Effect.gen(function* () {
-        const captured = yield* debugOutput;
+        const captured = yield* captureDebugLog;
         const { run, keychain, files, hostCapability } = setup({
           keychain: { "oauth-access-token": LEGACY_SESSION },
           files: { [PATH]: LEGACY_SESSION },

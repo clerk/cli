@@ -1,6 +1,6 @@
 import { describe, expect, it, test } from "@effect/vitest";
 import { Effect, Layer, Option } from "effect";
-import { captureLog, withLogLevel } from "../test/lib/effect.ts";
+import { captureDebugLog } from "../test/lib/effect.ts";
 import { fakeHostCapability } from "../test/lib/host-capability.ts";
 import {
   isReleaseSignedMacosBinary,
@@ -79,19 +79,13 @@ const get = Effect.gen(function* () {
   return yield* (yield* Keychain).get(ACCOUNT);
 });
 
-/** The `log.*` output of a test, at debug level. */
-const debugOutput = Effect.gen(function* () {
-  yield* withLogLevel("debug");
-  return yield* captureLog;
-});
-
 describe("Keychain", () => {
   describe("an unloadable binding", () => {
     const unavailable = new Error("Cannot find module '@napi-rs/keyring'");
 
     it.effect("reads as absent", () =>
       Effect.gen(function* () {
-        const captured = yield* debugOutput;
+        const captured = yield* captureDebugLog;
         const { run } = setup({ binding: unavailable });
 
         expect(yield* run(get)).toStrictEqual(Option.none());
@@ -120,7 +114,7 @@ describe("Keychain", () => {
 
   it.effect("returns the stored value", () =>
     Effect.gen(function* () {
-      const captured = yield* debugOutput;
+      const captured = yield* captureDebugLog;
       const keyring = fakeKeyring({ [`clerk-cli/${ACCOUNT}`]: "session" });
       const { run, hostCapability } = setup({ binding: keyring.binding });
 
@@ -148,7 +142,7 @@ describe("Keychain", () => {
     ["empty", { [`clerk-cli/${ACCOUNT}`]: "" }],
   ] as const)("an %s entry reads as absent", ([, entries]) =>
     Effect.gen(function* () {
-      const captured = yield* debugOutput;
+      const captured = yield* captureDebugLog;
       const { run } = setup({ binding: fakeKeyring(entries).binding });
 
       expect(yield* run(get)).toStrictEqual(Option.none());
@@ -158,7 +152,7 @@ describe("Keychain", () => {
 
   it.effect("a failed lookup is observed and reads as absent", () =>
     Effect.gen(function* () {
-      const captured = yield* debugOutput;
+      const captured = yield* captureDebugLog;
       const failure = new Error("EACCES: keychain locked");
       const { run, hostCapability } = setup({ binding: fakeKeyring({}, failure).binding });
 
@@ -170,7 +164,7 @@ describe("Keychain", () => {
 
   it.effect("set then get then delete round-trips through the binding", () =>
     Effect.gen(function* () {
-      const captured = yield* debugOutput;
+      const captured = yield* captureDebugLog;
       const keyring = fakeKeyring();
       const { run, hostCapability } = setup({ binding: keyring.binding });
 
@@ -207,7 +201,7 @@ describe("Keychain", () => {
 
   it.effect("failed writes and deletes are observed and report false", () =>
     Effect.gen(function* () {
-      const captured = yield* debugOutput;
+      const captured = yield* captureDebugLog;
       const failure = new Error("EACCES: keychain locked");
       const { run, hostCapability } = setup({ binding: fakeKeyring({}, failure).binding });
 
@@ -244,7 +238,7 @@ describe("Keychain", () => {
 
     it.effect("is clerk-cli-dev for a macOS dev build", () =>
       Effect.gen(function* () {
-        const captured = yield* debugOutput;
+        const captured = yield* captureDebugLog;
         expect(yield* serviceFor({ platform: "darwin", isDevBuild: true })).toBe("clerk-cli-dev");
         expect(captured.err).toContain(
           "credentials: using local macOS keychain namespace (service=clerk-cli-dev, reason=unversioned-cli)",
@@ -263,7 +257,7 @@ describe("Keychain", () => {
       ["the binary is signed by someone else", { exitCode: 0, output: "TeamIdentifier=OTHER" }],
     ] as const)("is clerk-cli-dev for a macOS release build when %s", ([, codesign]) =>
       Effect.gen(function* () {
-        const captured = yield* debugOutput;
+        const captured = yield* captureDebugLog;
         expect(yield* serviceFor({ platform: "darwin", codesign: () => codesign })).toBe(
           "clerk-cli-dev",
         );

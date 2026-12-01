@@ -4,7 +4,7 @@ import { TestClock } from "effect/testing";
 import { OPENAPI_SPEC_URLS } from "../../startup/constants.ts";
 import { ERROR_CODE } from "../../startup/errors.ts";
 import { apiPlatform, cachedCatalog, catalogCachePath } from "../../test/lib/api.ts";
-import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
+import { captureLogOnly, runCommand } from "../../test/lib/effect.ts";
 import { asCliFailure, reportedFailureOf } from "../../test/lib/platform.ts";
 import {
   parseSpec,
@@ -206,12 +206,6 @@ describe("endpointsByTag", () => {
 describe("loadCatalog", () => {
   const HOUR = 60 * 60 * 1000;
 
-  /** The `log.*` output of a test, with `ui.*` output kept off the terminal. */
-  const output = Effect.gen(function* () {
-    yield* captureUi;
-    return yield* captureLog;
-  });
-
   function setup(options: { files?: Record<string, string>; respond?: () => Response } = {}) {
     const platform = apiPlatform({
       files: options.files ?? {},
@@ -231,7 +225,7 @@ describe("loadCatalog", () => {
 
   it.effect("fetches and caches on first load", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, platform } = setup();
 
       const exit = yield* run();
@@ -244,7 +238,7 @@ describe("loadCatalog", () => {
 
   it.effect("uses cache when fresh", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, platform } = setup({ files: cachedCatalog(MINIMAL_SPEC, { fetchedAt: 0 }) });
 
       const exit = yield* run(undefined, HOUR - 1);
@@ -256,7 +250,7 @@ describe("loadCatalog", () => {
 
   it.effect("a corrupt cache is a miss and is re-fetched", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, platform } = setup({ files: { [catalogCachePath()]: "{not json" } });
 
       const exit = yield* run(undefined, HOUR);
@@ -269,7 +263,7 @@ describe("loadCatalog", () => {
 
   it.effect("re-fetches when cache is expired", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, platform } = setup({ files: cachedCatalog(MINIMAL_SPEC, { fetchedAt: 0 }) });
 
       const exit = yield* run(undefined, 25 * HOUR);
@@ -281,7 +275,7 @@ describe("loadCatalog", () => {
 
   it.effect("returns stale cache on network failure", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setup({
         files: cachedCatalog(MINIMAL_SPEC, { fetchedAt: 0 }),
         respond: () => {
@@ -298,7 +292,7 @@ describe("loadCatalog", () => {
 
   it.effect("returns stale cache on an error status", () =>
     Effect.gen(function* () {
-      const captured = yield* output;
+      const captured = yield* captureLogOnly;
       const { run } = setup({
         files: cachedCatalog(MINIMAL_SPEC, { fetchedAt: 0 }),
         respond: () => new Response("nope", { status: 503 }),
@@ -313,7 +307,7 @@ describe("loadCatalog", () => {
 
   it.effect("errors when offline with no cache", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run } = setup({ respond: () => new Response("nope", { status: 503 }) });
 
       const exit = yield* run();
@@ -330,7 +324,7 @@ describe("loadCatalog", () => {
 
   it.effect("uses platform URL and cache file when platform flag set", () =>
     Effect.gen(function* () {
-      yield* output;
+      yield* captureLogOnly;
       const { run, platform } = setup();
 
       yield* run({ platform: true });

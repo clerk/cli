@@ -10,6 +10,7 @@ import {
   type FakePlatformOptions,
   jsonResponse,
   notARepo,
+  pathOf,
   type RecordedRequest,
 } from "./platform.ts";
 
@@ -64,8 +65,6 @@ export interface UsersPlatformOptions extends Omit<FakePlatformOptions, "files">
   /** Answers any request the users backend above doesn't. */
   readonly respond?: FakePlatformOptions["respond"];
 }
-
-const pathOf = (request: RecordedRequest) => new URL(request.url).pathname;
 
 /**
  * The application `appId` with `instances`, as PLAPI returns it.

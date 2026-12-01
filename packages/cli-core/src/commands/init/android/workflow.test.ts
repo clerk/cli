@@ -33,10 +33,10 @@ import {
   writeProjectFile,
   failureMessage,
   type AndroidDependencies,
+  editFile,
+  failure,
+  releaseOnlyRegistration,
 } from "./test-helpers.ts";
-
-/** The error `effect` fails with. */
-const failure = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.flip(effect);
 
 /** A fixture project, committed to its fake Git repository. */
 function fixture(options: Parameters<typeof createAndroidFixture>[0] = {}) {
@@ -54,8 +54,6 @@ const setup = (root: string, extra: Partial<SetupOptions> = {}): SetupOptions =>
   ...extra,
 });
 const read = (root: string, path: string) => readProjectFile(root, path);
-const editFile = (root: string, path: string, change: (source: string) => string) =>
-  writeProjectFile(root, path, change(read(root, path)!));
 const isGit = (spawned: SpawnedCommand, subcommand: string) =>
   spawned.command === "git" && spawned.args.includes(subcommand);
 /** Prepares setup with `options` and applies the preview it returns. */
@@ -64,14 +62,6 @@ const prepareAndApply = (options: SetupOptions, deps: AndroidDependencies) =>
     const preview = yield* runAndroidEffect(prepareSetup(options), deps);
     return yield* runAndroidEffect(applySetup(preview), deps);
   });
-/** A registration of the package that lists a release fingerprint but not this machine's. */
-const releaseOnlyRegistration = () => ({
-  object: "android_application" as const,
-  id: "androidapp_1",
-  namespace: "android_app",
-  package_name: "com.example.myapp",
-  fingerprints: [RELEASE_FINGERPRINT],
-});
 
 describe("Android setup workflow", () => {
   it.effect("sets up a plain project: local edits, registration, Native API, handoff", () =>

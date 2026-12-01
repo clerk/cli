@@ -1,11 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import {
-  commandLines,
-  type InitScenario,
-  makeInitWorld,
-  runInit,
-} from "../../../test/lib/init-platform.ts";
+import { commandLines, initProject } from "../../../test/lib/init-platform.ts";
 import { failureOf } from "../../../test/lib/platform.ts";
 import {
   findAction,
@@ -13,8 +8,6 @@ import {
   planInProject,
   runInProject,
 } from "../../../test/lib/scaffold-platform.ts";
-import { captureLog } from "../../../test/lib/effect.ts";
-import type { InitOptions } from "../init.ts";
 import { fastify } from "./fastify.ts";
 import type { ProjectContext } from "./types.ts";
 
@@ -295,18 +288,7 @@ describe("clerk init in an in-memory Fastify project", () => {
   const SERVER = `import Fastify from "fastify";\n\nconst server = Fastify();\n\nserver.listen({ port: 3000 });\n`;
   const DETECTED = ["", "Detected Fastify", "", "Installing @clerk/fastify for Fastify...", ""];
 
-  /** A fresh in-memory project to run `clerk init` in, with `log.*` output captured. */
-  const setup = Effect.gen(function* () {
-    const captured = yield* captureLog;
-    const world = makeInitWorld();
-    return {
-      captured,
-      world,
-      run: (options: InitOptions = {}, scenario: InitScenario = {}) =>
-        runInit(world, options, { mode: "agent", onPath: ["npm"], ...scenario }),
-      err: () => Bun.stripANSI(captured.err),
-    };
-  });
+  const setup = initProject({ onPath: ["npm"] });
 
   it.effect("an agent's run registers the plugin in the entry", () =>
     Effect.gen(function* () {

@@ -68,3 +68,18 @@ export function findAction(actions: FileAction[], path: string): FileAction {
   }
   return action;
 }
+
+/** The sign-in/sign-up route env vars the Vite scaffolders write to `.env`. */
+export const VITE_ROUTE_VARS = `VITE_CLERK_SIGN_IN_URL=/sign-in
+VITE_CLERK_SIGN_UP_URL=/sign-up
+VITE_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL=/
+VITE_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL=/
+`;
+
+/** The `.env` action that adds {@link VITE_ROUTE_VARS}. */
+export const VITE_ROUTE_ENV_ACTION: FileAction = {
+  path: ".env",
+  type: "modify",
+  content: VITE_ROUTE_VARS,
+  description: "Add sign-in/sign-up route env vars",
+};

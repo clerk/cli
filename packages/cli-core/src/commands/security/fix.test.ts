@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
-import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
+import { captureLogOnly, runCommand } from "../../test/lib/effect.ts";
 import { toFailure } from "../../lib/errors.ts";
 import type { MultiselectOptions } from "../../lib/prompts.ts";
 import { failureOf, fakePlatform, notARepo } from "../../test/lib/platform.ts";
@@ -10,12 +10,6 @@ import { deepMerge } from "./merge.ts";
 import { evaluate } from "./evaluate.ts";
 import { formatScoreTransition } from "./format.ts";
 import type { FixOptions, FixSummary } from "./types.ts";
-
-/** The log output of a test, with ui output kept off the terminal. */
-const output = Effect.gen(function* () {
-  yield* captureUi;
-  return yield* captureLog;
-});
 
 const CONFIG_DIR = "/fake-clerk";
 const CWD = "/project";
@@ -43,7 +37,7 @@ type FetchImpl = (
  * `selections` scripts an answer, and a failed run fails with its error.
  */
 const world = Effect.gen(function* () {
-  const captured = yield* output;
+  const captured = yield* captureLogOnly;
   const requests: Captured[] = [];
   let currentFetch: FetchImpl;
   let mode: "human" | "agent" = "human";

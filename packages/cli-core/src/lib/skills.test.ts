@@ -1,7 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Exit, Option } from "effect";
+import { Effect, Option } from "effect";
 import { captureLog, runCommand } from "../test/lib/effect.ts";
-import { failureOf, fakePlatform, type FakePlatformOptions } from "../test/lib/platform.ts";
+import {
+  failureOf,
+  fakePlatform,
+  type FakePlatformOptions,
+  valueOf,
+} from "../test/lib/platform.ts";
 import { KNOWN_RUNNERS, type Runner } from "./package-manager.ts";
 import { buildSkillsArgs, Skills } from "./skills.ts";
 
@@ -32,11 +37,6 @@ const withSkills = Effect.fn("withSkills")(function* <A, E>(
   );
   return { exit, platform };
 });
-
-const valueOf = <A, E>(exit: Exit.Exit<A, E>) => {
-  if (!Exit.isSuccess(exit)) throw new Error(`expected success, got ${String(exit.cause)}`);
-  return exit.value;
-};
 
 describe("Skills", () => {
   describe("resolveRunner", () => {

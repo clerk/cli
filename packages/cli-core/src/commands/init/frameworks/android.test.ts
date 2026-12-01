@@ -1,15 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import {
-  APP,
-  commandLines,
-  type InitScenario,
-  makeInitWorld,
-  runInit,
-} from "../../../test/lib/init-platform.ts";
+import { APP, commandLines, initProject } from "../../../test/lib/init-platform.ts";
 import { PROJECT, planInProject } from "../../../test/lib/scaffold-platform.ts";
-import { captureLog } from "../../../test/lib/effect.ts";
-import type { InitOptions } from "../init.ts";
 import { android, androidManualSteps } from "./android.ts";
 import type { ProjectContext } from "./types.ts";
 
@@ -95,18 +87,7 @@ it.effect(
 describe("clerk init in an in-memory Android project", () => {
   const PROJECT_FILES = { "app/src/main/AndroidManifest.xml": "<manifest />\n" };
 
-  /** A fresh in-memory project to run `clerk init` in, with `log.*` output captured. */
-  const setup = Effect.gen(function* () {
-    const captured = yield* captureLog;
-    const world = makeInitWorld();
-    return {
-      captured,
-      world,
-      run: (options: InitOptions = {}, scenario: InitScenario = {}) =>
-        runInit(world, options, { mode: "agent", ...scenario }),
-      err: () => Bun.stripANSI(captured.err),
-    };
-  });
+  const setup = initProject();
 
   it.effect(
     "a linked run on a layout native setup refuses writes no project files, prints the manual steps, and pulls the key",

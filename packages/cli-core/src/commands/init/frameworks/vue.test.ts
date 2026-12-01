@@ -6,6 +6,7 @@ import {
   PROJECT,
   planInProject,
   runInProject,
+  VITE_ROUTE_VARS,
 } from "../../../test/lib/scaffold-platform.ts";
 import { vue } from "./vue.ts";
 import type { FileAction, ProjectContext } from "./types.ts";
@@ -72,12 +73,6 @@ const AUTH_PAGES: FileAction[] = [
   },
 ];
 
-const ROUTE_VARS = `VITE_CLERK_SIGN_IN_URL=/sign-in
-VITE_CLERK_SIGN_UP_URL=/sign-up
-VITE_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL=/
-VITE_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL=/
-`;
-
 describe("the whole plan", () => {
   it.effect("a create-vite project gets the plugin, auth pages, and route vars", () =>
     Effect.gen(function* () {
@@ -103,7 +98,7 @@ app.mount("#app");
           {
             path: ".env",
             type: "modify",
-            content: ROUTE_VARS,
+            content: VITE_ROUTE_VARS,
             description: "Add sign-in/sign-up route env vars",
           },
         ],
@@ -145,7 +140,7 @@ app.mount("#app");
           {
             path: ".env",
             type: "modify",
-            content: ROUTE_VARS,
+            content: VITE_ROUTE_VARS,
             description: "Add sign-in/sign-up route env vars",
           },
           {
@@ -251,7 +246,7 @@ app.mount("#app");
             content: `VITE_API_URL=http://localhost:3000
 
 # Clerk
-${ROUTE_VARS}`,
+${VITE_ROUTE_VARS}`,
             description: "Add sign-in/sign-up route env vars",
           },
           {

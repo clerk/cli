@@ -17,6 +17,7 @@ import {
   framedLines,
   plain,
   runLogs,
+  messageOf,
 } from "./test-helpers.ts";
 
 /** The log output of a test, with ui output kept off the terminal. */
@@ -55,8 +56,6 @@ function setup(answers: Answer[] = [], platformOptions: LogsPlatformOptions = {}
 
 /** A failure to connect, as the fake HTTP client reports a thrown error. */
 const connectionFailure = () => new TypeError("fetch failed");
-
-const messageOf = (exit: Exit.Exit<unknown, unknown>) => reportedFailureOf(exit).message;
 
 const isConnectionFailure = (exit: Exit.Exit<unknown, unknown>) =>
   HttpClientError.isHttpClientError(failureOf(exit));

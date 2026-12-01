@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
+import { captureLog, captureLogOnly, captureUi, runCommand } from "../../test/lib/effect.ts";
 import { Exit, Effect } from "effect";
 import {
   fakePlatform,
@@ -13,12 +13,6 @@ import {
 import { type Profile } from "../../startup/config.ts";
 import { ERROR_CODE, EXIT_CODE } from "../../startup/errors.ts";
 import { billingDisableProgram, billingEnableProgram } from "./billing.ts";
-
-/** The log output of a test, with ui output kept off the terminal. */
-const output = Effect.gen(function* () {
-  yield* captureUi;
-  return yield* captureLog;
-});
 
 const CONFIG_DIR = "/fake-clerk";
 const CONFIG_PATH = `${CONFIG_DIR}/config.json`;
@@ -142,7 +136,7 @@ describe("clerk enable/disable billing (Effect)", () => {
       ["padded duplicates", [" orgs , orgs , users "]],
     ])("%s targets both and cascades organizations", ([_name, targets]) =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { requests } = yield* run("enable", { for: targets, yes: true, skills: false });
 
         expect(sentPayload(requests)).toEqual({
@@ -154,7 +148,7 @@ describe("clerk enable/disable billing (Effect)", () => {
 
     it.effect("orgs alone cascades organizations", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { requests } = yield* run("enable", { for: ["orgs"], yes: true, skills: false });
 
         expect(sentPayload(requests)).toEqual({
@@ -166,7 +160,7 @@ describe("clerk enable/disable billing (Effect)", () => {
 
     it.effect("users alone leaves organizations alone", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { requests } = yield* run("enable", { for: ["users"], yes: true, skills: false });
 
         expect(sentPayload(requests)).toEqual({ billing: { user_enabled: true } });
@@ -178,7 +172,7 @@ describe("clerk enable/disable billing (Effect)", () => {
       [[","], '--for must include at least one of: "orgs", "users".'],
     ])("rejects %j before any API call", ([targets, message]) =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { exit, requests } = yield* run("enable", { for: targets });
 
         expect(reportedFailureOf(exit)).toMatchObject({
@@ -260,7 +254,7 @@ describe("clerk enable/disable billing (Effect)", () => {
 
     it.effect("--yes installs the skill unattended without asking", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { prompted, skillInstalls } = yield* run("enable", { yes: true });
 
         expect(prompted).toEqual([]);
@@ -326,7 +320,7 @@ describe("clerk enable/disable billing (Effect)", () => {
 
     it.effect("a failed skill install warns and still finishes", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { exit } = yield* run("enable", { yes: true }, { skillsAdd: { exitCode: 1 } });
 
         expect(Exit.isSuccess(exit)).toBe(true);
@@ -337,7 +331,7 @@ describe("clerk enable/disable billing (Effect)", () => {
 
     it.effect("an API error fails with the enable context", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { exit, skillInstalls } = yield* run(
           "enable",
           { yes: true },
@@ -399,7 +393,7 @@ describe("clerk enable/disable billing (Effect)", () => {
       ["users", { user_enabled: false }],
     ])("--for %s turns off only that target", ([target, billing]) =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { requests } = yield* run("disable", { for: [target], yes: true });
 
         expect(sentPayload(requests)).toEqual({ billing });
@@ -408,7 +402,7 @@ describe("clerk enable/disable billing (Effect)", () => {
 
     it.effect("--dry-run sends ?dry_run=true", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { requests } = yield* run("disable", { dryRun: true });
 
         expect(writesOf(requests).map((r) => r.url)).toEqual([`${CONFIG_URL}?dry_run=true`]);
@@ -450,7 +444,7 @@ describe("clerk enable/disable billing (Effect)", () => {
       "%s explains that billing needs a claimed application",
       (command) =>
         Effect.gen(function* () {
-          yield* output;
+          yield* captureLogOnly;
           const { exit, requests } = yield* run(
             command,
             { for: ["users"], yes: true },
@@ -472,7 +466,7 @@ describe("clerk enable/disable billing (Effect)", () => {
 
     it.effect("a claimed application is pointed at the account, not at claiming it", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { exit } = yield* run(
           "enable",
           { for: ["users"], yes: true },
@@ -490,7 +484,7 @@ describe("clerk enable/disable billing (Effect)", () => {
 
     it.effect("covers both cases when Clerk can't say whether the application is claimed", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { exit } = yield* run(
           "enable",
           { for: ["users"], yes: true },

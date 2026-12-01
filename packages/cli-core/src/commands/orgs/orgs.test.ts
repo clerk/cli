@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
+import { captureLog, captureLogOnly, captureUi, runCommand } from "../../test/lib/effect.ts";
 import { Exit, Effect } from "effect";
 import {
   fakePlatform,
@@ -11,12 +11,6 @@ import {
 import { type Profile } from "../../startup/config.ts";
 import { ERROR_CODE, EXIT_CODE } from "../../startup/errors.ts";
 import { orgsDisableProgram, orgsEnableProgram } from "./orgs.ts";
-
-/** The log output of a test, with ui output kept off the terminal. */
-const output = Effect.gen(function* () {
-  yield* captureUi;
-  return yield* captureLog;
-});
 
 const CONFIG_DIR = "/fake-clerk";
 const CONFIG_PATH = `${CONFIG_DIR}/config.json`;
@@ -162,7 +156,7 @@ describe("clerk enable/disable orgs (Effect)", () => {
 
     it.effect("sends each option flag", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { requests } = yield* run("enable", {
           forceSelection: true,
           domains: true,
@@ -181,7 +175,7 @@ describe("clerk enable/disable orgs (Effect)", () => {
 
     it.effect("--auto-create enables both the umbrella and the nested auto-creation flag", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { requests } = yield* run("enable", { autoCreate: true, yes: true });
 
         // FAPI only auto-creates organizations when BOTH the umbrella
@@ -197,7 +191,7 @@ describe("clerk enable/disable orgs (Effect)", () => {
 
     it.effect.each(["abc", "12abc", "0"])("rejects --max-members %s before any API call", (value) =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { exit, requests } = yield* run("enable", { maxMembers: value });
 
         expect(reportedFailureOf(exit)).toMatchObject({
@@ -237,7 +231,7 @@ describe("clerk enable/disable orgs (Effect)", () => {
 
     it.effect("errors when no profile is linked", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { exit } = yield* run("enable", {}, { profiles: {} });
 
         expect(reportedFailureOf(exit)).toMatchObject({
@@ -248,7 +242,7 @@ describe("clerk enable/disable orgs (Effect)", () => {
 
     it.effect("an API error fails with the enable context", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { exit } = yield* run(
           "enable",
           { yes: true },
@@ -302,7 +296,7 @@ describe("clerk enable/disable orgs (Effect)", () => {
 
     it.effect("reports no changes when organizations are already disabled", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { requests } = yield* run("disable", {}, { current: ORGS_OFF });
 
         expect(writesOf(requests)).toEqual([]);
@@ -312,7 +306,7 @@ describe("clerk enable/disable orgs (Effect)", () => {
 
     it.effect("warns about stranded org billing before asking", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { requests, prompted } = yield* run(
           "disable",
           {},
@@ -327,7 +321,7 @@ describe("clerk enable/disable orgs (Effect)", () => {
 
     it.effect("agent mode refuses when org billing is enabled and --yes is not set", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { exit, requests } = yield* run(
           "disable",
           {},
@@ -345,7 +339,7 @@ describe("clerk enable/disable orgs (Effect)", () => {
 
     it.effect("agent mode with --yes still warns, then patches", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { exit, requests } = yield* run(
           "disable",
           { yes: true },
@@ -368,7 +362,7 @@ describe("clerk enable/disable orgs (Effect)", () => {
 
     it.effect("enable applies organization settings without an account", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { exit, requests } = yield* run("enable", { yes: true, maxMembers: "7" }, keyless);
 
         expect(Exit.isSuccess(exit)).toBe(true);
@@ -383,7 +377,7 @@ describe("clerk enable/disable orgs (Effect)", () => {
 
     it.effect("disable skips the billing pre-flight and patches through the Backend API", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { exit, requests } = yield* run("disable", { yes: true }, keyless);
 
         expect(Exit.isSuccess(exit)).toBe(true);
@@ -398,7 +392,7 @@ describe("clerk enable/disable orgs (Effect)", () => {
 
     it.effect("--dry-run sends nothing", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { exit, requests } = yield* run("enable", { dryRun: true }, keyless);
 
         expect(Exit.isSuccess(exit)).toBe(true);

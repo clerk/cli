@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
+import { captureLog, captureLogOnly, captureUi, runCommand } from "../../test/lib/effect.ts";
 import { Exit, Effect } from "effect";
 import { frameClose } from "../../test/lib/stubs.ts";
 import {
@@ -13,12 +13,6 @@ import type { Profile } from "../../startup/config.ts";
 import { NotLinkedError, toFailure, UsageError, UserAbortError } from "../../lib/errors.ts";
 import { ERROR_CODE, EXIT_CODE } from "../../startup/errors.ts";
 import { unlinkProgram } from "./unlink.ts";
-
-/** The log output of a test, with ui output kept off the terminal. */
-const output = Effect.gen(function* () {
-  yield* captureUi;
-  return yield* captureLog;
-});
 
 const CONFIG_DIR = "/clerk";
 const CONFIG_PATH = `${CONFIG_DIR}/config.json`;
@@ -70,7 +64,7 @@ describe("unlink", () => {
   describe("agent mode", () => {
     it.effect("requires --yes", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { exit, platform } = yield* runUnlink({}, { mode: "agent" });
 
         const error = failureOf(exit);
@@ -84,7 +78,7 @@ describe("unlink", () => {
 
     it.effect("unlinks without prompting when --yes is passed", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { exit, platform } = yield* runUnlink({ yes: true }, { mode: "agent" });
 
         expect(exit).toStrictEqual(Exit.succeed(undefined));
@@ -120,7 +114,7 @@ describe("unlink", () => {
   describe("confirmation", () => {
     it.effect("skips the prompt with --yes", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { exit, platform } = yield* runUnlink({ yes: true });
 
         expect(exit).toStrictEqual(Exit.succeed(undefined));
@@ -131,7 +125,7 @@ describe("unlink", () => {
 
     it.effect("removes the profile when the user confirms", () =>
       Effect.gen(function* () {
-        yield* output;
+        yield* captureLogOnly;
         const { exit, platform } = yield* runUnlink({}, { confirms: [true] });
 
         expect(exit).toStrictEqual(Exit.succeed(undefined));
@@ -142,7 +136,7 @@ describe("unlink", () => {
 
     it.effect("names the repository root and removes the profile linked to the remote", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         const { exit, platform } = yield* runUnlink(
           {},
           {
@@ -177,7 +171,7 @@ describe("unlink", () => {
   describe("output", () => {
     it.effect("prints the unlinked application to stdout", () =>
       Effect.gen(function* () {
-        const captured = yield* output;
+        const captured = yield* captureLogOnly;
         yield* runUnlink({ yes: true });
 
         expect(Bun.stripANSI(captured.out)).toContain(`Unlinked app_123 from ${CWD}`);

@@ -14,6 +14,7 @@ import {
   fakePlatform,
   jsonResponse,
   notARepo,
+  pathOf,
   type RecordedRequest,
 } from "../../test/lib/platform.ts";
 import type { Profile } from "../../startup/config.ts";
@@ -161,8 +162,6 @@ interface Scenario {
   /** Files in the project besides its config. */
   readonly files?: Record<string, string>;
 }
-
-const pathOf = (request: RecordedRequest) => new URL(request.url).pathname;
 
 function plapiServer(scenario: Scenario) {
   const {
