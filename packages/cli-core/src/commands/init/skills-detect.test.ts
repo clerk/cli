@@ -3,11 +3,18 @@ import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { useCaptureLog } from "../../test/lib/stubs.ts";
-import { detectSkillsHost, findExistingSkills } from "./skills-detect.ts";
+import {
+  claudeSessionStartFromPid,
+  detectSkillsHost,
+  findExistingSkills,
+  parseElapsed,
+} from "./skills-detect.ts";
 
 const SKILLS = ["clerk-cli", "clerk-setup", "clerk-nextjs-patterns"];
 const CLAUDE = { CLAUDECODE: "1" };
 const PLUGIN = "clerk@clerk-skills";
+const INSTALLED_AT = "2026-11-01T12:00:00.000Z";
+const SESSION_START = Date.parse("2026-11-02T09:00:00.000Z");
 
 describe("detectSkillsHost", () => {
   test.each([
@@ -64,7 +71,11 @@ describe("findExistingSkills", () => {
       join(configDir, "plugins", "installed_plugins.json"),
       JSON.stringify({
         version: 2,
-        plugins: { [PLUGIN]: [{ scope: "user", installPath, version: "1.0.0", ...install }] },
+        plugins: {
+          [PLUGIN]: [
+            { scope: "user", installPath, version: "1.0.0", installedAt: INSTALLED_AT, ...install },
+          ],
+        },
       }),
     );
     if (enabled !== undefined) {
@@ -77,7 +88,7 @@ describe("findExistingSkills", () => {
   }
 
   const find = (env: Record<string, string> = CLAUDE) =>
-    findExistingSkills(SKILLS, { cwd, env, home });
+    findExistingSkills(SKILLS, { cwd, env, home, claudeSessionStart: () => SESSION_START });
 
   test("returns undefined when the agent running init isn't recognized", async () => {
     await writeSkill(join(home, ".claude", "skills"), "clerk-setup");
@@ -192,5 +203,56 @@ describe("findExistingSkills", () => {
     expect(result?.host.id).toBe("codex");
     expect(result?.present.map((p) => p.skill)).toEqual(["clerk-setup"]);
     expect(result?.missing).toEqual(["clerk-cli", "clerk-nextjs-patterns"]);
+  });
+
+  test("doesn't count a plugin installed after this session started, which Claude Code hasn't loaded", async () => {
+    await installPlugin(SKILLS, { install: { installedAt: "2026-11-02T09:05:00.000Z" } });
+    expect((await find())?.missing).toEqual(SKILLS);
+  });
+
+  test("doesn't count a plugin when the session start or install time is unknown", async () => {
+    await installPlugin(SKILLS);
+    const unknownStart = await findExistingSkills(SKILLS, {
+      cwd,
+      env: CLAUDE,
+      home,
+      claudeSessionStart: () => undefined,
+    });
+    expect(unknownStart?.missing).toEqual(SKILLS);
+    await installPlugin(SKILLS, { install: { installedAt: undefined } });
+    expect((await find())?.missing).toEqual(SKILLS);
+  });
+});
+
+describe("parseElapsed", () => {
+  test.each([
+    ["00:05", 6_000],
+    ["01:02:03", (3723 + 1) * 1000],
+    ["2-00:00:00", (172_800 + 1) * 1000],
+  ])("reads %s", (text, ms) => {
+    expect(parseElapsed(text)).toBe(ms);
+  });
+
+  test("rejects anything else", () => {
+    expect(parseElapsed("")).toBeUndefined();
+    expect(parseElapsed("soon")).toBeUndefined();
+  });
+});
+
+describe("claudeSessionStartFromPid", () => {
+  test("reads the start of the CLAUDE_PID process", () => {
+    const start = claudeSessionStartFromPid({ CLAUDE_PID: String(process.pid) });
+    if (process.platform === "win32") return expect(start).toBeUndefined();
+    expect(start).toBeLessThanOrEqual(Date.now());
+    expect(start).toBeGreaterThan(Date.now() - 10 * 60_000);
+  });
+
+  test.each([
+    [{}],
+    [{ CLAUDE_PID: "" }],
+    [{ CLAUDE_PID: "12; rm -rf /" }],
+    [{ CLAUDE_PID: "999999999" }],
+  ])("returns undefined for %o", (env) => {
+    expect(claudeSessionStartFromPid(env)).toBeUndefined();
   });
 });

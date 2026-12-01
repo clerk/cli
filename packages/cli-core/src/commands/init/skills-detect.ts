@@ -14,9 +14,14 @@
  * - a global or project skills folder the agent reads, as `<name>/SKILL.md`.
  *   These are the folders the `skills` CLI writes to.
  *
+ * Claude Code loads plugins only when a session starts, so a plugin installed
+ * after the session running init started doesn't count yet: init installs the
+ * standalone skills, which Claude Code picks up mid-session.
+ *
  * Anything uncertain counts as missing: an unrecognized host agent, an
- * unreadable registry, a plugin whose enabled state isn't recorded. A
- * duplicate skill is a smaller problem than an agent without one.
+ * unreadable registry, a plugin whose enabled state isn't recorded, a session
+ * start or install time init can't read. A duplicate skill is a smaller
+ * problem than an agent without one.
  */
 
 import { existsSync } from "node:fs";
@@ -104,6 +109,12 @@ export interface DetectOptions {
   cwd: string;
   env?: EnvLike;
   home?: string;
+  /**
+   * When the Claude Code session running init started, in ms since the epoch,
+   * or `undefined` when unknown. Defaults to the start of the `CLAUDE_PID`
+   * process, which Claude Code sets for the commands it runs.
+   */
+  claudeSessionStart?: (env: EnvLike) => number | undefined;
 }
 
 /**
@@ -113,14 +124,20 @@ export interface DetectOptions {
  */
 export async function findExistingSkills(
   skills: readonly string[],
-  { cwd, env = process.env, home = homedir() }: DetectOptions,
+  {
+    cwd,
+    env = process.env,
+    home = homedir(),
+    claudeSessionStart = claudeSessionStartFromPid,
+  }: DetectOptions,
 ): Promise<ExistingSkills | undefined> {
   const host = detectSkillsHost(env);
   if (!host) return undefined;
 
   const sources: { source: SkillSource; dir: string }[] = [];
   if (host.claudePlugins) {
-    for (const { plugin, skillsDir } of await enabledClaudePlugins(cwd, env, home)) {
+    const sessionStart = claudeSessionStart(env);
+    for (const { plugin, skillsDir } of await enabledClaudePlugins(cwd, env, home, sessionStart)) {
       sources.push({ source: { kind: "plugin", plugin }, dir: skillsDir });
     }
   }
@@ -149,16 +166,19 @@ interface PluginInstall {
   scope?: unknown;
   installPath?: unknown;
   projectPath?: unknown;
+  installedAt?: unknown;
 }
 
 /**
- * Plugins Claude Code loads in `cwd`: installed for the user, or for a project
- * `cwd` is inside, and enabled in the settings Claude Code reads there.
+ * Plugins Claude Code has loaded in `cwd`: installed for the user, or for a
+ * project `cwd` is inside, enabled in the settings Claude Code reads there, and
+ * installed before the current session started.
  */
 async function enabledClaudePlugins(
   cwd: string,
   env: EnvLike,
   home: string,
+  sessionStart: number | undefined,
 ): Promise<{ plugin: string; skillsDir: string }[]> {
   const configDir = claudeConfigDir(env, home);
   const registryPath = join(configDir, "plugins", "installed_plugins.json");
@@ -188,6 +208,12 @@ async function enabledClaudePlugins(
     if (!Array.isArray(installs) || !isEnabled(plugin)) continue;
     for (const install of installs as PluginInstall[]) {
       if (typeof install?.installPath !== "string" || !appliesTo(install, cwd)) continue;
+      if (!loadedBy(install, sessionStart)) {
+        log.debug(
+          `skills: ${plugin} was installed after this session started, so it isn't loaded yet`,
+        );
+        continue;
+      }
       found.push({ plugin, skillsDir: join(install.installPath, "skills") });
     }
   }
@@ -205,6 +231,40 @@ function appliesTo(install: PluginInstall, cwd: string): boolean {
     return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
   }
   return false;
+}
+
+/** Whether a session that started at `sessionStart` loaded this install. */
+function loadedBy(install: PluginInstall, sessionStart: number | undefined): boolean {
+  if (sessionStart === undefined || typeof install.installedAt !== "string") return false;
+  const installedAt = Date.parse(install.installedAt);
+  return Number.isFinite(installedAt) && installedAt <= sessionStart;
+}
+
+/**
+ * Start of the Claude Code process from `CLAUDE_PID`, using `ps` elapsed time
+ * (`[[dd-]hh:]mm:ss` on macOS and Linux). `undefined` when there's no PID or
+ * `ps` can't report it, for example on Windows.
+ */
+export function claudeSessionStartFromPid(env: EnvLike): number | undefined {
+  const pid = env.CLAUDE_PID?.trim();
+  if (!pid || !/^\d+$/.test(pid)) return undefined;
+  try {
+    const proc = Bun.spawnSync(["ps", "-o", "etime=", "-p", pid], { stderr: "ignore" });
+    if (proc.exitCode !== 0) return undefined;
+    const elapsed = parseElapsed(proc.stdout.toString().trim());
+    return elapsed === undefined ? undefined : Date.now() - elapsed;
+  } catch {
+    return undefined;
+  }
+}
+
+/** `[[dd-]hh:]mm:ss` to milliseconds, rounded up a second so a same-second install still counts as later. */
+export function parseElapsed(text: string): number | undefined {
+  const match = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(text);
+  if (!match) return undefined;
+  const [, days = "0", hours = "0", minutes, seconds] = match;
+  const total = ((Number(days) * 24 + Number(hours)) * 60 + Number(minutes)) * 60 + Number(seconds);
+  return (total + 1) * 1000;
 }
 
 function tildify(path: string, home: string): string {
