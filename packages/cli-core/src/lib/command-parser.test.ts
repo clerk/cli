@@ -61,14 +61,23 @@ describe("parseAndRun", () => {
   });
 
   test("a negated switch defaults on and turns off", async () => {
-    expect((await run(["auth", "login"])).calls[0]?.options).toEqual({
+    expect((await run(["auth", "login"])).calls[0]?.options).toMatchObject({
       yes: undefined,
       browser: true,
     });
-    expect((await run(["auth", "login", "--no-browser"])).calls[0]?.options).toEqual({
+    expect((await run(["auth", "login", "--no-browser"])).calls[0]?.options).toMatchObject({
       yes: undefined,
       browser: false,
     });
+  });
+
+  test.each([
+    [[], undefined],
+    [["--sso"], true],
+    [["--no-sso"], false],
+  ])("--x declared with --no-x is tri-state: %j gives %s", async (flags, sso) => {
+    const { calls } = await run(["auth", "login", ...flags]);
+    expect(calls[0]?.options).toMatchObject({ sso });
   });
 
   test("positionals reach the action by name", async () => {
@@ -77,6 +86,18 @@ describe("parseAndRun", () => {
       args: { endpoint: "/users", filter: undefined },
       options: { method: "POST" },
     });
+  });
+
+  test.each([
+    [["users"], "users", { user: undefined }, { app: undefined }],
+    [["users", "user_1", "--app", "a"], "users", { user: "user_1" }, { app: "a" }],
+    [["users", "--app", "a", "list", "--limit", "5"], "users list", {}, { limit: "5" }],
+    [["plain"], "plain", {}, {}],
+    [["plain", "sub"], "plain sub", {}, {}],
+  ])("%j runs the action of %s", async (argv, name, args, options) => {
+    const { outcome, calls } = await run(argv);
+    expect(outcome).toEqual({ _tag: "Ran" });
+    expect(calls[0]).toMatchObject({ name, args, options });
   });
 
   test("a pass-through command accepts what it does not declare", async () => {

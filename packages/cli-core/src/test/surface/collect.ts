@@ -27,7 +27,8 @@ function toOption(option: Option): SurfaceOption {
     value: option.required ? "required" : option.optional ? "optional" : "none",
     // An argParser that folds each value into the previous ones (`collectOptionValues`,
     // logs' `collectChoice`) makes the flag repeatable.
-    repeatable: option.variadic || /\.\.\.previous\b/.test(String(option.parseArg ?? "")),
+    repeatable: option.variadic || /\.\.\.prev(ious)?\b/.test(String(option.parseArg ?? "")),
+    variadic: option.variadic,
     negate: option.negate,
     ...(option.defaultValue !== undefined && !option.negate
       ? { defaultValue: option.defaultValue }
@@ -52,6 +53,7 @@ function collect(cmd: CommandUnknownOpts, out: SurfaceCommand[]): void {
       short: "-v",
       value: "none",
       repeatable: false,
+      variadic: false,
       negate: false,
       hidden: false,
     });

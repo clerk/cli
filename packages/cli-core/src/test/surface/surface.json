@@ -11,6 +11,7 @@
           "long": "--input-json",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -18,6 +19,7 @@
           "long": "--mode",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -25,6 +27,7 @@
           "long": "--verbose",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -33,6 +36,7 @@
           "short": "-v",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -81,6 +85,7 @@
           "long": "--accountless",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -88,6 +93,7 @@
           "long": "--android-fingerprint",
           "value": "required",
           "repeatable": true,
+          "variadic": true,
           "negate": false,
           "hidden": false
         },
@@ -95,6 +101,7 @@
           "long": "--android-module",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -102,6 +109,7 @@
           "long": "--android-package",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -109,6 +117,7 @@
           "long": "--android-sdk",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "choices": ["core", "ui"],
           "hidden": false
@@ -117,6 +126,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -124,6 +134,7 @@
           "long": "--app-id-prefix",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -131,6 +142,7 @@
           "long": "--apple-sdk",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "choices": ["core", "ui"],
           "hidden": false
@@ -139,6 +151,7 @@
           "long": "--bundle-id",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -146,6 +159,7 @@
           "long": "--dry-run",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -153,6 +167,7 @@
           "long": "--framework",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "choices": [
             "next",
@@ -176,6 +191,7 @@
           "long": "--fresh",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -183,6 +199,7 @@
           "long": "--google-client-id",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -190,6 +207,7 @@
           "long": "--google-client-secret-file",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -197,6 +215,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -204,6 +223,7 @@
           "long": "--keyless",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": true
         },
@@ -211,6 +231,7 @@
           "long": "--login",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -218,6 +239,7 @@
           "long": "--name",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -225,6 +247,7 @@
           "long": "--no-skills",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": true,
           "hidden": false
         },
@@ -232,6 +255,7 @@
           "long": "--pm",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "choices": ["bun", "pnpm", "yarn", "npm"],
           "hidden": false
@@ -240,6 +264,7 @@
           "long": "--prebuilt-auth-ui",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -247,6 +272,7 @@
           "long": "--relink",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -254,6 +280,7 @@
           "long": "--sign-in-with-apple",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -261,6 +288,7 @@
           "long": "--sign-in-with-google",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -268,6 +296,7 @@
           "long": "--starter",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -275,6 +304,7 @@
           "long": "--team-id",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -282,6 +312,7 @@
           "long": "--template",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "choices": ["b2b-saas", "b2c-saas", "native", "waitlist"],
           "hidden": false
@@ -290,6 +321,7 @@
           "long": "--xcode-configuration",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -297,6 +329,7 @@
           "long": "--xcode-project",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -304,6 +337,7 @@
           "long": "--xcode-target",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -312,6 +346,7 @@
           "short": "-y",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -339,6 +374,7 @@
           "short": "-y",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -366,6 +402,7 @@
           "short": "-y",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -392,6 +429,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -409,6 +447,7 @@
           "long": "--yes",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -426,6 +465,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -459,6 +499,7 @@
           "long": "--print",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -485,6 +526,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -508,6 +550,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -525,6 +568,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -532,6 +576,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -539,6 +584,7 @@
           "long": "--secret-key",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -556,6 +602,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -563,6 +610,7 @@
           "long": "--email-address",
           "value": "required",
           "repeatable": true,
+          "variadic": false,
           "negate": false,
           "defaultValue": [],
           "hidden": false
@@ -571,6 +619,7 @@
           "long": "--external-id",
           "value": "required",
           "repeatable": true,
+          "variadic": false,
           "negate": false,
           "defaultValue": [],
           "hidden": false
@@ -579,6 +628,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -586,6 +636,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -593,6 +644,7 @@
           "long": "--limit",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -600,6 +652,7 @@
           "long": "--offset",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -607,6 +660,7 @@
           "long": "--order-by",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "choices": [
             "created_at",
@@ -637,6 +691,7 @@
           "long": "--phone-number",
           "value": "required",
           "repeatable": true,
+          "variadic": false,
           "negate": false,
           "defaultValue": [],
           "hidden": false
@@ -645,6 +700,7 @@
           "long": "--query",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -652,6 +708,7 @@
           "long": "--secret-key",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -659,6 +716,7 @@
           "long": "--user-id",
           "value": "required",
           "repeatable": true,
+          "variadic": false,
           "negate": false,
           "defaultValue": [],
           "hidden": false
@@ -667,6 +725,7 @@
           "long": "--username",
           "value": "required",
           "repeatable": true,
+          "variadic": false,
           "negate": false,
           "defaultValue": [],
           "hidden": false
@@ -686,6 +745,7 @@
           "short": "-d",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -693,6 +753,7 @@
           "long": "--dry-run",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -700,6 +761,7 @@
           "long": "--email",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -707,6 +769,7 @@
           "long": "--external-id",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -714,6 +777,7 @@
           "long": "--file",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -721,6 +785,7 @@
           "long": "--first-name",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -728,6 +793,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -735,6 +801,7 @@
           "long": "--last-name",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -742,6 +809,7 @@
           "long": "--password",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -749,6 +817,7 @@
           "long": "--phone",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -756,6 +825,7 @@
           "long": "--username",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -763,6 +833,7 @@
           "long": "--yes",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -786,6 +857,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -793,6 +865,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -800,6 +873,7 @@
           "long": "--print",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -807,6 +881,7 @@
           "long": "--secret-key",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -825,6 +900,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -832,6 +908,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -839,6 +916,7 @@
           "long": "--secret-key",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -856,6 +934,7 @@
           "long": "--actor",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -863,6 +942,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -870,6 +950,7 @@
           "long": "--client",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -877,6 +958,7 @@
           "long": "--cursor",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -884,6 +966,7 @@
           "long": "--end-user-only",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -891,6 +974,7 @@
           "long": "--fields",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -898,6 +982,7 @@
           "long": "--follow",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -905,6 +990,7 @@
           "long": "--from",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -912,6 +998,7 @@
           "long": "--group-type",
           "value": "required",
           "repeatable": true,
+          "variadic": false,
           "negate": false,
           "choices": ["sign_in", "sign_up"],
           "hidden": false
@@ -920,6 +1007,7 @@
           "long": "--grouped",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -927,6 +1015,7 @@
           "long": "--identifier",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -934,6 +1023,7 @@
           "long": "--impersonator",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -941,6 +1031,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -948,6 +1039,7 @@
           "long": "--interval",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -955,6 +1047,7 @@
           "long": "--ip",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -962,6 +1055,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -969,6 +1063,7 @@
           "long": "--limit",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -976,6 +1071,7 @@
           "long": "--match",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "choices": ["all", "any"],
           "hidden": false
@@ -984,6 +1080,7 @@
           "long": "--payload-filter",
           "value": "required",
           "repeatable": true,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -991,6 +1088,7 @@
           "long": "--secret-key",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -998,6 +1096,7 @@
           "long": "--session",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1005,6 +1104,7 @@
           "long": "--since",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1012,6 +1112,7 @@
           "long": "--status",
           "value": "required",
           "repeatable": true,
+          "variadic": false,
           "negate": false,
           "choices": ["completed", "failed"],
           "hidden": false
@@ -1020,6 +1121,7 @@
           "long": "--subject",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1027,6 +1129,7 @@
           "long": "--to",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1034,6 +1137,7 @@
           "long": "--trace",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1041,6 +1145,7 @@
           "long": "--type",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1048,6 +1153,7 @@
           "long": "--user",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -1071,6 +1177,7 @@
           "long": "--actor",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1078,6 +1185,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1085,6 +1193,7 @@
           "long": "--client",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1092,6 +1201,7 @@
           "long": "--cursor",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1099,6 +1209,7 @@
           "long": "--end-user-only",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1106,6 +1217,7 @@
           "long": "--fields",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1113,6 +1225,7 @@
           "long": "--identifier",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1120,6 +1233,7 @@
           "long": "--impersonator",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1127,6 +1241,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1134,6 +1249,7 @@
           "long": "--ip",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1141,6 +1257,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1148,6 +1265,7 @@
           "long": "--limit",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1155,6 +1273,7 @@
           "long": "--match",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "choices": ["all", "any"],
           "hidden": false
@@ -1163,6 +1282,7 @@
           "long": "--payload-filter",
           "value": "required",
           "repeatable": true,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1170,6 +1290,7 @@
           "long": "--secret-key",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1177,6 +1298,7 @@
           "long": "--session",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1184,6 +1306,7 @@
           "long": "--subject",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1191,6 +1314,7 @@
           "long": "--trace",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1198,6 +1322,7 @@
           "long": "--type",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1205,6 +1330,7 @@
           "long": "--user",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -1228,6 +1354,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1235,6 +1362,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1242,6 +1370,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1249,6 +1378,7 @@
           "long": "--secret-key",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -1272,6 +1402,7 @@
           "long": "--actor",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1279,6 +1410,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1286,6 +1418,7 @@
           "long": "--expires-in",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1293,6 +1426,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1300,6 +1434,7 @@
           "long": "--open",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1307,6 +1442,7 @@
           "long": "--print",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1314,6 +1450,7 @@
           "long": "--secret-key",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1321,6 +1458,7 @@
           "long": "--yes",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -1344,6 +1482,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1351,6 +1490,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1358,6 +1498,7 @@
           "long": "--secret-key",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1365,6 +1506,7 @@
           "long": "--user",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -1391,6 +1533,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1398,6 +1541,7 @@
           "long": "--file",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1405,6 +1549,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1412,6 +1557,7 @@
           "long": "--print",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -1438,6 +1584,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1445,6 +1592,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1452,6 +1600,7 @@
           "long": "--keys",
           "value": "required",
           "repeatable": true,
+          "variadic": true,
           "negate": false,
           "hidden": false
         },
@@ -1459,6 +1608,7 @@
           "long": "--output",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -1476,6 +1626,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1483,6 +1634,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1490,6 +1642,7 @@
           "long": "--keys",
           "value": "required",
           "repeatable": true,
+          "variadic": true,
           "negate": false,
           "hidden": false
         },
@@ -1497,6 +1650,7 @@
           "long": "--output",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -1514,6 +1668,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1521,6 +1676,7 @@
           "long": "--destructive",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1528,6 +1684,7 @@
           "long": "--dry-run",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1535,6 +1692,7 @@
           "long": "--file",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1542,6 +1700,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1549,6 +1708,7 @@
           "long": "--json",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1556,6 +1716,7 @@
           "long": "--yes",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -1573,6 +1734,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1580,6 +1742,7 @@
           "long": "--destructive",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1587,6 +1750,7 @@
           "long": "--dry-run",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1594,6 +1758,7 @@
           "long": "--file",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1601,6 +1766,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1608,6 +1774,7 @@
           "long": "--json",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1615,6 +1782,7 @@
           "long": "--yes",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -1668,6 +1836,7 @@
           "long": "--attempted",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1675,6 +1844,7 @@
           "long": "--command",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1682,6 +1852,7 @@
           "long": "--dry-run",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1689,6 +1860,7 @@
           "long": "--error-code",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1696,6 +1868,7 @@
           "long": "--error-text",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1703,6 +1876,7 @@
           "long": "--goal",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1710,6 +1884,7 @@
           "long": "--issue",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1717,6 +1892,7 @@
           "long": "--outcome",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1724,6 +1900,7 @@
           "long": "--suggestion",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1731,6 +1908,7 @@
           "long": "--yes",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -1757,6 +1935,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1764,6 +1943,7 @@
           "long": "--auto-create",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1771,6 +1951,7 @@
           "long": "--domains",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1778,6 +1959,7 @@
           "long": "--dry-run",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1785,6 +1967,7 @@
           "long": "--force-selection",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1792,6 +1975,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1799,6 +1983,7 @@
           "long": "--max-members",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1806,6 +1991,7 @@
           "long": "--yes",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -1823,6 +2009,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1830,6 +2017,7 @@
           "long": "--dry-run",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1837,6 +2025,7 @@
           "long": "--for",
           "value": "required",
           "repeatable": true,
+          "variadic": true,
           "negate": false,
           "hidden": false
         },
@@ -1844,6 +2033,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1851,6 +2041,7 @@
           "long": "--no-skills",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": true,
           "hidden": false
         },
@@ -1858,6 +2049,7 @@
           "long": "--yes",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -1884,6 +2076,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1891,6 +2084,7 @@
           "long": "--dry-run",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1898,6 +2092,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1905,6 +2100,7 @@
           "long": "--yes",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -1922,6 +2118,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1929,6 +2126,7 @@
           "long": "--dry-run",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1936,6 +2134,7 @@
           "long": "--for",
           "value": "required",
           "repeatable": true,
+          "variadic": true,
           "negate": false,
           "hidden": false
         },
@@ -1943,6 +2142,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1950,6 +2150,7 @@
           "long": "--yes",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -1978,6 +2179,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1986,6 +2188,7 @@
           "short": "-d",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -1993,6 +2196,7 @@
           "long": "--dry-run",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2000,6 +2204,7 @@
           "long": "--fapi",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2007,6 +2212,7 @@
           "long": "--file",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2014,6 +2220,7 @@
           "long": "--include",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2021,6 +2228,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2029,6 +2237,7 @@
           "short": "-X",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2036,6 +2245,7 @@
           "long": "--platform",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2043,6 +2253,7 @@
           "long": "--secret-key",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2050,6 +2261,7 @@
           "long": "--yes",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -2067,6 +2279,7 @@
           "long": "--android-fingerprint",
           "value": "required",
           "repeatable": true,
+          "variadic": true,
           "negate": false,
           "hidden": false
         },
@@ -2074,6 +2287,7 @@
           "long": "--android-module",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2081,6 +2295,7 @@
           "long": "--android-package",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2088,6 +2303,7 @@
           "long": "--app-id-prefix",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2095,6 +2311,7 @@
           "long": "--fix",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2102,6 +2319,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2109,6 +2327,7 @@
           "long": "--spotlight",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2116,6 +2335,7 @@
           "long": "--verbose",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2123,6 +2343,7 @@
           "long": "--xcode-configuration",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2130,6 +2351,7 @@
           "long": "--xcode-project",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2137,6 +2359,7 @@
           "long": "--xcode-target",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -2164,6 +2387,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2171,6 +2395,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2178,6 +2403,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -2201,6 +2427,7 @@
           "long": "--all",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2208,6 +2435,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2215,6 +2443,7 @@
           "long": "--dry-run",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2222,6 +2451,7 @@
           "long": "--factors",
           "value": "required",
           "repeatable": true,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2229,6 +2459,7 @@
           "long": "--good-to-have",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2236,6 +2467,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2243,6 +2475,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2250,6 +2483,7 @@
           "long": "--strategy",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "choices": ["email-code", "email-link", "phone-code", "passkey"],
           "hidden": false
@@ -2258,6 +2492,7 @@
           "long": "--yes",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -2275,6 +2510,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -2301,6 +2537,7 @@
           "long": "--all",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2308,6 +2545,7 @@
           "long": "--client",
           "value": "required",
           "repeatable": true,
+          "variadic": false,
           "negate": false,
           "defaultValue": [],
           "choices": [
@@ -2330,6 +2568,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2337,6 +2576,7 @@
           "long": "--name",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -2354,6 +2594,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -2380,6 +2621,7 @@
           "long": "--all",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2387,6 +2629,7 @@
           "long": "--client",
           "value": "required",
           "repeatable": true,
+          "variadic": false,
           "negate": false,
           "defaultValue": [],
           "choices": [
@@ -2409,6 +2652,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2416,6 +2660,7 @@
           "long": "--name",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -2457,6 +2702,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2464,6 +2710,7 @@
           "long": "--dry-run",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2471,6 +2718,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2478,6 +2726,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2485,6 +2734,7 @@
           "long": "--yes",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -2508,6 +2758,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2515,6 +2766,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2522,6 +2774,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -2570,6 +2823,7 @@
           "long": "--all",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2577,6 +2831,7 @@
           "long": "--channel",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2585,6 +2840,7 @@
           "short": "-y",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -2603,6 +2859,7 @@
           "long": "--domain",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2610,6 +2867,7 @@
           "long": "--yes",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -2636,6 +2894,7 @@
           "long": "--wait",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -2662,6 +2921,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -2679,6 +2939,7 @@
           "long": "--forward-to",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2686,7 +2947,8 @@
           "long": "--header",
           "short": "-H",
           "value": "required",
-          "repeatable": false,
+          "repeatable": true,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2694,6 +2956,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2701,6 +2964,7 @@
           "long": "--token",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -2718,6 +2982,7 @@
           "long": "--delivery",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2725,6 +2990,7 @@
           "long": "--id",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2732,6 +2998,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2739,6 +3006,7 @@
           "long": "--payload",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2746,6 +3014,7 @@
           "long": "--secret",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2753,6 +3022,7 @@
           "long": "--signature",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2760,6 +3030,7 @@
           "long": "--timestamp",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -2792,6 +3063,7 @@
           "long": "--allow-partial",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2799,6 +3071,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2806,6 +3079,7 @@
           "long": "--dry-run",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2813,6 +3087,7 @@
           "long": "--firebase-mem-cost",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2820,6 +3095,7 @@
           "long": "--firebase-rounds",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2827,6 +3103,7 @@
           "long": "--firebase-salt-separator",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2834,6 +3111,7 @@
           "long": "--firebase-signer-key",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2841,6 +3119,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2848,6 +3127,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2855,6 +3135,7 @@
           "long": "--new-run",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2862,6 +3143,7 @@
           "long": "--require-password",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2869,6 +3151,7 @@
           "long": "--reserve-unverified",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2876,6 +3159,7 @@
           "long": "--runs-dir",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2883,6 +3167,7 @@
           "long": "--secret-key",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2890,6 +3175,7 @@
           "long": "--skip-legal-checks",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2897,6 +3183,7 @@
           "long": "--source",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2905,6 +3192,7 @@
           "short": "-y",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -2922,6 +3210,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2929,6 +3218,7 @@
           "long": "--runs-dir",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -2946,6 +3236,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2953,6 +3244,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2960,6 +3252,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2968,6 +3261,7 @@
           "short": "-o",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2975,6 +3269,7 @@
           "long": "--runs-dir",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2982,6 +3277,7 @@
           "long": "--secret-key",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -2990,6 +3286,7 @@
           "short": "-y",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -3007,6 +3304,7 @@
           "long": "--client-id",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3014,6 +3312,7 @@
           "long": "--client-secret",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3021,6 +3320,7 @@
           "long": "--domain",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3028,6 +3328,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3036,6 +3337,7 @@
           "short": "-o",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3043,6 +3345,7 @@
           "long": "--runs-dir",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3051,6 +3354,7 @@
           "short": "-y",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -3068,6 +3372,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3076,6 +3381,7 @@
           "short": "-o",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3083,6 +3389,7 @@
           "long": "--runs-dir",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3090,6 +3397,7 @@
           "long": "--service-account",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3098,6 +3406,7 @@
           "short": "-y",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -3115,6 +3424,7 @@
           "long": "--api-key",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3122,6 +3432,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3129,6 +3440,7 @@
           "long": "--no-with-identities",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": true,
           "hidden": false
         },
@@ -3137,6 +3449,7 @@
           "short": "-o",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3144,6 +3457,7 @@
           "long": "--runs-dir",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3151,6 +3465,7 @@
           "long": "--with-identities",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3159,6 +3474,7 @@
           "short": "-y",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -3176,6 +3492,7 @@
           "long": "--db-url",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3183,6 +3500,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3191,6 +3509,7 @@
           "short": "-o",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3198,6 +3517,7 @@
           "long": "--runs-dir",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3206,6 +3526,7 @@
           "short": "-y",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -3223,6 +3544,7 @@
           "long": "--db-url",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3230,6 +3552,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3238,6 +3561,7 @@
           "short": "-o",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3245,6 +3569,7 @@
           "long": "--runs-dir",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3252,6 +3577,7 @@
           "long": "--trust-oauth-emails",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3260,6 +3586,7 @@
           "short": "-y",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -3277,6 +3604,7 @@
           "long": "--db-url",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3284,6 +3612,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3292,6 +3621,7 @@
           "short": "-o",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3299,6 +3629,7 @@
           "long": "--runs-dir",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3307,6 +3638,7 @@
           "short": "-y",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -3330,6 +3662,7 @@
           "long": "--app",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3337,6 +3670,7 @@
           "long": "--dry-run",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3344,6 +3678,7 @@
           "long": "--include-signed-in",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3351,6 +3686,7 @@
           "long": "--instance",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3358,6 +3694,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3365,6 +3702,7 @@
           "long": "--runs-dir",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3372,6 +3710,7 @@
           "long": "--secret-key",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3380,6 +3719,7 @@
           "short": "-y",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -3403,6 +3743,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         },
@@ -3410,6 +3751,7 @@
           "long": "--runs-dir",
           "value": "required",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }
@@ -3433,6 +3775,7 @@
           "long": "--json",
           "value": "none",
           "repeatable": false,
+          "variadic": false,
           "negate": false,
           "hidden": false
         }

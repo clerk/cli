@@ -157,8 +157,17 @@ function build(spec: CommandSpec, ancestors: readonly Ancestor[], context: Build
   // effect/cli rejects a flag a subcommand shares with a group above it; the
   // group's copy parses it wherever it appears, and the action reads it there.
   const inherited = new Set(ancestors.flatMap((a) => Object.values(a.spec.options).map(longOf)));
+  // A command that declares both `--x` and `--no-x` gets one tri-state flag:
+  // `--x` is true, `--no-x` false, neither undefined, under `--x`'s key.
+  const positives = new Set(
+    Object.values(spec.options)
+      .filter((o) => !o.negate && o.value === "none")
+      .map((o) => o.long),
+  );
   const ownOptions = Object.fromEntries(
-    Object.entries(spec.options).filter(([, o]) => !inherited.has(longOf(o))),
+    Object.entries(spec.options).filter(
+      ([, o]) => !inherited.has(longOf(o)) && !(o.negate && positives.has(longOf(o))),
+    ),
   );
   const flagConfig = Object.fromEntries(
     Object.entries(ownOptions).map(([key, o]) => [key, toFlag(o)] as const),
@@ -200,9 +209,8 @@ function build(spec: CommandSpec, ancestors: readonly Ancestor[], context: Build
             const parsed = (yield* ancestor.flags) as { readonly options: Record<string, unknown> };
             Object.assign(all, parsed.options);
           }
-          const own = isGroup
-            ? ((yield* self.flags!) as { readonly options: Record<string, unknown> }).options
-            : (input.options ?? {});
+          // A group's shared flags arrive in its own input like any command's.
+          const own = input.options ?? {};
           Object.assign(all, own);
           const action = spec.action!;
           const chain = [...ancestors.map((a) => a.spec), spec];

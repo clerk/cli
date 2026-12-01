@@ -18,6 +18,8 @@ export interface SurfaceOption {
   readonly value: "none" | "required" | "optional";
   /** Whether the flag may repeat, collecting every value. */
   readonly repeatable: boolean;
+  /** Whether one occurrence takes every following value (`--keys a b`). */
+  readonly variadic: boolean;
   /** Whether the flag is the negated form of a switch that defaults to on. */
   readonly negate: boolean;
   /** The value used when the flag is absent, when there is one. */

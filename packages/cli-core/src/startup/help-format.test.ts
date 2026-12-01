@@ -18,11 +18,13 @@ Options:
   --verbose            Show debug output
 
 Commands:
-  api   [options] [endpoint] [filter]  Call the API
-  auth                                 Manage authentication
-  fail                                 Always fails
-  logs  [options]                      Read logs
-  mcp                                  MCP`);
+  api    [options] [endpoint] [filter]  Call the API
+  auth                                  Manage authentication
+  fail                                  Always fails
+  logs   [options]                      Read logs
+  mcp                                   MCP
+  plain                                 A group with an action and no flags
+  users  [options] [user]               Manage users`);
 });
 
 test("a command lists choices, defaults, and aliases", () => {

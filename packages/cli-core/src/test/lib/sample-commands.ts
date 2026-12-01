@@ -54,6 +54,8 @@ export function sampleCommands(calls: ActionCall[] = []) {
         options: {
           yes: option("-y, --yes", "Skip prompts"),
           browser: option("--no-browser", "Print the URL"),
+          sso: option("--sso", "Use SSO"),
+          noSso: option("--no-sso", "Never use SSO"),
         },
         action: record("auth login"),
       }),
@@ -82,6 +84,24 @@ export function sampleCommands(calls: ActionCall[] = []) {
     },
     action: record("api"),
   });
+  const users = command("users", {
+    description: "Manage users",
+    arguments: { user: argument("[user]", "User ID") },
+    options: { app: option("--app <id>", "Application ID") },
+    action: record("users"),
+    subcommands: [
+      command("list", {
+        description: "List users",
+        options: { limit: option("--limit <n>", "Page size") },
+        action: record("users list"),
+      }),
+    ],
+  });
+  const plain = command("plain", {
+    description: "A group with an action and no flags",
+    action: record("plain"),
+    subcommands: [command("sub", { description: "Sub", action: record("plain sub") })],
+  });
   const failing = command("fail", {
     description: "Always fails",
     action: () => {
@@ -95,6 +115,6 @@ export function sampleCommands(calls: ActionCall[] = []) {
       mode: option("--mode <mode>", "Interaction mode"),
       verbose: option("--verbose", "Show debug output"),
     },
-    subcommands: [logs, auth, mcp, api, failing],
+    subcommands: [logs, auth, mcp, api, users, plain, failing],
   });
 }

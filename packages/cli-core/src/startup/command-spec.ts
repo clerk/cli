@@ -265,7 +265,7 @@ export type ArgumentValue<Syntax extends string> = Syntax extends `[${string}...
       ? string | undefined
       : string;
 
-const ARGUMENT = /^([<[])([a-z][a-z0-9-]*)(\.\.\.)?[>\]]$/i;
+const ARGUMENT = /^([<[])([a-z][a-z0-9|-]*)(\.\.\.)?[>\]]$/i;
 
 /**
  * A positional argument: `<name>` is required, `[name]` optional, and a

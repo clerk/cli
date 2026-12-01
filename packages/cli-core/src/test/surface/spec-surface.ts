@@ -10,6 +10,8 @@ function toOption(spec: OptionSpec): SurfaceOption {
     ...(spec.short ? { short: spec.short } : {}),
     value: spec.value,
     repeatable: spec.repeatable,
+    // effect/cli takes one value per occurrence.
+    variadic: false,
     negate: spec.negate,
     ...(spec.defaultValue !== undefined && !spec.negate ? { defaultValue: spec.defaultValue } : {}),
     ...(spec.choices ? { choices: [...spec.choices] } : {}),
@@ -27,6 +29,7 @@ export function specSurface(spec: CommandSpec, prefix: readonly string[] = []): 
       short: "-v",
       value: "none",
       repeatable: false,
+      variadic: false,
       negate: false,
       hidden: false,
     });
