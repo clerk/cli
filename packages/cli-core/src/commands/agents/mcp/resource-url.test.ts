@@ -98,7 +98,7 @@ describe("sameResource", () => {
     ["https://mcp.example.com/mcp", "https://mcp.example.com:0443/mcp", false],
     ["https://mcp.example.com/mcp?a=1", "https://mcp.example.com/mcp", false],
     ["http://mcp.example.com/mcp", "http://mcp.example.com/mcp", false],
-  ])("%s and %s: %p", (a, b, expected) => {
+  ])("%s and %s: %j", (a, b, expected) => {
     expect(sameResource(a, b)).toBe(expected);
   });
 });

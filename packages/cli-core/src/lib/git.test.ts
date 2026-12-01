@@ -101,7 +101,7 @@ describe("Git.ensureGitignoreEntry", () => {
     "/.clerk/  ",
     "/.clerk/\r",
     "/.clerk/ \r",
-  ])("leaves .gitignore unchanged when %p is already listed", (existing) =>
+  ])("leaves .gitignore unchanged when %j is already listed", (existing) =>
     Effect.gen(function* () {
       const before = `node_modules\n# clerk configuration (can include secrets)\n${existing}\n`;
       const { files } = yield* run(ensure, notARepo, { files: { [GITIGNORE]: before } });

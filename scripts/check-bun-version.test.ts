@@ -10,7 +10,7 @@ describe("checkBunVersion", () => {
     ["1.3.12", ">=1.3.13", false],
     ["1.3.11", ">=1.3.13", false],
     ["1.2.0", ">=1.3.13", false],
-  ])("version %s against %s -> ok=%p", (current, range, ok) => {
+  ])("version %s against %s -> ok=%j", (current, range, ok) => {
     expect(checkBunVersion(current, range).ok).toBe(ok);
   });
 

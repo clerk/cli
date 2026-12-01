@@ -123,7 +123,7 @@ describe.each(["bash", "zsh"])("shellQuote in %s", (shell) => {
       "/Users/dev/clerk tools/clerk",
       "/Users/o'brien/clerk",
       "/tmp/$HOME/`date`/*/clerk",
-    ])("keeps %p intact", async (word) => {
+    ])("keeps %j intact", async (word) => {
     const args = shell === "zsh" ? [bare.command, "-f", "-c"] : [bare.command, "-c"];
     const proc = Bun.spawn([...args, `printf '%s' ${shellQuote(word)}`], {
       env: { PATH: bare.PATH },

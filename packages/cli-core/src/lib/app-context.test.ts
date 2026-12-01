@@ -316,7 +316,7 @@ describe("resolveInstanceId", () => {
     ["prod", { id: "ins_prod", label: "production" }],
     ["production", { id: "ins_prod", label: "production" }],
     ["ins_custom", { id: "ins_custom", label: "ins_custom" }],
-  ] as const)("--instance %p resolves to %p", ([flag, expected]) =>
+  ] as const)("--instance %j resolves to %j", ([flag, expected]) =>
     Effect.gen(function* () {
       expect(yield* Effect.exit(resolveInstanceId(linked, flag))).toStrictEqual(
         Exit.succeed(expected),

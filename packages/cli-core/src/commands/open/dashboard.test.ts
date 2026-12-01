@@ -189,7 +189,7 @@ describe("open dashboard (Effect)", () => {
     it.effect.each([
       ["users", `${DEV_URL}/users`],
       ["platform/api-keys", `${DEV_URL}/platform/api-keys`],
-    ])("--print links known subpath %p to %s without a warning", ([subpath, expected]) =>
+    ])("--print links known subpath %j to %s without a warning", ([subpath, expected]) =>
       Effect.gen(function* () {
         const captured = yield* captureLog;
         yield* open(subpath, { print: true }, { profile: PROFILE });

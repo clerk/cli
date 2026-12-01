@@ -58,7 +58,7 @@ describe("checkFeedbackRateLimit", () => {
     ["different command, same code", "apps list", "not_linked", true],
     ["no command on the new report", null, "not_linked", true],
     ["no code on the new report", "users list", null, true],
-  ])("%s → allowed %p", (_label, command, errorCode, allowed) => {
+  ])("%s → allowed %j", (_label, command, errorCode, allowed) => {
     const recent = [send(NOW, "users list", "not_linked")];
     const verdict = checkFeedbackRateLimit(recent, { command, errorCode });
     expect(verdict.allowed).toBe(allowed);

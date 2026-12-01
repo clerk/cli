@@ -639,7 +639,7 @@ describe("mapAuth0UserToExport", () => {
   it.each([
     ["email_verified", false],
     ["phone_verified", false],
-  ])("keeps %s when it is %p", (field, value) => {
+  ])("keeps %s when it is %j", (field, value) => {
     const mapped = mapAuth0UserToExport(auth0User(0, { [field]: value }));
     expect(mapped[field]).toBe(value);
   });

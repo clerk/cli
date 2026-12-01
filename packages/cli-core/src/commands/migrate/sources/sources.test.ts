@@ -125,7 +125,7 @@ describe("isVerified", () => {
     ["t", true],
     ["f", false],
     ["Yes", true],
-  ])("boolean style: %p -> %p", (value, expected) => {
+  ])("boolean style: %j -> %j", (value, expected) => {
     expect(isVerified(value, "boolean")).toBe(expected);
   });
 
@@ -141,7 +141,7 @@ describe("isVerified", () => {
     ["\\N", false],
     [null, false],
     [undefined, false],
-  ])("timestamp style: %p -> %p", (value, expected) => {
+  ])("timestamp style: %j -> %j", (value, expected) => {
     expect(isVerified(value, "timestamp")).toBe(expected);
   });
 });
@@ -196,7 +196,7 @@ describe("auth0", () => {
     [true, "email", undefined],
     [false, undefined, "a@x.dev"],
     [undefined, undefined, "a@x.dev"],
-  ])("email_verified=%p routes the address correctly", (verified, kept, unverified) => {
+  ])("email_verified=%j routes the address correctly", (verified, kept, unverified) => {
     const user = one("auth0", { ...base, email_verified: verified });
     expect(user?.email).toBe(kept ? "a@x.dev" : undefined);
     expect(user?.unverifiedEmailAddresses).toBe(unverified);
@@ -237,7 +237,7 @@ describe("auth0", () => {
     ["true", true],
     [false, undefined],
     [undefined, undefined],
-  ])("blocked=%p is carried as banned=%p", (blocked, expected) => {
+  ])("blocked=%j is carried as banned=%j", (blocked, expected) => {
     expect(one("auth0", { ...base, blocked })?.banned).toBe(expected as boolean | undefined);
   });
 
@@ -284,7 +284,7 @@ describe("workos", () => {
     [true, "email", undefined],
     [false, undefined, "a@x.dev"],
     [undefined, undefined, "a@x.dev"],
-  ])("email_verified=%p routes the address correctly", (verified, kept, unverified) => {
+  ])("email_verified=%j routes the address correctly", (verified, kept, unverified) => {
     const user = one("workos", { ...base, email_verified: verified });
     expect(user?.email).toBe(kept ? "a@x.dev" : undefined);
     expect(user?.unverifiedEmailAddresses).toBe(unverified);
@@ -340,7 +340,7 @@ describe("authjs", () => {
   it.each([
     ["jane@acme", "jane@acme"],
     ["a@x.dev", undefined],
-  ])("name %p becomes first name %p", (name, firstName) => {
+  ])("name %j becomes first name %j", (name, firstName) => {
     expect(one("authjs", { ...base, name })?.firstName).toBe(firstName);
   });
 
@@ -359,7 +359,7 @@ describe("authjs", () => {
     ["not-a-date"],
     // The epoch as a date string is the same default as `0`.
     ["1970-01-01T00:00:00.000Z"],
-  ])("treats email_verified=%p as unverified", (value) => {
+  ])("treats email_verified=%j as unverified", (value) => {
     const user = one("authjs", { ...base, email_verified: value });
     expect(user?.unverifiedEmailAddresses).toBe("a@x.dev");
   });
@@ -367,7 +367,7 @@ describe("authjs", () => {
   // A SQLite integer column exports as digits, and Postgres or MySQL as a
   // date string: each is a real verification.
   it.each([[1700000000000], ["1700000000000"], ["2024-06-29 20:25:06+00"]])(
-    "treats email_verified=%p as verified",
+    "treats email_verified=%j as verified",
     (value) => {
       const user = one("authjs", { ...base, email_verified: value });
       expect(user?.email).toBe("a@x.dev");
@@ -378,7 +378,7 @@ describe("authjs", () => {
     ["Jane Doe", "Jane", "Doe"],
     ["Mary Jane Watson", "Mary", "Jane Watson"],
     ["  Ada   Lovelace  ", "Ada", "Lovelace"],
-  ])("splits %p into %p / %p", (name, firstName, lastName) => {
+  ])("splits %j into %j / %j", (name, firstName, lastName) => {
     const user = one("authjs", { ...base, name });
     expect(user?.firstName).toBe(firstName);
     expect(user?.lastName).toBe(lastName);
@@ -408,7 +408,7 @@ describe("betterauth", () => {
     [true, "anonymous Better Auth user"],
     [0, undefined],
     [undefined, undefined],
-  ])("isAnonymous=%p sets skipReason %p", (isAnonymous, expected) => {
+  ])("isAnonymous=%j sets skipReason %j", (isAnonymous, expected) => {
     const user = one("betterauth", { ...base, isAnonymous });
     expect(user?.skipReason).toBe(expected);
     expect("isAnonymous" in (user ?? {})).toBe(false);
@@ -497,7 +497,7 @@ describe("betterauth", () => {
     [false, undefined],
     [0, undefined],
     [undefined, undefined],
-  ])("banned=%p is carried through as %p", (banned, expected) => {
+  ])("banned=%j is carried through as %j", (banned, expected) => {
     expect(one("betterauth", { ...base, banned })?.banned).toBe(expected as boolean | undefined);
   });
 
@@ -541,7 +541,7 @@ describe("betterauth", () => {
     ["epoch seconds in the past, as a string", "1577836800", undefined],
     ["epoch milliseconds in the future, as a string", "32472144000000", true],
     ["an unreadable expiry", "soon", true],
-  ])("a ban with %s -> banned %p", (_label, banExpires, expected) => {
+  ])("a ban with %s -> banned %j", (_label, banExpires, expected) => {
     const user = one("betterauth", { ...base, banned: true, banExpires });
     expect(user?.banned).toBe(expected as boolean | undefined);
   });
@@ -567,7 +567,7 @@ describe("firebase", () => {
     ["true", true],
     [false, undefined],
     [undefined, undefined],
-  ])("disabled=%p carries as banned=%p", (disabled, expected) => {
+  ])("disabled=%j carries as banned=%j", (disabled, expected) => {
     expect(one("firebase", { ...base, disabled })?.banned).toBe(expected as boolean | undefined);
   });
   // Without the skip, each would fail validation as missing an identifier,
@@ -689,7 +689,7 @@ describe("firebase", () => {
   it.each([
     ["1704067200000", "2024-01-01T00:00:00.000Z"],
     [1704067200000, "2024-01-01T00:00:00.000Z"],
-  ])("converts the Unix-millisecond createdAt %p", (createdAt, expected) => {
+  ])("converts the Unix-millisecond createdAt %j", (createdAt, expected) => {
     expect(one("firebase", { ...base, createdAt })?.createdAt).toBe(expected);
   });
 
@@ -698,7 +698,7 @@ describe("firebase", () => {
     ["true", true],
     [false, false],
     ["false", false],
-  ])("emailVerified=%p keeps the address primary: %p", (emailVerified, verified) => {
+  ])("emailVerified=%j keeps the address primary: %j", (emailVerified, verified) => {
     const user = one("firebase", { ...base, emailVerified });
     expect(user?.email !== undefined).toBe(verified);
   });
@@ -775,7 +775,7 @@ describe("supabase", () => {
     ["$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy", "bcrypt"],
     ["$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNo", "argon2id"],
     ["$argon2i$v=19$m=4096,t=3,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNo", "argon2i"],
-  ])("detects the hasher for %p", (encrypted_password, hasher) => {
+  ])("detects the hasher for %j", (encrypted_password, hasher) => {
     const user = one("supabase", { ...base, encrypted_password });
     expect(user?.passwordHasher).toBe(hasher);
     expect(user?.password).toBe(encrypted_password);
@@ -787,7 +787,7 @@ describe("supabase", () => {
     ["$2a$10$hash"],
     ["$2a$31$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"],
     ["$2a$03$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"],
-  ])("drops a malformed bcrypt hash (%p), and imports the user", (encrypted_password) => {
+  ])("drops a malformed bcrypt hash (%j), and imports the user", (encrypted_password) => {
     const user = one("supabase", { ...base, encrypted_password });
     expect(user?.password).toBeUndefined();
     expect(user?.passwordDropped).toBe(true);
@@ -807,7 +807,7 @@ describe("supabase", () => {
 
   // Supabase's anonymous sign-in leaves no email or phone; without the skip,
   // each would fail validation as missing an identifier.
-  it.each([[true], ["true"]])("skips an anonymous user (is_anonymous %p)", (is_anonymous) => {
+  it.each([[true], ["true"]])("skips an anonymous user (is_anonymous %j)", (is_anonymous) => {
     const result = transformUsers([{ id: "anon", is_anonymous }], "supabase");
     expect(result.validationFailed).toBe(0);
     expect(result.transformedData[0]?.skipReason).toBe(
@@ -819,7 +819,7 @@ describe("supabase", () => {
   it.each([
     ["14165550123", "+14165550123"],
     ["+14165550123", "+14165550123"],
-  ])("phone %p imports as %p", (phone, expected) => {
+  ])("phone %j imports as %j", (phone, expected) => {
     const user = one("supabase", { ...base, phone, phone_confirmed_at: "2024-06-29 20:25:06+00" });
     expect(user?.phone).toBe(expected);
   });
@@ -835,7 +835,7 @@ describe("supabase", () => {
     ["2999-01-01 00:00:00+00", true],
     ["2020-01-01 00:00:00+00", undefined],
     [undefined, undefined],
-  ])("banned_until=%p carries as banned=%p", (bannedUntil, expected) => {
+  ])("banned_until=%j carries as banned=%j", (bannedUntil, expected) => {
     const user = one("supabase", { ...base, banned_until: bannedUntil });
     expect(user?.banned).toBe(expected as boolean | undefined);
     expect("bannedUntil" in (user ?? {})).toBe(false);
@@ -886,7 +886,7 @@ describe("supabase", () => {
     ["2024-06-29 20:25:06+00", true],
     [null, false],
     ["", false],
-  ])("email_confirmed_at=%p means verified: %p", (confirmedAt, verified) => {
+  ])("email_confirmed_at=%j means verified: %j", (confirmedAt, verified) => {
     const user = one("supabase", { ...base, email_confirmed_at: confirmedAt });
     expect(user?.email !== undefined).toBe(verified);
   });
@@ -937,7 +937,7 @@ describe("supabase", () => {
   it.each([
     ["ada#0", "ada"],
     ["ada#1234", "ada"],
-  ])("strips the Discord discriminator from %p", (displayName, expected) => {
+  ])("strips the Discord discriminator from %j", (displayName, expected) => {
     const user = one("supabase", { ...base, raw_user_meta_data: { display_name: displayName } });
     expect(user?.firstName).toBe(expected);
   });
@@ -956,7 +956,7 @@ describe("clerk", () => {
     ["\t@ada", "@ada"],
     ["\t＋Ada", "＋Ada"],
     ["\tAda", "\tAda"],
-  ])("first name %p imports as %p", (firstName, expected) => {
+  ])("first name %j imports as %j", (firstName, expected) => {
     expect(
       one("clerk", { id: "u1", primary_email_address: "a@x.dev", first_name: firstName })
         ?.firstName,
@@ -1062,7 +1062,7 @@ describe("auth0 social providers", () => {
     ["samlp|acme|1", []],
     ["email|1", []],
     ["plain-id", []],
-  ])("%s signs in with %p", (userId, expected) => {
+  ])("%s signs in with %j", (userId, expected) => {
     expect(getSource("auth0").socialProviders?.({ userId } as User)).toEqual(expected);
   });
 });

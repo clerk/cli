@@ -50,7 +50,7 @@ describe("resolveUserLimit", () => {
     ["0", { limit: 100, source: "default" }],
     ["-5", { limit: 100, source: "default" }],
     ["lots", { limit: 100, source: "default" }],
-  ] as const)("CLERK_MIGRATE_DEV_USER_LIMIT=%p gives %o", (value, expected) => {
+  ] as const)("CLERK_MIGRATE_DEV_USER_LIMIT=%j gives %o", (value, expected) => {
     expect(resolveUserLimit(undefined, "dev", { CLERK_MIGRATE_DEV_USER_LIMIT: value })).toEqual(
       expected,
     );

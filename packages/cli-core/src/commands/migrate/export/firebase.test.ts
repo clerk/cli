@@ -839,7 +839,7 @@ describe("exportFirebase", () => {
         '{"type":"service_account"}',
         'The pasted key is not a usable service account key: "project_id" is missing',
       ],
-    ])("rejects %p as it is typed", ([value, message]) =>
+    ])("rejects %j as it is typed", ([value, message]) =>
       Effect.gen(function* () {
         yield* captureLog;
         const { validate } = yield* ask("./nope.json");

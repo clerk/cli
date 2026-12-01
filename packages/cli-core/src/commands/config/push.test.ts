@@ -574,7 +574,7 @@ describe("config patch/put (Effect)", () => {
     // Only the exact `<key>` under `key` is the report's: anything else may be
     // a real credential.
     it.effect.each(["<fake-client-secret>", "x<client_secret>", "<client_id>"])(
-      "saves a client_secret of %p",
+      "saves a client_secret of %j",
       (clientSecret) =>
         Effect.gen(function* () {
           yield* output;

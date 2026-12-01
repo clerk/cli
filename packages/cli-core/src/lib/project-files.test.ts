@@ -42,7 +42,7 @@ describe("ProjectFiles", () => {
       ["Expo", ["expo", "react"]],
       ["Express", ["express"]],
       ["Fastify", ["fastify"]],
-    ])("detects %s from %p", ([name, deps]) =>
+    ])("detects %s from %j", ([name, deps]) =>
       Effect.gen(function* () {
         expect(yield* detect({ "package.json": withDeps("dependencies", deps) })).toBe(name);
       }),

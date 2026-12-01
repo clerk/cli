@@ -75,7 +75,7 @@ describe("parseLogLookup", () => {
     ["sia_2xYzAbC123", "sign_in"],
     ["sua_2xYzAbC123", "sign_up"],
     ["  sia_abc  ", "sign_in"],
-  ])("reads %p as a %s group", (raw, groupType) => {
+  ])("reads %j as a %s group", (raw, groupType) => {
     expect(lookup(raw)).toEqual(Exit.succeed({ kind: "group", id: raw.trim(), groupType }));
   });
 
@@ -86,7 +86,7 @@ describe("parseLogLookup", () => {
   });
 
   it.each([["sia_"], ["sua_"], ["sia_abc/def"], ["user_123"], ["sess_123"], ["hello"], ["1"]])(
-    "rejects %p as a usage error listing the accepted forms",
+    "rejects %j as a usage error listing the accepted forms",
     (raw) => {
       expect(messageOf(lookup(raw))).toBe(
         `Invalid ID "${raw}". Pass the ID of a log group: a sign-in ID (sia_…) or a sign-up ID (sua_…).`,
@@ -94,7 +94,7 @@ describe("parseLogLookup", () => {
     },
   );
 
-  it.each([[undefined], [""], ["   "]])("asks for an ID when given %p", (raw) => {
+  it.each([[undefined], [""], ["   "]])("asks for an ID when given %j", (raw) => {
     const exit = lookup(raw);
     expect(failureOf(exit)).toBeInstanceOf(UsageError);
     const failure = asCliFailure(reportedFailureOf(exit));

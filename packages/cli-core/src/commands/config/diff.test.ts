@@ -177,7 +177,7 @@ describe("writeOutcome", () => {
       "Done — instance, restrictions answered with no body, so those groups couldn't be confirmed",
     ],
   ] as Array<[Array<"instance" | "restrictions">, string]>)(
-    "names unverifiable groups %p in the success line",
+    "names unverifiable groups %j in the success line",
     (groups, success) => {
       expect(
         writeOutcome({ verifiedFields: [], droppedFields: [], unverifiableGroups: groups }, "Done"),

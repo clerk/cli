@@ -75,7 +75,7 @@ describe("Environment", () => {
   );
 
   it.effect.each([...OAUTH_OVERRIDES])(
-    "%s overrides the profile's OAuth %s (%p)",
+    "%s overrides the profile's OAuth %s (%j)",
     ([variable, field, value]) =>
       Effect.gen(function* () {
         expect((yield* resolve({ [variable]: value })).oauth[field]).toBe(value);
@@ -166,7 +166,7 @@ describe("Environment dashboard links", () => {
       "https://dashboard.clerk.test/apps/app_abc/instances/ins_xyz/platform/api-keys",
     ],
     ["", "https://dashboard.clerk.test/apps/app_abc/instances/ins_xyz"],
-  ])("subpath %p links to %s", ([subpath, expected]) =>
+  ])("subpath %j links to %s", ([subpath, expected]) =>
     Effect.gen(function* () {
       expect((yield* resolve(DASHBOARD)).dashboardInstanceUrl("app_abc", "ins_xyz", subpath)).toBe(
         expected,
