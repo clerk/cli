@@ -18,6 +18,8 @@ import {
 useIntegrationTestHarness();
 
 const SERVER_URL = "https://mcp.example.com/mcp";
+const AGENT_MCP = ["--mode", "agent", "agents", "mcp"];
+const HUMAN_MCP = ["--mode", "human", "agents", "mcp"];
 
 const OFF_SETTINGS = {
   aud_claim_enabled: false,
@@ -89,6 +91,16 @@ function sent(method: string, path: string) {
   return http.requests.filter((r) => r.method === method && new URL(r.url).pathname.endsWith(path));
 }
 
+/** The requests that would change something on Clerk. */
+function writes() {
+  return http.requests.filter((r) => r.method !== "GET");
+}
+
+/** The requests sent to the MCP server itself. */
+function serverRequests() {
+  return http.requests.filter((r) => new URL(r.url).host === "mcp.example.com");
+}
+
 beforeEach(async () => {
   settings = { ...OFF_SETTINGS };
   resources = [];
@@ -103,7 +115,7 @@ beforeEach(async () => {
 });
 
 test("configure registers the first server after enabling the two instance settings", async () => {
-  const { stdout } = await clerk("--mode", "agent", "agents", "mcp", "configure", SERVER_URL);
+  const { stdout } = await clerk(...AGENT_MCP, "configure", SERVER_URL);
 
   const patches = sent("PATCH", "/instances/ins_dev/oauth_application_settings");
   expect(patches).toHaveLength(1);
@@ -144,7 +156,7 @@ test("configure leaves instance settings alone for a second server", async () =>
     }),
   ];
 
-  const { stdout } = await clerk("--mode", "agent", "agents", "mcp", "configure", SERVER_URL);
+  const { stdout } = await clerk(...AGENT_MCP, "configure", SERVER_URL);
 
   expect(sent("PATCH", "/oauth_application_settings")).toHaveLength(0);
   expect(sent("POST", "/oauth_resources")).toHaveLength(1);
@@ -167,7 +179,7 @@ test("configure counts a legacy Dashboard registration as an existing server", a
     }),
   ];
 
-  const { stdout } = await clerk("--mode", "agent", "agents", "mcp", "configure", SERVER_URL);
+  const { stdout } = await clerk(...AGENT_MCP, "configure", SERVER_URL);
 
   expect(sent("PATCH", "/oauth_application_settings")).toHaveLength(0);
   expect(sent("POST", "/oauth_resources")).toHaveLength(1);
@@ -180,7 +192,7 @@ test("configure counts a legacy Dashboard registration as an existing server", a
 test("configure turns on only the first-server switches that are off", async () => {
   settings = { ...OFF_SETTINGS, aud_claim_enabled: true };
 
-  await clerk("--mode", "agent", "agents", "mcp", "configure", SERVER_URL);
+  await clerk(...AGENT_MCP, "configure", SERVER_URL);
 
   const patches = sent("PATCH", "/oauth_application_settings");
   expect(patches.map((p) => JSON.parse(p.body!))).toEqual([
@@ -191,9 +203,9 @@ test("configure turns on only the first-server switches that are off", async () 
 test("configure changes nothing when the URL is already a registered MCP server", async () => {
   resources = [resource({ id: "oauthres_mcp", uri: "https://MCP.example.com:443/mcp" })];
 
-  const { stdout } = await clerk("--mode", "agent", "agents", "mcp", "configure", SERVER_URL);
+  const { stdout } = await clerk(...AGENT_MCP, "configure", SERVER_URL);
 
-  expect(http.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+  expect(writes()).toHaveLength(0);
   const result = JSON.parse(stdout);
   expect(result.configuration.status).toBe("unchanged");
   expect(result.mcp_server.id).toBe("oauthres_mcp");
@@ -202,7 +214,7 @@ test("configure changes nothing when the URL is already a registered MCP server"
 test("configure marks a legacy Dashboard registration of the URL as an MCP server", async () => {
   resources = [resource({ id: "oauthres_legacy", uri: SERVER_URL, mcp_server: false })];
 
-  const { stdout } = await clerk("--mode", "agent", "agents", "mcp", "configure", SERVER_URL);
+  const { stdout } = await clerk(...AGENT_MCP, "configure", SERVER_URL);
 
   const marks = sent("PATCH", "/oauth_resources/oauthres_legacy");
   expect(marks.map((m) => JSON.parse(m.body!))).toEqual([{ mcp_server: true }]);
@@ -223,11 +235,11 @@ test("configure refuses a URL another OAuth resource holds, before any write", a
     }),
   ];
 
-  const result = await clerk.raw("--mode", "agent", "agents", "mcp", "configure", SERVER_URL);
+  const result = await clerk.raw(...AGENT_MCP, "configure", SERVER_URL);
 
   expect(result.exitCode).toBe(1);
   expect(JSON.parse(result.stderr).error.code).toBe("oauth_resource_conflict");
-  expect(http.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+  expect(writes()).toHaveLength(0);
 });
 
 test.each([
@@ -236,7 +248,7 @@ test.each([
   { url: "https://user:pass@mcp.example.com/mcp", problem: "must not contain credentials" },
   { url: "mcp.example.com", problem: "must be an absolute URL" },
 ])("configure rejects $url without a request", async ({ url, problem }) => {
-  const result = await clerk.raw("--mode", "agent", "agents", "mcp", "configure", url);
+  const result = await clerk.raw(...AGENT_MCP, "configure", url);
 
   expect(result.exitCode).toBe(2);
   expect(JSON.parse(result.stderr).error.message).toContain(problem);
@@ -255,10 +267,7 @@ test.each([
   });
 
   const { stdout } = await clerk(
-    "--mode",
-    "agent",
-    "agents",
-    "mcp",
+    ...AGENT_MCP,
     "configure",
     SERVER_URL,
     "--app",
@@ -272,17 +281,14 @@ test.each([
 });
 
 test("configure --instance prod targets the linked production instance", async () => {
-  await clerk("--mode", "agent", "agents", "mcp", "configure", SERVER_URL, "--instance", "prod");
+  await clerk(...AGENT_MCP, "configure", SERVER_URL, "--instance", "prod");
 
   expect(sent("POST", "/instances/ins_prod/oauth_resources")).toHaveLength(1);
 });
 
 test("configure refuses an instance the application does not have", async () => {
   const result = await clerk.raw(
-    "--mode",
-    "agent",
-    "agents",
-    "mcp",
+    ...AGENT_MCP,
     "configure",
     SERVER_URL,
     "--app",
@@ -293,7 +299,7 @@ test("configure refuses an instance the application does not have", async () => 
 
   expect(result.exitCode).toBe(1);
   expect(JSON.parse(result.stderr).error.code).toBe("instance_not_found");
-  expect(http.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+  expect(writes()).toHaveLength(0);
 });
 
 test("configure explains a legacy OAuth provider", async () => {
@@ -303,7 +309,7 @@ test("configure explains a legacy OAuth provider", async () => {
       : json({ errors: [{ message: "not enabled", code: "feature_not_enabled" }] }, 403),
   );
 
-  const result = await clerk.raw("--mode", "agent", "agents", "mcp", "configure", SERVER_URL);
+  const result = await clerk.raw(...AGENT_MCP, "configure", SERVER_URL);
 
   expect(result.exitCode).toBe(1);
   const error = JSON.parse(result.stderr).error;
@@ -324,14 +330,14 @@ test("configure reads every page of OAuth resources before deciding", async () =
   );
   resources.push(resource({ id: "oauthres_mcp", uri: SERVER_URL }));
 
-  const { stdout } = await clerk("--mode", "agent", "agents", "mcp", "configure", SERVER_URL);
+  const { stdout } = await clerk(...AGENT_MCP, "configure", SERVER_URL);
 
   const offsets = sent("GET", "/instances/ins_dev/oauth_resources").map((r) =>
     new URL(r.url).searchParams.get("offset"),
   );
   expect(offsets).toEqual(["0", "100"]);
   expect(JSON.parse(stdout).configuration.status).toBe("unchanged");
-  expect(http.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+  expect(writes()).toHaveLength(0);
 });
 
 test("configure is not stopped by a registered URI the URL parser refuses", async () => {
@@ -344,7 +350,7 @@ test("configure is not stopped by a registered URI the URL parser refuses", asyn
     }),
   ];
 
-  const { stdout } = await clerk("--mode", "agent", "agents", "mcp", "configure", SERVER_URL);
+  const { stdout } = await clerk(...AGENT_MCP, "configure", SERVER_URL);
 
   expect(JSON.parse(stdout).configuration.status).toBe("created");
 });
@@ -362,7 +368,7 @@ describe("configure when the registration fails after the settings were saved", 
   test("says the instance settings were already turned on", async () => {
     failWrites("POST", /\/oauth_resources$/);
 
-    const result = await clerk.raw("--mode", "agent", "agents", "mcp", "configure", SERVER_URL);
+    const result = await clerk.raw(...AGENT_MCP, "configure", SERVER_URL);
 
     expect(result.exitCode).toBe(1);
     expect(settings).toMatchObject({
@@ -380,7 +386,7 @@ describe("configure when the registration fails after the settings were saved", 
     resources = [resource({ id: "oauthres_legacy", uri: SERVER_URL, mcp_server: false })];
     failWrites("PATCH", /\/oauth_resources\/oauthres_legacy$/);
 
-    const result = await clerk.raw("--mode", "agent", "agents", "mcp", "configure", SERVER_URL);
+    const result = await clerk.raw(...AGENT_MCP, "configure", SERVER_URL);
 
     expect(result.exitCode).toBe(1);
     expect(JSON.parse(result.stderr).error.message).toContain(
@@ -392,7 +398,7 @@ describe("configure when the registration fails after the settings were saved", 
     resources = [resource({ id: "oauthres_other", uri: "https://other.example.com/mcp" })];
     failWrites("POST", /\/oauth_resources$/);
 
-    const result = await clerk.raw("--mode", "agent", "agents", "mcp", "configure", SERVER_URL);
+    const result = await clerk.raw(...AGENT_MCP, "configure", SERVER_URL);
 
     expect(result.exitCode).toBe(1);
     expect(sent("PATCH", "/oauth_application_settings")).toHaveLength(0);
@@ -403,17 +409,9 @@ describe("configure when the registration fails after the settings were saved", 
 
 describe("configure --dry-run", () => {
   test("reports what it would change and writes nothing", async () => {
-    const { stdout } = await clerk(
-      "--mode",
-      "agent",
-      "agents",
-      "mcp",
-      "configure",
-      SERVER_URL,
-      "--dry-run",
-    );
+    const { stdout } = await clerk(...AGENT_MCP, "configure", SERVER_URL, "--dry-run");
 
-    expect(http.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+    expect(writes()).toHaveLength(0);
     const result = JSON.parse(stdout);
     expect(result).toMatchObject({
       dry_run: true,
@@ -432,17 +430,9 @@ describe("configure --dry-run", () => {
   test("names the legacy registration it would mark", async () => {
     resources = [resource({ id: "oauthres_legacy", uri: SERVER_URL, mcp_server: false })];
 
-    const { stdout } = await clerk(
-      "--mode",
-      "agent",
-      "agents",
-      "mcp",
-      "configure",
-      SERVER_URL,
-      "--dry-run",
-    );
+    const { stdout } = await clerk(...AGENT_MCP, "configure", SERVER_URL, "--dry-run");
 
-    expect(http.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+    expect(writes()).toHaveLength(0);
     expect(JSON.parse(stdout)).toMatchObject({
       dry_run: true,
       mcp_server: { id: "oauthres_legacy", uri: SERVER_URL },
@@ -455,33 +445,17 @@ describe("configure --dry-run", () => {
       resource({ id: "oauthres_api", uri: SERVER_URL, name: "My API", mcp_server: false }),
     ];
 
-    const result = await clerk.raw(
-      "--mode",
-      "agent",
-      "agents",
-      "mcp",
-      "configure",
-      SERVER_URL,
-      "--dry-run",
-    );
+    const result = await clerk.raw(...AGENT_MCP, "configure", SERVER_URL, "--dry-run");
 
     expect(result.exitCode).toBe(1);
     expect(JSON.parse(result.stderr).error.code).toBe("oauth_resource_conflict");
   });
 
   test("in human mode warns about the instance-wide settings without prompting", async () => {
-    const result = await clerk.raw(
-      "--mode",
-      "human",
-      "agents",
-      "mcp",
-      "configure",
-      SERVER_URL,
-      "--dry-run",
-    );
+    const result = await clerk.raw(...HUMAN_MCP, "configure", SERVER_URL, "--dry-run");
 
     expect(result.exitCode).toBe(0);
-    expect(http.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+    expect(writes()).toHaveLength(0);
     expect(result.stderr).toContain(
       "This turns on client_id_metadata_documents_advertised, aud_claim_enabled for every OAuth client on",
     );
@@ -496,23 +470,15 @@ describe("configure confirmation", () => {
   test("asks before turning on instance-wide settings and writes nothing when declined", async () => {
     mockPrompts.confirm(false);
 
-    const result = await clerk.raw("--mode", "human", "agents", "mcp", "configure", SERVER_URL);
+    const result = await clerk.raw(...HUMAN_MCP, "configure", SERVER_URL);
 
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toContain("for every OAuth client on");
-    expect(http.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
+    expect(writes()).toHaveLength(0);
   });
 
   test("--yes skips the prompt but still warns", async () => {
-    const result = await clerk.raw(
-      "--mode",
-      "human",
-      "agents",
-      "mcp",
-      "configure",
-      SERVER_URL,
-      "--yes",
-    );
+    const result = await clerk.raw(...HUMAN_MCP, "configure", SERVER_URL, "--yes");
 
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toContain("for every OAuth client on");
@@ -523,7 +489,7 @@ describe("configure confirmation", () => {
   test("does not ask when no instance setting changes", async () => {
     resources = [resource({ id: "oauthres_other", uri: "https://other.example.com/mcp" })];
 
-    const result = await clerk.raw("--mode", "human", "agents", "mcp", "configure", SERVER_URL);
+    const result = await clerk.raw(...HUMAN_MCP, "configure", SERVER_URL);
 
     expect(result.exitCode).toBe(0);
     expect(result.stderr).not.toContain("for every OAuth client on");
@@ -534,7 +500,7 @@ describe("configure confirmation", () => {
 test("configure in human mode reports the registration on stderr", async () => {
   mockPrompts.confirm(true);
 
-  const result = await clerk.raw("--mode", "human", "agents", "mcp", "configure", SERVER_URL);
+  const result = await clerk.raw(...HUMAN_MCP, "configure", SERVER_URL);
 
   expect(result.exitCode).toBe(0);
   expect(result.stdout).toBe("");
@@ -546,16 +512,7 @@ test("configure in human mode reports the registration on stderr", async () => {
 });
 
 test("configure --json prints JSON in human mode", async () => {
-  const { stdout } = await clerk(
-    "--mode",
-    "human",
-    "agents",
-    "mcp",
-    "configure",
-    SERVER_URL,
-    "--json",
-    "--yes",
-  );
+  const { stdout } = await clerk(...HUMAN_MCP, "configure", SERVER_URL, "--json", "--yes");
 
   expect(JSON.parse(stdout).configuration.status).toBe("created");
 });
@@ -572,7 +529,7 @@ test("configure reports the issuer from the instance's publishable key", async (
     new URL(url).pathname === "/v1/platform/applications/app_1" ? json(app) : plapi(url, init),
   );
 
-  const { stdout } = await clerk("--mode", "agent", "agents", "mcp", "configure", SERVER_URL);
+  const { stdout } = await clerk(...AGENT_MCP, "configure", SERVER_URL);
 
   expect(JSON.parse(stdout).authorization_server).toEqual({
     issuer: "https://clerk.example.com",
@@ -590,6 +547,14 @@ describe("check", () => {
     return Object.fromEntries(
       JSON.parse(stdout).checks.map((c: { name: string; status: string }) => [c.name, c.status]),
     );
+  }
+
+  function findCheck(output: { checks: Array<{ name: string }> }, name: string) {
+    return output.checks.find((c) => c.name === name) as {
+      name: string;
+      status: string;
+      message: string;
+    };
   }
 
   beforeEach(() => {
@@ -610,7 +575,7 @@ describe("check", () => {
   });
 
   test("check passes every check for a configured server and sends no MCP request", async () => {
-    const { stdout } = await clerk("--mode", "agent", "agents", "mcp", "check", SERVER_URL);
+    const { stdout } = await clerk(...AGENT_MCP, "check", SERVER_URL);
 
     expect(statuses(stdout)).toEqual({
       resource_registered: "pass",
@@ -625,9 +590,8 @@ describe("check", () => {
       passed: true,
       mcp_server: { id: "oauthres_mcp", uri: SERVER_URL },
     });
-    expect(http.requests.filter((r) => r.method !== "GET")).toHaveLength(0);
-    const toServer = http.requests.filter((r) => new URL(r.url).host === "mcp.example.com");
-    expect(toServer.map((r) => r.url)).toEqual([METADATA_URL]);
+    expect(writes()).toHaveLength(0);
+    expect(serverRequests().map((r) => r.url)).toEqual([METADATA_URL]);
   });
 
   test.each([
@@ -644,7 +608,7 @@ describe("check", () => {
   ])("check fails $failed when $setting is off", async ({ saved, failed }) => {
     settings = { ...settings, ...saved };
 
-    const result = await clerk.raw("--mode", "agent", "agents", "mcp", "check", SERVER_URL);
+    const result = await clerk.raw(...AGENT_MCP, "check", SERVER_URL);
 
     expect(result.exitCode).toBe(1);
     expect(JSON.parse(result.stderr).error.code).toBe("mcp_check_failed");
@@ -657,12 +621,10 @@ describe("check", () => {
   test("check reports client_registration as failed with CIMD and DCR both off", async () => {
     settings = { ...settings, client_id_metadata_documents_advertised: false };
 
-    const result = await clerk.raw("--mode", "agent", "agents", "mcp", "check", SERVER_URL);
+    const result = await clerk.raw(...AGENT_MCP, "check", SERVER_URL);
 
     const output = JSON.parse(result.stdout);
-    const registration = output.checks.find(
-      (c: { name: string }) => c.name === "client_registration",
-    );
+    const registration = findCheck(output, "client_registration");
     expect(registration.message).toContain("client ID metadata documents");
     expect(registration.message).toContain("dynamic client registration");
     // The blockers key stays the setting name, as the connector reports it.
@@ -678,7 +640,7 @@ describe("check", () => {
       dynamic_oauth_client_registration: true,
     };
 
-    const { stdout } = await clerk("--mode", "agent", "agents", "mcp", "check", SERVER_URL);
+    const { stdout } = await clerk(...AGENT_MCP, "check", SERVER_URL);
 
     expect(statuses(stdout).client_registration).toBe("pass");
   });
@@ -686,14 +648,12 @@ describe("check", () => {
   test("check fails registration for a legacy Dashboard registration and says to run configure", async () => {
     resources = [resource({ id: "oauthres_legacy", uri: SERVER_URL, mcp_server: false })];
 
-    const result = await clerk.raw("--mode", "agent", "agents", "mcp", "check", SERVER_URL);
+    const result = await clerk.raw(...AGENT_MCP, "check", SERVER_URL);
 
     expect(result.exitCode).toBe(1);
     const output = JSON.parse(result.stdout);
     expect(output.configuration.status).toBe("migration_required");
-    const registered = output.checks.find(
-      (c: { name: string }) => c.name === "resource_registered",
-    );
+    const registered = findCheck(output, "resource_registered");
     expect(registered.status).toBe("fail");
     expect(registered.message).toContain(`clerk agents mcp configure ${SERVER_URL}`);
     expect(output.mcp_server).toBeNull();
@@ -721,7 +681,7 @@ describe("check", () => {
     async ({ registered, servers }) => {
       resources = servers();
 
-      const result = await clerk.raw("--mode", "agent", "agents", "mcp", "check", SERVER_URL);
+      const result = await clerk.raw(...AGENT_MCP, "check", SERVER_URL);
 
       expect(result.exitCode).toBe(1);
       expect(result.stdout).toBe("");
@@ -730,9 +690,7 @@ describe("check", () => {
       expect(error.message).toBe(
         `${SERVER_URL} is not a registered MCP server URL on this instance. Registered: ${registered}.`,
       );
-      expect(http.requests.filter((r) => new URL(r.url).host === "mcp.example.com")).toHaveLength(
-        0,
-      );
+      expect(serverRequests()).toHaveLength(0);
     },
   );
 
@@ -773,13 +731,11 @@ describe("check", () => {
   ])("check fails protected_resource_metadata on $problem", async ({ serve, message }) => {
     metadata = serve;
 
-    const result = await clerk.raw("--mode", "agent", "agents", "mcp", "check", SERVER_URL);
+    const result = await clerk.raw(...AGENT_MCP, "check", SERVER_URL);
 
     expect(result.exitCode).toBe(1);
     const output = JSON.parse(result.stdout);
-    const probe = output.checks.find(
-      (c: { name: string }) => c.name === "protected_resource_metadata",
-    );
+    const probe = findCheck(output, "protected_resource_metadata");
     expect(probe.status).toBe("fail");
     expect(probe.message).toContain(message);
     expect(statuses(result.stdout).resource_registered).toBe("pass");
@@ -788,22 +744,20 @@ describe("check", () => {
   test("check fails protected_resource_metadata when the issuer can't be determined", async () => {
     application = MOCK_APP;
 
-    const result = await clerk.raw("--mode", "agent", "agents", "mcp", "check", SERVER_URL);
+    const result = await clerk.raw(...AGENT_MCP, "check", SERVER_URL);
 
     expect(result.exitCode).toBe(1);
-    const probe = JSON.parse(result.stdout).checks.find(
-      (c: { name: string }) => c.name === "protected_resource_metadata",
-    );
+    const probe = findCheck(JSON.parse(result.stdout), "protected_resource_metadata");
     expect(probe).toEqual({
       name: "protected_resource_metadata",
       status: "fail",
       message: "This instance's issuer could not be determined.",
     });
-    expect(http.requests.filter((r) => new URL(r.url).host === "mcp.example.com")).toHaveLength(0);
+    expect(serverRequests()).toHaveLength(0);
   });
 
   test("check without a URL checks the instance's only MCP server", async () => {
-    const { stdout } = await clerk("--mode", "agent", "agents", "mcp", "check");
+    const { stdout } = await clerk(...AGENT_MCP, "check");
 
     expect(JSON.parse(stdout)).toMatchObject({ resource_url: SERVER_URL, passed: true });
   });
@@ -820,46 +774,35 @@ describe("check", () => {
       }),
     ];
 
-    const result = await clerk.raw("--mode", "agent", "agents", "mcp", "check");
+    const result = await clerk.raw(...AGENT_MCP, "check");
 
     expect(result.exitCode).toBe(1);
     const output = JSON.parse(result.stdout);
     expect(output.configuration.status).toBe("migration_required");
     expect(output.resource_url).toBeNull();
-    const registered = output.checks.find(
-      (c: { name: string }) => c.name === "resource_registered",
-    );
+    const registered = findCheck(output, "resource_registered");
     expect(registered.status).toBe("fail");
     expect(registered.message).not.toContain("No MCP server is registered");
     expect(registered.message).toContain(`${SERVER_URL}, ${OTHER_URL}`);
     expect(registered.message).toContain("clerk agents mcp configure <url>");
-    const probe = output.checks.find(
-      (c: { name: string }) => c.name === "protected_resource_metadata",
-    );
+    const probe = findCheck(output, "protected_resource_metadata");
     expect(probe.status).toBe("fail");
     expect(probe.message).not.toContain("No MCP server URL");
     expect(output.next_steps.join(" ")).toContain(`${SERVER_URL}, ${OTHER_URL}`);
-    expect(http.requests.filter((r) => new URL(r.url).host === "mcp.example.com")).toHaveLength(0);
+    expect(serverRequests()).toHaveLength(0);
   });
 
   test("check without a URL refuses when several MCP servers are registered", async () => {
     resources.push(resource({ id: "oauthres_other", uri: "https://other.example.com/mcp" }));
 
-    const result = await clerk.raw("--mode", "agent", "agents", "mcp", "check");
+    const result = await clerk.raw(...AGENT_MCP, "check");
 
     expect(result.exitCode).toBe(2);
     expect(JSON.parse(result.stderr).error.message).toContain("https://other.example.com/mcp");
   });
 
   test("check rejects an invalid URL without a request", async () => {
-    const result = await clerk.raw(
-      "--mode",
-      "agent",
-      "agents",
-      "mcp",
-      "check",
-      "http://mcp.example.com/mcp",
-    );
+    const result = await clerk.raw(...AGENT_MCP, "check", "http://mcp.example.com/mcp");
 
     expect(result.exitCode).toBe(2);
     expect(http.requests).toHaveLength(0);
@@ -876,10 +819,7 @@ describe("check", () => {
     });
 
     const { stdout } = await clerk(
-      "--mode",
-      "agent",
-      "agents",
-      "mcp",
+      ...AGENT_MCP,
       "check",
       SERVER_URL,
       "--app",
@@ -903,7 +843,7 @@ describe("check", () => {
       }),
     );
 
-    const { stdout } = await clerk("--mode", "agent", "agents", "mcp", "check", SERVER_URL);
+    const { stdout } = await clerk(...AGENT_MCP, "check", SERVER_URL);
 
     const output = JSON.parse(stdout);
     expect(output.passed).toBe(true);
@@ -923,16 +863,14 @@ describe("check", () => {
       }),
     ];
 
-    const result = await clerk.raw("--mode", "agent", "agents", "mcp", "check");
+    const result = await clerk.raw(...AGENT_MCP, "check");
 
     expect(result.exitCode).toBe(1);
     const output = JSON.parse(result.stdout);
     expect(output.resource_url).toBe("https://odd.example.com:99999/mcp");
     expect(output.authorization_server).toBeNull();
     expect(output.setup_prompt).toBeNull();
-    const metadata = output.checks.find(
-      (c: { name: string }) => c.name === "protected_resource_metadata",
-    );
+    const metadata = findCheck(output, "protected_resource_metadata");
     expect(metadata.status).toBe("fail");
     expect(metadata.message).toContain("is not a URL the URL parser accepts");
     expect(JSON.parse(result.stderr).error.code).toBe("mcp_check_failed");
@@ -941,7 +879,7 @@ describe("check", () => {
   test("check in human mode lists each check on stderr", async () => {
     settings = { ...settings, aud_claim_enabled: false };
 
-    const result = await clerk.raw("--mode", "human", "agents", "mcp", "check", SERVER_URL);
+    const result = await clerk.raw(...HUMAN_MCP, "check", SERVER_URL);
 
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe("");
@@ -950,15 +888,7 @@ describe("check", () => {
   });
 
   test("check --json prints JSON in human mode", async () => {
-    const { stdout } = await clerk(
-      "--mode",
-      "human",
-      "agents",
-      "mcp",
-      "check",
-      SERVER_URL,
-      "--json",
-    );
+    const { stdout } = await clerk(...HUMAN_MCP, "check", SERVER_URL, "--json");
 
     expect(JSON.parse(stdout).passed).toBe(true);
   });

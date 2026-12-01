@@ -37,6 +37,13 @@ function findBapiCreateRequest() {
   );
 }
 
+/** The JSON body of the BAPI create request, failing the test when none was sent. */
+function sentCreateBody(): unknown {
+  const createRequest = findBapiCreateRequest();
+  expect(createRequest).toBeDefined();
+  return JSON.parse(createRequest!.body!);
+}
+
 describe("users commands", () => {
   const devInstance = getInstance(MOCK_APP, "development");
 
@@ -78,9 +85,7 @@ describe("users commands", () => {
         expect(JSON.parse(createOutput)).toEqual(CREATED_USER);
       }
 
-      const createRequest = findBapiCreateRequest();
-      expect(createRequest).toBeDefined();
-      expect(JSON.parse(createRequest!.body!)).toEqual({
+      expect(sentCreateBody()).toEqual({
         email_address: ["alice@example.com"],
         first_name: "Alice",
       });
@@ -104,9 +109,7 @@ describe("users commands", () => {
       "--yes",
     );
 
-    const createRequest = findBapiCreateRequest();
-    expect(createRequest).toBeDefined();
-    expect(JSON.parse(createRequest!.body!)).toEqual({
+    expect(sentCreateBody()).toEqual({
       email_address: ["alice@example.com"],
       first_name: "Alice",
       skip_password_requirement: true,
@@ -128,9 +131,7 @@ describe("users commands", () => {
 
     await clerk("--mode", "human", "users", "create", "--file", payloadPath, "--yes");
 
-    const createRequest = findBapiCreateRequest();
-    expect(createRequest).toBeDefined();
-    expect(JSON.parse(createRequest!.body!)).toEqual({
+    expect(sentCreateBody()).toEqual({
       email_address: ["alice@example.com"],
       first_name: "Alice",
     });
@@ -181,8 +182,7 @@ describe("users commands", () => {
 
     const createRequest = findBapiCreateRequest();
     expect(createRequest).toBeDefined();
-    const authHeader = createRequest!.url; // URL recorded in our mock; auth header lives on init
-    expect(authHeader).toContain("/v1/users");
+    expect(createRequest!.url).toContain("/v1/users");
 
     const platformCall = http.requests.find((r) => r.url.includes("/v1/platform/applications"));
     expect(platformCall).toBeUndefined();
@@ -207,9 +207,7 @@ describe("users commands", () => {
       "--yes",
     );
 
-    const createRequest = findBapiCreateRequest();
-    expect(createRequest).toBeDefined();
-    expect(JSON.parse(createRequest!.body!)).toEqual({
+    expect(sentCreateBody()).toEqual({
       email_address: ["alice@example.com"],
     });
 
@@ -242,9 +240,7 @@ describe("users commands", () => {
 
     await clerk("--mode", "human", "users", "create", "--yes");
 
-    const createRequest = findBapiCreateRequest();
-    expect(createRequest).toBeDefined();
-    expect(JSON.parse(createRequest!.body!)).toEqual({
+    expect(sentCreateBody()).toEqual({
       email_address: ["alice@example.com"],
     });
 
@@ -274,15 +270,10 @@ describe("users commands", () => {
   test.each([{ mode: "human" }, { mode: "agent" }])(
     "lists users from linked project context ($mode mode)",
     async ({ mode }) => {
-      await setProfile("github.com/test/project", {
-        workspaceId: "",
-        appId: MOCK_APP.application_id,
-        appName: MOCK_APP.name,
-        instances: { development: devInstance.instance_id },
-      });
+      await linkDevProject();
 
       http.mock({
-        "/v1/platform/applications/app_1?include_secret_keys=true": MOCK_APP,
+        [PLAPI_APP_ROUTE]: MOCK_APP,
         "/v1/users": MOCK_USERS,
       });
 

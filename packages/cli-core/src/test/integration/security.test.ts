@@ -30,6 +30,12 @@ function serveConfig(config: Record<string, unknown>) {
   });
 }
 
+/** The body of the PATCH the run sent. */
+function sentPatchBody(): unknown {
+  const patch = http.requests.find((r) => r.method === "PATCH")!;
+  return JSON.parse(patch.body as string);
+}
+
 beforeEach(async () => {
   await setProfile("github.com/test/project", {
     workspaceId: "",
@@ -122,8 +128,7 @@ test("security fix applies the patch and reports it as JSON in agent mode", asyn
     dryRun: false,
   });
   expect(summary.score.after.met).toBe(summary.score.before.met + 2);
-  const patch = http.requests.find((r) => r.method === "PATCH")!;
-  expect(JSON.parse(patch.body as string)).toEqual({
+  expect(sentPatchBody()).toEqual({
     auth_attack_protection: { user_lockout: { enabled: true } },
     auth_password: { device_trust: { enabled: true } },
   });
@@ -133,8 +138,7 @@ test("bare security fix in human mode applies the picked recommendations", async
   mockPrompts.multiselect(["user-lockout", "bot-protection"]);
   mockPrompts.confirm(true);
   const { stderr } = await clerk("--mode", "human", "security", "fix");
-  const patch = http.requests.find((r) => r.method === "PATCH")!;
-  expect(JSON.parse(patch.body as string)).toEqual({
+  expect(sentPatchBody()).toEqual({
     auth_attack_protection: {
       user_lockout: { enabled: true },
       bot_protection: { captcha_enabled: true, captcha_widget_type: "smart" },
@@ -162,8 +166,7 @@ test("security fix mfa --factors applies the chosen factors in agent mode", asyn
     "--yes",
   );
   expect(JSON.parse(stdout).decisions).toEqual({ mfa: ["authenticator", "backup-code"] });
-  const patch = http.requests.find((r) => r.method === "PATCH")!;
-  expect(JSON.parse(patch.body as string)).toEqual({
+  expect(sentPatchBody()).toEqual({
     auth_multi_factor: { authenticator_app: { enabled: true }, backup_code: { enabled: true } },
   });
 });
@@ -181,8 +184,7 @@ test("security fix mfa in human mode asks which factors", async () => {
   mockPrompts.multiselect(["sms"]);
   mockPrompts.confirm(true);
   await clerk("--mode", "human", "security", "fix", "mfa");
-  const patch = http.requests.find((r) => r.method === "PATCH")!;
-  expect(JSON.parse(patch.body as string)).toEqual({
+  expect(sentPatchBody()).toEqual({
     auth_phone: { used_for_second_factor: true, second_factor_strategies: ["phone_code"] },
   });
 });
