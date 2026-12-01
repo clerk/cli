@@ -34,7 +34,7 @@ let exitSpy: ReturnType<typeof stubExit>;
 
 beforeEach(() => {
   vi.mocked(finalizeAndSendTelemetry).mockReset();
-  process.env[NO_RERAISE] = "1";
+  vi.stubEnv(NO_RERAISE, "1");
   _resetInterruptState();
   exitSpy = stubExit();
 });
@@ -42,7 +42,6 @@ beforeEach(() => {
 afterEach(() => {
   exitSpy.mockRestore();
   _resetInterruptState();
-  delete process.env[NO_RERAISE];
 });
 
 function exitCodeFrom(fn: () => never): number {
@@ -120,12 +119,11 @@ describe("exitInterrupted", () => {
     // env escape hatch cannot make this pass for the wrong reason.
     const killSpy = vi.spyOn(process, "kill").mockImplementation((() => true) as never);
     try {
-      delete process.env[NO_RERAISE];
+      vi.stubEnv(NO_RERAISE, undefined);
       expect(interruptedExitCode()).toBeNull();
       expect(exitCodeFrom(() => exitInterrupted(EXIT_CODE.SIGINT))).toBe(EXIT_CODE.SIGINT);
       expect(killSpy).not.toHaveBeenCalled();
     } finally {
-      process.env[NO_RERAISE] = "1";
       killSpy.mockRestore();
     }
   });
@@ -140,13 +138,12 @@ describe("exitInterrupted", () => {
     exitSpy = vi.spyOn(process, "exit").mockImplementation((() => {}) as never);
     const killSpy = vi.spyOn(process, "kill").mockImplementation((() => true) as never);
     try {
-      delete process.env[NO_RERAISE];
+      vi.stubEnv(NO_RERAISE, undefined);
       beginInterrupt();
       exitInterrupted(EXIT_CODE.SUCCESS);
       expect(exitSpy).toHaveBeenCalledWith(EXIT_CODE.SUCCESS);
       expect(killSpy).not.toHaveBeenCalled();
     } finally {
-      process.env[NO_RERAISE] = "1";
       killSpy.mockRestore();
     }
   });
@@ -365,13 +362,12 @@ describe("CLI_SIGNAL_HANDLER", () => {
     );
 
     try {
-      delete process.env[NO_RERAISE];
+      vi.stubEnv(NO_RERAISE, undefined);
       CLI_SIGNAL_HANDLER();
 
       expect(await exited).toBe(EXIT_CODE.SIGINT);
       expect(killSpy).toHaveBeenCalled(); // the re-raise was attempted, not skipped
     } finally {
-      process.env[NO_RERAISE] = "1";
       removeAllSpy.mockRestore();
       killSpy.mockRestore();
     }
