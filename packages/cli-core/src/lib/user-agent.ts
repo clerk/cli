@@ -23,9 +23,13 @@ export class UserAgent extends Context.Service<
   }
 >()("clerk-cli/lib/UserAgent") {
   /**
-   * Build the User-Agent from an explicit env.
+   * Build the User-Agent from an explicit env. `migrateMarked` reads whether
+   * `clerk migrate` has marked this process's requests; tests pass their own.
    */
-  static layerFrom(env: EnvLike): Layer.Layer<UserAgent, never, CliConfig> {
+  static layerFrom(
+    env: EnvLike,
+    migrateMarked: () => boolean = migrateRequestsMarked,
+  ): Layer.Layer<UserAgent, never, CliConfig> {
     return Layer.effect(
       UserAgent,
       Effect.gen(function* () {
@@ -54,7 +58,7 @@ export class UserAgent extends Context.Service<
               agentToken: !omit,
               // Only Clerk's Backend API logs count migrations, so no other
               // host learns of one.
-              migrate: migrateRequestsMarked() && tag === "bapi" && !omit,
+              migrate: migrateMarked() && tag === "bapi" && !omit,
             }),
           );
         return UserAgent.of({ forTag });

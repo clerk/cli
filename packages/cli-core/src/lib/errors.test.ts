@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it, test } from "@effect/vitest";
 import { Effect, PlatformError } from "effect";
 import { BILLING_ERROR_REASON, CliError, ERROR_CODE, EXIT_CODE } from "../startup/errors.ts";
 import {
@@ -689,51 +689,63 @@ describe("toFailure", () => {
 
 describe("withApiContext", () => {
   const failWith = <E>(error: E) =>
-    Effect.runSync(
-      Effect.flip(Effect.fail(error).pipe(withApiContext("Failed to list applications"))),
-    );
+    Effect.flip(Effect.fail(error).pipe(withApiContext("Failed to list applications")));
 
-  test("sets the context on a PlapiRequestError", () => {
-    const error = failWith(new PlapiRequestError({ status: 500, body: "", url: "https://x" }));
+  it.effect("sets the context on a PlapiRequestError", () =>
+    Effect.gen(function* () {
+      const error = yield* failWith(
+        new PlapiRequestError({ status: 500, body: "", url: "https://x" }),
+      );
 
-    expect(error).toMatchObject({
-      _tag: "PlapiRequestError",
-      status: 500,
-      context: "Failed to list applications",
-    });
-  });
+      expect(error).toMatchObject({
+        _tag: "PlapiRequestError",
+        status: 500,
+        context: "Failed to list applications",
+      });
+    }),
+  );
 
-  test("sets the context on a PlapiResponseError", () => {
-    const error = failWith(new PlapiResponseError({ url: "https://x", detail: "bad" }));
+  it.effect("sets the context on a PlapiResponseError", () =>
+    Effect.gen(function* () {
+      const error = yield* failWith(new PlapiResponseError({ url: "https://x", detail: "bad" }));
 
-    expect(error).toMatchObject({
-      _tag: "PlapiResponseError",
-      context: "Failed to list applications",
-    });
-  });
+      expect(error).toMatchObject({
+        _tag: "PlapiResponseError",
+        context: "Failed to list applications",
+      });
+    }),
+  );
 
-  test("leaves other errors alone", () => {
-    const original = new InvalidKeyFormatError({ message: "wrong key" });
+  it.effect("leaves other errors alone", () =>
+    Effect.gen(function* () {
+      const original = new InvalidKeyFormatError({ message: "wrong key" });
 
-    expect(failWith(original)).toBe(original);
-  });
+      expect(yield* failWith(original)).toBe(original);
+    }),
+  );
 });
 
 describe("withBapiContext", () => {
   const failWith = <E>(error: E) =>
-    Effect.runSync(Effect.flip(Effect.fail(error).pipe(withBapiContext("Failed to verify"))));
+    Effect.flip(Effect.fail(error).pipe(withBapiContext("Failed to verify")));
 
-  test("sets the context on a BapiRequestError", () => {
-    const error = failWith(new BapiRequestError({ status: 500, body: "", url: "https://x" }));
+  it.effect("sets the context on a BapiRequestError", () =>
+    Effect.gen(function* () {
+      const error = yield* failWith(
+        new BapiRequestError({ status: 500, body: "", url: "https://x" }),
+      );
 
-    expect(error).toMatchObject({ _tag: "BapiRequestError", context: "Failed to verify" });
-  });
+      expect(error).toMatchObject({ _tag: "BapiRequestError", context: "Failed to verify" });
+    }),
+  );
 
-  test("leaves other errors alone", () => {
-    const original = new UsageError({ message: "bad flag" });
+  it.effect("leaves other errors alone", () =>
+    Effect.gen(function* () {
+      const original = new UsageError({ message: "bad flag" });
 
-    expect(failWith(original)).toBe(original);
-  });
+      expect(yield* failWith(original)).toBe(original);
+    }),
+  );
 });
 
 describe("failureMessage", () => {

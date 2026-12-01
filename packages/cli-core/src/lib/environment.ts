@@ -12,6 +12,7 @@ import {
   dashboardClaimUrl,
   dashboardInstanceUrl,
   DEFAULT_MCP_URL,
+  type EnvProfileConfig,
   getAvailableEnvs,
   getCurrentEnvName,
   getEnvProfile,
@@ -56,11 +57,13 @@ export interface OAuthClient {
 }
 
 /**
- * {@link Environment} for the environment named `envName`.
+ * {@link Environment} for the environment named `envName`, from `profiles`
+ * when given (falling back to production's, as the build's profiles do), else
+ * from the build's profiles.
  */
-const makeFor = (envName: string) =>
+const makeFor = (envName: string, profiles?: Readonly<Record<string, EnvProfileConfig>>) =>
   Effect.gen(function* () {
-    const profile = getEnvProfile(envName);
+    const profile = profiles ? (profiles[envName] ?? profiles.production!) : getEnvProfile(envName);
     const plapiBaseUrl = yield* optionalEnv("CLERK_PLATFORM_API_URL");
     const bapiBaseUrl = yield* optionalEnv("CLERK_BACKEND_API_URL");
     const platformApiKey = yield* optionalEnv("CLERK_PLATFORM_API_KEY");
@@ -120,7 +123,9 @@ const makeFor = (envName: string) =>
       /**
        * Every environment this build has a profile for.
        */
-      availableEnvs: getAvailableEnvs() as ReadonlyArray<string>,
+      availableEnvs: (profiles
+        ? Object.keys(profiles)
+        : getAvailableEnvs()) as ReadonlyArray<string>,
     } as const;
   });
 
@@ -135,9 +140,13 @@ export class Environment extends Context.Service<Environment>()("clerk-cli/lib/E
 
   /**
    * The environment named `envName` rather than the active one, e.g. to read
-   * another environment's credentials.
+   * another environment's credentials. `profiles` replaces the build's
+   * profiles, for tests.
    */
-  static layerFor(envName: string): Layer.Layer<Environment> {
-    return Layer.effect(this, makeFor(envName));
+  static layerFor(
+    envName: string,
+    profiles?: Readonly<Record<string, EnvProfileConfig>>,
+  ): Layer.Layer<Environment> {
+    return Layer.effect(this, makeFor(envName, profiles));
   }
 }

@@ -95,9 +95,9 @@ function preview(raw: string): string {
  * literal `"` inside doubled; everywhere else single quotes pass the value
  * through untouched.
  */
-export function quoteArg(value: string): string {
+export function quoteArg(value: string, platform: NodeJS.Platform = process.platform): string {
   if (/^[A-Za-z0-9_\-./:@]+$/.test(value)) return value;
-  if (process.platform === "win32") return `"${value.replace(/"/g, '""')}"`;
+  if (platform === "win32") return `"${value.replace(/"/g, '""')}"`;
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
@@ -106,14 +106,14 @@ export function quoteArg(value: string): string {
  * the original `-d`, so the suggestion is runnable as printed. The method is
  * repeated explicitly; without one, a body makes `clerk api` default to POST.
  */
-function apiCommand(request: JsonBodyRequest, body: string): string {
+function apiCommand(request: JsonBodyRequest, body: string, platform: NodeJS.Platform): string {
   const parts = ["clerk api"];
   if (request.fapi) parts.push("--fapi");
   if (request.platform) parts.push("--platform");
-  parts.push(quoteArg(request.endpoint));
-  if (request.method) parts.push("-X", quoteArg(request.method.toUpperCase()));
-  if (request.app) parts.push("--app", quoteArg(request.app));
-  if (request.instance) parts.push("--instance", quoteArg(request.instance));
+  parts.push(quoteArg(request.endpoint, platform));
+  if (request.method) parts.push("-X", quoteArg(request.method.toUpperCase(), platform));
+  if (request.app) parts.push("--app", quoteArg(request.app, platform));
+  if (request.instance) parts.push("--instance", quoteArg(request.instance, platform));
   parts.push(body);
   return parts.join(" ");
 }
@@ -125,11 +125,12 @@ function apiCommand(request: JsonBodyRequest, body: string): string {
 function diagnoseShellQuoting(
   raw: string,
   request: JsonBodyRequest,
+  platform: NodeJS.Platform,
 ): ShellQuotingDiagnosis | undefined {
   const trimmed = raw.trim();
-  const windows = process.platform === "win32";
+  const windows = platform === "win32";
   const fileExample: Example = {
-    command: apiCommand(request, "--file body.json"),
+    command: apiCommand(request, "--file body.json", platform),
     description: "The same request, with the body read from a file",
   };
 
@@ -160,7 +161,7 @@ function diagnoseShellQuoting(
         "or move it into a file and pass it with --file.",
       examples: [
         {
-          command: apiCommand(request, `-d '{"key":"value"}'`),
+          command: apiCommand(request, `-d '{"key":"value"}'`, platform),
           description: "Single quotes keep the shell out of the body",
         },
         fileExample,
@@ -198,12 +199,15 @@ function diagnoseShellQuoting(
  *
  * A `-d` body that the shell visibly mangled is reported under
  * `INVALID_JSON_SHELL_QUOTING`, with the cause and a runnable way around it,
- * so those rejections can be counted apart from ordinary typos.
+ * so those rejections can be counted apart from ordinary typos. The diagnosis
+ * and the suggested commands assume the shells of `platform`, the running
+ * one unless a test names another.
  */
 export function checkJsonBody(
   raw: string,
   source: JsonBodySource,
   request: JsonBodyRequest,
+  platform: NodeJS.Platform = process.platform,
 ): JsonBodyRejection | undefined {
   const label = sourceLabel(source);
 
@@ -224,7 +228,8 @@ export function checkJsonBody(
     // Ordinary malformed JSON — a missing brace, a trailing comma. The parse
     // message and the echo above already say what to change, and suggesting a
     // different way to pass the same broken body would only be noise.
-    const diagnosis = source.kind === "data" ? diagnoseShellQuoting(raw, request) : undefined;
+    const diagnosis =
+      source.kind === "data" ? diagnoseShellQuoting(raw, request, platform) : undefined;
     if (!diagnosis) return { message: detail, code: ERROR_CODE.INVALID_JSON };
 
     return {

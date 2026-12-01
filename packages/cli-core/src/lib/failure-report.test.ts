@@ -7,11 +7,11 @@
  * Set `CLERK_RECORD_FAILURE_REPORT=1` to rewrite the recording.
  */
 
-import { afterEach, describe, expect, test } from "bun:test";
-import { Layer } from "effect";
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, Layer } from "effect";
 import { reportError } from "../cli-program.ts";
 import { FAILURE_FIXTURES } from "../test/lib/failure-fixtures.ts";
-import { type CapturedLogs, setActiveCapture } from "../startup/log.ts";
+import { captureLog, forceMode } from "../test/lib/effect.ts";
 import { runCliEffect } from "./runtime.ts";
 import { telemetryResultForError } from "../startup/telemetry.ts";
 import expected from "./failure-report.expected.json";
@@ -33,52 +33,53 @@ const RENDERINGS = [
 
 type Report = { exit: number; telemetry: unknown } & Record<(typeof RENDERINGS)[number][0], string>;
 
-const originalMode = process.env.CLERK_MODE;
-
-async function report(program: (typeof FAILURE_FIXTURES)[number][1]): Promise<Report> {
+const report = Effect.fn("report")(function* (program: (typeof FAILURE_FIXTURES)[number][1]) {
   const row: Partial<Report> = {};
   for (const [label, mode, verbose] of RENDERINGS) {
-    process.env.CLERK_MODE = mode;
-    const error = await runCliEffect(program(), Layer.empty).then(
-      () => new Error("the program succeeded"),
-      (rejection: unknown) => rejection,
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* forceMode(mode);
+        // The rejection is what the global handler receives from a command.
+        const error = yield* Effect.promise(async () =>
+          runCliEffect(program(), Layer.empty).then(
+            () => new Error("the program succeeded"),
+            (rejection: unknown) => rejection,
+          ),
+        );
+        const captured = yield* captureLog;
+        row.exit = reportError(error, verbose);
+        row[label] = captured.err;
+        if (label === "human") row.telemetry = telemetryResultForError(error);
+      }),
     );
-    const captured: CapturedLogs = { stdout: [], stderr: [] };
-    setActiveCapture(captured);
-    try {
-      row.exit = reportError(error, verbose);
-    } finally {
-      setActiveCapture(null);
-    }
-    row[label] = captured.stderr.join("\n");
-    if (label === "human") row.telemetry = telemetryResultForError(error);
   }
   return row as Report;
-}
+});
 
 describe("a failed command program", () => {
-  afterEach(() => {
-    if (originalMode === undefined) delete process.env.CLERK_MODE;
-    else process.env.CLERK_MODE = originalMode;
-  });
-
   if (process.env.CLERK_RECORD_FAILURE_REPORT === "1") {
-    test("records the reports", async () => {
-      const recorded: Record<string, Report> = {};
-      for (const [name, program] of FAILURE_FIXTURES) recorded[name] = await report(program);
-      await Bun.write(
-        new URL("./failure-report.expected.json", import.meta.url),
-        `${JSON.stringify(recorded, null, 2)}\n`,
-      );
-    });
+    it.effect("records the reports", () =>
+      Effect.gen(function* () {
+        const recorded: Record<string, Report> = {};
+        for (const [name, program] of FAILURE_FIXTURES) recorded[name] = yield* report(program);
+        yield* Effect.promise(async () =>
+          Bun.write(
+            new URL("./failure-report.expected.json", import.meta.url),
+            `${JSON.stringify(recorded, null, 2)}\n`,
+          ),
+        );
+      }),
+    );
     return;
   }
 
-  test("has a recording for every fixture", () => {
+  it("has a recording for every fixture", () => {
     expect(Object.keys(expected).sort()).toEqual(FAILURE_FIXTURES.map(([name]) => name).sort());
   });
 
-  test.each(FAILURE_FIXTURES)("%s reports as recorded", async (name, program) => {
-    expect(await report(program)).toEqual(expected[name as keyof typeof expected] as Report);
-  });
+  it.effect.each(FAILURE_FIXTURES)("%s reports as recorded", ([name, program]) =>
+    Effect.gen(function* () {
+      expect(yield* report(program)).toEqual(expected[name as keyof typeof expected] as Report);
+    }),
+  );
 });

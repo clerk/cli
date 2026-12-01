@@ -1,7 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { Effect, Option } from "effect";
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, type Layer, Option } from "effect";
 import {
-  _setProfilesOverride,
   DEFAULT_MCP_URL,
   type EnvProfileConfig,
   getCurrentEnv,
@@ -9,12 +8,14 @@ import {
 } from "../startup/environment.ts";
 import { Environment, envConfigProvider } from "./environment.ts";
 
-const build = (env: Record<string, string>) =>
+/** The {@link Environment} `layer` builds over `env`. */
+const resolve = (
+  env: Record<string, string>,
+  layer: Layer.Layer<Environment> = Environment.layer,
+) =>
   Effect.gen(function* () {
     return yield* Environment;
-  }).pipe(Effect.provide(Environment.layer), Effect.provide(envConfigProvider(env)));
-
-const resolve = (env: Record<string, string>) => Effect.runSync(build(env));
+  }).pipe(Effect.provide(layer), Effect.provide(envConfigProvider(env)));
 
 const OPTIONAL_OVERRIDES = [
   ["CLERK_PLATFORM_API_KEY", "platformApiKey", "ak_env"],
@@ -27,113 +28,137 @@ const OAUTH_OVERRIDES = [
 ] as const;
 
 describe("Environment", () => {
-  test("CLERK_PLATFORM_API_URL overrides the profile's Platform API URL", () => {
-    expect(resolve({ CLERK_PLATFORM_API_URL: "http://localhost:4000" }).plapiBaseUrl).toBe(
-      "http://localhost:4000",
-    );
-  });
-
-  test("falls back to the active profile's Platform API URL", () => {
-    expect(resolve({}).plapiBaseUrl).toBe(getCurrentEnv().platformApiUrl);
-  });
-
-  test("CLERK_BACKEND_API_URL overrides the profile's Backend API URL", () => {
-    expect(resolve({ CLERK_BACKEND_API_URL: "http://localhost:3000" }).bapiBaseUrl).toBe(
-      "http://localhost:3000",
-    );
-  });
-
-  test("falls back to the active profile's Backend API URL", () => {
-    expect(resolve({}).bapiBaseUrl).toBe(getCurrentEnv().backendApiUrl);
-  });
-
-  test.each([...OPTIONAL_OVERRIDES])("%s sets %s", (variable, field, value) => {
-    expect(resolve({ [variable]: value })[field]).toStrictEqual(Option.some(value));
-  });
-
-  test.each([...OPTIONAL_OVERRIDES])("%s unset leaves %s none", (_, field) => {
-    expect(resolve({})[field]).toStrictEqual(Option.none());
-  });
-
-  test.each([...OPTIONAL_OVERRIDES])("an empty %s leaves %s none", (variable, field) => {
-    expect(resolve({ [variable]: "" })[field]).toStrictEqual(Option.none());
-  });
-
-  test.each([...OAUTH_OVERRIDES])(
-    "%s overrides the profile's OAuth %s (%p)",
-    (variable, field, value) => {
-      expect(resolve({ [variable]: value }).oauth[field]).toBe(value);
-    },
+  it.effect("CLERK_PLATFORM_API_URL overrides the profile's Platform API URL", () =>
+    Effect.gen(function* () {
+      expect(
+        (yield* resolve({ CLERK_PLATFORM_API_URL: "http://localhost:4000" })).plapiBaseUrl,
+      ).toBe("http://localhost:4000");
+    }),
   );
 
-  test("CLERK_OAUTH_BASE_URL overrides the profile's OAuth instance", () => {
-    expect(resolve({ CLERK_OAUTH_BASE_URL: "http://localhost:5000" }).oauth.baseUrl).toBe(
-      "http://localhost:5000",
-    );
-  });
+  it.effect("falls back to the active profile's Platform API URL", () =>
+    Effect.gen(function* () {
+      expect((yield* resolve({})).plapiBaseUrl).toBe(getCurrentEnv().platformApiUrl);
+    }),
+  );
 
-  test("falls back to the active profile's OAuth instance and client", () => {
-    const { oauthBaseUrl, oauthClientId } = getCurrentEnv();
+  it.effect("CLERK_BACKEND_API_URL overrides the profile's Backend API URL", () =>
+    Effect.gen(function* () {
+      expect((yield* resolve({ CLERK_BACKEND_API_URL: "http://localhost:3000" })).bapiBaseUrl).toBe(
+        "http://localhost:3000",
+      );
+    }),
+  );
 
-    expect(resolve({}).oauth).toStrictEqual({
-      clientId: oauthClientId,
-      scopes: "",
-      baseUrl: oauthBaseUrl,
-    });
-  });
+  it.effect("falls back to the active profile's Backend API URL", () =>
+    Effect.gen(function* () {
+      expect((yield* resolve({})).bapiBaseUrl).toBe(getCurrentEnv().backendApiUrl);
+    }),
+  );
+
+  it.effect.each([...OPTIONAL_OVERRIDES])("%s sets %s", ([variable, field, value]) =>
+    Effect.gen(function* () {
+      expect((yield* resolve({ [variable]: value }))[field]).toStrictEqual(Option.some(value));
+    }),
+  );
+
+  it.effect.each([...OPTIONAL_OVERRIDES])("%s unset leaves %s none", ([, field]) =>
+    Effect.gen(function* () {
+      expect((yield* resolve({}))[field]).toStrictEqual(Option.none());
+    }),
+  );
+
+  it.effect.each([...OPTIONAL_OVERRIDES])("an empty %s leaves %s none", ([variable, field]) =>
+    Effect.gen(function* () {
+      expect((yield* resolve({ [variable]: "" }))[field]).toStrictEqual(Option.none());
+    }),
+  );
+
+  it.effect.each([...OAUTH_OVERRIDES])(
+    "%s overrides the profile's OAuth %s (%p)",
+    ([variable, field, value]) =>
+      Effect.gen(function* () {
+        expect((yield* resolve({ [variable]: value })).oauth[field]).toBe(value);
+      }),
+  );
+
+  it.effect("CLERK_OAUTH_BASE_URL overrides the profile's OAuth instance", () =>
+    Effect.gen(function* () {
+      expect(
+        (yield* resolve({ CLERK_OAUTH_BASE_URL: "http://localhost:5000" })).oauth.baseUrl,
+      ).toBe("http://localhost:5000");
+    }),
+  );
+
+  it.effect("falls back to the active profile's OAuth instance and client", () =>
+    Effect.gen(function* () {
+      const { oauthBaseUrl, oauthClientId } = getCurrentEnv();
+
+      expect((yield* resolve({})).oauth).toStrictEqual({
+        clientId: oauthClientId,
+        scopes: "",
+        baseUrl: oauthBaseUrl,
+      });
+    }),
+  );
 
   // Only the OAuth requests that need it fail (see token-exchange.test.ts).
-  test("a malformed CLERK_OAUTH_BASE_URL still builds the layer", () => {
-    expect(resolve({ CLERK_OAUTH_BASE_URL: "not a url" }).oauth.baseUrl).toBe("not a url");
-  });
+  it.effect("a malformed CLERK_OAUTH_BASE_URL still builds the layer", () =>
+    Effect.gen(function* () {
+      expect((yield* resolve({ CLERK_OAUTH_BASE_URL: "not a url" })).oauth.baseUrl).toBe(
+        "not a url",
+      );
+    }),
+  );
 
-  test.each([
-    [
-      "CLERK_PLATFORM_API_URL",
-      (environment: ReturnType<typeof resolve>) => environment.plapiBaseUrl,
-    ],
-    ["CLERK_BACKEND_API_URL", (environment: ReturnType<typeof resolve>) => environment.bapiBaseUrl],
-    [
-      "CLERK_OAUTH_CLIENT_ID",
-      (environment: ReturnType<typeof resolve>) => environment.oauth.clientId,
-    ],
-  ])("a blank %s falls back to the profile", (variable, read) => {
-    expect(read(resolve({ [variable]: "" }))).toBe(read(resolve({})));
-    expect(read(resolve({ [variable]: "  " }))).toBe(read(resolve({})));
-  });
+  it.effect.each<[string, (environment: Environment["Service"]) => string]>([
+    ["CLERK_PLATFORM_API_URL", (environment: Environment["Service"]) => environment.plapiBaseUrl],
+    ["CLERK_BACKEND_API_URL", (environment: Environment["Service"]) => environment.bapiBaseUrl],
+    ["CLERK_OAUTH_CLIENT_ID", (environment: Environment["Service"]) => environment.oauth.clientId],
+  ])("a blank %s falls back to the profile", ([variable, read]) =>
+    Effect.gen(function* () {
+      const fallback = read(yield* resolve({}));
+      expect(read(yield* resolve({ [variable]: "" }))).toBe(fallback);
+      expect(read(yield* resolve({ [variable]: "  " }))).toBe(fallback);
+    }),
+  );
 
-  test("CLERK_MCP_URL overrides the MCP server URL, trimmed", () => {
-    expect(resolve({ CLERK_MCP_URL: " http://localhost:8787/mcp " }).mcpUrl).toBe(
-      "http://localhost:8787/mcp",
-    );
-  });
+  it.effect("CLERK_MCP_URL overrides the MCP server URL, trimmed", () =>
+    Effect.gen(function* () {
+      expect((yield* resolve({ CLERK_MCP_URL: " http://localhost:8787/mcp " })).mcpUrl).toBe(
+        "http://localhost:8787/mcp",
+      );
+    }),
+  );
 
-  test.each([
+  it.effect.each<[string, Record<string, string>]>([
     ["unset", {}],
     ["blank", { CLERK_MCP_URL: "  " }],
-  ])("CLERK_MCP_URL %s falls back to the profile's MCP URL", (_, env) => {
-    expect(resolve(env).mcpUrl).toBe(getCurrentEnv().mcpUrl ?? DEFAULT_MCP_URL);
-  });
+  ])("CLERK_MCP_URL %s falls back to the profile's MCP URL", ([, env]) =>
+    Effect.gen(function* () {
+      expect((yield* resolve(env)).mcpUrl).toBe(getCurrentEnv().mcpUrl ?? DEFAULT_MCP_URL);
+    }),
+  );
 
-  test("reports the active environment name", () => {
-    expect(resolve({}).envName).toBe(getCurrentEnvName());
-  });
+  it.effect("reports the active environment name", () =>
+    Effect.gen(function* () {
+      expect((yield* resolve({})).envName).toBe(getCurrentEnvName());
+    }),
+  );
 });
 
 describe("Environment dashboard links", () => {
-  afterEach(() => {
-    _setProfilesOverride(undefined);
-  });
-
   const DASHBOARD = { CLERK_DASHBOARD_URL: "https://dashboard.clerk.test/" };
 
-  test("an instance's dashboard page, under the CLERK_DASHBOARD_URL override", () => {
-    expect(resolve(DASHBOARD).dashboardInstanceUrl("app_abc", "ins_xyz")).toBe(
-      "https://dashboard.clerk.test/apps/app_abc/instances/ins_xyz",
-    );
-  });
+  it.effect("an instance's dashboard page, under the CLERK_DASHBOARD_URL override", () =>
+    Effect.gen(function* () {
+      expect((yield* resolve(DASHBOARD)).dashboardInstanceUrl("app_abc", "ins_xyz")).toBe(
+        "https://dashboard.clerk.test/apps/app_abc/instances/ins_xyz",
+      );
+    }),
+  );
 
-  test.each([
+  it.effect.each([
     ["users", "https://dashboard.clerk.test/apps/app_abc/instances/ins_xyz/users"],
     ["/api-keys/", "https://dashboard.clerk.test/apps/app_abc/instances/ins_xyz/api-keys"],
     [
@@ -141,29 +166,43 @@ describe("Environment dashboard links", () => {
       "https://dashboard.clerk.test/apps/app_abc/instances/ins_xyz/platform/api-keys",
     ],
     ["", "https://dashboard.clerk.test/apps/app_abc/instances/ins_xyz"],
-  ])("subpath %p links to %s", (subpath, expected) => {
-    expect(resolve(DASHBOARD).dashboardInstanceUrl("app_abc", "ins_xyz", subpath)).toBe(expected);
-  });
+  ])("subpath %p links to %s", ([subpath, expected]) =>
+    Effect.gen(function* () {
+      expect((yield* resolve(DASHBOARD)).dashboardInstanceUrl("app_abc", "ins_xyz", subpath)).toBe(
+        expected,
+      );
+    }),
+  );
 
-  test("a claim link carries the encoded token", () => {
-    expect(resolve(DASHBOARD).claimUrl("tok/en=1")).toBe(
-      "https://dashboard.clerk.test/apps/claim?token=tok%2Fen%3D1",
-    );
-  });
+  it.effect("a claim link carries the encoded token", () =>
+    Effect.gen(function* () {
+      expect((yield* resolve(DASHBOARD)).claimUrl("tok/en=1")).toBe(
+        "https://dashboard.clerk.test/apps/claim?token=tok%2Fen%3D1",
+      );
+    }),
+  );
 
-  test("falls back to the active profile's dashboard", () => {
-    _setProfilesOverride({
-      production: { ...profile("production"), dashboardUrl: "https://dashboard.production.test" },
-    });
+  it.effect("falls back to the active profile's dashboard", () =>
+    Effect.gen(function* () {
+      const profiles = {
+        production: { ...profile("production"), dashboardUrl: "https://dashboard.production.test" },
+      };
 
-    expect(resolve({}).dashboardUrl).toBe("https://dashboard.production.test");
-  });
+      expect((yield* resolve({}, Environment.layerFor("production", profiles))).dashboardUrl).toBe(
+        "https://dashboard.production.test",
+      );
+    }),
+  );
 
-  test("falls back to Clerk's hosted dashboard when the profile has none", () => {
-    _setProfilesOverride({ production: profile("production") });
+  it.effect("falls back to Clerk's hosted dashboard when the profile has none", () =>
+    Effect.gen(function* () {
+      const profiles = { production: profile("production") };
 
-    expect(resolve({}).claimUrl("abc")).toBe("https://dashboard.clerk.com/apps/claim?token=abc");
-  });
+      expect(
+        (yield* resolve({}, Environment.layerFor("production", profiles))).claimUrl("abc"),
+      ).toBe("https://dashboard.clerk.com/apps/claim?token=abc");
+    }),
+  );
 });
 
 const profile = (host: string): EnvProfileConfig => ({
@@ -174,34 +213,29 @@ const profile = (host: string): EnvProfileConfig => ({
 });
 
 describe("Environment profiles", () => {
-  afterEach(() => {
-    _setProfilesOverride(undefined);
-  });
+  it.effect("lists the available environments", () =>
+    Effect.gen(function* () {
+      const profiles = { production: profile("production"), staging: profile("staging") };
 
-  test("lists the available environments", () => {
-    _setProfilesOverride({ production: profile("production"), staging: profile("staging") });
+      expect(
+        (yield* resolve({}, Environment.layerFor("production", profiles))).availableEnvs,
+      ).toStrictEqual(["production", "staging"]);
+    }),
+  );
 
-    expect(resolve({}).availableEnvs).toStrictEqual(["production", "staging"]);
-  });
+  it.effect("layerFor resolves a named environment instead of the active one", () =>
+    Effect.gen(function* () {
+      const profiles = { production: profile("production"), staging: profile("staging") };
 
-  test("layerFor resolves a named environment instead of the active one", () => {
-    _setProfilesOverride({ production: profile("production"), staging: profile("staging") });
+      const staging = yield* resolve({}, Environment.layerFor("staging", profiles));
 
-    const staging = Effect.runSync(
-      Effect.gen(function* () {
-        return yield* Environment;
-      }).pipe(
-        Effect.provide(Environment.layerFor("staging")),
-        Effect.provide(envConfigProvider({})),
-      ),
-    );
-
-    expect(staging).toMatchObject({
-      envName: "staging",
-      plapiBaseUrl: "https://api.staging.test",
-      bapiBaseUrl: "https://bapi.staging.test",
-      oauth: { clientId: "client_staging", baseUrl: "https://clerk.staging.test" },
-    });
-    expect(getCurrentEnvName()).toBe("production");
-  });
+      expect(staging).toMatchObject({
+        envName: "staging",
+        plapiBaseUrl: "https://api.staging.test",
+        bapiBaseUrl: "https://bapi.staging.test",
+        oauth: { clientId: "client_staging", baseUrl: "https://clerk.staging.test" },
+      });
+      expect(getCurrentEnvName()).toBe("production");
+    }),
+  );
 });

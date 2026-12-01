@@ -1,19 +1,15 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { describe, expect, it, test } from "@effect/vitest";
 import { delimiter, dirname, join } from "node:path";
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import { Effect, Exit, Fiber, FileSystem } from "effect";
 import { TestClock } from "effect/testing";
-import { _resetMode } from "../startup/mode.ts";
-import { runCommandEffect } from "../test/lib/command.ts";
+import { captureLog, runCommand } from "../test/lib/effect.ts";
 import {
   failureOf,
   fakePlatform,
   type FakePlatformOptions,
   jsonResponse,
 } from "../test/lib/platform.ts";
-import { useCaptureLog } from "../test/lib/stubs.ts";
 import { UPDATE_CACHE_FILE } from "../startup/constants.ts";
 import { toFailure } from "./errors.ts";
 import { ERROR_CODE } from "../startup/errors.ts";
@@ -326,18 +322,18 @@ const REGISTRY_URL = "https://registry.npmjs.org/clerk";
 const distTags = (tags: Record<string, unknown>) => jsonResponse({ "dist-tags": tags });
 
 /**
- * Run `use` with the Installer built over a fake platform.
+ * Run `use` with the Installer built over a fake platform, keeping its
+ * `log.*` output off the terminal until the test ends.
  */
-function withInstaller<A, E>(
+const withInstaller = Effect.fn("withInstaller")(function* <A, E>(
   options: FakePlatformOptions,
   use: (installer: Installer["Service"]) => Effect.Effect<A, E>,
 ) {
+  yield* captureLog;
   const platform = fakePlatform(options);
-  return runCommandEffect(Effect.flatMap(Installer, use), platform.layer, "human").then((exit) => ({
-    exit,
-    platform,
-  }));
-}
+  const exit = yield* runCommand(Effect.flatMap(Installer, use), platform.layer, "human");
+  return { exit, platform };
+});
 
 /**
  * The message and code the global handler would show for a failed exit.
@@ -348,340 +344,390 @@ const handlerFailure = (exit: Exit.Exit<unknown, unknown>) => {
 };
 
 describe("Installer", () => {
-  useCaptureLog();
-
-  afterEach(() => {
-    _resetMode();
-  });
-
   describe("channel", () => {
-    test("is the running version's prerelease tag", async () => {
-      const { exit } = await withInstaller({ binary: { version: "1.2.0-canary.3" } }, (i) =>
-        Effect.succeed(i.channel),
-      );
-      expect(exit).toStrictEqual(Exit.succeed("canary"));
-    });
+    it.effect("is the running version's prerelease tag", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* withInstaller({ binary: { version: "1.2.0-canary.3" } }, (i) =>
+          Effect.succeed(i.channel),
+        );
+        expect(exit).toStrictEqual(Exit.succeed("canary"));
+      }),
+    );
 
-    test("is latest for a stable version", async () => {
-      const { exit } = await withInstaller({ binary: { version: "1.2.0" } }, (i) =>
-        Effect.succeed(i.channel),
-      );
-      expect(exit).toStrictEqual(Exit.succeed("latest"));
-    });
+    it.effect("is latest for a stable version", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* withInstaller({ binary: { version: "1.2.0" } }, (i) =>
+          Effect.succeed(i.channel),
+        );
+        expect(exit).toStrictEqual(Exit.succeed("latest"));
+      }),
+    );
 
-    test("CLERK_UPDATE_CHANNEL overrides the inferred channel", async () => {
-      const { exit } = await withInstaller(
-        { binary: { version: "1.2.0" }, env: { CLERK_UPDATE_CHANNEL: "snapshot" } },
-        (i) => Effect.succeed(i.channel),
-      );
-      expect(exit).toStrictEqual(Exit.succeed("snapshot"));
-    });
+    it.effect("CLERK_UPDATE_CHANNEL overrides the inferred channel", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* withInstaller(
+          { binary: { version: "1.2.0" }, env: { CLERK_UPDATE_CHANNEL: "snapshot" } },
+          (i) => Effect.succeed(i.channel),
+        );
+        expect(exit).toStrictEqual(Exit.succeed("snapshot"));
+      }),
+    );
   });
 
   describe("latestVersion", () => {
-    test("reads the channel's dist-tag from the npm registry", async () => {
-      const { exit, platform } = await withInstaller(
-        { respond: () => distTags({ latest: "2.0.0", canary: "2.1.0-canary.1" }) },
-        (i) => i.latestVersion("canary"),
-      );
+    it.effect("reads the channel's dist-tag from the npm registry", () =>
+      Effect.gen(function* () {
+        const { exit, platform } = yield* withInstaller(
+          { respond: () => distTags({ latest: "2.0.0", canary: "2.1.0-canary.1" }) },
+          (i) => i.latestVersion("canary"),
+        );
 
-      expect(exit).toStrictEqual(Exit.succeed("2.1.0-canary.1"));
-      expect(platform.requests).toHaveLength(1);
-      expect(platform.requests[0]!.url).toBe(REGISTRY_URL);
-      expect(platform.requests[0]!.headers.accept).toBe("application/vnd.npm.install-v1+json");
-    });
+        expect(exit).toStrictEqual(Exit.succeed("2.1.0-canary.1"));
+        expect(platform.requests).toHaveLength(1);
+        expect(platform.requests[0]!.url).toBe(REGISTRY_URL);
+        expect(platform.requests[0]!.headers.accept).toBe("application/vnd.npm.install-v1+json");
+      }),
+    );
 
-    test("a channel the registry doesn't publish is a usage error", async () => {
-      const { exit } = await withInstaller({ respond: () => distTags({ latest: "2.0.0" }) }, (i) =>
-        i.latestVersion("nightly"),
-      );
+    it.effect("a channel the registry doesn't publish is a usage error", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* withInstaller(
+          { respond: () => distTags({ latest: "2.0.0" }) },
+          (i) => i.latestVersion("nightly"),
+        );
 
-      expect(handlerFailure(exit)).toStrictEqual({
-        message: 'Release channel "nightly" does not exist.',
-        code: ERROR_CODE.USAGE_ERROR,
-      });
-    });
+        expect(handlerFailure(exit)).toStrictEqual({
+          message: 'Release channel "nightly" does not exist.',
+          code: ERROR_CODE.USAGE_ERROR,
+        });
+      }),
+    );
 
-    test("a non-ok response fails with its status", async () => {
-      const { exit } = await withInstaller(
-        { respond: () => new Response("down", { status: 503 }) },
-        (i) => i.latestVersion("latest"),
-      );
+    it.effect("a non-ok response fails with its status", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* withInstaller(
+          { respond: () => new Response("down", { status: 503 }) },
+          (i) => i.latestVersion("latest"),
+        );
 
-      expect(handlerFailure(exit)).toStrictEqual({
-        message: "Registry returned HTTP 503.",
-        code: ERROR_CODE.UPDATE_FAILED,
-      });
-    });
+        expect(handlerFailure(exit)).toStrictEqual({
+          message: "Registry returned HTTP 503.",
+          code: ERROR_CODE.UPDATE_FAILED,
+        });
+      }),
+    );
 
-    test("a response without dist-tags is malformed", async () => {
-      const { exit } = await withInstaller(
-        { respond: () => jsonResponse({ name: "clerk" }) },
-        (i) => i.latestVersion("latest"),
-      );
+    it.effect("a response without dist-tags is malformed", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* withInstaller(
+          { respond: () => jsonResponse({ name: "clerk" }) },
+          (i) => i.latestVersion("latest"),
+        );
 
-      expect(handlerFailure(exit)).toStrictEqual({
-        message: "Unexpected response shape from the npm registry.",
-        code: ERROR_CODE.UPDATE_FAILED,
-      });
-    });
+        expect(handlerFailure(exit)).toStrictEqual({
+          message: "Unexpected response shape from the npm registry.",
+          code: ERROR_CODE.UPDATE_FAILED,
+        });
+      }),
+    );
 
-    test("a failed connection reads as an unreachable registry", async () => {
-      const { exit } = await withInstaller(
-        {
-          respond: () => {
-            throw new Error("ECONNREFUSED");
+    it.effect("a failed connection reads as an unreachable registry", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* withInstaller(
+          {
+            respond: () => {
+              throw new Error("ECONNREFUSED");
+            },
           },
-        },
-        (i) => i.latestVersion("latest"),
-      );
+          (i) => i.latestVersion("latest"),
+        );
 
-      expect(handlerFailure(exit)).toStrictEqual({
-        message: "Could not reach npm registry. Check your network connection.",
-        code: ERROR_CODE.REGISTRY_UNREACHABLE,
+        expect(handlerFailure(exit)).toStrictEqual({
+          message: "Could not reach npm registry. Check your network connection.",
+          code: ERROR_CODE.REGISTRY_UNREACHABLE,
+        });
+      }),
+    );
+
+    it.effect("a registry slower than 1500ms reads as unreachable", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* withInstaller(
+          { respond: () => new Promise<Response>(() => {}) },
+          (i) =>
+            Effect.gen(function* () {
+              const fiber = yield* Effect.forkChild(i.latestVersion("latest"));
+              // Let the request reach the registry before the clock moves.
+              yield* Effect.yieldNow;
+              yield* TestClock.adjust("1500 millis");
+              return yield* Fiber.join(fiber);
+            }),
+        );
+
+        expect(handlerFailure(exit).code).toBe(ERROR_CODE.REGISTRY_UNREACHABLE);
+      }),
+    );
+
+    it.effect("a caller can allow the registry longer than 1500ms", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* withInstaller(
+          { respond: () => new Promise<Response>(() => {}) },
+          (i) =>
+            Effect.gen(function* () {
+              const fiber = yield* Effect.forkChild(
+                i.latestVersion("latest", { timeout: "3 seconds" }),
+              );
+              yield* Effect.yieldNow;
+              yield* TestClock.adjust("1500 millis");
+              const early = fiber.pollUnsafe();
+              yield* TestClock.adjust("1500 millis");
+              return { early, result: yield* Effect.exit(Fiber.join(fiber)) };
+            }),
+        );
+
+        expect(Exit.isSuccess(exit)).toBe(true);
+        const { early, result } = Exit.isSuccess(exit) ? exit.value : ({} as never);
+        expect(early).toBeUndefined();
+        expect(handlerFailure(result).code).toBe(ERROR_CODE.REGISTRY_UNREACHABLE);
+      }),
+    );
+  });
+
+  it.effect("writeUpdateCache records the latest version for the update notification", () =>
+    Effect.gen(function* () {
+      const { platform } = yield* withInstaller({}, (i) => i.writeUpdateCache("2.0.0", "canary"));
+
+      expect(JSON.parse(platform.files[UPDATE_CACHE_FILE]!)).toStrictEqual({
+        checkedAt: 0,
+        latest: "2.0.0",
+        distTag: "canary",
       });
-    });
-
-    test("a registry slower than 1500ms reads as unreachable", async () => {
-      const { exit } = await withInstaller(
-        { respond: () => new Promise<Response>(() => {}) },
-        (i) =>
-          Effect.gen(function* () {
-            const fiber = yield* Effect.forkChild(i.latestVersion("latest"));
-            // Let the request reach the registry before the clock moves.
-            yield* Effect.yieldNow;
-            yield* TestClock.adjust("1500 millis");
-            return yield* Fiber.join(fiber);
-          }),
-      );
-
-      expect(handlerFailure(exit).code).toBe(ERROR_CODE.REGISTRY_UNREACHABLE);
-    });
-
-    test("a caller can allow the registry longer than 1500ms", async () => {
-      const { exit } = await withInstaller(
-        { respond: () => new Promise<Response>(() => {}) },
-        (i) =>
-          Effect.gen(function* () {
-            const fiber = yield* Effect.forkChild(
-              i.latestVersion("latest", { timeout: "3 seconds" }),
-            );
-            yield* Effect.yieldNow;
-            yield* TestClock.adjust("1500 millis");
-            const early = fiber.pollUnsafe();
-            yield* TestClock.adjust("1500 millis");
-            return { early, result: yield* Effect.exit(Fiber.join(fiber)) };
-          }),
-      );
-
-      expect(Exit.isSuccess(exit)).toBe(true);
-      const { early, result } = Exit.isSuccess(exit) ? exit.value : ({} as never);
-      expect(early).toBeUndefined();
-      expect(handlerFailure(result).code).toBe(ERROR_CODE.REGISTRY_UNREACHABLE);
-    });
-  });
-
-  test("writeUpdateCache records the latest version for the update notification", async () => {
-    const { platform } = await withInstaller({}, (i) => i.writeUpdateCache("2.0.0", "canary"));
-
-    expect(JSON.parse(platform.files[UPDATE_CACHE_FILE]!)).toStrictEqual({
-      checkedAt: 0,
-      latest: "2.0.0",
-      distTag: "canary",
-    });
-  });
+    }),
+  );
 
   describe("packageDirs", () => {
-    test("asks each package manager for its global package directory", async () => {
-      const { exit, platform } = await withInstaller(
-        {
-          env: { BUN_INSTALL: "/home/u/.bun" },
-          files: { "/home/u/.bun/install/global/node_modules/clerk/package.json": "{}" },
-          spawn: ({ command }) => {
-            if (command === "npm") return { stdout: "/usr/lib/node_modules\n" };
-            if (command === "pnpm") return { exitCode: 1 };
-            if (command === "yarn") return { notFound: true };
-            return undefined;
+    it.effect("asks each package manager for its global package directory", () =>
+      Effect.gen(function* () {
+        const { exit, platform } = yield* withInstaller(
+          {
+            env: { BUN_INSTALL: "/home/u/.bun" },
+            files: { "/home/u/.bun/install/global/node_modules/clerk/package.json": "{}" },
+            spawn: ({ command }) => {
+              if (command === "npm") return { stdout: "/usr/lib/node_modules\n" };
+              if (command === "pnpm") return { exitCode: 1 };
+              if (command === "yarn") return { notFound: true };
+              return undefined;
+            },
           },
-        },
-        (i) => i.packageDirs,
-      );
+          (i) => i.packageDirs,
+        );
 
-      expect(exit).toStrictEqual(
-        Exit.succeed({
-          npm: "/usr/lib/node_modules",
-          bun: "/home/u/.bun/install/global/node_modules",
-        }),
-      );
-      const env = { COREPACK_ENABLE_DOWNLOAD_PROMPT: "0" };
-      expect(platform.spawned).toStrictEqual([
-        { command: "npm", args: ["root", "-g"], env },
-        { command: "pnpm", args: ["root", "-g"], env },
-        { command: "yarn", args: ["global", "dir"], env },
-      ]);
-    });
+        expect(exit).toStrictEqual(
+          Exit.succeed({
+            npm: "/usr/lib/node_modules",
+            bun: "/home/u/.bun/install/global/node_modules",
+          }),
+        );
+        const env = { COREPACK_ENABLE_DOWNLOAD_PROMPT: "0" };
+        expect(platform.spawned).toStrictEqual([
+          { command: "npm", args: ["root", "-g"], env },
+          { command: "pnpm", args: ["root", "-g"], env },
+          { command: "yarn", args: ["global", "dir"], env },
+        ]);
+      }),
+    );
 
-    test("yarn's directory is the node_modules under its global dir", async () => {
-      const { exit } = await withInstaller(
-        {
-          env: { BUN_INSTALL: "/nonexistent" },
-          files: { "/home/u/.config/yarn/global/node_modules/clerk/package.json": "{}" },
-          spawn: ({ command }) =>
-            command === "yarn" ? { stdout: "/home/u/.config/yarn/global\n" } : { exitCode: 1 },
-        },
-        (i) => i.packageDirs,
-      );
+    it.effect("yarn's directory is the node_modules under its global dir", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* withInstaller(
+          {
+            env: { BUN_INSTALL: "/nonexistent" },
+            files: { "/home/u/.config/yarn/global/node_modules/clerk/package.json": "{}" },
+            spawn: ({ command }) =>
+              command === "yarn" ? { stdout: "/home/u/.config/yarn/global\n" } : { exitCode: 1 },
+          },
+          (i) => i.packageDirs,
+        );
 
-      expect(exit).toStrictEqual(
-        Exit.succeed({ yarn: "/home/u/.config/yarn/global/node_modules" }),
-      );
-    });
+        expect(exit).toStrictEqual(
+          Exit.succeed({ yarn: "/home/u/.config/yarn/global/node_modules" }),
+        );
+      }),
+    );
   });
 
   describe("discoverInstalls", () => {
-    let sandbox: string;
-    let realFs: FileSystem.FileSystem;
-
-    beforeEach(async () => {
+    /**
+     * A temp dir on the real filesystem, removed when the test's scope closes,
+     * with helpers that discover installs over it.
+     */
+    const realPath = Effect.gen(function* () {
+      const fs = yield* Effect.provide(FileSystem.FileSystem, BunFileSystem.layer);
       // realpath so symlinks like macOS's /var -> /private/var are resolved
       // upfront; discovery also realpaths, so the comparison matches.
-      sandbox = await realpath(await mkdtemp(join(tmpdir(), "clerk-path-test-")));
-      realFs = await Effect.runPromise(
-        Effect.gen(function* () {
-          return yield* FileSystem.FileSystem;
-        }).pipe(Effect.provide(BunFileSystem.layer)),
-      );
-    });
-
-    afterEach(async () => {
-      await rm(sandbox, { recursive: true, force: true });
-    });
-
-    const executable = async (path: string, mode = 0o755) => {
-      await writeFile(path, "#!/bin/sh\necho fake");
-      await chmod(path, mode);
-      return path;
-    };
-
-    /** Every install found, primary first. */
-    const discovered = async (
-      PATH: string,
-      installDirs = {},
-      options: FakePlatformOptions = {},
-    ) => {
-      const { exit } = await withInstaller(
-        {
-          fileSystem: realFs,
-          env: { PATH, ASDF_DATA_DIR: join(sandbox, "asdf") },
-          binary: { execPath: join(sandbox, "running", "clerk") },
-          ...options,
-        },
-        (i) => i.discoverInstalls(installDirs),
-      );
-      if (!Exit.isSuccess(exit)) throw new Error("discovery failed");
-      const { primary, others } = exit.value;
-      return [primary, ...others];
-    };
-
-    const paths = async (PATH: string) =>
-      (await discovered(PATH)).map((target) => target.resolvedPath);
-
-    test("falls back to the running binary when PATH has no clerk", async () => {
-      expect(await paths(sandbox)).toEqual([join(sandbox, "running", "clerk")]);
-    });
-
-    test("finds a single executable clerk on PATH", async () => {
-      const bin = await executable(join(sandbox, "clerk"));
-      expect(await paths(sandbox)).toEqual([bin]);
-    });
-
-    test("skips non-executable files on POSIX", async () => {
-      if (process.platform === "win32") return;
-      await executable(join(sandbox, "clerk"), 0o644);
-      expect(await paths(sandbox)).toEqual([join(sandbox, "running", "clerk")]);
-    });
-
-    test("skips directories named clerk", async () => {
-      await mkdir(join(sandbox, "clerk"));
-      expect(await paths(sandbox)).toEqual([join(sandbox, "running", "clerk")]);
-    });
-
-    test("preserves PATH order across multiple hits", async () => {
-      const dirA = join(sandbox, "a");
-      const dirB = join(sandbox, "b");
-      await mkdir(dirA);
-      await mkdir(dirB);
-      const aBin = await executable(join(dirA, "clerk"));
-      const bBin = await executable(join(dirB, "clerk"));
-      expect(await paths([dirA, dirB].join(delimiter))).toEqual([aBin, bBin]);
-      // Reversed PATH should reverse the order too.
-      expect(await paths([dirB, dirA].join(delimiter))).toEqual([bBin, aBin]);
-    });
-
-    test("dedupes by realpath when two PATH entries resolve to the same file", async () => {
-      if (process.platform === "win32") return; // skip symlink test on win32
-      const real = join(sandbox, "real");
-      const link = join(sandbox, "link");
-      await mkdir(real);
-      await symlink(real, link);
-      const bin = await executable(join(real, "clerk"));
-      expect(await paths([real, link].join(delimiter))).toEqual([bin]);
-    });
-
-    test("ignores empty PATH entries (:: as CWD)", async () => {
-      const bin = await executable(join(sandbox, "clerk"));
-      expect(await paths(`${sandbox}${delimiter}${delimiter}`)).toEqual([bin]);
-    });
-
-    test("promotes the install that owns the running binary over PATH order", async () => {
-      const npmDir = join(sandbox, "npm");
-      const bunDir = join(sandbox, "bun");
-      await mkdir(join(npmDir, "clerk", "bin"), { recursive: true });
-      await mkdir(join(bunDir, "clerk", "bin"), { recursive: true });
-      const npmBin = await executable(join(npmDir, "clerk", "bin", "clerk"));
-      const bunBin = await executable(join(bunDir, "clerk", "bin", "clerk"));
-
-      const targets = await discovered(
-        [dirname(npmBin), dirname(bunBin)].join(delimiter),
-        { npm: npmDir, bun: bunDir },
-        { binary: { execPath: join(bunDir, "@clerk", "cli-linux-x64", "bin", "clerk") } },
+      const sandbox = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "clerk-path-test-" }),
       );
 
-      expect(targets).toStrictEqual([
-        { displayPath: bunBin, resolvedPath: bunBin, owner: "bun" },
-        { displayPath: npmBin, resolvedPath: npmBin, owner: "npm" },
-      ]);
+      const executable = Effect.fn("executable")(function* (path: string, mode = 0o755) {
+        yield* fs.writeFileString(path, "#!/bin/sh\necho fake");
+        yield* fs.chmod(path, mode);
+        return path;
+      });
+
+      /** Every install found, primary first. */
+      const discovered = Effect.fn("discovered")(function* (
+        PATH: string,
+        installDirs = {},
+        options: FakePlatformOptions = {},
+      ) {
+        const { exit } = yield* withInstaller(
+          {
+            fileSystem: fs,
+            env: { PATH, ASDF_DATA_DIR: join(sandbox, "asdf") },
+            binary: { execPath: join(sandbox, "running", "clerk") },
+            ...options,
+          },
+          (i) => i.discoverInstalls(installDirs),
+        );
+        if (!Exit.isSuccess(exit)) throw new Error("discovery failed");
+        const { primary, others } = exit.value;
+        return [primary, ...others];
+      });
+
+      const paths = (PATH: string) =>
+        Effect.map(discovered(PATH), (targets) => targets.map((target) => target.resolvedPath));
+
+      const mkdir = (path: string) => fs.makeDirectory(path, { recursive: true });
+
+      return { sandbox, fs, executable, discovered, paths, mkdir };
     });
 
-    test("chases an asdf shim to the binary `asdf which` names", async () => {
-      const shims = join(sandbox, "asdf", "shims");
-      await mkdir(shims, { recursive: true });
-      const shim = await executable(join(shims, "clerk"));
-      const npmDir = join(sandbox, "asdf", "installs", "nodejs", "22", "lib", "node_modules");
-      await mkdir(join(npmDir, "clerk", "bin"), { recursive: true });
-      const real = await executable(join(npmDir, "clerk", "bin", "clerk"));
+    it.effect("falls back to the running binary when PATH has no clerk", () =>
+      Effect.gen(function* () {
+        const { sandbox, paths } = yield* realPath;
+        expect(yield* paths(sandbox)).toEqual([join(sandbox, "running", "clerk")]);
+      }),
+    );
 
-      const targets = await discovered(
-        shims,
-        { npm: npmDir },
-        {
-          spawn: ({ command, args }) =>
-            command === "asdf" && args[0] === "which" ? { stdout: `${real}\n` } : undefined,
-        },
-      );
+    it.effect("finds a single executable clerk on PATH", () =>
+      Effect.gen(function* () {
+        const { sandbox, paths, executable } = yield* realPath;
+        const bin = yield* executable(join(sandbox, "clerk"));
+        expect(yield* paths(sandbox)).toEqual([bin]);
+      }),
+    );
 
-      expect(targets).toStrictEqual([{ displayPath: shim, resolvedPath: real, owner: "npm" }]);
-    });
+    it.effect("skips non-executable files on POSIX", () =>
+      Effect.gen(function* () {
+        if (process.platform === "win32") return;
+        const { sandbox, paths, executable } = yield* realPath;
+        yield* executable(join(sandbox, "clerk"), 0o644);
+        expect(yield* paths(sandbox)).toEqual([join(sandbox, "running", "clerk")]);
+      }),
+    );
 
-    test("keeps the shim when `asdf which` fails", async () => {
-      const shims = join(sandbox, "asdf", "shims");
-      await mkdir(shims, { recursive: true });
-      const shim = await executable(join(shims, "clerk"));
+    it.effect("skips directories named clerk", () =>
+      Effect.gen(function* () {
+        const { sandbox, paths, mkdir } = yield* realPath;
+        yield* mkdir(join(sandbox, "clerk"));
+        expect(yield* paths(sandbox)).toEqual([join(sandbox, "running", "clerk")]);
+      }),
+    );
 
-      const targets = await discovered(shims, {}, { spawn: () => ({ notFound: true }) });
+    it.effect("preserves PATH order across multiple hits", () =>
+      Effect.gen(function* () {
+        const { sandbox, paths, executable, mkdir } = yield* realPath;
+        const dirA = join(sandbox, "a");
+        const dirB = join(sandbox, "b");
+        yield* mkdir(dirA);
+        yield* mkdir(dirB);
+        const aBin = yield* executable(join(dirA, "clerk"));
+        const bBin = yield* executable(join(dirB, "clerk"));
+        expect(yield* paths([dirA, dirB].join(delimiter))).toEqual([aBin, bBin]);
+        // Reversed PATH should reverse the order too.
+        expect(yield* paths([dirB, dirA].join(delimiter))).toEqual([bBin, aBin]);
+      }),
+    );
 
-      expect(targets).toStrictEqual([{ displayPath: shim, resolvedPath: shim, owner: null }]);
-    });
+    it.effect("dedupes by realpath when two PATH entries resolve to the same file", () =>
+      Effect.gen(function* () {
+        if (process.platform === "win32") return; // skip symlink test on win32
+        const { sandbox, paths, executable, mkdir, fs } = yield* realPath;
+        const real = join(sandbox, "real");
+        const link = join(sandbox, "link");
+        yield* mkdir(real);
+        yield* fs.symlink(real, link);
+        const bin = yield* executable(join(real, "clerk"));
+        expect(yield* paths([real, link].join(delimiter))).toEqual([bin]);
+      }),
+    );
+
+    it.effect("ignores empty PATH entries (:: as CWD)", () =>
+      Effect.gen(function* () {
+        const { sandbox, paths, executable } = yield* realPath;
+        const bin = yield* executable(join(sandbox, "clerk"));
+        expect(yield* paths(`${sandbox}${delimiter}${delimiter}`)).toEqual([bin]);
+      }),
+    );
+
+    it.effect("promotes the install that owns the running binary over PATH order", () =>
+      Effect.gen(function* () {
+        const { sandbox, discovered, executable, mkdir } = yield* realPath;
+        const npmDir = join(sandbox, "npm");
+        const bunDir = join(sandbox, "bun");
+        yield* mkdir(join(npmDir, "clerk", "bin"));
+        yield* mkdir(join(bunDir, "clerk", "bin"));
+        const npmBin = yield* executable(join(npmDir, "clerk", "bin", "clerk"));
+        const bunBin = yield* executable(join(bunDir, "clerk", "bin", "clerk"));
+
+        const targets = yield* discovered(
+          [dirname(npmBin), dirname(bunBin)].join(delimiter),
+          { npm: npmDir, bun: bunDir },
+          { binary: { execPath: join(bunDir, "@clerk", "cli-linux-x64", "bin", "clerk") } },
+        );
+
+        expect(targets).toStrictEqual([
+          { displayPath: bunBin, resolvedPath: bunBin, owner: "bun" },
+          { displayPath: npmBin, resolvedPath: npmBin, owner: "npm" },
+        ]);
+      }),
+    );
+
+    it.effect("chases an asdf shim to the binary `asdf which` names", () =>
+      Effect.gen(function* () {
+        const { sandbox, discovered, executable, mkdir } = yield* realPath;
+        const shims = join(sandbox, "asdf", "shims");
+        yield* mkdir(shims);
+        const shim = yield* executable(join(shims, "clerk"));
+        const npmDir = join(sandbox, "asdf", "installs", "nodejs", "22", "lib", "node_modules");
+        yield* mkdir(join(npmDir, "clerk", "bin"));
+        const real = yield* executable(join(npmDir, "clerk", "bin", "clerk"));
+
+        const targets = yield* discovered(
+          shims,
+          { npm: npmDir },
+          {
+            spawn: ({ command, args }) =>
+              command === "asdf" && args[0] === "which" ? { stdout: `${real}\n` } : undefined,
+          },
+        );
+
+        expect(targets).toStrictEqual([{ displayPath: shim, resolvedPath: real, owner: "npm" }]);
+      }),
+    );
+
+    it.effect("keeps the shim when `asdf which` fails", () =>
+      Effect.gen(function* () {
+        const { sandbox, discovered, executable, mkdir } = yield* realPath;
+        const shims = join(sandbox, "asdf", "shims");
+        yield* mkdir(shims);
+        const shim = yield* executable(join(shims, "clerk"));
+
+        const targets = yield* discovered(shims, {}, { spawn: () => ({ notFound: true }) });
+
+        expect(targets).toStrictEqual([{ displayPath: shim, resolvedPath: shim, owner: null }]);
+      }),
+    );
   });
 
   describe("install", () => {
@@ -691,90 +737,104 @@ describe("Installer", () => {
       version = "2.0.0",
     ) => withInstaller(options, (i) => i.install(installer, `clerk@${version}`, version));
 
-    test.each([
+    it.effect.each([
       ["npm", "npm", ["install", "-g", "clerk@2.0.0"]],
       ["bun", "bun", ["add", "-g", "clerk@2.0.0"]],
       ["pnpm", "pnpm", ["add", "-g", "clerk@2.0.0"]],
       ["yarn", "yarn", ["global", "add", "clerk@2.0.0"]],
-    ] as const)("%s runs its global install", async (installer, command, args) => {
-      const { exit, platform } = await install(installer);
+    ] as const)("%s runs its global install", ([installer, command, args]) =>
+      Effect.gen(function* () {
+        const { exit, platform } = yield* install(installer);
 
-      expect(exit).toStrictEqual(Exit.succeed(undefined));
-      expect(platform.spawned).toStrictEqual([{ command, args: [...args] }]);
-    });
+        expect(exit).toStrictEqual(Exit.succeed(undefined));
+        expect(platform.spawned).toStrictEqual([{ command, args: [...args] }]);
+      }),
+    );
 
-    test("homebrew upgrades, then checks the version its tap installed", async () => {
-      const { exit, platform } = await install("homebrew", {
-        spawn: ({ args }) => (args[0] === "list" ? { stdout: "clerk 1.0.0 2.0.0\n" } : undefined),
-      });
+    it.effect("homebrew upgrades, then checks the version its tap installed", () =>
+      Effect.gen(function* () {
+        const { exit, platform } = yield* install("homebrew", {
+          spawn: ({ args }) => (args[0] === "list" ? { stdout: "clerk 1.0.0 2.0.0\n" } : undefined),
+        });
 
-      expect(exit).toStrictEqual(Exit.succeed(undefined));
-      expect(platform.spawned).toStrictEqual([
-        { command: "brew", args: ["upgrade", "clerk"] },
-        { command: "brew", args: ["list", "--versions", "clerk"] },
-      ]);
-    });
+        expect(exit).toStrictEqual(Exit.succeed(undefined));
+        expect(platform.spawned).toStrictEqual([
+          { command: "brew", args: ["upgrade", "clerk"] },
+          { command: "brew", args: ["list", "--versions", "clerk"] },
+        ]);
+      }),
+    );
 
-    test("a Homebrew tap behind the release is a failed update", async () => {
-      const { exit } = await install("homebrew", {
-        spawn: ({ args }) => (args[0] === "list" ? { stdout: "clerk 1.0.0\n" } : undefined),
-      });
+    it.effect("a Homebrew tap behind the release is a failed update", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* install("homebrew", {
+          spawn: ({ args }) => (args[0] === "list" ? { stdout: "clerk 1.0.0\n" } : undefined),
+        });
 
-      expect(handlerFailure(exit)).toStrictEqual({
-        message:
-          "Homebrew tap is stale: installed 1.0.0, expected 2.0.0. Update via another installer (e.g. `npm install -g clerk@2.0.0`) or wait for the tap to catch up.",
-        code: ERROR_CODE.UPDATE_FAILED,
-      });
-    });
+        expect(handlerFailure(exit)).toStrictEqual({
+          message:
+            "Homebrew tap is stale: installed 1.0.0, expected 2.0.0. Update via another installer (e.g. `npm install -g clerk@2.0.0`) or wait for the tap to catch up.",
+          code: ERROR_CODE.UPDATE_FAILED,
+        });
+      }),
+    );
 
-    test("EACCES suggests retrying with sudo", async () => {
-      const { exit } = await install("npm", {
-        spawn: () => ({ exitCode: 243, stderr: "npm ERR! code EACCES\n" }),
-      });
+    it.effect("EACCES suggests retrying with sudo", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* install("npm", {
+          spawn: () => ({ exitCode: 243, stderr: "npm ERR! code EACCES\n" }),
+        });
 
-      expect(handlerFailure(exit)).toStrictEqual({
-        message: "Permission denied. Try: sudo npm install -g clerk@2.0.0",
-        code: ERROR_CODE.UPDATE_PERMISSION_DENIED,
-      });
-    });
+        expect(handlerFailure(exit)).toStrictEqual({
+          message: "Permission denied. Try: sudo npm install -g clerk@2.0.0",
+          code: ERROR_CODE.UPDATE_PERMISSION_DENIED,
+        });
+      }),
+    );
 
-    test("a package manager missing from PATH is reported by name", async () => {
-      const { exit } = await install("pnpm", { spawn: () => ({ notFound: true }) });
+    it.effect("a package manager missing from PATH is reported by name", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* install("pnpm", { spawn: () => ({ notFound: true }) });
 
-      expect(handlerFailure(exit)).toStrictEqual({
-        message: "pnpm not found on PATH.",
-        code: ERROR_CODE.INSTALLER_NOT_FOUND,
-      });
-    });
+        expect(handlerFailure(exit)).toStrictEqual({
+          message: "pnpm not found on PATH.",
+          code: ERROR_CODE.INSTALLER_NOT_FOUND,
+        });
+      }),
+    );
 
-    test("any other failure carries the package manager's stderr", async () => {
-      const { exit } = await install("bun", {
-        spawn: () => ({ exitCode: 1, stderr: "error: network down\n" }),
-      });
+    it.effect("any other failure carries the package manager's stderr", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* install("bun", {
+          spawn: () => ({ exitCode: 1, stderr: "error: network down\n" }),
+        });
 
-      expect(handlerFailure(exit)).toStrictEqual({
-        message: "Update failed: error: network down",
-        code: ERROR_CODE.UPDATE_FAILED,
-      });
-    });
+        expect(handlerFailure(exit)).toStrictEqual({
+          message: "Update failed: error: network down",
+          code: ERROR_CODE.UPDATE_FAILED,
+        });
+      }),
+    );
 
-    test("an interrupt mid-install kills the install and leaves the old binary", async () => {
-      const binary = "/usr/local/lib/node_modules/clerk/bin/clerk";
-      const { exit, platform } = await withInstaller(
-        { files: { [binary]: "old clerk" }, spawn: () => ({ hang: true }) },
-        (i) =>
-          Effect.gen(function* () {
-            const fiber = yield* Effect.forkChild(i.install("npm", "clerk@2.0.0", "2.0.0"));
-            yield* Effect.yieldNow;
-            yield* Fiber.interrupt(fiber);
-          }),
-      );
+    it.effect("an interrupt mid-install kills the install and leaves the old binary", () =>
+      Effect.gen(function* () {
+        const binary = "/usr/local/lib/node_modules/clerk/bin/clerk";
+        const { exit, platform } = yield* withInstaller(
+          { files: { [binary]: "old clerk" }, spawn: () => ({ hang: true }) },
+          (i) =>
+            Effect.gen(function* () {
+              const fiber = yield* Effect.forkChild(i.install("npm", "clerk@2.0.0", "2.0.0"));
+              yield* Effect.yieldNow;
+              yield* Fiber.interrupt(fiber);
+            }),
+        );
 
-      expect(exit).toStrictEqual(Exit.void);
-      expect(platform.killed).toStrictEqual([
-        { command: "npm", args: ["install", "-g", "clerk@2.0.0"] },
-      ]);
-      expect(platform.files[binary]).toBe("old clerk");
-    });
+        expect(exit).toStrictEqual(Exit.void);
+        expect(platform.killed).toStrictEqual([
+          { command: "npm", args: ["install", "-g", "clerk@2.0.0"] },
+        ]);
+        expect(platform.files[binary]).toBe("old clerk");
+      }),
+    );
   });
 });

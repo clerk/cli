@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { isNonEmpty, type NonEmptyArray } from "./arrays.ts";
 
 describe("isNonEmpty", () => {
