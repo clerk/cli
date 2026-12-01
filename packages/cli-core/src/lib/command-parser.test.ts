@@ -178,8 +178,46 @@ describe("parseAndRun", () => {
     [["--help=true", "--help=true"], "Help"],
     [["logs", "list", "--help=false", "--help=true"], "Help"],
     [["--help=true", "--help=bogus"], "Help"],
+    [["-v", "--no-version"], "Version"],
+    [["--version", "--no-version"], "Version"],
+    [["--no-version", "--no-version"], "Version"],
+    [["--no-version", "--version=bogus"], "Version"],
+    [["--version", "--version", "false"], "Version"],
+    [["--no-help", "--no-help"], "Help"],
+    [["--help=true", "--no-help"], "Help"],
+    [["logs", "list", "--no-help", "--help=true"], "Help"],
+    [["--=x", "--help=true"], "Help"],
+    [["logs", "--=x", "--help=false"], "Help"],
+    [["--=x", "--no-version", "--version"], "Version"],
   ])("a repeated built-in %j still ends in %s", async (argv, tag) => {
     expect((await run(argv)).outcome).toMatchObject({ _tag: tag });
+  });
+
+  test.each([
+    [
+      ["--=x", "logs", "--no-help"],
+      ["logs", "list"],
+    ],
+    [["--help=true", "-v", "no", "users"], []],
+    [
+      ["--help=true", "--=x", "users", "list"],
+      ["users", "list"],
+    ],
+  ])("%j shows the help of the command it names", async (argv, path) => {
+    expect((await run(argv)).outcome).toEqual({ _tag: "Help", path });
+  });
+
+  // The first value is the one read, and a negated built-in takes none.
+  test.each([
+    [["--version=bogus", "--no-version"], 'Invalid value for flag --version: "bogus"'],
+    [["--no-help=x", "--=x"], "--no-help=x"],
+    [["--no-version", "true", "--version"], "--no-version"],
+    [["--=x", "--mode", "--version"], "Missing value for flag --mode"],
+  ])("%j is rejected for its built-in", async (argv, message) => {
+    expect((await run(argv)).outcome).toMatchObject({
+      _tag: "UsageError",
+      message: expect.stringContaining(message),
+    });
   });
 
   test.each([

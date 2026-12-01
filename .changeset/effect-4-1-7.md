@@ -2,4 +2,4 @@
 "clerk": patch
 ---
 
-Upgrade Effect to 4.1.7.
+Update the CLI's internal runtime. Commands, flags and exit codes behave as before.

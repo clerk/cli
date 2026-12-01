@@ -113,6 +113,15 @@ function findOptionIn(commands: readonly CommandSpec[], word: string) {
 /** The root flags the parser adds rather than the spec declaring them. */
 const ROOT_BUILT_INS = new Set(["-h", "--help", "-v", "--version"]);
 
+/**
+ * A flag `effect/cli` adds itself, in any spelling: `-v`, `-h`, `--version`,
+ * `--no-help`, `--help=<v>`.
+ */
+const BUILT_IN = /^(?:-([hv])|--(no-)?(help|version)(?:=(.*))?)$/s;
+
+/** The words `effect/cli` takes as the value of a switch written without one. */
+const BOOLEAN_LITERALS = new Set(["true", "yes", "on", "1", "y", "false", "no", "off", "0", "n"]);
+
 /** The name a switch and its `--no-` form share. */
 const switchName = (spec: OptionSpec) => spec.long.replace(/^--no-/, "--");
 
@@ -150,8 +159,9 @@ export function prepareArgv(root: CommandSpec, argv: readonly string[]): Prepare
     lastValueAt.set(switchName(spec), out.length);
     out.push(word);
   };
-  // `--version`, and `--help` with a value: the CLI has always read the first of each.
-  const builtIns = new Set<string>();
+  // effect/cli rejects a built-in given twice; the CLI has always read the first of each.
+  const readBuiltIns = new Set<string>();
+  let hasBuiltIn = false;
   // `--=x`: no flag has an empty name, but effect/cli reads the word as a positional.
   let namelessFlag: string | undefined;
   const words = [...argv];
@@ -191,15 +201,25 @@ export function prepareArgv(root: CommandSpec, argv: readonly string[]): Prepare
         words.splice(i--, 1, ...split);
         continue;
       }
-      const [builtIn, builtInValue] = splitAttached(word === "-v" ? "--version" : word);
-      // Bare `--help` is left as it is: `quickOutcome` answers it, however often it is given.
-      if (builtIn === "--version" || (builtIn === "--help" && builtInValue !== undefined)) {
-        if (!builtIns.has(builtIn)) {
-          // A lone `-v` or `--version` stays bare for `quickOutcome`.
-          const bare = builtInValue === undefined && words.length > 1;
-          out.push(bare ? "--version=true" : word);
-          builtIns.add(builtIn);
+      const builtIn = BUILT_IN.exec(word);
+      if (builtIn) {
+        hasBuiltIn = true;
+        const [, short, negated, long, attached] = builtIn;
+        const name = long ?? (short === "h" ? "help" : "version");
+        const bare = !negated && attached === undefined;
+        const valued = attached !== undefined || BOOLEAN_LITERALS.has(words[i + 1] ?? "");
+        // Left as written: bare help, which `quickOutcome` answers however often it is
+        // given, and a negated built-in with a value, which the parser rejects.
+        if ((name === "help" && bare) || (negated && valued)) {
+          out.push(word);
+          continue;
         }
+        if (readBuiltIns.has(name)) continue;
+        readBuiltIns.add(name);
+        // A lone `-v` or `--version` is also `quickOutcome`'s. Otherwise the value goes
+        // inline, so the built-in never takes the next word.
+        const inline = `--${name}=${attached ?? String(!negated)}`;
+        out.push(bare && words.length === 1 ? word : inline);
         continue;
       }
       const [flag, attached] = splitAttached(word);
@@ -208,6 +228,8 @@ export function prepareArgv(root: CommandSpec, argv: readonly string[]): Prepare
         if (word.startsWith("--=")) {
           const command = ["clerk", ...chain.slice(1).map((c) => c.name)].join(" ");
           namelessFlag ??= `Unrecognized flag: -- in command ${command}`;
+          // Not pushed: as a positional it would hide the subcommand after it.
+          continue;
         }
         if (isUndeclaredForm(chain, flag)) error ??= `Unrecognized flag: ${word}`;
         else out.push(word);
@@ -224,6 +246,7 @@ export function prepareArgv(root: CommandSpec, argv: readonly string[]): Prepare
         // The value is missing; stop here so the parser says so.
         mode = modeIn(words.slice(i + 1)) ?? mode;
         out.push(word, next);
+        hasBuiltIn ||= BUILT_IN.test(next);
         break;
       }
       const value = attached ?? next;
@@ -257,8 +280,8 @@ export function prepareArgv(root: CommandSpec, argv: readonly string[]): Prepare
     positionals++;
     out.push(word);
   }
-  // As any unknown flag does, it gives way to the version.
-  if (!builtIns.has("--version")) error ??= namelessFlag;
+  // As any unknown flag does, it gives way to a built-in.
+  if (!hasBuiltIn) error ??= namelessFlag;
   return {
     argv: out.filter((_, i) => !superseded.has(i)),
     path: chain.slice(1).map((c) => c.name),

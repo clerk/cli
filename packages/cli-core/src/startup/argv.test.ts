@@ -122,13 +122,17 @@ test.each([
   expect(prepared.argv).not.toContain("-v");
 });
 
-// As any unknown flag does, `--=x` gives way to the version.
-test.each([[["--version", "--=x"]], [["api", "--=x", "-v"]], [["api", "--", "--=x"]]])(
-  "leaves %j to the parser",
-  (argv) => {
-    expect(prepareArgv(root, argv).error).toBeUndefined();
-  },
-);
+// As any unknown flag does, `--=x` gives way to the version and to help.
+test.each([
+  [["--version", "--=x"]],
+  [["api", "--=x", "-v"]],
+  [["api", "--", "--=x"]],
+  [["--=x", "--help=true"]],
+  [["--=x", "--no-help"]],
+  [["--=x", "--no-version"]],
+])("leaves %j to the parser", (argv) => {
+  expect(prepareArgv(root, argv).error).toBeUndefined();
+});
 
 test.each([
   [["--mode", "agent", "logs", "--zz"], "agent"],
