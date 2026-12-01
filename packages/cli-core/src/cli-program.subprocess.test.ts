@@ -66,7 +66,7 @@ test("registering commands loads nothing outside the startup boundary", async ()
   expect(outsideBoundary(loaded)).toEqual([]);
 }, 15_000);
 
-// `cli.ts` answers `__complete` on every Tab press, before Commander parses.
+// `cli.ts` answers `__complete` on every Tab press, before the line is parsed.
 test("the __complete fast path loads nothing outside the startup boundary", async () => {
   const { loaded, output } = await modulesLoadedBy(`
     const { completeHandler } = await import(${JSON.stringify(COMPLETE_MODULE)});
@@ -77,3 +77,18 @@ test("the __complete fast path loads nothing outside the startup boundary", asyn
   expect(loaded).toContain(COMPLETE_MODULE);
   expect(outsideBoundary(loaded)).toEqual([]);
 }, 15_000);
+
+// `--version` and `--help` are answered before the parser, which loads Effect.
+test.each([{ argv: ["--version"] }, { argv: ["apps", "--help"] }])(
+  "answering $argv loads nothing outside the startup boundary",
+  async ({ argv }) => {
+    const { loaded } = await modulesLoadedBy(`
+      const { runProgram } = await import(${JSON.stringify(CLI_PROGRAM_MODULE)});
+      await runProgram(createProgram(), ${JSON.stringify(argv)});
+    `);
+
+    expect(loaded).toContain(CLI_PROGRAM_MODULE);
+    expect(outsideBoundary(loaded)).toEqual([]);
+  },
+  15_000,
+);
