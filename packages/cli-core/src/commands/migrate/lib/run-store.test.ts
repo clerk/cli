@@ -1,10 +1,8 @@
-import * as crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, FileSystem, PlatformError } from "effect";
-import { vi } from "vitest";
 import { ProjectFileError, UsageError } from "../../../lib/errors.ts";
 import type { MainServices } from "../../../lib/runtime.ts";
 import { runCommand } from "../../../test/lib/effect.ts";
@@ -26,13 +24,6 @@ import {
   startRun,
 } from "./run-store.ts";
 import { RUNS_DIR_ENV } from "./runs-dir.ts";
-
-// Run IDs end in two random bytes; one test scripts them to force a collision.
-// `newRunId` draws them from `node:crypto` directly, with no seam to inject.
-vi.mock("node:crypto", async (importOriginal) => {
-  const crypto = await importOriginal<typeof import("node:crypto")>();
-  return { ...crypto, randomBytes: vi.fn(crypto.randomBytes) };
-});
 
 const realFs = realFileSystem();
 let workDir: string;
@@ -105,6 +96,15 @@ describe("resolveRunsDir", () => {
 describe("a run's life", () => {
   it("IDs sort by start time and read as a date", () => {
     expect(newRunId(new Date(2026, 8, 29, 14, 5, 2))).toMatch(/^20260929-140502-[0-9a-f]{4}$/);
+  });
+
+  // 2000 draws miss one of 16 digits in some position less than once in 10^50 runs.
+  it("the default ID suffix draws every hex digit in each of its four places", () => {
+    const suffixes = Array.from({ length: 2000 }, () => newRunId(new Date()).slice(-4));
+    expect(suffixes.filter((suffix) => !/^[0-9a-f]{4}$/.test(suffix))).toEqual([]);
+    expect([0, 1, 2, 3].map((i) => new Set(suffixes.map((suffix) => suffix[i])).size)).toEqual([
+      16, 16, 16, 16,
+    ]);
   });
 
   it.effect("starts running, holding a lock", () =>
@@ -397,29 +397,12 @@ describe("locks and interruptions", () => {
   // Two runs in the same second share an ID one time in 65,536.
   it.effect("a run ID that is already taken gets a new one, not a shared folder", () =>
     Effect.gen(function* () {
-      // Only the two-byte ID suffixes are scripted: building the service graph
-      // may draw random bytes of its own.
-      const { randomBytes: original } = yield* Effect.promise(async () =>
-        vi.importActual<typeof import("node:crypto")>("node:crypto"),
-      );
-      const suffixes = [
-        [0xab, 0xcd],
-        [0xab, 0xcd],
-        [0x12, 0x34],
-      ];
-      yield* Effect.acquireRelease(
-        Effect.sync(() =>
-          vi.mocked(crypto.randomBytes).mockImplementation(((size: number) => {
-            const suffix = size === 2 ? suffixes.shift() : undefined;
-            return suffix ? Buffer.from(suffix) : original(size);
-          }) as never),
-        ),
-        (bytes) => Effect.sync(() => bytes.mockRestore()),
-      );
+      const suffixes = ["abcd", "abcd", "1234"];
+      const suffix = () => suffixes.shift()!;
       // Not driven: the test clock stands still, so both runs start in the
       // same second and their IDs would collide.
       const exit = yield* runCommand(
-        Effect.all([startRun(runsDir, init), startRun(runsDir, init)]),
+        Effect.all([startRun(runsDir, init, suffix), startRun(runsDir, init, suffix)]),
         fakePlatform({ fileSystem: realFs, spawn: notARepo }).layer,
       );
       if (Exit.isFailure(exit)) throw new Error(`run-store program failed: ${String(exit.cause)}`);
