@@ -28,18 +28,20 @@ export { readConfig, setProfile } from "../../../startup/config.ts";
 
 // ── Controllable mock state ──────────────────────────────────────────────────
 
+const DEFAULT_MOCK_STATE = {
+  storedToken: "mock_token" as string | null,
+  gitNormalizedRemote: "github.com/test/project" as string | undefined,
+  gitRepoRoot: "/repo" as string | undefined,
+  gitRepoIdentifier: "/repo/.git" as string | undefined,
+};
+
 /**
  * Mutable state the integration platform reads. Tests can modify these values
  * between `clerk()` calls to simulate different environmental conditions.
  *
  * All values are reset to defaults before each test.
  */
-export const mockState = {
-  storedToken: "mock_token" as string | null,
-  gitNormalizedRemote: "github.com/test/project" as string | undefined,
-  gitRepoRoot: "/repo" as string | undefined,
-  gitRepoIdentifier: "/repo/.git" as string | undefined,
-};
+export const mockState = { ...DEFAULT_MOCK_STATE };
 
 // ── Prompt queue (answers the integration platform's prompts) ────────────────
 
@@ -442,10 +444,7 @@ const integrationHarness = (options: IntegrationTestHarnessOptions) =>
       vi.stubEnv("CLERK_PLATFORM_API_URL", "https://test-api.clerk.com");
       vi.stubEnv("CLERK_BACKEND_API_URL", "https://test-bapi.clerk.dev");
       vi.stubGlobal("fetch", http.fetch);
-      mockState.storedToken = "mock_token";
-      mockState.gitNormalizedRemote = "github.com/test/project";
-      mockState.gitRepoRoot = "/repo";
-      mockState.gitRepoIdentifier = "/repo/.git";
+      Object.assign(mockState, DEFAULT_MOCK_STATE);
       resetPromptQueues();
       http.reset();
     });
@@ -506,7 +505,13 @@ export function useIntegrationTestHarness(options: IntegrationTestHarnessOptions
   let harness: TestHarness;
   beforeEach(async () => {
     const scope = Scope.makeUnsafe();
-    harness = await Effect.runPromise(integrationHarness(options).pipe(Scope.provide(scope)));
+    harness = await Effect.runPromise(
+      integrationHarness(options).pipe(
+        Scope.provide(scope),
+        // A failed setup returns no cleanup, so undo what it had acquired.
+        Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause))),
+      ),
+    );
     return async () => {
       await Effect.runPromise(Scope.close(scope, Exit.void));
       assertPromptQueuesEmpty();
