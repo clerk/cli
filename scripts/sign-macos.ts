@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { parseArgs } from "node:util";
 import { targets } from "./lib/targets.ts";
 
-const ENTITLEMENTS_PATH = join(import.meta.dirname, "entitlements.plist");
+const ENTITLEMENTS_PATH = join(import.meta.dir, "entitlements.plist");
 const KEYCHAIN_NAME = "clerk-signing.keychain-db";
 
 // ---------------------------------------------------------------------------

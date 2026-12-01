@@ -25,8 +25,20 @@ mkdirSync(tmpdir(), { recursive: true });
 for (const key of REPOSITORY_SELECTING_GIT_VARS) delete process.env[key];
 process.env.GIT_CEILING_DIRECTORIES = realpathSync(tmpdir());
 
+// `scripts/sign-macos.ts` reads Bun's `import.meta.dir`, which vite's module
+// runner leaves undefined. Rewritten for that one file, so any other use of it
+// in code tests load still fails.
+const signMacosImportMetaDir = {
+  name: "sign-macos-import-meta-dir",
+  enforce: "pre" as const,
+  transform(code: string, id: string) {
+    if (!id.endsWith("/scripts/sign-macos.ts")) return;
+    return code.replaceAll(/\bimport\.meta\.dir\b/g, "import.meta.dirname");
+  },
+};
+
 export default defineConfig({
-  plugins: [bunFileImports()],
+  plugins: [bunFileImports(), signMacosImportMetaDir],
   test: {
     pool: "forks",
     isolate: true,
