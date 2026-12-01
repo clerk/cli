@@ -18,7 +18,8 @@
  * - Every other `CLERK_*` var and the colour vars cleared, so an exported
  *   value in the shell that runs the suite can't decide a test. The telemetry
  *   opt-outs (`CLERK_TELEMETRY_DISABLED`, `DO_NOT_TRACK`) stay: CI relies on
- *   them.
+ *   them. So does `CLERK_RECORD_FAILURE_REPORT`, which a developer sets on
+ *   purpose to re-record the failure reports.
  * - The env vars that relocate the MCP clients' configs cleared, since the
  *   integration harness inherits `process.env` over a real filesystem.
  *
@@ -47,9 +48,11 @@ const subdir = (name: string) => {
 for (const key of MCP_CLIENT_ENV_VARS) delete process.env[key];
 // A developer's CLERK_* settings change what the CLI resolves (credentials, API URLs, mode,
 // migrate limits, the firebase fallbacks). Clear them all but the telemetry opt-out, which CI
-// sets for every job. Colour vars change rendered output.
+// sets for every job, and the switch that re-records `failure-report.expected.json`. Colour vars
+// change rendered output.
+const KEPT_CLERK_VARS = new Set(["CLERK_TELEMETRY_DISABLED", "CLERK_RECORD_FAILURE_REPORT"]);
 for (const key of Object.keys(process.env)) {
-  if (key.startsWith("CLERK_") && key !== "CLERK_TELEMETRY_DISABLED") delete process.env[key];
+  if (key.startsWith("CLERK_") && !KEPT_CLERK_VARS.has(key)) delete process.env[key];
 }
 delete process.env.NO_COLOR;
 delete process.env.FORCE_COLOR;
