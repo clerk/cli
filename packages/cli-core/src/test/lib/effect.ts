@@ -18,6 +18,7 @@
  */
 import { Writable } from "node:stream";
 import { Effect, Exit, Layer, Option, type Scope } from "effect";
+import { vi } from "vitest";
 import { toFailure } from "../../lib/errors.ts";
 import { makeMainLayer, type MainServices, type PlatformServices } from "../../lib/runtime.ts";
 import { markTelemetryNoticeShown } from "../../startup/config.ts";
@@ -25,6 +26,7 @@ import { EXIT_CODE } from "../../startup/errors.ts";
 import { CommandFailure, type Failure } from "../../startup/failure.ts";
 import {
   type CapturedLogs,
+  getActiveCapture,
   getLogLevel,
   isInsideGutter,
   type LogLevel,
@@ -40,7 +42,7 @@ import {
   telemetryResultForError,
   telemetryResultForSoftExit,
 } from "../../startup/telemetry.ts";
-import { setUiOutput } from "../../startup/ui.ts";
+import { getUiOutput, setUiOutput } from "../../startup/ui.ts";
 import { fakeTelemetryCommand } from "./stubs.ts";
 
 /** What `log.*` wrote while {@link captureLog} was active. */
@@ -56,16 +58,18 @@ export interface CapturedOutput {
 }
 
 /**
- * Captures `log.*` output until the scope closes. Starts with no frame open,
+ * Captures `log.*` output until the scope closes, then puts back the capture
+ * that was active before. Starts with no frame open,
  * as a new process does: a failed human run leaves its frame open for the
  * error that follows.
  */
 export const captureLog: Effect.Effect<CapturedOutput, never, Scope.Scope> = Effect.acquireRelease(
   Effect.sync(() => {
+    const previous = getActiveCapture();
     const buf: CapturedLogs = { stdout: [], stderr: [] };
     setActiveCapture(buf);
     while (isInsideGutter()) popPrefix();
-    return {
+    const output: CapturedOutput = {
       stdout: buf.stdout,
       stderr: buf.stderr,
       get out() {
@@ -78,10 +82,11 @@ export const captureLog: Effect.Effect<CapturedOutput, never, Scope.Scope> = Eff
         buf.stdout.length = 0;
         buf.stderr.length = 0;
       },
-    } satisfies CapturedOutput;
+    };
+    return { output, previous };
   }),
-  () => Effect.sync(() => setActiveCapture(null)),
-);
+  ({ previous }) => Effect.sync(() => setActiveCapture(previous)),
+).pipe(Effect.map(({ output }) => output));
 
 class BufferedStream extends Writable {
   readonly chunks: string[] = [];
@@ -105,20 +110,22 @@ export interface CapturedUi {
   readonly out: string;
 }
 
-/** Routes `ui.*` output into a buffer until the scope closes. */
+/** Routes `ui.*` output into a buffer until the scope closes, then back to where it went. */
 export const captureUi: Effect.Effect<CapturedUi, never, Scope.Scope> = Effect.acquireRelease(
   Effect.sync(() => {
+    const previous = getUiOutput();
     const stream = new BufferedStream();
     setUiOutput(stream);
-    return {
+    const ui: CapturedUi = {
       stream,
       get out() {
         return stream.chunks.join("");
       },
-    } satisfies CapturedUi;
+    };
+    return { ui, previous };
   }),
-  () => Effect.sync(() => setUiOutput(undefined)),
-);
+  ({ previous }) => Effect.sync(() => setUiOutput(previous)),
+).pipe(Effect.map(({ ui }) => ui));
 
 /** Sets the log level until the scope closes. */
 export const withLogLevel = (level: LogLevel): Effect.Effect<void, never, Scope.Scope> =>
@@ -224,7 +231,8 @@ const telemetryResultOf = (ending: TelemetryEnding | undefined): TelemetryResult
  * before.
  *
  * The send path is Effect-free startup code that reads `process.env` and the
- * global `fetch`, so the capture sets them until the scope closes. CI sets
+ * global `fetch`, so the capture stubs them; vitest undoes the stubs between
+ * tests (`unstubEnvs`/`unstubGlobals`). CI sets
  * `CLERK_TELEMETRY_DISABLED` for every job, and that opt-out beats the capture
  * URL, so the opt-outs are cleared; `process.exitCode` starts at 0 so the
  * soft-exit classification never reads a value an earlier run left.
@@ -234,40 +242,30 @@ export const captureTelemetry = (
 ): Effect.Effect<TelemetryCapture, never, Scope.Scope> =>
   Effect.gen(function* () {
     const posted: string[] = [];
+    yield* Effect.sync(() => {
+      vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_CAPTURE_URL);
+      vi.stubEnv("CLERK_TELEMETRY_DISABLED", undefined);
+      vi.stubEnv("DO_NOT_TRACK", undefined);
+      const previousFetch = globalThis.fetch;
+      vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
+        if (String(url) !== TELEMETRY_CAPTURE_URL) {
+          return previousFetch(url as Parameters<typeof fetch>[0], init as RequestInit);
+        }
+        posted.push(init?.body ?? "");
+        return new Response("{}");
+      });
+    });
     yield* Effect.acquireRelease(
       Effect.sync(() => {
-        const saved = {
-          env: {
-            CLERK_TELEMETRY_URL: process.env.CLERK_TELEMETRY_URL,
-            CLERK_TELEMETRY_DISABLED: process.env.CLERK_TELEMETRY_DISABLED,
-            DO_NOT_TRACK: process.env.DO_NOT_TRACK,
-          },
-          fetch: globalThis.fetch,
-          exitCode: process.exitCode,
-        };
-        process.env.CLERK_TELEMETRY_URL = TELEMETRY_CAPTURE_URL;
-        delete process.env.CLERK_TELEMETRY_DISABLED;
-        delete process.env.DO_NOT_TRACK;
+        const previous = process.exitCode;
         // Not `undefined`: Bun ignores that assignment and keeps the previous
         // number. 0 classifies exactly as unset does.
         process.exitCode = EXIT_CODE.SUCCESS;
-        globalThis.fetch = (async (url: unknown, init?: { body?: string }) => {
-          if (String(url) !== TELEMETRY_CAPTURE_URL) {
-            return saved.fetch(url as Parameters<typeof fetch>[0], init as RequestInit);
-          }
-          posted.push(init?.body ?? "");
-          return new Response("{}");
-        }) as unknown as typeof fetch;
-        return saved;
+        return previous;
       }),
-      (saved) =>
+      (previous) =>
         Effect.sync(() => {
-          globalThis.fetch = saved.fetch;
-          process.exitCode = saved.exitCode ?? EXIT_CODE.SUCCESS;
-          for (const [key, value] of Object.entries(saved.env)) {
-            if (value === undefined) delete process.env[key];
-            else process.env[key] = value;
-          }
+          process.exitCode = previous ?? EXIT_CODE.SUCCESS;
         }),
     );
     // Past the grace run, which sends nothing.
