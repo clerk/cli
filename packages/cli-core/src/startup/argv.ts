@@ -161,3 +161,21 @@ export function prepareArgv(root: CommandSpec, argv: readonly string[]): Prepare
     flags: [...flags],
   };
 }
+
+/**
+ * The outcomes the parser would reach without running anything, decided here
+ * so `clerk --version` and `--help` don't load Effect: `--help` or `-h`
+ * anywhere before `--`, and a lone `--version` or `-v`. Anything else is
+ * undefined, for the parser to decide.
+ */
+export function quickOutcome(
+  prepared: PreparedArgv,
+): { readonly _tag: "Help"; readonly path: string[] } | { readonly _tag: "Version" } | undefined {
+  const end = prepared.argv.indexOf("--");
+  const words = end < 0 ? prepared.argv : prepared.argv.slice(0, end);
+  if (words.length === 1 && (words[0] === "-v" || words[0] === "--version")) {
+    return { _tag: "Version" };
+  }
+  if (words.some((w) => w === "-h" || w === "--help")) return { _tag: "Help", path: prepared.path };
+  return undefined;
+}

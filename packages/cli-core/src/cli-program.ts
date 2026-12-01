@@ -25,7 +25,7 @@ import { usersCommand } from "./commands/users/index.ts";
 import { webhooksCommand } from "./commands/webhooks/index.ts";
 import { whoamiCommand } from "./commands/whoami/index.ts";
 import { extras } from "@clerk/cli-extras";
-import { prepareArgv } from "./startup/argv.ts";
+import { prepareArgv, quickOutcome } from "./startup/argv.ts";
 import {
   type ActionContext,
   argument,
@@ -288,14 +288,12 @@ export async function runProgram(
     const argv = await expandInputJson([...(args ?? process.argv.slice(2))]);
     const prepared = prepareArgv(program, argv);
     verbose = prepared.flags.includes("verbose");
-    // Loaded here, not at the top: building the parser loads Effect.
-    const { parseAndRun } = await import("./lib/command-parser.ts");
-    const outcome = await parseAndRun(
-      program,
-      prepared.argv,
-      actionHooks(program, prepared.flags),
-      CURRENT_VERSION,
-    );
+    const outcome =
+      quickOutcome(prepared) ??
+      // Loaded here, not at the top: building the parser loads Effect.
+      (await (
+        await import("./lib/command-parser.ts")
+      ).parseAndRun(program, prepared.argv, actionHooks(program, prepared.flags), CURRENT_VERSION));
     switch (outcome._tag) {
       case "Help":
         log.data(formatHelp(resolvePath(program, outcome.path)!, helpWidth()));

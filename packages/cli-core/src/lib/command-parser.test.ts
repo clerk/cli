@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { parseAndRun } from "./command-parser.ts";
-import { prepareArgv } from "../startup/argv.ts";
+import { prepareArgv, quickOutcome } from "../startup/argv.ts";
 import { type ActionCall, sampleCommands } from "../test/lib/sample-commands.ts";
 
 async function run(argv: string[]) {
@@ -128,6 +128,28 @@ describe("parseAndRun", () => {
     expect(outcome._tag === "UsageError" && outcome.message).toContain(message);
     expect(calls).toEqual([]);
   });
+
+  test.each([
+    [["--help"]],
+    [["-h"]],
+    [["logs", "--help"]],
+    [["logs", "get", "-h"]],
+    [["auth", "login", "--yes", "--help"]],
+    [["--verbose", "users", "list", "--help"]],
+    [["-v"]],
+    [["--version"]],
+  ])("the quick outcome of %j is the parser's", async (argv) => {
+    const root = sampleCommands();
+    const prepared = prepareArgv(root, argv);
+    expect(quickOutcome(prepared)).toEqual((await run(argv)).outcome);
+  });
+
+  test.each([[["logs"]], [["mcp", "run", "--help"]], [["api", "-v"]], [["--verbose", "-v"]]])(
+    "%j is left to the parser",
+    (argv) => {
+      expect(quickOutcome(prepareArgv(sampleCommands(), argv))).toBeUndefined();
+    },
+  );
 
   test("a throwing action ends with its error", async () => {
     const { outcome } = await run(["fail"]);
