@@ -1,6 +1,5 @@
 import { join, resolve } from "node:path";
 import { Effect, FileSystem, Option } from "effect";
-import { filterChoices } from "../../startup/listage.ts";
 import {
   type CliFailure,
   InitError,
@@ -13,7 +12,7 @@ import type { FrameworkInfo } from "../../startup/framework.ts";
 import { Log } from "../../lib/log.ts";
 import { PackageManagers, spawnFailureMessage } from "../../lib/package-manager.ts";
 import type { PackageManager } from "../../startup/package-manager.ts";
-import { answeredByYes, Prompts } from "../../lib/prompts.ts";
+import { answeredByYes, filterChoices, Prompts } from "../../lib/prompts.ts";
 import type { MainServices } from "../../lib/runtime.ts";
 import { hasPackageJson } from "./context.ts";
 import {

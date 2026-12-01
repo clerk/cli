@@ -1,7 +1,5 @@
 import type { Writable } from "node:stream";
-import { log as clackLog } from "@clack/prompts";
-
-type LogOptions = Parameters<typeof clackLog.message>[1];
+import { drawLog, logSymbols } from "./frame.ts";
 
 let outputStream: Writable | undefined;
 
@@ -13,27 +11,28 @@ export function getUiOutput(): Writable | undefined {
   return outputStream;
 }
 
-function withOutput<T extends LogOptions>(opts?: T): T {
-  return { ...opts, output: opts?.output ?? outputStream } as T;
+// Gutter log lines go to stdout unless a UI output is installed.
+function write(text: string) {
+  (outputStream ?? process.stdout).write(text);
 }
 
 export const ui = {
-  message(msg?: string | string[], opts?: LogOptions) {
-    clackLog.message(msg, withOutput(opts));
+  message(msg: string | string[] = []) {
+    drawLog(write, msg);
   },
-  info(msg: string, opts?: LogOptions) {
-    clackLog.info(msg, withOutput(opts));
+  info(msg: string) {
+    drawLog(write, msg, logSymbols.info());
   },
-  success(msg: string, opts?: LogOptions) {
-    clackLog.success(msg, withOutput(opts));
+  success(msg: string) {
+    drawLog(write, msg, logSymbols.success());
   },
-  warn(msg: string, opts?: LogOptions) {
-    clackLog.warn(msg, withOutput(opts));
+  warn(msg: string) {
+    drawLog(write, msg, logSymbols.warn());
   },
-  error(msg: string, opts?: LogOptions) {
-    clackLog.error(msg, withOutput(opts));
+  error(msg: string) {
+    drawLog(write, msg, logSymbols.error());
   },
-  step(msg: string, opts?: LogOptions) {
-    clackLog.step(msg, withOutput(opts));
+  step(msg: string) {
+    drawLog(write, msg, logSymbols.step());
   },
 };

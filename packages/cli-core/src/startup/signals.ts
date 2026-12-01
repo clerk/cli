@@ -91,9 +91,9 @@ export function interruptSignal(): AbortSignal {
  * awaited is a timer or a request rather than a person, it does not belong
  * here.
  *
- * Prompts and pickers deliberately do not need this: clack holds stdin in raw
- * mode, so no SIGINT is delivered at all and cancelling one already surfaces as
- * a `UserAbortError`.
+ * Prompts and pickers deliberately do not need this: a prompt holds the
+ * terminal in raw mode, so no SIGINT is delivered at all and cancelling one
+ * already surfaces as a `UserAbortError`.
  */
 export async function whileAwaitingUser<T>(work: Promise<T>): Promise<T> {
   const end = beginAwaitingUser();
@@ -226,8 +226,9 @@ export const runInterruptSequence = async (holdMs = INTERRUPT_HOLD_MS): Promise<
   const code = beginInterrupt();
   abortInFlight();
   if (process.stdin.isTTY) process.stdin.setRawMode(false);
-  // clack's block() hid the cursor and its cleanup will not run. Only worth
-  // emitting to a terminal; in a pipe or CI log it is just noise.
+  // A spinner or prompt hid the cursor, and its cleanup may not run before
+  // the exit. Only worth emitting to a terminal; in a pipe or CI log it is
+  // just noise.
   if (process.stderr.isTTY) log.ui("\x1b[?25h");
   await settleHolds(holdMs);
   await reportAndExitInterrupted(code);

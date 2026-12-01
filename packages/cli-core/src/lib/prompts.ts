@@ -1,14 +1,13 @@
 /**
  * Interactive prompts for the Effect code path.
  *
- * Rendering stays on clack through the wrappers in `prompts.ts` and
- * `listage.ts`, as `Output` does for the frame and spinner. A cancelled prompt
- * rejects there with the `UserAbortError` in `errors.ts`, which surfaces here
- * as the tagged `UserAbortError`. The editor is the exception: it runs `$EDITOR` as
- * a child process on a temp file through the platform.
+ * Prompts render on effect/cli's `Prompt` through the renderer in
+ * `prompt-render.ts`, drawn on a `Terminal`; a cancelled prompt fails with
+ * the tagged `UserAbortError`. The editor is the exception: it runs `$EDITOR`
+ * as a child process on a temp file through the platform.
  */
 
-import { Context, Effect, FileSystem, Layer, Option } from "effect";
+import { Cause, Context, Effect, FileSystem, Layer, Option, type Terminal } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { Mode } from "./mode.ts";
 import { optionalEnv } from "./environment.ts";
@@ -19,10 +18,10 @@ import {
   UsageError,
   UserAbortError,
 } from "./errors.ts";
-import { type SearchConfig, search, select, Separator } from "../startup/listage.ts";
 import { Log } from "./log.ts";
-import { confirm, multiselect, password, text } from "../startup/prompts.ts";
+import { promptRenderer } from "./prompt-render.ts";
 import { beginAwaitingUser } from "../startup/signals.ts";
+import { ttyTerminalLayer } from "./terminal.ts";
 
 /**
  * The flag that answers a prompt, as `--framework` answers "Which framework?".
@@ -176,8 +175,8 @@ export interface EditorOptions<E = never> {
 }
 
 /**
- * The terminal the prompts render on: the wrappers from `prompts.ts` and
- * `listage.ts`, or stand-ins for them.
+ * Stand-ins for the rendered prompts, answering them as promises, for
+ * {@link Prompts.layerFrom}.
  */
 export interface PromptTerminal {
   readonly confirm: (options: ConfirmOptions) => Promise<boolean>;
@@ -198,15 +197,42 @@ export interface PromptTerminal {
 }
 
 /**
+ * {@link SearchOptions} as the renderer takes them, with an effectful source's
+ * requirements already provided.
+ */
+export interface RendererSearchOptions<A> {
+  readonly message: string;
+  readonly source: (
+    term: string | undefined,
+  ) => ReadonlyArray<SearchItem<A>> | Effect.Effect<ReadonlyArray<SearchItem<A>>, unknown>;
+}
+
+/**
+ * The prompts as drawn for the user, without `answeredBy` or agent mode:
+ * {@link Prompts} decides whether one is asked at all. Each fails with
+ * `UserAbortError` when the user cancels it.
+ */
+export interface PromptRenderer {
+  readonly confirm: (options: ConfirmOptions) => Effect.Effect<boolean, UserAbortError>;
+  readonly select: <A>(options: SelectOptions<A>) => Effect.Effect<A, UserAbortError>;
+  readonly search: <A>(options: RendererSearchOptions<A>) => Effect.Effect<A, UserAbortError>;
+  readonly multiselect: <A>(
+    options: MultiselectOptions<A>,
+  ) => Effect.Effect<ReadonlyArray<A>, UserAbortError>;
+  readonly text: (options: TextOptions) => Effect.Effect<string, UserAbortError>;
+  readonly password: (options: TextOptions) => Effect.Effect<string, UserAbortError>;
+  /**
+   * Answers `Prompts.editor` in place of running `$EDITOR`. Unset, the
+   * editor runs as a child process.
+   */
+  readonly editor?: (options: EditorOptions) => Effect.Effect<string>;
+  readonly stdinIsTerminal: boolean;
+}
+
+/**
  * The platform services the editor runs on.
  */
 export type EditorPlatform = FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner | Log;
-
-/**
- * {@link SearchItem}s as the `listage.ts` search renders them.
- */
-const toListage = <A>(items: ReadonlyArray<SearchItem<A>>) =>
-  items.map((item) => ("separator" in item ? new Separator(item.separator) : item));
 
 /**
  * An editor command line split into the program and its arguments on
@@ -231,6 +257,19 @@ export const splitEditorCommand = (command: string): [string, ...string[]] => {
 };
 
 /**
+ * The choices whose name contains `term`, ignoring case; all of them before
+ * any typing. A search `source` over a fixed list.
+ */
+export const filterChoices = <T extends { readonly name: string }>(
+  choices: ReadonlyArray<T>,
+  term: string | undefined,
+): ReadonlyArray<T> => {
+  if (!term) return choices;
+  const lower = term.toLowerCase();
+  return choices.filter((choice) => choice.name.toLowerCase().includes(lower));
+};
+
+/**
  * Run `ask`, failing with `UserAbortError` when the user cancels it. `signal`
  * aborts when the prompt is interrupted.
  */
@@ -242,6 +281,40 @@ const answer = <A>(ask: (signal: AbortSignal) => Promise<A>): Effect.Effect<A, U
         : Effect.die(defect),
     ),
   );
+
+/**
+ * The renderer {@link PromptTerminal}'s stand-ins answer for. An effectful
+ * search source runs to a promise, rejecting with the message the list shows.
+ */
+const fromStandIns = (terminal: PromptTerminal): PromptRenderer => ({
+  confirm: (options) => answer(async () => terminal.confirm(options)),
+  select: (options) => answer(async () => terminal.select(options)),
+  search: <A>(options: RendererSearchOptions<A>) =>
+    answer(async () =>
+      terminal.search<A>({
+        message: options.message,
+        source: (term): ReturnType<TerminalSearchOptions<A>["source"]> => {
+          const items = options.source(term);
+          if (!Effect.isEffect(items)) return items;
+          return Effect.runPromise(
+            Effect.catchCause(items, (cause) =>
+              Effect.fail(new Error(failureMessage(Cause.squash(cause)))),
+            ),
+          );
+        },
+      }),
+    ),
+  multiselect: (options) => answer(async () => terminal.multiselect(options)),
+  text: (options) => answer(async (signal) => terminal.text(options, signal)),
+  password: (options) => answer(async () => terminal.password(options)),
+  ...(terminal.editor ? { editor: editorStandIn(terminal.editor) } : {}),
+  stdinIsTerminal: terminal.stdinIsTerminal(),
+});
+
+const editorStandIn =
+  (editor: NonNullable<PromptTerminal["editor"]>) =>
+  (options: EditorOptions): Effect.Effect<string> =>
+    Effect.promise(async () => editor(options));
 
 /**
  * How a prompt fails: cancelled, or asked in agent mode with nobody to answer.
@@ -346,12 +419,16 @@ export class Prompts extends Context.Service<
   }
 >()("clerk-cli/lib/Prompts") {
   /**
-   * Prompts rendered on `terminal`, with the editor run as a child process.
+   * Prompts drawn by `renderer`, with the editor run as a child process
+   * unless the renderer answers it.
    */
-  static layerFrom(terminal: PromptTerminal): Layer.Layer<Prompts, never, EditorPlatform> {
+  static layerRenderer<R>(
+    renderer: Effect.Effect<PromptRenderer, never, R>,
+  ): Layer.Layer<Prompts, never, EditorPlatform | R> {
     return Layer.effect(
       Prompts,
       Effect.gen(function* () {
+        const render = yield* renderer;
         const { isAgent } = yield* Mode;
         const fs = yield* FileSystem.FileSystem;
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -411,10 +488,7 @@ export class Prompts extends Context.Service<
           const command = yield* editorCommand;
           yield* log.info(options.message);
           for (;;) {
-            const standIn = terminal.editor;
-            const edited = standIn
-              ? Effect.promise(async () => standIn(options))
-              : editOnce(command, options);
+            const edited = render.editor ? render.editor(options) : editOnce(command, options);
             const value = (yield* edited).replace(/\n$/, "");
             const problem = options.validate?.(value);
             if (problem === undefined) return value;
@@ -423,88 +497,69 @@ export class Prompts extends Context.Service<
         });
 
         // A flag's answer, or agent mode's failure, stands in for the prompt,
-        // which never renders then. The terminal never sees `answeredBy`.
+        // which never renders then. The renderer never sees `answeredBy`.
         // A flag's value goes through the prompt's `validate` as typed text would.
         const interactive = <A, E = never>(
           message: string,
           answeredBy: FlagAnswer<A, E> | undefined,
-          ask: (signal: AbortSignal) => Promise<A>,
+          ask: Effect.Effect<A, UserAbortError>,
           validate?: (value: A) => string | undefined,
         ): Effect.Effect<A, PromptError | E> =>
-          Option.getOrElse(flagAnswer(isAgent, message, answeredBy, validate), () => answer(ask));
+          Option.getOrElse(flagAnswer(isAgent, message, answeredBy, validate), () => ask);
         return Prompts.of({
           confirm: ({ answeredBy, ...options }) =>
-            interactive(options.message, answeredBy, async () => terminal.confirm(options)),
+            interactive(options.message, answeredBy, render.confirm(options)),
           select: <A>({ answeredBy, ...options }: SelectOptions<A>) =>
-            interactive(options.message, answeredBy, async () => terminal.select<A>(options)),
+            interactive(options.message, answeredBy, render.select<A>(options)),
           search: <A, E, R>(options: SearchOptions<A, E, R>) =>
-            Effect.flatMap(Effect.context<R>(), (context) => {
-              const run = Effect.runPromiseWith(context);
-              return interactive(options.message, options.answeredBy, async () =>
-                terminal.search<A>({
+            Effect.flatMap(Effect.context<R>(), (context) =>
+              interactive(
+                options.message,
+                options.answeredBy,
+                render.search<A>({
                   message: options.message,
-                  source: (term): ReturnType<TerminalSearchOptions<A>["source"]> => {
+                  source: (term) => {
                     const items = options.source(term);
-                    if (!Effect.isEffect(items)) return items;
-                    // The rejection's message is what the list shows.
-                    return run(items).catch((error: unknown) => {
-                      throw new Error(failureMessage(error));
-                    });
+                    return Effect.isEffect(items) ? Effect.provideContext(items, context) : items;
                   },
                 }),
-              );
-            }),
+              ),
+            ),
           multiselect: <A>({ answeredBy, ...options }: MultiselectOptions<A>) =>
-            interactive<ReadonlyArray<A>>(options.message, answeredBy, async () =>
-              terminal.multiselect<A>(options),
+            interactive<ReadonlyArray<A>>(
+              options.message,
+              answeredBy,
+              render.multiselect<A>(options),
             ),
           text: <E>({ answeredBy, ...options }: TextOptions<E>) =>
-            interactive(
-              options.message,
-              answeredBy,
-              async (signal) => terminal.text(options, signal),
-              options.validate,
-            ),
+            interactive(options.message, answeredBy, render.text(options), options.validate),
           password: <E>({ answeredBy, ...options }: TextOptions<E>) =>
-            interactive(
-              options.message,
-              answeredBy,
-              async () => terminal.password(options),
-              options.validate,
-            ),
+            interactive(options.message, answeredBy, render.password(options), options.validate),
           editor,
-          stdinIsTerminal: terminal.stdinIsTerminal(),
+          stdinIsTerminal: render.stdinIsTerminal,
         });
       }),
     ).pipe(Layer.provide(Mode.layer));
   }
 
-  static readonly layer: Layer.Layer<Prompts, never, EditorPlatform> = Prompts.layerFrom({
-    confirm,
-    select,
-    search: async <A>(options: TerminalSearchOptions<A>) =>
-      search<A>({
-        message: options.message,
-        source: (term): ReturnType<SearchConfig<A>["source"]> => {
-          const items = options.source(term);
-          return items instanceof Promise ? items.then(toListage) : toListage(items);
-        },
-      }),
-    multiselect: async (options) =>
-      multiselect({
-        ...options,
-        options: [...options.options],
-        initialValues: options.initialValues && [...options.initialValues],
-      }),
-    text: async (options, signal) =>
-      text({
-        message: options.message,
-        default: options.default,
-        placeholder: options.placeholder,
-        validate: options.validate,
-        signal,
-      }),
-    password: async (options) => password({ message: options.message, validate: options.validate }),
-    stdinIsTerminal: () => Boolean(process.stdin.isTTY),
-  });
+  /**
+   * Prompts answered by `terminal`'s stand-ins, with the editor run as a
+   * child process unless it answers that too.
+   */
+  static layerFrom(terminal: PromptTerminal): Layer.Layer<Prompts, never, EditorPlatform> {
+    return Prompts.layerRenderer(Effect.sync(() => fromStandIns(terminal)));
+  }
+
+  /**
+   * Prompts drawn on the `Terminal` in context.
+   */
+  static readonly layerTerminal: Layer.Layer<Prompts, never, EditorPlatform | Terminal.Terminal> =
+    Prompts.layerRenderer(promptRenderer);
+
+  /**
+   * Prompts drawn on the user's terminal.
+   */
+  static readonly layer: Layer.Layer<Prompts, never, EditorPlatform> = Prompts.layerTerminal.pipe(
+    Layer.provide(ttyTerminalLayer),
+  );
 }

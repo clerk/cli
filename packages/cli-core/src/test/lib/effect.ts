@@ -106,7 +106,7 @@ class BufferedStream extends Writable {
   }
 }
 
-/** What the clack-backed `ui.*` helpers wrote while {@link captureUi} was active. */
+/** What the frame, spinner and `ui.*` helpers wrote while {@link captureUi} was active. */
 export interface CapturedUi {
   readonly stream: Writable;
   readonly out: string;

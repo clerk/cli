@@ -14,7 +14,7 @@ This is a Bun workspace monorepo:
 
 Inside `packages/cli-core/src/`, commands run on Effect, and the code that runs before a command action must not load it:
 
-- `startup/` — the Effect-free modules that `createProgram()` and the `__complete` fast path load: the global error handler's failure data, `log`, option parsers, the command-spec DSL, argv preparation and help formatting, config reads for the action hooks, telemetry, the update check, the clack prompt and spinner renderers
+- `startup/` — the Effect-free modules that `createProgram()` and the `__complete` fast path load: the global error handler's failure data, `log`, option parsers, the command-spec DSL, argv preparation and help formatting, config reads for the action hooks, telemetry, the update check, the frame and spinner renderers
 - `lib/` — the Effect services and the platform layer that command programs run on. Several share a base name with a `startup/` module (`lib/log.ts` is the `Log` service, `startup/log.ts` the plain `log` it writes through), so name the directory when referring to one
 - `commands/<name>/index.ts` — each command group's spec (`startup/command-spec.ts`); its actions load their handlers with a dynamic `import()`. `effect/cli` parses the command line against the specs once a command runs
 - `cli.ts`, `cli-program.ts` — the entry points

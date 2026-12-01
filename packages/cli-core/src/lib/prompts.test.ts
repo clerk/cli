@@ -8,6 +8,7 @@ import { captureLog, forceMode, runCommand } from "../test/lib/effect.ts";
 import { fakePlatform } from "../test/lib/platform.ts";
 import {
   answeredByYes,
+  filterChoices,
   type ConfirmOptions,
   type EditorOptions,
   type MultiselectOptions,
@@ -843,4 +844,18 @@ describe("a flag's value checked by the prompt's validate", () => {
         );
       }),
   );
+});
+
+describe("filterChoices", () => {
+  const CHOICES = [{ name: "Next.js" }, { name: "Nuxt" }, { name: "Astro" }];
+
+  it.each([
+    { term: undefined, names: ["Next.js", "Nuxt", "Astro"] },
+    { term: "", names: ["Next.js", "Nuxt", "Astro"] },
+    { term: "nu", names: ["Nuxt"] },
+    { term: "N", names: ["Next.js", "Nuxt"] },
+    { term: "zz", names: [] },
+  ])("keeps the choices whose name contains $term, ignoring case", ({ term, names }) => {
+    expect(filterChoices(CHOICES, term).map((choice) => choice.name)).toStrictEqual(names);
+  });
 });
