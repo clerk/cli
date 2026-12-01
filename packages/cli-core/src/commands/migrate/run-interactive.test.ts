@@ -9,7 +9,6 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import type { Profile } from "../../startup/config.ts";
-import type { Failure } from "../../startup/failure.ts";
 import type { Application } from "../../lib/plapi.ts";
 import {
   fakePlatform,
@@ -18,13 +17,12 @@ import {
   jsonResponse,
   type RecordedRequest,
   type SpawnedCommand,
-  reportedFailureOf,
 } from "../../test/lib/platform.ts";
 import { captureLog, captureUi } from "../../test/lib/effect.ts";
 import { PASTE_REDIRECT_PROMPT } from "../auth/login.ts";
 import type { RunRecord } from "./lib/run-store.ts";
 import { migrateImportProgram, type MigrateRunOptions } from "./run.ts";
-import { type DriveOptions, drive, telemetryOf, withoutTerminal } from "./test-helpers.ts";
+import { type DriveOptions, drive, telemetryOf, withoutTerminal, errorOf } from "./test-helpers.ts";
 
 const CWD = "/project";
 const CONFIG_DIR = "/fake-clerk";
@@ -169,16 +167,6 @@ const importOptions: MigrateRunOptions = {
   source: "clerk",
   secretKey: "sk_test_x",
 };
-
-/** A reported failure, with the fields any kind may carry readable without narrowing. */
-type ReportedFailure = Failure & {
-  code?: string | null;
-  exitCode?: number;
-  examples?: ReadonlyArray<{ command: string; description: string }>;
-};
-
-/** What a failed run reports to the global handler. */
-const errorOf = <A, E>(exit: Exit.Exit<A, E>) => reportedFailureOf(exit) as ReportedFailure;
 
 /**
  * Captures what the run prints until the test ends: `log.*` in `captured`,

@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import type { UserSettingsJSON } from "../../../lib/fapi.ts";
 import { fakePlatform, jsonResponse } from "../../../test/lib/platform.ts";
-import { drive } from "../test-helpers.ts";
+import { drive, BCRYPT } from "../test-helpers.ts";
 import type { User } from "../types.ts";
 import {
   checkImport as checkImportEffect,
@@ -10,8 +10,6 @@ import {
   passwordIsOnlySignIn,
   type CheckInput,
 } from "./checks.ts";
-
-const BCRYPT = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
 
 /** Settings as given, with no way to sign in but what they list. */
 const bare = (attributes: object, social: object = {}) =>

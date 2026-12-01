@@ -1,20 +1,17 @@
 import { describe, expect, it } from "@effect/vitest";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Effect, Exit } from "effect";
 import { EXIT_CODE } from "../../startup/errors.ts";
-import type { Failure } from "../../startup/failure.ts";
 import {
   fakePlatform,
   jsonResponse,
   notARepo,
   type FakePlatformOptions,
   type RecordedRequest,
-  reportedFailureOf,
 } from "../../test/lib/platform.ts";
 import { captureLog } from "../../test/lib/effect.ts";
-import { importLockFile, newRunId, type RunRecord, type UserLine } from "./lib/run-store.ts";
+import { importLockFile, newRunId, type RunRecord } from "./lib/run-store.ts";
 import { keyInstanceId } from "./lib/target.ts";
 import { cleanupLines, migrateImportProgram, type MigrateRunOptions } from "./run.ts";
 import {
@@ -23,10 +20,12 @@ import {
   realFileSystem,
   customSources,
   tempDir,
+  export2,
+  baseOptions,
+  errorOf,
+  sha256,
+  runReaders,
 } from "./test-helpers.ts";
-
-/** A real-shaped bcrypt digest: the checks reject anything that is not. */
-const BCRYPT = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
 
 const CWD = "/project";
 const CONFIG_DIR = "/fake-clerk";
@@ -111,16 +110,6 @@ const fakeClerk =
     return jsonResponse({ id: "ok" });
   };
 
-const export2 = [
-  {
-    id: "u1",
-    primary_email_address: "a@x.dev",
-    password_digest: BCRYPT,
-    password_hasher: "bcrypt",
-  },
-  { id: "u2", primary_email_address: "b@x.dev" },
-];
-
 interface SetupOptions {
   readonly stub?: Stub;
   /** The export's contents; `export2` unless given. */
@@ -150,53 +139,12 @@ function setup({ stub = {}, exported = export2, env = {}, files = {} }: SetupOpt
       ...driving,
     });
 
-  /** The source IDs each `POST /v1/users` carried, in order. */
-  const created = () =>
-    platform.requests
-      .filter((r) => r.method === "POST" && new URL(r.url).pathname === "/v1/users")
-      .map((r) => (JSON.parse(r.body) as { external_id: string }).external_id);
-
-  /** The runs in `dir`, newest first. */
-  const runsIn = (dir = RUNS_DIR): RunRecord[] =>
-    Object.entries(platform.files)
-      .filter(([file]) => file.startsWith(`${dir}/`) && file.endsWith("/run.json"))
-      .map(([, contents]) => JSON.parse(contents) as RunRecord)
-      .sort((a, b) => b.id.localeCompare(a.id));
-
-  /** Each source ID's latest line in a run. */
-  const latestLines = (id: string, dir = RUNS_DIR) => {
-    const latest = new Map<string, UserLine>();
-    for (const line of (platform.files[`${dir}/${id}/users.ndjson`] ?? "").split("\n")) {
-      if (!line) continue;
-      const parsed = JSON.parse(line) as UserLine;
-      latest.set(parsed.sourceId, parsed);
-    }
-    return latest;
-  };
+  const { created, runsIn, latestLines } = runReaders(platform, RUNS_DIR);
 
   return { platform, run, created, runsIn, latestLines };
 }
 
-const baseOptions: MigrateRunOptions = {
-  source: "clerk",
-  input: "export.json",
-  yes: true,
-  secretKey: "sk_test_x",
-};
-
-/** A reported failure, with the fields any kind may carry readable without narrowing. */
-type ReportedFailure = Failure & {
-  code?: string | null;
-  exitCode?: number;
-  examples?: ReadonlyArray<{ command: string; description: string }>;
-};
-
-/** What a failed run reports to the global handler. */
-const errorOf = <A, E>(exit: Exit.Exit<A, E>) => reportedFailureOf(exit) as ReportedFailure;
-
 type Setup = ReturnType<typeof setup>;
-
-const sha256 = (contents: string) => createHash("sha256").update(contents).digest("hex");
 
 /** Writes a run record into the fake disk. */
 const writeRecord = (platform: Setup["platform"], record: RunRecord) => {
