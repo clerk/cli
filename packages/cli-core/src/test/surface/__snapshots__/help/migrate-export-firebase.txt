@@ -1,0 +1,23 @@
+DESCRIPTION
+  Export users from a Firebase project
+
+USAGE
+  clerk migrate export firebase [flags]
+
+FLAGS
+  --service-account string    Path to the service account key file, not its JSON, which shows in `ps`
+  --output, -o string         Write the export here instead of the run folder
+  --yes, -y                   Do not prompt: fail on a rejected credential
+  --runs-dir string           Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)
+  --json                      Print the result as JSON; never prompts
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Export using a downloaded service account key
+  clerk migrate export firebase --service-account ./service-account.json

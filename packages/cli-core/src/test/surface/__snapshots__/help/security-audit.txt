@@ -1,0 +1,27 @@
+DESCRIPTION
+  Evaluate the instance and report unmet recommendations
+
+USAGE
+  clerk security audit [flags]
+
+FLAGS
+  --app string         Application ID to target (works from any directory)
+  --instance string    Instance to target (dev, prod, or a full instance ID)
+  --json               Output the report as JSON
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Audit the linked development instance
+  clerk security audit
+
+  # Audit production
+  clerk security audit --instance prod
+
+  # Emit the report as JSON
+  clerk security audit --json

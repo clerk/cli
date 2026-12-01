@@ -1,0 +1,28 @@
+DESCRIPTION
+  Remove the Clerk MCP entry from supported clients
+
+USAGE
+  clerk mcp uninstall [flags]
+
+FLAGS
+  --client string    MCP client to target (repeatable; claude, cursor, vscode, windsurf, gemini, codex, opencode, openclaw, warp, hermes, fx, copilot). Default in human mode: pick from installed; in agent mode: all clients.
+  --all              Remove from every client without prompting
+  --name string      Entry name to remove (default: "clerk")
+  --json             Output as JSON
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Pick which installed clients to remove from
+  clerk mcp uninstall
+
+  # Remove from every client
+  clerk mcp uninstall --all
+
+  # Remove from Claude Code only
+  clerk mcp uninstall --client claude

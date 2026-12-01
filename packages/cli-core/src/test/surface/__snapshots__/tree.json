@@ -1,0 +1,4941 @@
+{
+  "name": "clerk",
+  "description": "Clerk CLI",
+  "flags": [],
+  "arguments": [],
+  "subcommands": [
+    {
+      "name": "init",
+      "description": "Initialize Clerk in your project",
+      "flags": [
+        {
+          "name": "framework",
+          "aliases": [],
+          "description": "Framework to set up (skips auto-detection)",
+          "type": {
+            "_tag": "Choice",
+            "values": [
+              "next",
+              "astro",
+              "nuxt",
+              "tanstack-start",
+              "react-router",
+              "vue",
+              "expo",
+              "react",
+              "javascript",
+              "express",
+              "fastify",
+              "ios",
+              "android",
+              "macos"
+            ]
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "pm",
+          "aliases": [],
+          "description": "Package manager to use (skips prompt/auto-detection)",
+          "type": {
+            "_tag": "Choice",
+            "values": [
+              "bun",
+              "pnpm",
+              "yarn",
+              "npm"
+            ]
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "name",
+          "aliases": [],
+          "description": "Project name for --starter (skips prompt)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "app",
+          "aliases": [],
+          "description": "Application ID to link (skips interactive picker)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "starter",
+          "aliases": [],
+          "description": "Create a new project from a starter template",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "accountless",
+          "aliases": [],
+          "description": "Force accountless development keys, even when logged in (only for supported frameworks)",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "login",
+          "aliases": [],
+          "description": "Force the authenticated flow: log in and link a real application instead of accountless keys",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "template",
+          "aliases": [],
+          "description": "Pre-configure the accountless application from a Clerk application template. Implies --accountless",
+          "type": {
+            "_tag": "Choice",
+            "values": [
+              "b2b-saas",
+              "b2c-saas",
+              "native",
+              "waitlist"
+            ]
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "fresh",
+          "aliases": [],
+          "description": "Replace an existing unclaimed accountless application with a new one, instead of keeping it. Only applies when the strategy resolves to accountless — errors otherwise",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "dry-run",
+          "aliases": [],
+          "description": "Inspect the project and print the setup plan without changing anything (iOS, macOS, and Android)",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "json",
+          "aliases": [],
+          "description": "Print the setup result as JSON (iOS, macOS, and Android)",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "xcode-project",
+          "aliases": [],
+          "description": "Xcode project or workspace to set up",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "xcode-target",
+          "aliases": [],
+          "description": "Xcode app target to set up, by name or ID",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "xcode-configuration",
+          "aliases": [],
+          "description": "Xcode build configuration to inspect",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "apple-sdk",
+          "aliases": [],
+          "description": "Clerk SDK products: core (ClerkKit) or ui (ClerkKit + ClerkKitUI)",
+          "type": {
+            "_tag": "Choice",
+            "values": [
+              "core",
+              "ui"
+            ]
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "bundle-id",
+          "aliases": [],
+          "description": "Bundle ID for a new iOS or macOS app with --starter, or to register when Xcode's is ambiguous",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "app-id-prefix",
+          "aliases": [],
+          "description": "10-character Apple App ID Prefix to register, or to confirm an existing registration's legacy prefix",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "team-id",
+          "aliases": [],
+          "description": "Apple Developer Team ID for a new iOS or macOS app with --starter (skips the team prompt)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "sign-in-with-apple",
+          "aliases": [],
+          "description": "Enable native Sign in with Apple",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "prebuilt-auth-ui",
+          "aliases": [],
+          "description": "Add Clerk's prebuilt sign-in screen to an unchanged SwiftUI (ClerkKitUI) or Compose (clerk-android-ui) starter",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "android-module",
+          "aliases": [],
+          "description": "Android application module to set up, relative to the project root",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "android-package",
+          "aliases": [],
+          "description": "Installed applicationId to register, including any variant suffix",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "android-fingerprint",
+          "aliases": [],
+          "description": "SHA-256 signing certificate fingerprints to register, besides the debug keystore's",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": true
+        },
+        {
+          "name": "android-sdk",
+          "aliases": [],
+          "description": "Clerk SDK artifact: core (clerk-android-api) or ui (clerk-android-ui)",
+          "type": {
+            "_tag": "Choice",
+            "values": [
+              "core",
+              "ui"
+            ]
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "sign-in-with-google",
+          "aliases": [],
+          "description": "Enable native Sign in with Google for an Android app (Clerk Google connection with a Web client)",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "google-client-id",
+          "aliases": [],
+          "description": "Google Web client ID for --sign-in-with-google",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "google-client-secret-file",
+          "aliases": [],
+          "description": "File holding the Google Web client secret or the Google Cloud OAuth client JSON download; - reads standard input",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "relink",
+          "aliases": [],
+          "description": "Let --app replace this folder's link to a different application",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "yes",
+          "aliases": [
+            "y"
+          ],
+          "description": "Skip confirmation prompts",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "skills",
+          "aliases": [],
+          "description": "Skip the optional agent skills install prompt (--no-skills)",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        }
+      ],
+      "arguments": [],
+      "subcommands": []
+    },
+    {
+      "name": "auth",
+      "description": "Manage authentication",
+      "flags": [],
+      "arguments": [],
+      "subcommands": [
+        {
+          "name": "login",
+          "description": "Log in to your Clerk account",
+          "flags": [
+            {
+              "name": "yes",
+              "aliases": [
+                "y"
+              ],
+              "description": "Proceed with OAuth without prompting when already logged in",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "signin",
+          "description": "Log in to your Clerk account",
+          "flags": [
+            {
+              "name": "yes",
+              "aliases": [
+                "y"
+              ],
+              "description": "Proceed with OAuth without prompting when already logged in",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "logout",
+          "description": "Log out of your Clerk account",
+          "flags": [],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "signout",
+          "description": "Log out of your Clerk account",
+          "flags": [],
+          "arguments": [],
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "name": "link",
+      "description": "Link this project to a Clerk application",
+      "flags": [
+        {
+          "name": "app",
+          "aliases": [],
+          "description": "Application ID to link (skips interactive picker)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        }
+      ],
+      "arguments": [],
+      "subcommands": []
+    },
+    {
+      "name": "unlink",
+      "description": "Unlink this project from its Clerk application",
+      "flags": [
+        {
+          "name": "yes",
+          "aliases": [],
+          "description": "Skip confirmation prompt",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        }
+      ],
+      "arguments": [],
+      "subcommands": []
+    },
+    {
+      "name": "whoami",
+      "description": "Show the current logged-in user and linked application",
+      "flags": [
+        {
+          "name": "json",
+          "aliases": [],
+          "description": "Output JSON",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        }
+      ],
+      "arguments": [],
+      "subcommands": []
+    },
+    {
+      "name": "open",
+      "description": "Open Clerk resources in your browser",
+      "flags": [
+        {
+          "name": "print",
+          "aliases": [],
+          "description": "Print the URL without opening the browser",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        }
+      ],
+      "arguments": [
+        {
+          "name": "subpath",
+          "description": "Optional dashboard subpath (e.g. users, api-keys, settings)",
+          "required": false,
+          "variadic": false,
+          "type": {
+            "_tag": "String"
+          }
+        }
+      ],
+      "subcommands": [
+        {
+          "name": "dashboard",
+          "description": "Open the linked app's dashboard in your browser",
+          "flags": [
+            {
+              "name": "print",
+              "aliases": [],
+              "description": "Print the URL without opening the browser",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [
+            {
+              "name": "subpath",
+              "description": "Optional dashboard subpath (e.g. users, api-keys, settings)",
+              "required": false,
+              "variadic": false,
+              "type": {
+                "_tag": "String"
+              }
+            }
+          ],
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "name": "apps",
+      "description": "Manage your Clerk applications",
+      "flags": [],
+      "arguments": [],
+      "subcommands": [
+        {
+          "name": "list",
+          "description": "List your Clerk applications",
+          "flags": [
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Output as JSON",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "create",
+          "description": "Create a new Clerk application",
+          "flags": [
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Output as JSON",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [
+            {
+              "name": "name",
+              "description": "Application name",
+              "required": true,
+              "variadic": false,
+              "type": {
+                "_tag": "String"
+              }
+            }
+          ],
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "name": "users",
+      "description": "Manage Clerk users",
+      "flags": [
+        {
+          "name": "secret-key",
+          "aliases": [],
+          "description": "Backend API secret key to use",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "app",
+          "aliases": [],
+          "description": "Application ID to target (works from any directory)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "instance",
+          "aliases": [],
+          "description": "Instance to target (dev, prod, or a full instance ID)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        }
+      ],
+      "arguments": [],
+      "subcommands": [
+        {
+          "name": "list",
+          "description": "List users",
+          "flags": [
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Output as JSON",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "limit",
+              "aliases": [],
+              "description": "Maximum users to return (1-250, default 100)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "offset",
+              "aliases": [],
+              "description": "Users to skip before returning results (0+)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "query",
+              "aliases": [],
+              "description": "Search across common user fields",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "email-address",
+              "aliases": [],
+              "description": "Filter by email address (repeat or comma-separate)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": true
+            },
+            {
+              "name": "phone-number",
+              "aliases": [],
+              "description": "Filter by phone number (repeat or comma-separate)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": true
+            },
+            {
+              "name": "username",
+              "aliases": [],
+              "description": "Filter by username (repeat or comma-separate)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": true
+            },
+            {
+              "name": "user-id",
+              "aliases": [],
+              "description": "Filter by user ID (repeat or comma-separate)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": true
+            },
+            {
+              "name": "external-id",
+              "aliases": [],
+              "description": "Filter by external ID (repeat or comma-separate)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": true
+            },
+            {
+              "name": "order-by",
+              "aliases": [],
+              "description": "Order by a supported field, optionally prefixed with + or -",
+              "type": {
+                "_tag": "Choice",
+                "values": [
+                  "created_at",
+                  "+created_at",
+                  "-created_at",
+                  "email_address",
+                  "+email_address",
+                  "-email_address",
+                  "first_name",
+                  "+first_name",
+                  "-first_name",
+                  "last_name",
+                  "+last_name",
+                  "-last_name",
+                  "phone_number",
+                  "+phone_number",
+                  "-phone_number",
+                  "username",
+                  "+username",
+                  "-username",
+                  "last_sign_in_at",
+                  "+last_sign_in_at",
+                  "-last_sign_in_at"
+                ]
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "secret-key",
+              "aliases": [],
+              "description": "Backend API secret key to use",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target (works from any directory)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or a full instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "create",
+          "description": "Create a user",
+          "flags": [
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Output as JSON",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "email",
+              "aliases": [],
+              "description": "Email address",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "phone",
+              "aliases": [],
+              "description": "Phone number",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "username",
+              "aliases": [],
+              "description": "Username",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "password",
+              "aliases": [],
+              "description": "Password",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "first-name",
+              "aliases": [],
+              "description": "First name",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "last-name",
+              "aliases": [],
+              "description": "Last name",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "external-id",
+              "aliases": [],
+              "description": "External ID",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "data",
+              "aliases": [
+                "d"
+              ],
+              "description": "Inline BAPI request body",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "file",
+              "aliases": [],
+              "description": "Read BAPI request body from a file",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "dry-run",
+              "aliases": [],
+              "description": "Show the request without executing it",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "yes",
+              "aliases": [],
+              "description": "Skip confirmation prompt",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "secret-key",
+              "aliases": [],
+              "description": "Backend API secret key to use",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target (works from any directory)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or a full instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "open",
+          "description": "Open a user's dashboard page in your browser",
+          "flags": [
+            {
+              "name": "print",
+              "aliases": [],
+              "description": "Print the URL without opening the browser",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "secret-key",
+              "aliases": [],
+              "description": "Backend API secret key to use",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target (works from any directory)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or a full instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [
+            {
+              "name": "user-id",
+              "description": "User ID to open. Omit to pick interactively.",
+              "required": false,
+              "variadic": false,
+              "type": {
+                "_tag": "String"
+              }
+            }
+          ],
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "name": "logs",
+      "description": "Read your instance's Application Logs",
+      "flags": [
+        {
+          "name": "json",
+          "aliases": [],
+          "description": "Output as JSON (one log per line with --follow)",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "follow",
+          "aliases": [],
+          "description": "Keep running and print new logs as they arrive, oldest first, for live debugging (a log more than 10s older than the newest one printed may be missed). To export or sync logs, use log drains: https://clerk.com/docs/guides/dashboard/logs/application-logs#export-logs",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "interval",
+          "aliases": [],
+          "description": "How often --follow polls for new logs (at least 1s, default 2s)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "limit",
+          "aliases": [],
+          "description": "Maximum logs to return (1-500, default 50; with --follow, the backfill). With --grouped it counts items, each a flow with its events or a log outside one, up to 100",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "cursor",
+          "aliases": [],
+          "description": "Continue from the cursor a previous run printed",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "grouped",
+          "aliases": [],
+          "description": "One row per sign-in or sign-up flow, with its events below. Filters keep flows with a matching event; the time range picks flows by when they started",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "group-type",
+          "aliases": [],
+          "description": "With --grouped, only flows of this type; repeatable",
+          "type": {
+            "_tag": "Choice",
+            "values": [
+              "sign_in",
+              "sign_up"
+            ]
+          },
+          "optionalValue": false,
+          "repeatable": true
+        },
+        {
+          "name": "status",
+          "aliases": [],
+          "description": "With --grouped, only flows that ended this way; repeatable",
+          "type": {
+            "_tag": "Choice",
+            "values": [
+              "completed",
+              "failed"
+            ]
+          },
+          "optionalValue": false,
+          "repeatable": true
+        },
+        {
+          "name": "since",
+          "aliases": [],
+          "description": "Only logs from the last duration (30m, 2h, 7d, 1h30m)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "from",
+          "aliases": [],
+          "description": "Only logs at or after a time (ISO 8601, YYYY-MM-DD or Unix ms)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "to",
+          "aliases": [],
+          "description": "Only logs at or before a time (ISO 8601, YYYY-MM-DD or Unix ms)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "type",
+          "aliases": [],
+          "description": "Only logs of a type; a trailing * matches a prefix (sign_in.*)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "user",
+          "aliases": [],
+          "description": "Only logs where the user is the actor or subject",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "identifier",
+          "aliases": [],
+          "description": "Only logs for an email, phone number, username or web3 wallet (exact)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "actor",
+          "aliases": [],
+          "description": "Only logs with this actor",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "subject",
+          "aliases": [],
+          "description": "Only logs with this subject",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "session",
+          "aliases": [],
+          "description": "Only logs from requests made with this session",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "client",
+          "aliases": [],
+          "description": "Only logs of a client",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "ip",
+          "aliases": [],
+          "description": "Only logs from an IP address",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "trace",
+          "aliases": [],
+          "description": "Only logs of a trace",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "impersonator",
+          "aliases": [],
+          "description": "Only logs made while this user impersonated someone",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "payload-filter",
+          "aliases": [],
+          "description": "Only logs whose payload field equals a value (repeatable; needs --type)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": true
+        },
+        {
+          "name": "fields",
+          "aliases": [],
+          "description": "Payload fields to include, comma-separated (needs --type)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "match",
+          "aliases": [],
+          "description": "Match all filters (default) or any of them",
+          "type": {
+            "_tag": "Choice",
+            "values": [
+              "all",
+              "any"
+            ]
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "end-user-only",
+          "aliases": [],
+          "description": "Deprecated: has no effect",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "secret-key",
+          "aliases": [],
+          "description": "Backend API secret key to use",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "app",
+          "aliases": [],
+          "description": "Application ID to target (works from any directory)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "instance",
+          "aliases": [],
+          "description": "Instance to target (dev, prod, or a full instance ID)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        }
+      ],
+      "arguments": [],
+      "subcommands": [
+        {
+          "name": "list",
+          "description": "List logs, newest first, or follow new ones with --follow",
+          "flags": [
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Output as JSON (one log per line with --follow)",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "follow",
+              "aliases": [],
+              "description": "Keep running and print new logs as they arrive, oldest first, for live debugging (a log more than 10s older than the newest one printed may be missed). To export or sync logs, use log drains: https://clerk.com/docs/guides/dashboard/logs/application-logs#export-logs",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "interval",
+              "aliases": [],
+              "description": "How often --follow polls for new logs (at least 1s, default 2s)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "limit",
+              "aliases": [],
+              "description": "Maximum logs to return (1-500, default 50; with --follow, the backfill). With --grouped it counts items, each a flow with its events or a log outside one, up to 100",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "cursor",
+              "aliases": [],
+              "description": "Continue from the cursor a previous run printed",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "grouped",
+              "aliases": [],
+              "description": "One row per sign-in or sign-up flow, with its events below. Filters keep flows with a matching event; the time range picks flows by when they started",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "group-type",
+              "aliases": [],
+              "description": "With --grouped, only flows of this type; repeatable",
+              "type": {
+                "_tag": "Choice",
+                "values": [
+                  "sign_in",
+                  "sign_up"
+                ]
+              },
+              "optionalValue": false,
+              "repeatable": true
+            },
+            {
+              "name": "status",
+              "aliases": [],
+              "description": "With --grouped, only flows that ended this way; repeatable",
+              "type": {
+                "_tag": "Choice",
+                "values": [
+                  "completed",
+                  "failed"
+                ]
+              },
+              "optionalValue": false,
+              "repeatable": true
+            },
+            {
+              "name": "since",
+              "aliases": [],
+              "description": "Only logs from the last duration (30m, 2h, 7d, 1h30m)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "from",
+              "aliases": [],
+              "description": "Only logs at or after a time (ISO 8601, YYYY-MM-DD or Unix ms)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "to",
+              "aliases": [],
+              "description": "Only logs at or before a time (ISO 8601, YYYY-MM-DD or Unix ms)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "type",
+              "aliases": [],
+              "description": "Only logs of a type; a trailing * matches a prefix (sign_in.*)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "user",
+              "aliases": [],
+              "description": "Only logs where the user is the actor or subject",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "identifier",
+              "aliases": [],
+              "description": "Only logs for an email, phone number, username or web3 wallet (exact)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "actor",
+              "aliases": [],
+              "description": "Only logs with this actor",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "subject",
+              "aliases": [],
+              "description": "Only logs with this subject",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "session",
+              "aliases": [],
+              "description": "Only logs from requests made with this session",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "client",
+              "aliases": [],
+              "description": "Only logs of a client",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "ip",
+              "aliases": [],
+              "description": "Only logs from an IP address",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "trace",
+              "aliases": [],
+              "description": "Only logs of a trace",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "impersonator",
+              "aliases": [],
+              "description": "Only logs made while this user impersonated someone",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "payload-filter",
+              "aliases": [],
+              "description": "Only logs whose payload field equals a value (repeatable; needs --type)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": true
+            },
+            {
+              "name": "fields",
+              "aliases": [],
+              "description": "Payload fields to include, comma-separated (needs --type)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "match",
+              "aliases": [],
+              "description": "Match all filters (default) or any of them",
+              "type": {
+                "_tag": "Choice",
+                "values": [
+                  "all",
+                  "any"
+                ]
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "end-user-only",
+              "aliases": [],
+              "description": "Deprecated: has no effect",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "secret-key",
+              "aliases": [],
+              "description": "Backend API secret key to use",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target (works from any directory)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or a full instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "get",
+          "description": "Show the logs of a log group (a sign-in or sign-up), oldest first",
+          "flags": [
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Output as JSON",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "limit",
+              "aliases": [],
+              "description": "Maximum logs to return (1-500, default 50)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "cursor",
+              "aliases": [],
+              "description": "Continue from a previous run's cursor.next, or a group's events_cursor",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "type",
+              "aliases": [],
+              "description": "Only logs of a type; a trailing * matches a prefix (sign_in.*)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "user",
+              "aliases": [],
+              "description": "Only logs where the user is the actor or subject",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "identifier",
+              "aliases": [],
+              "description": "Only logs for an email, phone number, username or web3 wallet (exact)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "actor",
+              "aliases": [],
+              "description": "Only logs with this actor",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "subject",
+              "aliases": [],
+              "description": "Only logs with this subject",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "session",
+              "aliases": [],
+              "description": "Only logs from requests made with this session",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "client",
+              "aliases": [],
+              "description": "Only logs of a client",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "ip",
+              "aliases": [],
+              "description": "Only logs from an IP address",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "trace",
+              "aliases": [],
+              "description": "Only logs of a trace",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "impersonator",
+              "aliases": [],
+              "description": "Only logs made while this user impersonated someone",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "payload-filter",
+              "aliases": [],
+              "description": "Only logs whose payload field equals a value (repeatable; needs --type)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": true
+            },
+            {
+              "name": "fields",
+              "aliases": [],
+              "description": "Payload fields to include, comma-separated (needs --type)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "match",
+              "aliases": [],
+              "description": "Match all filters (default) or any of them",
+              "type": {
+                "_tag": "Choice",
+                "values": [
+                  "all",
+                  "any"
+                ]
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "end-user-only",
+              "aliases": [],
+              "description": "Deprecated: has no effect",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "secret-key",
+              "aliases": [],
+              "description": "Backend API secret key to use",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target (works from any directory)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or a full instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [
+            {
+              "name": "id",
+              "description": "A log group ID: a sign-in ID (sia_...) or a sign-up ID (sua_...)",
+              "required": false,
+              "variadic": false,
+              "type": {
+                "_tag": "String"
+              }
+            }
+          ],
+          "subcommands": []
+        },
+        {
+          "name": "schema",
+          "description": "List every log event type, or show the payload fields of one",
+          "flags": [
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Output as JSON",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "secret-key",
+              "aliases": [],
+              "description": "Backend API secret key to use",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target (works from any directory)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or a full instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [
+            {
+              "name": "event-type",
+              "description": "An event type (sign_in.completed), a wildcard (sign_in.*) or a family (sign_in); omit to list every type",
+              "required": false,
+              "variadic": false,
+              "type": {
+                "_tag": "String"
+              }
+            }
+          ],
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "name": "impersonate",
+      "description": "Impersonate a Clerk user",
+      "flags": [
+        {
+          "name": "actor",
+          "aliases": [],
+          "description": "Extra context appended to the actor stamp: cli:<email>+<context>",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "expires-in",
+          "aliases": [],
+          "description": "Actor token lifetime in seconds (default 3600)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "open",
+          "aliases": [],
+          "description": "Open the sign-in URL in your browser immediately, skipping the prompt",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "print",
+          "aliases": [],
+          "description": "Print the sign-in URL only — no prompt, no browser",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "yes",
+          "aliases": [],
+          "description": "Skip the impersonation confirmation prompt",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "secret-key",
+          "aliases": [],
+          "description": "Backend API secret key to use",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "app",
+          "aliases": [],
+          "description": "Application ID to target (works from any directory)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "instance",
+          "aliases": [],
+          "description": "Instance to target (dev, prod, or a full instance ID)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        }
+      ],
+      "arguments": [
+        {
+          "name": "user",
+          "description": "User ID (user_...), exact email, or search term to impersonate. Omit to pick interactively.",
+          "required": false,
+          "variadic": false,
+          "type": {
+            "_tag": "String"
+          }
+        }
+      ],
+      "subcommands": [
+        {
+          "name": "revoke",
+          "description": "Revoke an actor token, or its impersonation session if already accepted",
+          "flags": [
+            {
+              "name": "user",
+              "aliases": [],
+              "description": "Impersonated user's ID (user_...) — required to end the session once the token was accepted",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "secret-key",
+              "aliases": [],
+              "description": "Backend API secret key to use",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target (works from any directory)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or a full instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [
+            {
+              "name": "actorTokenId",
+              "description": "Actor token ID to revoke",
+              "required": true,
+              "variadic": false,
+              "type": {
+                "_tag": "String"
+              }
+            }
+          ],
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "name": "imp",
+      "description": "Impersonate a Clerk user",
+      "flags": [
+        {
+          "name": "actor",
+          "aliases": [],
+          "description": "Extra context appended to the actor stamp: cli:<email>+<context>",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "expires-in",
+          "aliases": [],
+          "description": "Actor token lifetime in seconds (default 3600)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "open",
+          "aliases": [],
+          "description": "Open the sign-in URL in your browser immediately, skipping the prompt",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "print",
+          "aliases": [],
+          "description": "Print the sign-in URL only — no prompt, no browser",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "yes",
+          "aliases": [],
+          "description": "Skip the impersonation confirmation prompt",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "secret-key",
+          "aliases": [],
+          "description": "Backend API secret key to use",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "app",
+          "aliases": [],
+          "description": "Application ID to target (works from any directory)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "instance",
+          "aliases": [],
+          "description": "Instance to target (dev, prod, or a full instance ID)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        }
+      ],
+      "arguments": [
+        {
+          "name": "user",
+          "description": "User ID (user_...), exact email, or search term to impersonate. Omit to pick interactively.",
+          "required": false,
+          "variadic": false,
+          "type": {
+            "_tag": "String"
+          }
+        }
+      ],
+      "subcommands": [
+        {
+          "name": "revoke",
+          "description": "Revoke an actor token, or its impersonation session if already accepted",
+          "flags": [
+            {
+              "name": "user",
+              "aliases": [],
+              "description": "Impersonated user's ID (user_...) — required to end the session once the token was accepted",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "secret-key",
+              "aliases": [],
+              "description": "Backend API secret key to use",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target (works from any directory)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or a full instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [
+            {
+              "name": "actorTokenId",
+              "description": "Actor token ID to revoke",
+              "required": true,
+              "variadic": false,
+              "type": {
+                "_tag": "String"
+              }
+            }
+          ],
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "name": "env",
+      "description": "Manage environment variables",
+      "flags": [],
+      "arguments": [],
+      "subcommands": [
+        {
+          "name": "pull",
+          "description": "Pull environment variables from Clerk into your local env file",
+          "flags": [
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target (works from any directory)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or a full instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "file",
+              "aliases": [],
+              "description": "Target env file (default: auto-detect)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "print",
+              "aliases": [],
+              "description": "Print KEY=value lines to stdout instead of writing an env file",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "name": "config",
+      "description": "Manage instance configuration",
+      "flags": [],
+      "arguments": [],
+      "subcommands": [
+        {
+          "name": "pull",
+          "description": "Pull instance configuration from Clerk",
+          "flags": [
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target (works from any directory)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or a full instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "output",
+              "aliases": [],
+              "description": "Write config to a file instead of stdout",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "keys",
+              "aliases": [],
+              "description": "Top-level config keys to retrieve, comma-separated or repeated (e.g. auth_email,session)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": true
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "schema",
+          "description": "Pull instance config schema from Clerk",
+          "flags": [
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target (works from any directory)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or a full instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "output",
+              "aliases": [],
+              "description": "Write schema to a file instead of stdout",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "keys",
+              "aliases": [],
+              "description": "Top-level schema sections to retrieve, comma-separated or repeated (e.g. auth_email,session)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": true
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "patch",
+          "description": "Partially update instance configuration (PATCH)",
+          "flags": [
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target (works from any directory)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or a full instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "file",
+              "aliases": [],
+              "description": "Read config JSON from a file",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Pass config JSON inline",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "dry-run",
+              "aliases": [],
+              "description": "Show what would be sent without making the API call",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "yes",
+              "aliases": [],
+              "description": "Skip confirmation prompts",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "destructive",
+              "aliases": [],
+              "description": "Allow destructive changes that delete resources (e.g. session templates, custom OAuth providers) rather than just resetting config to defaults",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "put",
+          "description": "Replace entire instance configuration (PUT)",
+          "flags": [
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target (works from any directory)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or a full instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "file",
+              "aliases": [],
+              "description": "Read config JSON from a file",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Pass config JSON inline",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "dry-run",
+              "aliases": [],
+              "description": "Show what would be sent without making the API call",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "yes",
+              "aliases": [],
+              "description": "Skip confirmation prompts",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "destructive",
+              "aliases": [],
+              "description": "Allow destructive changes that delete resources (e.g. session templates, custom OAuth providers) rather than just resetting config to defaults",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "name": "telemetry",
+      "description": "Control CLI usage telemetry (status, disable, enable)",
+      "flags": [],
+      "arguments": [],
+      "subcommands": [
+        {
+          "name": "status",
+          "description": "Show whether telemetry is enabled and why",
+          "flags": [],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "disable",
+          "description": "Disable telemetry for this machine (persisted)",
+          "flags": [],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "enable",
+          "description": "Re-enable telemetry for this machine",
+          "flags": [],
+          "arguments": [],
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "name": "feedback",
+      "description": "Report a wrong result, a confusing error, a missing capability or a needed improvement to Clerk",
+      "flags": [
+        {
+          "name": "goal",
+          "aliases": [],
+          "description": "What you were trying to do (required)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "attempted",
+          "aliases": [],
+          "description": "What you ran and what you expected (required)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "issue",
+          "aliases": [],
+          "description": "What went wrong or was confusing (required)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "outcome",
+          "aliases": [],
+          "description": "How it ended: blocked, worked_around, succeeded_with_friction (required)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "command",
+          "aliases": [],
+          "description": "The CLI command involved, as typed after `clerk` (e.g. \"users list\"); arguments and flags after it are dropped",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "error-text",
+          "aliases": [],
+          "description": "The exact error you saw",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "error-code",
+          "aliases": [],
+          "description": "The code from the error output (e.g. not_linked); case does not matter, and it is sent in lowercase",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "suggestion",
+          "aliases": [],
+          "description": "What would have helped",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "dry-run",
+          "aliases": [],
+          "description": "Show the report that would be sent and whether a real run would send it now, without sending it",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "yes",
+          "aliases": [],
+          "description": "Skip the confirmation prompt",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        }
+      ],
+      "arguments": [],
+      "subcommands": []
+    },
+    {
+      "name": "enable",
+      "description": "Enable Clerk features on the linked instance",
+      "flags": [],
+      "arguments": [],
+      "subcommands": [
+        {
+          "name": "orgs",
+          "description": "Enable organizations on the linked instance",
+          "flags": [
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "force-selection",
+              "aliases": [],
+              "description": "Force organization selection on login",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "auto-create",
+              "aliases": [],
+              "description": "Auto-create an organization for new users",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "max-members",
+              "aliases": [],
+              "description": "Maximum members per organization",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "domains",
+              "aliases": [],
+              "description": "Enable verified domains",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "yes",
+              "aliases": [],
+              "description": "Skip confirmation prompts",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "dry-run",
+              "aliases": [],
+              "description": "Show the patch that would be sent without applying it",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "organizations",
+          "description": "Enable organizations on the linked instance",
+          "flags": [
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "force-selection",
+              "aliases": [],
+              "description": "Force organization selection on login",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "auto-create",
+              "aliases": [],
+              "description": "Auto-create an organization for new users",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "max-members",
+              "aliases": [],
+              "description": "Maximum members per organization",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "domains",
+              "aliases": [],
+              "description": "Enable verified domains",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "yes",
+              "aliases": [],
+              "description": "Skip confirmation prompts",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "dry-run",
+              "aliases": [],
+              "description": "Show the patch that would be sent without applying it",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "billing",
+          "description": "Enable billing for organizations and/or users",
+          "flags": [
+            {
+              "name": "for",
+              "aliases": [],
+              "description": "Billing targets (orgs and/or users), comma-separated or repeated (e.g. orgs,users). Defaults to both when omitted.",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": true
+            },
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "yes",
+              "aliases": [],
+              "description": "Skip confirmation prompts",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "dry-run",
+              "aliases": [],
+              "description": "Show the patch that would be sent without applying it",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "skills",
+              "aliases": [],
+              "description": "Skip the optional `clerk-billing` agent skill install",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "name": "disable",
+      "description": "Disable Clerk features on the linked instance",
+      "flags": [],
+      "arguments": [],
+      "subcommands": [
+        {
+          "name": "orgs",
+          "description": "Disable organizations on the linked instance",
+          "flags": [
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "yes",
+              "aliases": [],
+              "description": "Skip confirmation prompts",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "dry-run",
+              "aliases": [],
+              "description": "Show the patch that would be sent without applying it",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "organizations",
+          "description": "Disable organizations on the linked instance",
+          "flags": [
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "yes",
+              "aliases": [],
+              "description": "Skip confirmation prompts",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "dry-run",
+              "aliases": [],
+              "description": "Show the patch that would be sent without applying it",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "billing",
+          "description": "Disable billing for organizations and/or users (does not disable organizations themselves)",
+          "flags": [
+            {
+              "name": "for",
+              "aliases": [],
+              "description": "Billing targets (orgs and/or users), comma-separated or repeated (e.g. orgs,users). Defaults to both when omitted.",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": true
+            },
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "yes",
+              "aliases": [],
+              "description": "Skip confirmation prompts",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "dry-run",
+              "aliases": [],
+              "description": "Show the patch that would be sent without applying it",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "name": "api",
+      "description": "Call any Clerk API endpoint (200+; `clerk api ls` to browse)",
+      "flags": [
+        {
+          "name": "method",
+          "aliases": [
+            "X"
+          ],
+          "description": "HTTP method (default: GET, or POST if body provided)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "data",
+          "aliases": [
+            "d"
+          ],
+          "description": "JSON request body",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "file",
+          "aliases": [],
+          "description": "Read request body from a file",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "include",
+          "aliases": [],
+          "description": "Show response headers",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "app",
+          "aliases": [],
+          "description": "Application ID to target when resolving keys",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "secret-key",
+          "aliases": [],
+          "description": "Override the secret key",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "instance",
+          "aliases": [],
+          "description": "Instance to target (dev, prod, or instance ID)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "platform",
+          "aliases": [],
+          "description": "Use the Platform API (applications and instances) instead of the Backend API; has its own endpoint list",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "fapi",
+          "aliases": [],
+          "description": "Use the instance's public Frontend API (unauthenticated endpoints only; host derived from the publishable key)",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "dry-run",
+          "aliases": [],
+          "description": "Show the request without executing it",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "yes",
+          "aliases": [],
+          "description": "Skip confirmation for mutating requests",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        }
+      ],
+      "arguments": [
+        {
+          "name": "endpoint",
+          "description": "API endpoint path, 'ls' to list endpoints, or omit for interactive mode",
+          "required": false,
+          "variadic": false,
+          "type": {
+            "_tag": "String"
+          }
+        },
+        {
+          "name": "filter",
+          "description": "Filter keyword, or an endpoint path to also show its request body fields (used with 'ls')",
+          "required": false,
+          "variadic": false,
+          "type": {
+            "_tag": "String"
+          }
+        }
+      ],
+      "subcommands": []
+    },
+    {
+      "name": "doctor",
+      "description": "Check your project's Clerk integration health",
+      "flags": [
+        {
+          "name": "verbose",
+          "aliases": [],
+          "description": "Show detailed output for each check",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "json",
+          "aliases": [],
+          "description": "Output results as JSON",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "spotlight",
+          "aliases": [],
+          "description": "Only show warnings and failures",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "fix",
+          "aliases": [],
+          "description": "Attempt to auto-fix issues",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "xcode-project",
+          "aliases": [],
+          "description": "Xcode project or workspace to check",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "xcode-target",
+          "aliases": [],
+          "description": "Xcode app target to check, by name or ID",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "xcode-configuration",
+          "aliases": [],
+          "description": "Xcode build configuration to check",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "app-id-prefix",
+          "aliases": [],
+          "description": "Apple App ID Prefix to check the native registration against, such as a legacy prefix",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "android-module",
+          "aliases": [],
+          "description": "Android application module to check, relative to the project",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "android-package",
+          "aliases": [],
+          "description": "Installed applicationId to check, including any variant suffix",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "android-fingerprint",
+          "aliases": [],
+          "description": "SHA-256 signing certificate fingerprints to check against the registration",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": true
+        }
+      ],
+      "arguments": [],
+      "subcommands": []
+    },
+    {
+      "name": "security",
+      "description": "Audit an instance against Clerk's security recommendations",
+      "flags": [
+        {
+          "name": "app",
+          "aliases": [],
+          "description": "Application ID to target (works from any directory)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "instance",
+          "aliases": [],
+          "description": "Instance to target (dev, prod, or a full instance ID)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "json",
+          "aliases": [],
+          "description": "Output the report as JSON",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        }
+      ],
+      "arguments": [],
+      "subcommands": [
+        {
+          "name": "audit",
+          "description": "Evaluate the instance and report unmet recommendations",
+          "flags": [
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target (works from any directory)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or a full instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Output the report as JSON",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "fix",
+          "description": "Apply the config patch for one or more recommendations",
+          "flags": [
+            {
+              "name": "all",
+              "aliases": [],
+              "description": "Fix every unmet critical and recommended check that has an inline patch, plus what those fixes unlock",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "good-to-have",
+              "aliases": [],
+              "description": "With --all, also apply the good-to-have tier",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "factors",
+              "aliases": [],
+              "description": "Second factors for `mfa`: authenticator, backup-code, sms (comma-separated; asked interactively when omitted)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": true
+            },
+            {
+              "name": "strategy",
+              "aliases": [],
+              "description": "Sign-in method for `passwordless-auth` (asked interactively when omitted)",
+              "type": {
+                "_tag": "Choice",
+                "values": [
+                  "email-code",
+                  "email-link",
+                  "phone-code",
+                  "passkey"
+                ]
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target (works from any directory)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or a full instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "dry-run",
+              "aliases": [],
+              "description": "Validate server-side and preview the diff without applying it",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "yes",
+              "aliases": [],
+              "description": "Skip the confirmation prompt (required in agent mode)",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Output the result summary as JSON",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [
+            {
+              "name": "ids",
+              "description": "Recommendation ids to fix (shown in the audit); omit to pick interactively",
+              "required": false,
+              "variadic": true,
+              "type": {
+                "_tag": "String"
+              }
+            }
+          ],
+          "subcommands": []
+        },
+        {
+          "name": "checks",
+          "description": "List the recommendations the audit checks, without contacting Clerk",
+          "flags": [
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Output the catalog as JSON",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "name": "mcp",
+      "description": "Manage the Clerk remote MCP server connection for AI editors and CLIs",
+      "flags": [],
+      "arguments": [],
+      "subcommands": [
+        {
+          "name": "install",
+          "description": "Register the Clerk remote MCP server in supported clients",
+          "flags": [
+            {
+              "name": "client",
+              "aliases": [],
+              "description": "MCP client to target (repeatable; claude, cursor, vscode, windsurf, gemini, codex, opencode, openclaw, warp, hermes, fx, copilot). Default: all detected.",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": true
+            },
+            {
+              "name": "name",
+              "aliases": [],
+              "description": "Entry name in the client config (default: \"clerk\")",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "all",
+              "aliases": [],
+              "description": "Install into every detected client without prompting",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Output as JSON",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "list",
+          "description": "List Clerk MCP entries registered across detected clients",
+          "flags": [
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Output as JSON",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "uninstall",
+          "description": "Remove the Clerk MCP entry from supported clients",
+          "flags": [
+            {
+              "name": "client",
+              "aliases": [],
+              "description": "MCP client to target (repeatable; claude, cursor, vscode, windsurf, gemini, codex, opencode, openclaw, warp, hermes, fx, copilot). Default in human mode: pick from installed; in agent mode: all clients.",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": true
+            },
+            {
+              "name": "all",
+              "aliases": [],
+              "description": "Remove from every client without prompting",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "name",
+              "aliases": [],
+              "description": "Entry name to remove (default: \"clerk\")",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Output as JSON",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "name": "agents",
+      "description": "Set up Clerk auth for agent tooling you build, such as MCP servers",
+      "flags": [],
+      "arguments": [],
+      "subcommands": [
+        {
+          "name": "mcp",
+          "description": "Use Clerk as the OAuth authorization server of your own MCP server",
+          "flags": [],
+          "arguments": [],
+          "subcommands": [
+            {
+              "name": "configure",
+              "description": "Register an MCP server URL as an OAuth resource so Clerk issues tokens for it; the first server on an instance also turns on the audience claim and client ID metadata documents",
+              "flags": [
+                {
+                  "name": "app",
+                  "aliases": [],
+                  "description": "Application ID to target (works from any directory)",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "instance",
+                  "aliases": [],
+                  "description": "Instance to target (dev, prod, or a full instance ID)",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "json",
+                  "aliases": [],
+                  "description": "Output the result as JSON",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "dry-run",
+                  "aliases": [],
+                  "description": "Show what would change without writing anything",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "yes",
+                  "aliases": [],
+                  "description": "Skip confirmation prompts",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "url",
+                  "description": "Public https URL of the MCP server, e.g. https://mcp.example.com/mcp",
+                  "required": true,
+                  "variadic": false,
+                  "type": {
+                    "_tag": "String"
+                  }
+                }
+              ],
+              "subcommands": []
+            },
+            {
+              "name": "check",
+              "description": "Check an MCP server's Clerk setup: the resource is registered, the audience claim and client registration are on, and its protected resource metadata is reachable. Sends no MCP request",
+              "flags": [
+                {
+                  "name": "app",
+                  "aliases": [],
+                  "description": "Application ID to target (works from any directory)",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "instance",
+                  "aliases": [],
+                  "description": "Instance to target (dev, prod, or a full instance ID)",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "json",
+                  "aliases": [],
+                  "description": "Output the result as JSON",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "url",
+                  "description": "Registered MCP server URL to check; optional when the instance has exactly one",
+                  "required": false,
+                  "variadic": false,
+                  "type": {
+                    "_tag": "String"
+                  }
+                }
+              ],
+              "subcommands": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "completion",
+      "description": "Generate shell autocompletion script",
+      "flags": [],
+      "arguments": [
+        {
+          "name": "shell",
+          "description": "Shell type (bash, zsh, fish, powershell)",
+          "required": true,
+          "variadic": false,
+          "type": {
+            "_tag": "Choice",
+            "values": [
+              "bash",
+              "zsh",
+              "fish",
+              "powershell"
+            ]
+          }
+        }
+      ],
+      "subcommands": []
+    },
+    {
+      "name": "update",
+      "description": "Update the Clerk CLI to the latest version",
+      "flags": [
+        {
+          "name": "channel",
+          "aliases": [],
+          "description": "Release channel to update to (e.g. latest, canary)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "yes",
+          "aliases": [
+            "y"
+          ],
+          "description": "Skip confirmation prompt",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "all",
+          "aliases": [],
+          "description": "Update every clerk install found on PATH, not just the first",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        }
+      ],
+      "arguments": [],
+      "subcommands": []
+    },
+    {
+      "name": "deploy",
+      "description": "Deploy a Clerk application to production",
+      "flags": [
+        {
+          "name": "domain",
+          "aliases": [],
+          "description": "Production domain you own (skips the prompt; in agent mode, creates the production instance)",
+          "type": {
+            "_tag": "String"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        },
+        {
+          "name": "yes",
+          "aliases": [],
+          "description": "Skip the confirmations before the production instance is created",
+          "type": {
+            "_tag": "Boolean"
+          },
+          "optionalValue": false,
+          "repeatable": false
+        }
+      ],
+      "arguments": [],
+      "subcommands": [
+        {
+          "name": "status",
+          "description": "Show production deploy status (read-only)",
+          "flags": [
+            {
+              "name": "wait",
+              "aliases": [],
+              "description": "Wait for DNS, SSL, and email DNS verification with retries",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "name": "webhooks",
+      "description": "Stream webhook events to a local handler and verify their signatures",
+      "flags": [],
+      "arguments": [],
+      "subcommands": [
+        {
+          "name": "token",
+          "description": "Generate a relay token (c_ + 10 base62 chars) for `listen --token`",
+          "flags": [
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Output as JSON ({ \"token\": \"c_...\" })",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "listen",
+          "description": "Stream webhook events to your terminal and forward them to a local handler",
+          "flags": [
+            {
+              "name": "forward-to",
+              "aliases": [],
+              "description": "Local URL to POST deliveries to (required)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "token",
+              "aliases": [],
+              "description": "Pin the relay token so the inbox URL stays fixed across machines. Format: c_ + 10 base62 chars (generate with `clerk webhooks token`)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "header",
+              "aliases": [
+                "H"
+              ],
+              "description": "Extra header for the forwarded request (key:value); repeat for multiple headers (svix-* can't be overridden)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": true
+            },
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Output as NDJSON (agent/pipe mode)",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        },
+        {
+          "name": "verify",
+          "description": "Verify a webhook signature locally (offline, no auth required)",
+          "flags": [
+            {
+              "name": "secret",
+              "aliases": [],
+              "description": "Signing secret (whsec_...), always required",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "delivery",
+              "aliases": [],
+              "description": "One `listen` event NDJSON line as @file or - for stdin (alternative to the four explicit flags)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "payload",
+              "aliases": [],
+              "description": "Raw request body as @file or - for stdin",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "id",
+              "aliases": [],
+              "description": "The svix-id header value",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "timestamp",
+              "aliases": [],
+              "description": "The svix-timestamp header value (Unix epoch seconds)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "signature",
+              "aliases": [],
+              "description": "The raw svix-signature header value (may hold multiple entries)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Output as JSON",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "name": "migrate",
+      "description": "Migrate users into Clerk from another auth platform or another Clerk instance",
+      "flags": [],
+      "arguments": [],
+      "subcommands": [
+        {
+          "name": "import",
+          "description": "Import users from an exported JSON or CSV file",
+          "flags": [
+            {
+              "name": "source",
+              "aliases": [],
+              "description": "Where the file came from: a built-in source, or a source you wrote (https://clerk.com/docs/guides/development/migrating/custom-source). Not needed for a file from `clerk migrate export`, though a source you wrote replaces its own",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "dry-run",
+              "aliases": [],
+              "description": "Check the file against the instance, report, and write nothing",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "allow-partial",
+              "aliases": [],
+              "description": "Import the users that pass the checks, and skip the rest",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "new-run",
+              "aliases": [],
+              "description": "Start a new run instead of continuing an earlier one of this file",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "require-password",
+              "aliases": [],
+              "description": "Import only users that have a password",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "skip-legal-checks",
+              "aliases": [],
+              "description": "Import users with no legal acceptance on record into an instance that requires it",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "reserve-unverified",
+              "aliases": [],
+              "description": "Create emails and phones the auth platform never verified as reserved (usable for sign-in, locked to the user) instead of unverified",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "firebase-signer-key",
+              "aliases": [],
+              "description": "Firebase base64 signer key (overrides the export file), or CLERK_FIREBASE_SIGNER_KEY (does not)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "firebase-salt-separator",
+              "aliases": [],
+              "description": "Firebase base64 salt separator, or CLERK_FIREBASE_SALT_SEPARATOR",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "firebase-rounds",
+              "aliases": [],
+              "description": "Firebase scrypt rounds, or CLERK_FIREBASE_ROUNDS",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "firebase-mem-cost",
+              "aliases": [],
+              "description": "Firebase scrypt memory cost, or CLERK_FIREBASE_MEM_COST",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "yes",
+              "aliases": [
+                "y"
+              ],
+              "description": "Import without prompting",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Output as JSON; never prompts, so pair it with --yes to import",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "secret-key",
+              "aliases": [],
+              "description": "Backend API secret key to use",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target (works from any directory)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or a full instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "runs-dir",
+              "aliases": [],
+              "description": "Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [
+            {
+              "name": "file|export-run-id",
+              "description": "The export file, or the ID of the export run that wrote it",
+              "required": false,
+              "variadic": false,
+              "type": {
+                "_tag": "String"
+              }
+            }
+          ],
+          "subcommands": []
+        },
+        {
+          "name": "export",
+          "description": "Export users from an auth platform, ready for `clerk migrate import`",
+          "flags": [
+            {
+              "name": "runs-dir",
+              "aliases": [],
+              "description": "Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Print the result as JSON; never prompts",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [],
+          "subcommands": [
+            {
+              "name": "clerk",
+              "description": "Export users from a Clerk instance",
+              "flags": [
+                {
+                  "name": "output",
+                  "aliases": [
+                    "o"
+                  ],
+                  "description": "Write the export here instead of the run folder",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "yes",
+                  "aliases": [
+                    "y"
+                  ],
+                  "description": "Do not prompt: fail on a rejected credential",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "runs-dir",
+                  "aliases": [],
+                  "description": "Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "json",
+                  "aliases": [],
+                  "description": "Print the result as JSON; never prompts",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "secret-key",
+                  "aliases": [],
+                  "description": "Backend API secret key to use",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "app",
+                  "aliases": [],
+                  "description": "Application ID to target (works from any directory)",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "instance",
+                  "aliases": [],
+                  "description": "Instance to target (dev, prod, or a full instance ID)",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                }
+              ],
+              "arguments": [],
+              "subcommands": []
+            },
+            {
+              "name": "auth0",
+              "description": "Export users from an Auth0 tenant",
+              "flags": [
+                {
+                  "name": "domain",
+                  "aliases": [],
+                  "description": "Auth0 tenant domain, e.g. my-tenant.us.auth0.com, not a custom domain",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "client-id",
+                  "aliases": [],
+                  "description": "Machine-to-machine application client ID",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "client-secret",
+                  "aliases": [],
+                  "description": "Machine-to-machine application client secret",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "output",
+                  "aliases": [
+                    "o"
+                  ],
+                  "description": "Write the export here instead of the run folder",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "yes",
+                  "aliases": [
+                    "y"
+                  ],
+                  "description": "Do not prompt: fail on a rejected credential",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "runs-dir",
+                  "aliases": [],
+                  "description": "Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "json",
+                  "aliases": [],
+                  "description": "Print the result as JSON; never prompts",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                }
+              ],
+              "arguments": [],
+              "subcommands": []
+            },
+            {
+              "name": "firebase",
+              "description": "Export users from a Firebase project",
+              "flags": [
+                {
+                  "name": "service-account",
+                  "aliases": [],
+                  "description": "Path to the service account key file, not its JSON, which shows in `ps`",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "output",
+                  "aliases": [
+                    "o"
+                  ],
+                  "description": "Write the export here instead of the run folder",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "yes",
+                  "aliases": [
+                    "y"
+                  ],
+                  "description": "Do not prompt: fail on a rejected credential",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "runs-dir",
+                  "aliases": [],
+                  "description": "Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "json",
+                  "aliases": [],
+                  "description": "Print the result as JSON; never prompts",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                }
+              ],
+              "arguments": [],
+              "subcommands": []
+            },
+            {
+              "name": "workos",
+              "description": "Export users from a WorkOS tenant",
+              "flags": [
+                {
+                  "name": "api-key",
+                  "aliases": [],
+                  "description": "WorkOS secret API key, the one starting `sk_`",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "with-identities",
+                  "aliases": [],
+                  "description": "Also record each user's OAuth providers — one extra request per user (--no-with-identities skips it without being asked)",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "output",
+                  "aliases": [
+                    "o"
+                  ],
+                  "description": "Write the export here instead of the run folder",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "yes",
+                  "aliases": [
+                    "y"
+                  ],
+                  "description": "Do not prompt: fail on a rejected credential, and skip the OAuth provider fan-out unless --with-identities",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "runs-dir",
+                  "aliases": [],
+                  "description": "Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "json",
+                  "aliases": [],
+                  "description": "Print the result as JSON; never prompts",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                }
+              ],
+              "arguments": [],
+              "subcommands": []
+            },
+            {
+              "name": "supabase",
+              "description": "Export users from a Supabase Postgres database",
+              "flags": [
+                {
+                  "name": "db-url",
+                  "aliases": [],
+                  "description": "Postgres connection string",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "output",
+                  "aliases": [
+                    "o"
+                  ],
+                  "description": "Write the export here instead of the run folder",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "yes",
+                  "aliases": [
+                    "y"
+                  ],
+                  "description": "Do not prompt: fail on a rejected credential",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "runs-dir",
+                  "aliases": [],
+                  "description": "Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "json",
+                  "aliases": [],
+                  "description": "Print the result as JSON; never prompts",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                }
+              ],
+              "arguments": [],
+              "subcommands": []
+            },
+            {
+              "name": "authjs",
+              "description": "Export users from an Auth.js database",
+              "flags": [
+                {
+                  "name": "db-url",
+                  "aliases": [],
+                  "description": "Postgres, MySQL, libsql/Turso, or SQLite connection string",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "output",
+                  "aliases": [
+                    "o"
+                  ],
+                  "description": "Write the export here instead of the run folder",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "yes",
+                  "aliases": [
+                    "y"
+                  ],
+                  "description": "Do not prompt: fail on a rejected credential",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "runs-dir",
+                  "aliases": [],
+                  "description": "Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "json",
+                  "aliases": [],
+                  "description": "Print the result as JSON; never prompts",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "trust-oauth-emails",
+                  "aliases": [],
+                  "description": "Mark the email of a user who signs in with OAuth verified; Auth.js leaves it unverified",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                }
+              ],
+              "arguments": [],
+              "subcommands": []
+            },
+            {
+              "name": "betterauth",
+              "description": "Export users from a Better Auth database",
+              "flags": [
+                {
+                  "name": "db-url",
+                  "aliases": [],
+                  "description": "Postgres, MySQL, libsql/Turso, or SQLite connection string",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "output",
+                  "aliases": [
+                    "o"
+                  ],
+                  "description": "Write the export here instead of the run folder",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "yes",
+                  "aliases": [
+                    "y"
+                  ],
+                  "description": "Do not prompt: fail on a rejected credential",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "runs-dir",
+                  "aliases": [],
+                  "description": "Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "json",
+                  "aliases": [],
+                  "description": "Print the result as JSON; never prompts",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                }
+              ],
+              "arguments": [],
+              "subcommands": []
+            }
+          ]
+        },
+        {
+          "name": "undo",
+          "description": "Delete the users an import run created",
+          "flags": [
+            {
+              "name": "dry-run",
+              "aliases": [],
+              "description": "Show what would be deleted, and delete nothing",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "yes",
+              "aliases": [
+                "y"
+              ],
+              "description": "Delete without prompting",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "include-signed-in",
+              "aliases": [],
+              "description": "With --yes, also delete users who signed in since the import",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Output as JSON; never prompts, so pair it with --yes to delete",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "secret-key",
+              "aliases": [],
+              "description": "Backend API secret key to use",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "app",
+              "aliases": [],
+              "description": "Application ID to target (works from any directory)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "instance",
+              "aliases": [],
+              "description": "Instance to target (dev, prod, or a full instance ID)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "runs-dir",
+              "aliases": [],
+              "description": "Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [
+            {
+              "name": "run-id",
+              "description": "The import run to undo (see `clerk migrate runs`)",
+              "required": true,
+              "variadic": false,
+              "type": {
+                "_tag": "String"
+              }
+            }
+          ],
+          "subcommands": []
+        },
+        {
+          "name": "runs",
+          "description": "List migration runs, or show one",
+          "flags": [
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Output as JSON",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            },
+            {
+              "name": "runs-dir",
+              "aliases": [],
+              "description": "Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)",
+              "type": {
+                "_tag": "String"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [
+            {
+              "name": "run-id",
+              "description": "A run to show in full",
+              "required": false,
+              "variadic": false,
+              "type": {
+                "_tag": "String"
+              }
+            }
+          ],
+          "subcommands": []
+        },
+        {
+          "name": "sources",
+          "description": "List the sources an import can read, or show one in full",
+          "flags": [
+            {
+              "name": "json",
+              "aliases": [],
+              "description": "Output as JSON",
+              "type": {
+                "_tag": "Boolean"
+              },
+              "optionalValue": false,
+              "repeatable": false
+            }
+          ],
+          "arguments": [
+            {
+              "name": "source",
+              "description": "A built-in source, or the path to a source you wrote",
+              "required": false,
+              "variadic": false,
+              "type": {
+                "_tag": "String"
+              }
+            }
+          ],
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "name": "bird",
+      "description": "Play Clerk Bird, a Flappy Bird game in your terminal",
+      "flags": [],
+      "arguments": [],
+      "subcommands": []
+    }
+  ]
+}

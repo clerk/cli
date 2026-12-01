@@ -1,0 +1,41 @@
+DESCRIPTION
+  Create a user
+
+USAGE
+  clerk users create [flags]
+
+FLAGS
+  --json                  Output as JSON
+  --email string          Email address
+  --phone string          Phone number
+  --username string       Username
+  --password string       Password
+  --first-name string     First name
+  --last-name string      Last name
+  --external-id string    External ID
+  --data, -d string       Inline BAPI request body
+  --file string           Read BAPI request body from a file
+  --dry-run               Show the request without executing it
+  --yes                   Skip confirmation prompt
+
+INHERITED FLAGS
+  --secret-key string    Backend API secret key to use
+  --app string           Application ID to target (works from any directory)
+  --instance string      Instance to target (dev, prod, or a full instance ID)
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Create a user from curated flags
+  clerk users create --email alice@example.com --first-name Alice --yes
+
+  # Create a user from an inline BAPI request body
+  clerk users create -d '{"email_address":["alice@example.com"]}' --yes
+
+  # Preview a request from a file without executing
+  clerk users create --file user.json --dry-run

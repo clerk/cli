@@ -1,0 +1,36 @@
+DESCRIPTION
+  Open a user's dashboard page in your browser
+
+USAGE
+  clerk users open [flags] [<user-id>]
+
+ARGUMENTS
+  user-id string    User ID to open. Omit to pick interactively. (optional)
+
+FLAGS
+  --print    Print the URL without opening the browser
+
+INHERITED FLAGS
+  --secret-key string    Backend API secret key to use
+  --app string           Application ID to target (works from any directory)
+  --instance string      Instance to target (dev, prod, or a full instance ID)
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Pick app (if not linked) and user, then open
+  clerk users open
+
+  # Open a specific user (pick app if not linked)
+  clerk users open user_2x9k
+
+  # Open a specific user against an explicit app
+  clerk users open user_2x9k --app app_123
+
+  # Print the dashboard URL instead of opening
+  clerk users open user_2x9k --print

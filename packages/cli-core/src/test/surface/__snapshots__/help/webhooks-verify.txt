@@ -1,0 +1,28 @@
+DESCRIPTION
+  Verify a webhook signature locally (offline, no auth required)
+
+USAGE
+  clerk webhooks verify [flags]
+
+FLAGS
+  --secret string       Signing secret (whsec_...), always required
+  --delivery string     One `listen` event NDJSON line as @file or - for stdin (alternative to the four explicit flags)
+  --payload string      Raw request body as @file or - for stdin
+  --id string           The svix-id header value
+  --timestamp string    The svix-timestamp header value (Unix epoch seconds)
+  --signature string    The raw svix-signature header value (may hold multiple entries)
+  --json                Output as JSON
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Verify a saved `listen` event line
+  clerk webhooks verify --secret whsec_... --delivery @event.json
+
+  # Verify from the four header values
+  clerk webhooks verify --secret whsec_... --payload @body.json --id msg_2xyz --timestamp 1717935000 --signature v1,abc...

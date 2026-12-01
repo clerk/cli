@@ -1,0 +1,49 @@
+DESCRIPTION
+  Manage instance configuration
+
+USAGE
+  clerk config <subcommand> [flags]
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+SUBCOMMANDS
+  pull      Pull instance configuration from Clerk
+  schema    Pull instance config schema from Clerk
+  patch     Partially update instance configuration (PATCH)
+  put       Replace entire instance configuration (PUT)
+
+EXAMPLES
+  # Print dev config to stdout
+  clerk config pull
+
+  # Pull production config
+  clerk config pull --instance prod
+
+  # Save config to a file
+  clerk config pull --output config.json
+
+  # Print full config schema
+  clerk config schema
+
+  # Schema for specific top-level keys
+  clerk config schema --keys auth_email,session
+
+  # Apply partial update from file
+  clerk config patch --file config.json
+
+  # Inline JSON patch
+  clerk config patch --json '{"key":"value"}'
+
+  # Preview without applying
+  clerk config patch --file config.json --dry-run
+
+  # Replace entire config from file
+  clerk config put --file config.json
+
+  # Replace production config
+  clerk config put --instance prod --file config.json

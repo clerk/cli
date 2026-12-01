@@ -1,0 +1,41 @@
+DESCRIPTION
+  Impersonate a Clerk user
+
+USAGE
+  clerk impersonate <subcommand> [flags] [<user>]
+
+ARGUMENTS
+  user string    User ID (user_...), exact email, or search term to impersonate. Omit to pick interactively. (optional)
+
+FLAGS
+  --actor string          Extra context appended to the actor stamp: cli:<email>+<context>
+  --expires-in integer    Actor token lifetime in seconds (default 3600)
+  --open                  Open the sign-in URL in your browser immediately, skipping the prompt
+  --print                 Print the sign-in URL only — no prompt, no browser
+  --yes                   Skip the impersonation confirmation prompt
+  --secret-key string     Backend API secret key to use
+  --app string            Application ID to target (works from any directory)
+  --instance string       Instance to target (dev, prod, or a full instance ID)
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+SUBCOMMANDS
+  revoke    Revoke an actor token, or its impersonation session if already accepted
+
+EXAMPLES
+  # Pick a user interactively and impersonate
+  clerk imp
+
+  # Impersonate a specific user
+  clerk imp user_2x9k
+
+  # Impersonate by exact email and open the session in your browser
+  clerk imp alice@example.com --open
+
+  # Revoke a pending actor token
+  clerk imp revoke act_29w9...

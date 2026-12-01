@@ -1,0 +1,58 @@
+DESCRIPTION
+  Show the logs of a log group (a sign-in or sign-up), oldest first
+
+USAGE
+  clerk logs get [flags] [<id>]
+
+ARGUMENTS
+  id string    A log group ID: a sign-in ID (sia_...) or a sign-up ID (sua_...) (optional)
+
+FLAGS
+  --json                     Output as JSON
+  --limit integer            Maximum logs to return (1-500, default 50)
+  --cursor string            Continue from a previous run's cursor.next, or a group's events_cursor
+  --type string              Only logs of a type; a trailing * matches a prefix (sign_in.*)
+  --user string              Only logs where the user is the actor or subject
+  --identifier string        Only logs for an email, phone number, username or web3 wallet (exact)
+  --actor string             Only logs with this actor
+  --subject string           Only logs with this subject
+  --session string           Only logs from requests made with this session
+  --client string            Only logs of a client
+  --ip string                Only logs from an IP address
+  --trace string             Only logs of a trace
+  --impersonator string      Only logs made while this user impersonated someone
+  --payload-filter string    Only logs whose payload field equals a value (repeatable; needs --type)
+  --fields string            Payload fields to include, comma-separated (needs --type)
+  --match choice             Match all filters (default) or any of them (choices: all, any)
+  --end-user-only            Deprecated: has no effect
+
+INHERITED FLAGS
+  --secret-key string    Backend API secret key to use
+  --app string           Application ID to target (works from any directory)
+  --instance string      Instance to target (dev, prod, or a full instance ID)
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # The logs of a sign-in
+  clerk logs get sia_123
+
+  # The logs of a sign-up as JSON
+  clerk logs get sua_123 --json
+
+  # Find recent sign-in and sign-up IDs (each group_id)
+  clerk logs list --grouped --json
+
+  # Only the sign_in logs of a sign-in
+  clerk logs get sia_123 --type 'sign_in.*'
+
+  # The next page, from cursor.next or the group's events_cursor
+  clerk logs get sia_123 --cursor <cursor> --json
+
+  # A sign-in of another application's production instance
+  clerk logs get sia_123 --app app_123 --instance prod

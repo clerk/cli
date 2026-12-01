@@ -1,0 +1,28 @@
+DESCRIPTION
+  Stream webhook events to your terminal and forward them to a local handler
+
+USAGE
+  clerk webhooks listen [flags]
+
+FLAGS
+  --forward-to string    Local URL to POST deliveries to (required)
+  --token string         Pin the relay token so the inbox URL stays fixed across machines. Format: c_ + 10 base62 chars (generate with `clerk webhooks token`)
+  --header, -H string    Extra header for the forwarded request (key:value); repeat for multiple headers (svix-* can't be overridden)
+  --json                 Output as NDJSON (agent/pipe mode)
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Forward webhook events to a local handler
+  clerk webhooks listen --forward-to http://localhost:3000/api/webhooks
+
+  # Pin a stable, shareable relay URL
+  clerk webhooks listen --token "$(clerk webhooks token)" --forward-to http://localhost:3000/api/webhooks
+
+  # Emit NDJSON event lines (pipe into a file for `webhooks verify --delivery`)
+  clerk webhooks listen --forward-to http://localhost:3000/api/webhooks --json

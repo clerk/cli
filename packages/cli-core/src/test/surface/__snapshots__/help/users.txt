@@ -1,0 +1,35 @@
+DESCRIPTION
+  Manage Clerk users
+
+USAGE
+  clerk users <subcommand> [flags]
+
+FLAGS
+  --secret-key string    Backend API secret key to use
+  --app string           Application ID to target (works from any directory)
+  --instance string      Instance to target (dev, prod, or a full instance ID)
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+SUBCOMMANDS
+  list      List users
+  create    Create a user
+  open      Open a user's dashboard page in your browser
+
+EXAMPLES
+  # List users
+  clerk users list
+
+  # Create a user from curated flags
+  clerk users create --email alice@example.com --first-name Alice --yes
+
+  # Create a user from an inline BAPI request body
+  clerk users create -d '{"email_address":["alice@example.com"]}' --yes
+
+To bring users in from another provider (Auth0, Firebase, Supabase, and more),
+use `clerk migrate`.
