@@ -35,6 +35,11 @@ export interface OptionSpec<out A = unknown> {
   /** Whether this is the negated form (`--no-x`) of a switch that is on by default. */
   readonly negate: boolean;
   readonly choices?: readonly string[];
+  /**
+   * The parser leaves `choices` to the handler, whose error names its own code.
+   * Help and completion still list them.
+   */
+  readonly handlerValidates?: boolean;
   readonly defaultValue?: unknown;
   /** Shown in help as the default when it differs from {@link defaultValue}. */
   readonly defaultDescription?: string;
@@ -118,6 +123,8 @@ export type OptionValue<Flags extends string> = Flags extends `${string}--no-${s
 export interface OptionConfig<T> {
   /** The only accepted values; also offered by shell completion. */
   readonly choices?: readonly string[];
+  /** See {@link OptionSpec.handlerValidates}. */
+  readonly handlerValidates?: boolean;
   readonly default?: T;
   readonly defaultDescription?: string;
   readonly hidden?: boolean;
@@ -186,6 +193,7 @@ export function option(
     repeatable: false,
     negate,
     ...(config.choices ? { choices: config.choices } : {}),
+    ...(config.handlerValidates ? { handlerValidates: true } : {}),
     ...(config.default !== undefined ? { defaultValue: config.default } : {}),
     ...(config.defaultDescription ? { defaultDescription: config.defaultDescription } : {}),
     hidden: config.hidden ?? false,
@@ -380,13 +388,13 @@ export function findSubcommand(parent: CommandSpec, word: string): CommandSpec |
   return parent.subcommands.find((c) => c.name === word || c.aliases.includes(word));
 }
 
-/** The chain of commands from the root that `path` names, or undefined when one is unknown. */
 /**
  * Root commands that only print (`clerk help`): they run without the startup
  * work around an action and record no usage event.
  */
 export const BARE_COMMANDS: ReadonlySet<string> = new Set(["help"]);
 
+/** The chain of commands from the root that `path` names, or undefined when one is unknown. */
 export function resolvePath(root: CommandSpec, path: readonly string[]): CommandSpec[] | undefined {
   const chain = [root];
   for (const word of path) {

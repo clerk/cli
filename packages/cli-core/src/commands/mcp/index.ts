@@ -19,7 +19,7 @@ export const mcpCommand = command("mcp", {
         client: repeatableOption(
           "--client <id>",
           "MCP client to target (repeatable). Default: all detected.",
-          { choices: [...CLIENT_ID_CHOICES], default: [] },
+          { choices: [...CLIENT_ID_CHOICES], handlerValidates: true, default: [] },
         ),
         name: option("--name <name>", 'Entry name in the client config (default: "clerk")'),
         all: option("--all", "Install into every detected client without prompting"),
@@ -71,7 +71,7 @@ export const mcpCommand = command("mcp", {
         client: repeatableOption(
           "--client <id>",
           "MCP client to target (repeatable). Default in human mode: pick from installed; in agent mode: all clients.",
-          { choices: [...CLIENT_ID_CHOICES], default: [] },
+          { choices: [...CLIENT_ID_CHOICES], handlerValidates: true, default: [] },
         ),
         all: option("--all", "Remove from every client without prompting"),
         name: option("--name <name>", 'Entry name to remove (default: "clerk")'),

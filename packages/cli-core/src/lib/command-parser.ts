@@ -75,9 +75,10 @@ export function toFlag(spec: OptionSpec): AnyFlag {
         ? base.pipe(Flag.withDefault(spec.defaultValue as boolean))
         : base.pipe(Flag.optional, Flag.map(undefinedWhenNone));
   } else {
-    const base: Flag.Flag<string> = spec.choices
-      ? Flag.Literals(name, spec.choices)
-      : Flag.String(name);
+    const base: Flag.Flag<string> =
+      spec.choices && !spec.handlerValidates
+        ? Flag.Literals(name, spec.choices)
+        : Flag.String(name);
     const described = spec.metavar ? base.pipe(Flag.withMetavar(spec.metavar)) : base;
     if (spec.repeatable) {
       const fallback = spec.defaultValue as readonly string[] | undefined;
