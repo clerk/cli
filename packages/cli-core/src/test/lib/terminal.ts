@@ -1,7 +1,7 @@
 import { type Cause, Effect, FileSystem, Layer, Option, Queue, Terminal } from "effect";
 import { ChildProcessSpawner } from "effect/process";
 import { Log } from "../../lib/log.ts";
-import { isQuit } from "../../lib/terminal.ts";
+import { fixedSize, isQuit } from "../../lib/terminal.ts";
 
 /**
  * A key for a {@link scriptedTerminal}: text typed a character at a time, or a
@@ -74,11 +74,7 @@ export const scriptedTerminal = (keys: ReadonlyArray<KeyPress> = []): ScriptedTe
   const terminal = Terminal.make({
     columns: Effect.succeed(80),
     rows: Effect.succeed(24),
-    size: Effect.gen(function* () {
-      const queue = yield* Queue.sliding<Terminal.Size, Cause.Done>(1);
-      Queue.offerUnsafe(queue, { columns: 80, rows: 24 });
-      return queue;
-    }),
+    size: fixedSize(80, 24),
     readInput: Effect.gen(function* () {
       const queue = yield* Queue.make<Terminal.UserInput, Cause.Done>();
       reads++;

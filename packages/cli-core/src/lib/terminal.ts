@@ -67,6 +67,14 @@ const display = (text: string) =>
     );
   }).pipe(Effect.uninterruptible);
 
+/** The `size` stream of a terminal that never resizes. */
+export const fixedSize = (columns: number, rows: number): Terminal.Terminal["size"] =>
+  Effect.gen(function* () {
+    const queue = yield* Queue.sliding<Terminal.Size, Cause.Done>(1);
+    Queue.offerUnsafe(queue, { columns, rows });
+    return queue;
+  });
+
 /** The live terminal over the key input `openInput` opens for each reader. */
 export const makeTtyTerminal = (openInput: () => KeyInput = openKeyInput): Terminal.Terminal => {
   /**
