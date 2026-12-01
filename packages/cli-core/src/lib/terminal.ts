@@ -130,6 +130,23 @@ export const makeTtyTerminal = (openInput: () => KeyInput = openKeyInput): Termi
   return Terminal.make({
     columns: Effect.sync(() => process.stdout.columns ?? 0),
     rows: Effect.sync(() => process.stdout.rows ?? 0),
+    size: Effect.gen(function* () {
+      const queue = yield* Queue.sliding<Terminal.Size, Cause.Done>(1);
+      const onResize = () =>
+        Queue.offerUnsafe(queue, {
+          columns: process.stdout.columns ?? 0,
+          rows: process.stdout.rows ?? 0,
+        });
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          process.stdout.off("resize", onResize);
+          Queue.endUnsafe(queue);
+        }),
+      );
+      process.stdout.on("resize", onResize);
+      onResize();
+      return queue;
+    }),
     readInput,
     readLine,
     display,

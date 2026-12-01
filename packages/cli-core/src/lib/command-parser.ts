@@ -18,6 +18,7 @@ import {
   Layer,
   Option,
   Path,
+  Queue,
   Stdio,
   Terminal,
 } from "effect";
@@ -296,6 +297,11 @@ const ParserPlatform = Layer.mergeAll(
     Terminal.make({
       columns: Effect.succeed(80),
       rows: Effect.succeed(24),
+      size: Effect.gen(function* () {
+        const queue = yield* Queue.sliding<Terminal.Size, Cause.Done>(1);
+        Queue.offerUnsafe(queue, { columns: 80, rows: 24 });
+        return queue;
+      }),
       readInput: Effect.die("effect/cli: no terminal input"),
       readLine: Effect.die("effect/cli: no terminal input"),
       display: () => Effect.void,
