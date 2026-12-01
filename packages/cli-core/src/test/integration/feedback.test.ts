@@ -295,7 +295,7 @@ describe("human mode", () => {
   test("an invalid --outcome is exit 2 with plain text", async () => {
     const result = await clerk.raw("feedback", ...COMPLETE.slice(0, -2), "--outcome", "nope");
     expect(result.exitCode).toBe(2);
-    expect(result.stderr).toContain('Invalid --outcome "nope"');
+    expect(result.stderr).toContain('Invalid value for flag --outcome: "nope"');
     expect(result.stderr).not.toContain('"code"');
   });
 });

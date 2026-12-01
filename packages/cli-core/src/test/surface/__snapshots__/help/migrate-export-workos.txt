@@ -9,8 +9,10 @@ FLAGS
   --with-identities      Also record each user's OAuth providers — one extra request per user (--no-with-identities skips it without being asked)
   --output, -o string    Write the export here instead of the run folder
   --yes, -y              Do not prompt: fail on a rejected credential, and skip the OAuth provider fan-out unless --with-identities
-  --runs-dir string      Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)
-  --json                 Print the result as JSON; never prompts
+
+INHERITED FLAGS
+  --runs-dir string    Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)
+  --json               Print the result as JSON; never prompts
 
 GLOBAL FLAGS
   --help, -h             Show help information

@@ -109,11 +109,11 @@ describe("registerMigrate", () => {
     expect(longs(findCommand(["migrate", "export", "clerk"]))).toEqual([
       "--output",
       "--yes",
-      "--runs-dir",
-      "--json",
       "--secret-key",
       "--app",
       "--instance",
+      "--runs-dir",
+      "--json",
     ]);
   });
 
@@ -138,9 +138,9 @@ describe("registerMigrate", () => {
       "--db-url",
       "--output",
       "--yes",
+      ...own,
       "--runs-dir",
       "--json",
-      ...own,
     ]);
   });
 

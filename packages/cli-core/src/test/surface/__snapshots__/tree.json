@@ -2574,7 +2574,12 @@
           "aliases": [],
           "description": "How it ended: blocked, worked_around, succeeded_with_friction (required)",
           "type": {
-            "_tag": "String"
+            "_tag": "Choice",
+            "values": [
+              "blocked",
+              "worked_around",
+              "succeeded_with_friction"
+            ]
           },
           "optionalValue": false,
           "repeatable": false
@@ -4295,26 +4300,6 @@
                   "repeatable": false
                 },
                 {
-                  "name": "runs-dir",
-                  "aliases": [],
-                  "description": "Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)",
-                  "type": {
-                    "_tag": "String"
-                  },
-                  "optionalValue": false,
-                  "repeatable": false
-                },
-                {
-                  "name": "json",
-                  "aliases": [],
-                  "description": "Print the result as JSON; never prompts",
-                  "type": {
-                    "_tag": "Boolean"
-                  },
-                  "optionalValue": true,
-                  "repeatable": false
-                },
-                {
                   "name": "secret-key",
                   "aliases": [],
                   "description": "Backend API secret key to use",
@@ -4342,6 +4327,26 @@
                     "_tag": "String"
                   },
                   "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "runs-dir",
+                  "aliases": [],
+                  "description": "Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)",
+                  "type": {
+                    "_tag": "String"
+                  },
+                  "optionalValue": false,
+                  "repeatable": false
+                },
+                {
+                  "name": "json",
+                  "aliases": [],
+                  "description": "Print the result as JSON; never prompts",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": true,
                   "repeatable": false
                 }
               ],
@@ -4665,6 +4670,16 @@
                   "repeatable": false
                 },
                 {
+                  "name": "trust-oauth-emails",
+                  "aliases": [],
+                  "description": "Mark the email of a user who signs in with OAuth verified; Auth.js leaves it unverified",
+                  "type": {
+                    "_tag": "Boolean"
+                  },
+                  "optionalValue": true,
+                  "repeatable": false
+                },
+                {
                   "name": "runs-dir",
                   "aliases": [],
                   "description": "Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)",
@@ -4678,16 +4693,6 @@
                   "name": "json",
                   "aliases": [],
                   "description": "Print the result as JSON; never prompts",
-                  "type": {
-                    "_tag": "Boolean"
-                  },
-                  "optionalValue": true,
-                  "repeatable": false
-                },
-                {
-                  "name": "trust-oauth-emails",
-                  "aliases": [],
-                  "description": "Mark the email of a user who signs in with OAuth verified; Auth.js leaves it unverified",
                   "type": {
                     "_tag": "Boolean"
                   },

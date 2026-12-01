@@ -8,9 +8,11 @@ FLAGS
   --db-url string         Postgres, MySQL, libsql/Turso, or SQLite connection string
   --output, -o string     Write the export here instead of the run folder
   --yes, -y               Do not prompt: fail on a rejected credential
-  --runs-dir string       Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)
-  --json                  Print the result as JSON; never prompts
   --trust-oauth-emails    Mark the email of a user who signs in with OAuth verified; Auth.js leaves it unverified
+
+INHERITED FLAGS
+  --runs-dir string    Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)
+  --json               Print the result as JSON; never prompts
 
 GLOBAL FLAGS
   --help, -h             Show help information

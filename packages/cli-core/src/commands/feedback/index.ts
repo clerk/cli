@@ -1,5 +1,5 @@
-import { Command, Completions } from "effect/cli";
-import { action, stringFlag, switchFlag } from "../../lib/command.ts";
+import { Command, Completions, Flag } from "effect/cli";
+import { action, optional, stringFlag, switchFlag } from "../../lib/command.ts";
 import {
   ATTACHED_FIELD_PHRASES,
   FEEDBACK_EXAMPLES,
@@ -39,8 +39,11 @@ export const feedbackCommand = Command.make(
     goal: stringFlag("goal", "What you were trying to do (required)"),
     attempted: stringFlag("attempted", "What you ran and what you expected (required)"),
     issue: stringFlag("issue", "What went wrong or was confusing (required)"),
-    // The handler validates it, so its usage error carries the examples.
-    outcome: stringFlag("outcome", `How it ended: ${FEEDBACK_OUTCOMES.join(", ")} (required)`),
+    outcome: optional(
+      Flag.Literals("outcome", FEEDBACK_OUTCOMES).pipe(
+        Flag.withDescription(`How it ended: ${FEEDBACK_OUTCOMES.join(", ")} (required)`),
+      ),
+    ),
     command: stringFlag(
       "command",
       'The CLI command involved, as typed after `clerk` (e.g. "users list"); arguments and flags after it are dropped',

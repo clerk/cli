@@ -3,6 +3,7 @@
  * the picker in `picker.ts`; each platform is a subcommand of its own.
  */
 
+import { Effect } from "effect";
 import { Command, Flag } from "effect/cli";
 import { booleanFlag, optional, stringFlag, switchFlag } from "../../../lib/command.ts";
 import { throwUsageError } from "../../../startup/errors.ts";
@@ -38,19 +39,35 @@ function exportSetup(platform: string, output: string | undefined): void {
   setTelemetryStage("migrate_export_read");
 }
 
+/**
+ * Bare `export` runs the picker. The group's flags go before or after the
+ * platform; `withSharedFlags` adds them to the picker's input at runtime.
+ */
+const exportBase = Command.make(
+  "export",
+  {},
+  migrateAction("migrate export", async (input) =>
+    (await import("./picker.ts")).exportPicker(input),
+  ),
+).pipe(Command.withSharedFlags({ runsDir: runsDirFlag(), json: json() }));
+
 /** A platform's handler: the export setup, then `run`. */
-const exportAction = <A extends SetupFlags & { readonly output?: string | undefined }>(
-  platform: string,
-  run: (input: A) => Promise<void>,
-) =>
-  migrateAction(`migrate export ${platform}`, async (input: A) => {
-    exportSetup(platform, input.output);
-    await run(input);
-  });
+const exportAction =
+  <A extends SetupFlags & { readonly output?: string | undefined }>(
+    platform: string,
+    run: (input: A) => Promise<void>,
+  ) =>
+  (input: Omit<A, "runsDir" | "json">) =>
+    Effect.flatMap(exportBase, (shared) =>
+      migrateAction(`migrate export ${platform}`, async (given: A) => {
+        exportSetup(platform, given.output);
+        await run(given);
+      })({ ...shared, ...input } as unknown as A),
+    );
 
 const clerk = Command.make(
   "clerk",
-  { output: outputFlag(), yes: yes(), runsDir: runsDirFlag(), json: json(), ...targetingFlags() },
+  { output: outputFlag(), yes: yes(), ...targetingFlags() },
   exportAction("clerk", async (input) => (await import("./clerk.ts")).exportClerk(input)),
 ).pipe(
   Command.withDescription("Export users from a Clerk instance"),
@@ -77,8 +94,6 @@ const auth0 = Command.make(
     clientSecret: stringFlag("client-secret", "Machine-to-machine application client secret"),
     output: outputFlag(),
     yes: yes(),
-    runsDir: runsDirFlag(),
-    json: json(),
   },
   exportAction("auth0", async (input) => (await import("./auth0.ts")).exportAuth0(input)),
 ).pipe(
@@ -104,8 +119,6 @@ const firebase = Command.make(
     ),
     output: outputFlag(),
     yes: yes(),
-    runsDir: runsDirFlag(),
-    json: json(),
   },
   exportAction("firebase", async (input) => (await import("./firebase.ts")).exportFirebase(input)),
 ).pipe(
@@ -134,8 +147,6 @@ const workos = Command.make(
     yes: yesFlag(
       "Do not prompt: fail on a rejected credential, and skip the OAuth provider fan-out unless --with-identities",
     ),
-    runsDir: runsDirFlag(),
-    json: json(),
   },
   exportAction("workos", async (input) => (await import("./workos.ts")).exportWorkOs(input)),
 ).pipe(
@@ -189,8 +200,6 @@ const dbCommands = DB_PLATFORMS.map((platform) =>
       dbUrl: stringFlag("db-url", platform.dbUrl),
       output: outputFlag(),
       yes: yes(),
-      runsDir: runsDirFlag(),
-      json: json(),
       // Only Auth.js stores OAuth emails unverified; the others never read it.
       ...(platform.key === "authjs"
         ? {
@@ -218,13 +227,7 @@ const dbCommands = DB_PLATFORMS.map((platform) =>
 );
 
 /** `export [platform]` under the `migrate` group. */
-export const migrateExportCommand = Command.make(
-  "export",
-  { runsDir: runsDirFlag(), json: json() },
-  migrateAction("migrate export", async (input) =>
-    (await import("./picker.ts")).exportPicker(input),
-  ),
-).pipe(
+export const migrateExportCommand = exportBase.pipe(
   Command.withDescription("Export users from an auth platform, ready for `clerk migrate import`"),
   Command.withExamples([
     { command: "clerk migrate export", description: "Pick a platform interactively" },

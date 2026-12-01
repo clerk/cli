@@ -24,7 +24,10 @@ export const completionProgram = Effect.fn("completion")(function* (
 export async function completionScript(shell: SupportedShell): Promise<string> {
   // Imported here, not at the top: `cli-program.ts` imports this group's index.
   const { rootCommand } = await import("../../cli-program.ts");
-  return Completions.generate("clerk", shell, Completions.fromCommand(rootCommand));
+  const script = Completions.generate("clerk", shell, Completions.fromCommand(rootCommand));
+  // effect/cli's header names its built-in `--completions` flag, which the CLI
+  // doesn't enable.
+  return script.replace(`clerk --completions ${shell}`, `clerk completion ${shell}`);
 }
 
 /**

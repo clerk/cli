@@ -3,7 +3,7 @@
 # Static completion script for Bash
 #
 # Installation:
-#   clerk --completions bash >> ~/.bashrc
+#   clerk completion bash >> ~/.bashrc
 #
 
 if ! type _init_completion &>/dev/null; then
@@ -1760,6 +1760,10 @@ _clerk_feedback()
 
   # Flag value completions
   case "$prev" in
+    --outcome)
+      _clerk--choices "$cur" "$_comp_word" 'blocked' 'worked_around' 'succeeded_with_friction'
+      return
+      ;;
   esac
 
   local _used_0="" _used_1="" _used_2="" _used_3="" _used_4="" _used_5="" _used_6="" _used_7="" _used_8="" _used_9=""
@@ -3053,21 +3057,21 @@ _clerk_migrate_export_clerk()
     case "${words[i]%%=*}" in
       --output|-o) _used_0=1 ;;
       --yes|-y|--no-yes) _used_1=1 ;;
-      --runs-dir) _used_2=1 ;;
-      --json|--no-json) _used_3=1 ;;
-      --secret-key) _used_4=1 ;;
-      --app) _used_5=1 ;;
-      --instance) _used_6=1 ;;
+      --secret-key) _used_2=1 ;;
+      --app) _used_3=1 ;;
+      --instance) _used_4=1 ;;
+      --runs-dir) _used_5=1 ;;
+      --json|--no-json) _used_6=1 ;;
     esac
   done
   local _filtered_flags=""
   [[ -n "$_used_0" ]] || _filtered_flags+=" --output -o"
   [[ -n "$_used_1" ]] || _filtered_flags+=" --yes -y --no-yes"
-  [[ -n "$_used_2" ]] || _filtered_flags+=" --runs-dir"
-  [[ -n "$_used_3" ]] || _filtered_flags+=" --json --no-json"
-  [[ -n "$_used_4" ]] || _filtered_flags+=" --secret-key"
-  [[ -n "$_used_5" ]] || _filtered_flags+=" --app"
-  [[ -n "$_used_6" ]] || _filtered_flags+=" --instance"
+  [[ -n "$_used_2" ]] || _filtered_flags+=" --secret-key"
+  [[ -n "$_used_3" ]] || _filtered_flags+=" --app"
+  [[ -n "$_used_4" ]] || _filtered_flags+=" --instance"
+  [[ -n "$_used_5" ]] || _filtered_flags+=" --runs-dir"
+  [[ -n "$_used_6" ]] || _filtered_flags+=" --json --no-json"
 
   # Complete flags (filtered) and subcommands
   if [[ "$cur" == -* ]]; then
@@ -3239,18 +3243,18 @@ _clerk_migrate_export_authjs()
       --db-url) _used_0=1 ;;
       --output|-o) _used_1=1 ;;
       --yes|-y|--no-yes) _used_2=1 ;;
-      --runs-dir) _used_3=1 ;;
-      --json|--no-json) _used_4=1 ;;
-      --trust-oauth-emails|--no-trust-oauth-emails) _used_5=1 ;;
+      --trust-oauth-emails|--no-trust-oauth-emails) _used_3=1 ;;
+      --runs-dir) _used_4=1 ;;
+      --json|--no-json) _used_5=1 ;;
     esac
   done
   local _filtered_flags=""
   [[ -n "$_used_0" ]] || _filtered_flags+=" --db-url"
   [[ -n "$_used_1" ]] || _filtered_flags+=" --output -o"
   [[ -n "$_used_2" ]] || _filtered_flags+=" --yes -y --no-yes"
-  [[ -n "$_used_3" ]] || _filtered_flags+=" --runs-dir"
-  [[ -n "$_used_4" ]] || _filtered_flags+=" --json --no-json"
-  [[ -n "$_used_5" ]] || _filtered_flags+=" --trust-oauth-emails --no-trust-oauth-emails"
+  [[ -n "$_used_3" ]] || _filtered_flags+=" --trust-oauth-emails --no-trust-oauth-emails"
+  [[ -n "$_used_4" ]] || _filtered_flags+=" --runs-dir"
+  [[ -n "$_used_5" ]] || _filtered_flags+=" --json --no-json"
 
   # Complete flags (filtered) and subcommands
   if [[ "$cur" == -* ]]; then

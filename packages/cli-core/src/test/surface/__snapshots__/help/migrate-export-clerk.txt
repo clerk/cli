@@ -7,11 +7,13 @@ USAGE
 FLAGS
   --output, -o string    Write the export here instead of the run folder
   --yes, -y              Do not prompt: fail on a rejected credential
-  --runs-dir string      Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)
-  --json                 Print the result as JSON; never prompts
   --secret-key string    Backend API secret key to use
   --app string           Application ID to target (works from any directory)
   --instance string      Instance to target (dev, prod, or a full instance ID)
+
+INHERITED FLAGS
+  --runs-dir string    Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)
+  --json               Print the result as JSON; never prompts
 
 GLOBAL FLAGS
   --help, -h             Show help information

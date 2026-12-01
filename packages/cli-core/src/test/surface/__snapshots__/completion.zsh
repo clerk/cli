@@ -4,7 +4,7 @@
 # Static completion script for Zsh
 #
 # Installation:
-#   clerk --completions zsh > ~/.zsh/completions/_clerk
+#   clerk completion zsh > ~/.zsh/completions/_clerk
 #   then add ~/.zsh/completions to your fpath
 #
 
@@ -963,7 +963,7 @@ _clerk_feedback() {
     '(--goal)--goal[What you were trying to do (required)]:value:'
     '(--attempted)--attempted[What you ran and what you expected (required)]:value:'
     '(--issue)--issue[What went wrong or was confusing (required)]:value:'
-    '(--outcome)--outcome[How it ended\: blocked, worked_around, succeeded_with_friction (required)]:value:'
+    '(--outcome)--outcome[How it ended\: blocked, worked_around, succeeded_with_friction (required)]:value:(blocked worked_around succeeded_with_friction)'
     '(--command)--command[The CLI command involved, as typed after `clerk` (e.g. "users list"); arguments and flags after it are dropped]:value:'
     '(--error-text)--error-text[The exact error you saw]:value:'
     '(--error-code)--error-code[The code from the error output (e.g. not_linked); case does not matter, and it is sent in lowercase]:value:'
@@ -1739,12 +1739,12 @@ _clerk_migrate_export_clerk() {
     '(--yes -y --no-yes)--yes[Do not prompt\: fail on a rejected credential]'
     '(--yes -y --no-yes)-y[Do not prompt\: fail on a rejected credential]'
     '(--yes -y --no-yes)--no-yes[Disable yes]'
-    '(--runs-dir)--runs-dir[Where migration runs are kept (default\: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)]:value:'
-    '(--json --no-json)--json[Print the result as JSON; never prompts]'
-    '(--json --no-json)--no-json[Disable json]'
     '(--secret-key)--secret-key[Backend API secret key to use]:value:'
     '(--app)--app[Application ID to target (works from any directory)]:value:'
     '(--instance)--instance[Instance to target (dev, prod, or a full instance ID)]:value:'
+    '(--runs-dir)--runs-dir[Where migration runs are kept (default\: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)]:value:'
+    '(--json --no-json)--json[Print the result as JSON; never prompts]'
+    '(--json --no-json)--no-json[Disable json]'
   )
   _arguments "${specs[@]}"
 }
@@ -1826,11 +1826,11 @@ _clerk_migrate_export_authjs() {
     '(--yes -y --no-yes)--yes[Do not prompt\: fail on a rejected credential]'
     '(--yes -y --no-yes)-y[Do not prompt\: fail on a rejected credential]'
     '(--yes -y --no-yes)--no-yes[Disable yes]'
+    '(--trust-oauth-emails --no-trust-oauth-emails)--trust-oauth-emails[Mark the email of a user who signs in with OAuth verified; Auth.js leaves it unverified]'
+    '(--trust-oauth-emails --no-trust-oauth-emails)--no-trust-oauth-emails[Disable trust-oauth-emails]'
     '(--runs-dir)--runs-dir[Where migration runs are kept (default\: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)]:value:'
     '(--json --no-json)--json[Print the result as JSON; never prompts]'
     '(--json --no-json)--no-json[Disable json]'
-    '(--trust-oauth-emails --no-trust-oauth-emails)--trust-oauth-emails[Mark the email of a user who signs in with OAuth verified; Auth.js leaves it unverified]'
-    '(--trust-oauth-emails --no-trust-oauth-emails)--no-trust-oauth-emails[Disable trust-oauth-emails]'
   )
   _arguments "${specs[@]}"
 }

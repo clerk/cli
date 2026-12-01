@@ -3,7 +3,7 @@
 # Static completion script for PowerShell
 #
 # Installation:
-#   clerk --completions powershell > clerk-completion.ps1
+#   clerk completion powershell > clerk-completion.ps1
 #   then add this line to your $PROFILE (use the full path to the file):
 #   . <PATH>\clerk-completion.ps1
 #
@@ -518,7 +518,7 @@ $global:_clerk_Completions['feedback'] = @{
     @{ name = 'goal'; forms = @('--goal'); takesValue = $true; values = @(); pathType = $null; description = 'What you were trying to do (required)' }
     @{ name = 'attempted'; forms = @('--attempted'); takesValue = $true; values = @(); pathType = $null; description = 'What you ran and what you expected (required)' }
     @{ name = 'issue'; forms = @('--issue'); takesValue = $true; values = @(); pathType = $null; description = 'What went wrong or was confusing (required)' }
-    @{ name = 'outcome'; forms = @('--outcome'); takesValue = $true; values = @(); pathType = $null; description = 'How it ended: blocked, worked_around, succeeded_with_friction (required)' }
+    @{ name = 'outcome'; forms = @('--outcome'); takesValue = $true; values = @('blocked', 'worked_around', 'succeeded_with_friction'); pathType = $null; description = 'How it ended: blocked, worked_around, succeeded_with_friction (required)' }
     @{ name = 'command'; forms = @('--command'); takesValue = $true; values = @(); pathType = $null; description = 'The CLI command involved, as typed after `clerk` (e.g. "users list"); arguments and flags after it are dropped' }
     @{ name = 'error-text'; forms = @('--error-text'); takesValue = $true; values = @(); pathType = $null; description = 'The exact error you saw' }
     @{ name = 'error-code'; forms = @('--error-code'); takesValue = $true; values = @(); pathType = $null; description = 'The code from the error output (e.g. not_linked); case does not matter, and it is sent in lowercase' }
@@ -904,11 +904,11 @@ $global:_clerk_Completions['migrate export clerk'] = @{
   flags = @(
     @{ name = 'output'; forms = @('--output', '-o'); takesValue = $true; values = @(); pathType = $null; description = 'Write the export here instead of the run folder' }
     @{ name = 'yes'; forms = @('--yes', '-y'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Do not prompt: fail on a rejected credential' }
-    @{ name = 'runs-dir'; forms = @('--runs-dir'); takesValue = $true; values = @(); pathType = $null; description = 'Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)' }
-    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Print the result as JSON; never prompts' }
     @{ name = 'secret-key'; forms = @('--secret-key'); takesValue = $true; values = @(); pathType = $null; description = 'Backend API secret key to use' }
     @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
     @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+    @{ name = 'runs-dir'; forms = @('--runs-dir'); takesValue = $true; values = @(); pathType = $null; description = 'Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Print the result as JSON; never prompts' }
   )
   arguments = @()
 }
@@ -965,9 +965,9 @@ $global:_clerk_Completions['migrate export authjs'] = @{
     @{ name = 'db-url'; forms = @('--db-url'); takesValue = $true; values = @(); pathType = $null; description = 'Postgres, MySQL, libsql/Turso, or SQLite connection string' }
     @{ name = 'output'; forms = @('--output', '-o'); takesValue = $true; values = @(); pathType = $null; description = 'Write the export here instead of the run folder' }
     @{ name = 'yes'; forms = @('--yes', '-y'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Do not prompt: fail on a rejected credential' }
+    @{ name = 'trust-oauth-emails'; forms = @('--trust-oauth-emails'); takesValue = $false; negation = '--no-trust-oauth-emails'; optionalValue = $true; values = @(); pathType = $null; description = 'Mark the email of a user who signs in with OAuth verified; Auth.js leaves it unverified' }
     @{ name = 'runs-dir'; forms = @('--runs-dir'); takesValue = $true; values = @(); pathType = $null; description = 'Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)' }
     @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Print the result as JSON; never prompts' }
-    @{ name = 'trust-oauth-emails'; forms = @('--trust-oauth-emails'); takesValue = $false; negation = '--no-trust-oauth-emails'; optionalValue = $true; values = @(); pathType = $null; description = 'Mark the email of a user who signs in with OAuth verified; Auth.js leaves it unverified' }
   )
   arguments = @()
 }
