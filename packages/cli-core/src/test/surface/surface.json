@@ -911,7 +911,7 @@
         {
           "long": "--group-type",
           "value": "required",
-          "repeatable": false,
+          "repeatable": true,
           "negate": false,
           "choices": ["sign_in", "sign_up"],
           "hidden": false
@@ -1011,7 +1011,7 @@
         {
           "long": "--status",
           "value": "required",
-          "repeatable": false,
+          "repeatable": true,
           "negate": false,
           "choices": ["completed", "failed"],
           "hidden": false

@@ -25,7 +25,9 @@ function toOption(option: Option): SurfaceOption {
     long: option.long!,
     ...(option.short ? { short: option.short } : {}),
     value: option.required ? "required" : option.optional ? "optional" : "none",
-    repeatable: option.variadic || option.parseArg?.name === "collectOptionValues",
+    // An argParser that folds each value into the previous ones (`collectOptionValues`,
+    // logs' `collectChoice`) makes the flag repeatable.
+    repeatable: option.variadic || /\.\.\.previous\b/.test(String(option.parseArg ?? "")),
     negate: option.negate,
     ...(option.defaultValue !== undefined && !option.negate
       ? { defaultValue: option.defaultValue }
