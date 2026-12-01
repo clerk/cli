@@ -55,6 +55,25 @@ export function applyPrefix(msg: string): string {
     .join("\n");
 }
 
+// ── Closed nested frame ──────────────────────────────────────────────────
+
+let nestedFrameClosedLast = false;
+
+/** Record that a frame just closed inside another, still open one. */
+export function markNestedFrameClosed() {
+  nestedFrameClosedLast = true;
+}
+
+/** Record that something was drawn. Every writer that bypasses `log` calls this. */
+export function markDrawn() {
+  nestedFrameClosedLast = false;
+}
+
+/** True while a nested frame's closing bracket is the last thing drawn. */
+export function endsWithNestedFrame(): boolean {
+  return nestedFrameClosedLast;
+}
+
 // ── Spam throttle ────────────────────────────────────────────────────────
 
 const THROTTLE_WINDOW_MS = 1000;
@@ -155,6 +174,7 @@ export function plain(msg: string): string {
 }
 
 function writeln(stream: NodeJS.WriteStream, channel: "stdout" | "stderr", msg: string) {
+  markDrawn();
   // stdout carries data (JSON, raw API bodies) that must reach the reader unaltered.
   const text = channel === "stderr" ? plain(msg) : msg;
   if (activeCapture) {
@@ -216,6 +236,7 @@ function createLogger(tag?: string): Logger {
     },
     /** Blank line to stderr. Preserves pipe prefix inside intro/outro flow. */
     blank() {
+      markDrawn();
       const prefix = plain(applyPrefix(""));
       if (activeCapture) {
         activeCapture.stderr.push(prefix);
@@ -225,6 +246,7 @@ function createLogger(tag?: string): Logger {
     },
     /** Raw stderr — no color, no prefix, no throttle. For machine-readable output (agent JSON). */
     raw(msg: string) {
+      markDrawn();
       if (activeCapture) {
         activeCapture.stderr.push(msg);
       } else {
@@ -242,6 +264,7 @@ function createLogger(tag?: string): Logger {
      * appended newline would break the redraw.
      */
     ui(msg: string) {
+      markDrawn();
       if (activeCapture) {
         activeCapture.stderr.push(msg);
       } else {

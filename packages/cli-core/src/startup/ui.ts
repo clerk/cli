@@ -1,5 +1,6 @@
 import type { Writable } from "node:stream";
 import { log as clackLog } from "@clack/prompts";
+import { markDrawn } from "./log.ts";
 
 type LogOptions = Parameters<typeof clackLog.message>[1];
 
@@ -14,6 +15,7 @@ export function getUiOutput(): Writable | undefined {
 }
 
 function withOutput<T extends LogOptions>(opts?: T): T {
+  markDrawn();
   return { ...opts, output: opts?.output ?? outputStream } as T;
 }
 

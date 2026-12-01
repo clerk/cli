@@ -847,6 +847,25 @@ describe("clerk init", () => {
       expect(await world.profiles()).toEqual({ [world.project]: LINKED_PROFILE });
     });
 
+    test("an env pull that is init's last step leaves one closing bracket", async () => {
+      await world.write(NEXT_PROJECT);
+
+      const result = await init(
+        { app: APP.application_id, yes: true, skills: false },
+        { session: "valid", onPath: ["npm"] },
+      );
+
+      succeeded(result);
+      const err = Bun.stripANSI(captured.err);
+      expect(err.slice(err.indexOf("┌  Pulling environment variables"))).toBe(
+        "┌  Pulling environment variables\n\n\n" +
+          "│\n\n" +
+          "◇  Pulling env vars from development instance\n\n\n" +
+          "│  Environment variables written to .env.local\n" +
+          "│\n└  Done\n\n",
+      );
+    });
+
     test("a signed-in human links without signing in again", async () => {
       await world.write(NEXT_PROJECT);
 

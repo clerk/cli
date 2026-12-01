@@ -14,7 +14,7 @@ import { Mode } from "./mode.ts";
 import { UserAbortError } from "./errors.ts";
 import { bold, dim } from "../startup/color.ts";
 import { animateHeader } from "../startup/gradient.ts";
-import { applyPrefix, isInsideGutter, log } from "../startup/log.ts";
+import { applyPrefix, isInsideGutter, log, markDrawn } from "../startup/log.ts";
 import { Log } from "./log.ts";
 import { printNextSteps } from "./next-steps.ts";
 import { bar, createSpinner, INTERRUPTED, intro, outro, pausedOutro } from "../startup/spinner.ts";
@@ -78,7 +78,8 @@ export type GutterOptions<A> = JsonOptions & {
   readonly leaveOpen?: boolean;
   /**
    * Draw the frame even inside one an enclosing command already opened,
-   * nested in it.
+   * nested in it. If nothing follows it, its "Done" closes the enclosing
+   * frame too.
    */
   readonly nested?: boolean;
 };
@@ -186,6 +187,7 @@ export class Output extends Context.Service<Output>()("clerk-cli/lib/Output", {
         );
       return Effect.acquireUseRelease(
         Effect.sync(() => {
+          markDrawn();
           const s = clackSpinner({ output: getUiOutput() ?? logUiOutput });
           s.start(message);
           return s;
@@ -232,7 +234,8 @@ export class Output extends Context.Service<Output>()("clerk-cli/lib/Output", {
             }
             const error = Cause.findErrorOption(exit.cause);
             const closing = Option.isSome(error) ? options?.failed?.(error.value) : undefined;
-            return closeFrame(closing ?? "Failed");
+            // An enclosing frame still closes itself after a failed one.
+            return Effect.andThen(closeFrame(closing ?? "Failed"), Effect.sync(markDrawn));
           },
         );
       });

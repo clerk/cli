@@ -4,7 +4,15 @@ import { isHuman } from "./mode.ts";
 import { dim, cyan } from "./color.ts";
 import { animateHeader } from "./gradient.ts";
 import { isCancelled } from "./signals.ts";
-import { log, pushPrefix, popPrefix } from "./log.ts";
+import {
+  endsWithNestedFrame,
+  isInsideGutter,
+  log,
+  markDrawn,
+  markNestedFrameClosed,
+  pushPrefix,
+  popPrefix,
+} from "./log.ts";
 import { getUiOutput } from "./ui.ts";
 
 const S_BAR = "│";
@@ -30,6 +38,7 @@ function getOutput() {
 }
 
 function writeUi(message: string) {
+  markDrawn();
   const output = getUiOutput();
   if (output) {
     output.write(message);
@@ -41,6 +50,7 @@ function writeUi(message: string) {
 /** Print intro bracket and arrange for subsequent `log.*` lines to be gutter-prefixed. */
 export function intro(title?: string) {
   if (!isHuman()) return;
+  markDrawn();
   clackIntro(title, { output: getOutput() });
   pushPrefix();
 }
@@ -55,11 +65,21 @@ export function intro(title?: string) {
  *
  * Then restores normal log output. Pass a string[] to render as next steps
  * after the bracket.
+ *
+ * A bare "Done" draws nothing when a nested frame's closing bracket is the
+ * last thing drawn: that bracket closes this frame too.
  **/
 export async function outro(messageOrSteps?: string | readonly string[]) {
   if (!isHuman()) return;
   popPrefix();
+  const bare = messageOrSteps === undefined || messageOrSteps === "Done";
+  if (bare && endsWithNestedFrame()) return;
 
+  await drawOutro(messageOrSteps);
+  if (isInsideGutter()) markNestedFrameClosed();
+}
+
+async function drawOutro(messageOrSteps?: string | readonly string[]) {
   if (Array.isArray(messageOrSteps)) {
     const body = `${messageOrSteps.map((step) => `   ${cyan("→")} ${step}`).join("\n")}\n\n`;
     await animateHeader({
@@ -99,6 +119,7 @@ export function createSpinner(message: string, doneMessage?: string | null) {
   let s: ReturnType<typeof clackSpinner> | undefined;
   let currentMessage = message;
   const start = () => {
+    markDrawn();
     s = clackSpinner({
       output: getOutput(),
       ...(transient && { withGuide: false }),

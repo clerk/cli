@@ -62,6 +62,31 @@ describe("users menu", () => {
     expect(frameClose(ui.out)).toBe("Done");
   });
 
+  test("an action that closes its own frame leaves one closing bracket", async () => {
+    // Without a UI stream, the frames and the action's lines share stderr, in order.
+    ui.teardown();
+    const platform = usersPlatform({
+      apps: { app_123: [DEV_INSTANCE] },
+      select: async () => "open",
+      search: async () => "user_1",
+    });
+
+    const exit = await runCommandEffect(
+      usersMenuProgram({ app: "app_123" }),
+      platform.layer,
+      "human",
+    );
+
+    expect(exit).toEqual(Exit.succeed(undefined));
+    expect(Bun.stripANSI(captured.err)).toBe(
+      "┌  Managing users\n\n" +
+        "┌  Opening user\n\n" +
+        "│  ↗ Opening My App (development) → users/user_1\n" +
+        "│    https://dashboard.clerk.com/apps/app_123/instances/ins_dev/users/user_1\n" +
+        "│\n└  Done\n\n",
+    );
+  });
+
   test("a cancelled menu fails with UserAbortError and leaves the frame open", async () => {
     const platform = usersPlatform({ select: () => Promise.reject(new StartupUserAbortError()) });
 

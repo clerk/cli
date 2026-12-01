@@ -21,6 +21,7 @@ import {
 } from "./errors.ts";
 import { type SearchConfig, search, select, Separator } from "../startup/listage.ts";
 import { Log } from "./log.ts";
+import { markDrawn } from "../startup/log.ts";
 import { confirm, multiselect, password, text } from "../startup/prompts.ts";
 import { beginAwaitingUser } from "../startup/signals.ts";
 
@@ -236,6 +237,8 @@ export const splitEditorCommand = (command: string): [string, ...string[]] => {
  */
 const answer = <A>(ask: (signal: AbortSignal) => Promise<A>): Effect.Effect<A, UserAbortError> =>
   Effect.promise(ask).pipe(
+    // Prompt renderers write to the terminal themselves.
+    Effect.ensuring(Effect.sync(markDrawn)),
     Effect.catchDefect((defect) =>
       defect instanceof StartupUserAbortError
         ? Effect.fail(new UserAbortError())
