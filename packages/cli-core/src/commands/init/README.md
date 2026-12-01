@@ -325,7 +325,7 @@ After scaffolding (and after env keys are pulled or accountless instructions are
 
 - **Human mode**: prompts `Install agent skills? (...)` defaulting to yes. Pass `--no-skills` to suppress the prompt entirely, or `-y/--yes` to accept it without confirmation. When more than one runner is available, a second prompt picks which one to use (the project's package manager wins by default).
 - **Agent mode**: skills are installed non-interactively with `-y -g` flags (no prompt shown). Pass `--no-skills` to skip entirely.
-- **Either mode**: skills the agent running init already has are left alone (see [Skills the agent already has](#skills-the-agent-already-has)).
+- **Either mode**: init leaves alone the skills the agent running it already has (see [Skills the agent already has](#skills-the-agent-already-has)).
 
 `clerk init` installs a fixed default set from [`clerk/skills`](https://github.com/clerk/skills): `clerk-cli`, `clerk-setup`, `clerk-custom-ui`, `clerk-backend-api`, `clerk-orgs`, `clerk-testing`, and `clerk-webhooks`.
 
@@ -348,12 +348,21 @@ These skills version independently of the CLI, so no pin is applied.
 
 ### Skills the agent already has
 
-Before installing, init checks which of these skills the agent it's running inside already loads, and installs only the rest. `skills add -y -g` installs into that agent (plus the agents that read the shared `~/.agents/skills` folder), so it's the one checked. The agent is recognized from the environment variables it sets on commands it runs: Claude Code, Codex, Cursor, Gemini CLI, OpenCode, and Cline. A skill counts as present when the agent would load it from:
+Before installing, init checks which of these skills the agent running it already loads, and installs only the rest. That agent is the one `skills add -y -g` installs into, along with the agents that read the shared `~/.agents/skills` folder. Init identifies it from the environment variables it sets on the commands it runs: Claude Code, Codex, Cursor, Gemini CLI, OpenCode, or Cline.
 
-- **An enabled Claude Code plugin** (Claude Code only). Init reads `installed_plugins.json` in the Claude config folder (`CLAUDE_CONFIG_DIR`, or `~/.claude`), which records installs by both `claude plugin install` and the `plugins` CLI, and looks for `skills/<name>/SKILL.md` in each plugin installed for the user or for a project that contains the current folder. A plugin counts only when `enabledPlugins` marks it enabled, checking `.claude/settings.local.json`, then `.claude/settings.json`, then the user's `settings.json`. The check doesn't depend on the plugin's name, so the Clerk plugin counts from any marketplace. Claude Code loads plugins only when a session starts, so a plugin counts only when its recorded `installedAt` is before the start of the Claude Code process (`CLAUDE_PID`, read with `ps`). A plugin installed earlier in the same session, such as by the setup prompt, isn't loaded yet, so init installs the standalone skills, which Claude Code picks up mid-session when its skills folder existed at startup. A project-scoped plugin counts only from the project's own folder, matching Claude Code, which doesn't load it when started in a subfolder.
-- **A skills folder the agent reads**, as `<name>/SKILL.md`: the agent's global folder (for example `~/.claude/skills`, where an earlier `clerk init` links them) or its project folder (`.claude/skills`, or `.agents/skills` for the others).
+A skill counts as present when the agent would load it from either source:
 
-When every skill is present, init prints `Skipping agent skills: <agent> already has all <n> Clerk skills (from <where>).` and doesn't run the `skills` CLI. When some are, it says which and installs only the missing ones. An agent init doesn't recognize, an unreadable plugin registry, a plugin whose enabled state isn't recorded, or a session start or install time init can't read all count as missing, so init installs as before: a duplicate skill is a smaller problem than an agent without one. `--no-skills` still skips the step entirely. Implementation lives in [`skills-detect.ts`](./skills-detect.ts).
+- **A skills folder the agent reads**, as `<name>/SKILL.md`. That's the agent's global folder (for example `~/.claude/skills`, where an earlier `clerk init` links them) or its project folder (`.claude/skills` for Claude Code, `.agents/skills` for the others).
+- **A Claude Code plugin** (Claude Code only), as `skills/<name>/SKILL.md` inside the plugin. Init reads `plugins/installed_plugins.json` in the Claude config folder (`CLAUDE_CONFIG_DIR`, or `~/.claude`), where both `claude plugin install` and the `plugins` CLI record installs, so the Clerk plugin counts from any marketplace. Claude Code loads plugins only when a session starts, so a plugin counts when all of these hold:
+  - It's installed for the user, or for the project in the current folder. Claude Code doesn't load a project plugin when started in a subfolder.
+  - `enabledPlugins` enables it, checking `.claude/settings.local.json`, then `.claude/settings.json`, then the user's `settings.json`.
+  - Its `installedAt`, and the settings file that enables it, are both older than the Claude Code process (`CLAUDE_PID`, read with `ps`).
+
+  A plugin installed or enabled earlier in the same session, such as by the setup prompt, isn't loaded yet. Init installs the standalone skills instead, which Claude Code picks up mid-session when its skills folder existed at startup.
+
+When every skill is present, init prints `Skipping agent skills: <agent> already has all <n> Clerk skills (from <where>).` and doesn't run the `skills` CLI. When some skills are present, init lists them and installs the missing skills. `--no-skills` still skips the step entirely.
+
+Anything init can't confirm counts as missing, and init installs as before: an agent it doesn't recognize, a plugin registry it can't read, a plugin with no recorded enabled state, or a session start or install time it can't read. A duplicate skill is a smaller problem than an agent without one. Implementation lives in [`skills-detect.ts`](./skills-detect.ts).
 
 ### Failure handling
 
