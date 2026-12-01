@@ -1,3 +1,5 @@
 [install]
 # Only install package versions published at least 2 days ago
 minimumReleaseAge = 172800
+# Exact-pinned @distilled.cloud/clerk release candidate and its matching core; remove once older than the minimum age
+minimumReleaseAgeExcludes = ["@distilled.cloud/clerk", "@distilled.cloud/core"]
