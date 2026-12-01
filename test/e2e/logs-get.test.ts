@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { signUpThroughFapi } from "./lib/fapi-sign-up.ts";
 import { deleteTestUser } from "./lib/test-user.ts";
 
-const CLI_PATH = join(import.meta.dir, "../../packages/cli-core/src/cli.ts");
+const CLI_PATH = join(import.meta.dirname, "../../packages/cli-core/src/cli.ts");
 
 let APP_ID: string;
 let configDir: string;

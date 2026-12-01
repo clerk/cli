@@ -5,7 +5,7 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import type csvParser from "csv-parser";
 import { Effect, Exit } from "effect";
-import { CliError, ERROR_CODE, EXIT_CODE } from "../../../startup/errors.ts";
+import { ERROR_CODE, EXIT_CODE } from "../../../startup/errors.ts";
 import { InvalidInputFileError } from "../../../lib/errors.ts";
 import type { CommandFailure } from "../../../startup/failure.ts";
 import clerkSource from "../sources/clerk.ts";
@@ -456,7 +456,7 @@ describe("loadUsersFromFile", () => {
   test("rejects a JSON row that is not a user object, naming the row", async () => {
     fs.writeFileSync(path.join(workDir, "null-row.json"), JSON.stringify([{ id: "u1" }, null]));
     await expect(loadUsersFromFile("null-row.json", "clerk")).rejects.toThrow(
-      new CliError("null-row.json: row 2 is not a user object."),
+      "null-row.json: row 2 is not a user object.",
     );
   });
 
@@ -472,7 +472,7 @@ describe("loadUsersFromFile", () => {
 
     fs.writeFileSync(path.join(workDir, "envelope-null.json"), envelope([null]));
     await expect(loadUsersFromFile("envelope-null.json", "clerk")).rejects.toThrow(
-      new CliError("envelope-null.json: row 1 is not a user object."),
+      "envelope-null.json: row 1 is not a user object.",
     );
   });
 });

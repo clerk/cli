@@ -48,7 +48,7 @@ export function checkBunVersion(current: string, range: string): CheckBunVersion
 }
 
 if (import.meta.main) {
-  const pkg = await Bun.file(join(import.meta.dir, "../package.json")).json();
+  const pkg = await Bun.file(join(import.meta.dirname, "../package.json")).json();
   const range: string | undefined = pkg.engines?.bun;
   if (!range) {
     console.error("error: no `engines.bun` range found in the root package.json.");

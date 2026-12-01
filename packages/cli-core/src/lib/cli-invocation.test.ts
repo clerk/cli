@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { describe, expect, test } from "vitest";
+import { bareShell } from "../test/lib/shell.ts";
 import { cliPrefixFor, lookupCliPrefix, shellQuote, type LaunchFacts } from "./cli-invocation.ts";
 
 // Facts as the running process would report them. `links` stands in for the
@@ -113,6 +114,7 @@ describe("cliPrefixFor", () => {
 // The quoted word must come back unchanged from the shells agents use.
 describe.each(["bash", "zsh"])("shellQuote in %s", (shell) => {
   const installed = Bun.which(shell) !== null || Boolean(process.env.CI);
+  const bare = bareShell(shell);
 
   test
     .skipIf(!installed)
@@ -122,9 +124,9 @@ describe.each(["bash", "zsh"])("shellQuote in %s", (shell) => {
       "/Users/o'brien/clerk",
       "/tmp/$HOME/`date`/*/clerk",
     ])("keeps %p intact", async (word) => {
-    const args = shell === "zsh" ? ["zsh", "-f", "-c"] : ["bash", "-c"];
+    const args = shell === "zsh" ? [bare.command, "-f", "-c"] : [bare.command, "-c"];
     const proc = Bun.spawn([...args, `printf '%s' ${shellQuote(word)}`], {
-      env: { PATH: "/usr/bin:/bin" },
+      env: { PATH: bare.PATH },
       stdout: "pipe",
     });
 

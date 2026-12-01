@@ -1,6 +1,6 @@
 import { join } from "node:path";
 
-const DEFAULT_STABLE_RELEASE_NOTES_DIR = join(import.meta.dir, "../../.github/release-notes");
+const DEFAULT_STABLE_RELEASE_NOTES_DIR = join(import.meta.dirname, "../../.github/release-notes");
 
 export type StableReleaseCreateArgs = {
   args: string[];

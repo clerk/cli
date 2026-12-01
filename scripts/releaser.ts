@@ -6,11 +6,11 @@ import { run, isPublished, publish, waitUntilPublished } from "./lib/npm.ts";
 import { publishDependenciesBeforePackage } from "./lib/publish-order.ts";
 import { getStableReleaseCreateArgs } from "./lib/release-notes.ts";
 
-const DIST_DIR = join(import.meta.dir, "../dist/platform-packages");
-const ARTIFACTS_DIR = process.env.ARTIFACTS_DIR ?? join(import.meta.dir, "../dist/artifacts");
-const ROOT_README_PATH = join(import.meta.dir, "../README.md");
-const WRAPPER_PKG_PATH = join(import.meta.dir, "../packages/cli/package.json");
-const WRAPPER_README_PATH = join(import.meta.dir, "../packages/cli/README.md");
+const DIST_DIR = join(import.meta.dirname, "../dist/platform-packages");
+const ARTIFACTS_DIR = process.env.ARTIFACTS_DIR ?? join(import.meta.dirname, "../dist/artifacts");
+const ROOT_README_PATH = join(import.meta.dirname, "../README.md");
+const WRAPPER_PKG_PATH = join(import.meta.dirname, "../packages/cli/package.json");
+const WRAPPER_README_PATH = join(import.meta.dirname, "../packages/cli/README.md");
 
 function parseCliArgs(): { dryRun: boolean; tag?: string; versionOverride?: string } {
   const { values } = parseArgs({
@@ -74,7 +74,7 @@ async function generatePlatformPackage(target: Target, version: string): Promise
   await Bun.write(join(dir, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
   await Bun.write(join(dir, "README.md"), platformReadme(target));
 
-  const licensePath = join(import.meta.dir, "../LICENSE");
+  const licensePath = join(import.meta.dirname, "../LICENSE");
   await copyFile(licensePath, join(dir, "LICENSE"));
 
   return dir;
@@ -146,7 +146,10 @@ await publishDependenciesBeforePackage(
           console.log(`Skipping ${wrapperName}@${version} (already published)`);
         } else {
           console.log(`Publishing ${wrapperName}@${version}...`);
-          const result = await publish(join(import.meta.dir, "../packages/cli"), { dryRun, tag });
+          const result = await publish(join(import.meta.dirname, "../packages/cli"), {
+            dryRun,
+            tag,
+          });
           if (result === "already-published") {
             console.log(`${wrapperName}@${version} was already published by an earlier attempt`);
           }

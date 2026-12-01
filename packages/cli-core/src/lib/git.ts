@@ -20,17 +20,19 @@ import { Log } from "./log.ts";
  * check read that repository instead of the project's, so those checks unset
  * them.
  */
+export const REPOSITORY_SELECTING_GIT_VARS = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_COMMON_DIR",
+  "GIT_NAMESPACE",
+  "GIT_PREFIX",
+] as const;
+
 const ownRepository: Record<string, undefined> = Object.fromEntries(
-  [
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_COMMON_DIR",
-    "GIT_NAMESPACE",
-    "GIT_PREFIX",
-  ].map((name) => [name, undefined]),
+  REPOSITORY_SELECTING_GIT_VARS.map((name) => [name, undefined]),
 );
 
 /**

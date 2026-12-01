@@ -197,7 +197,7 @@ for (const { format, synchronized } of [
         const child = Bun.spawn(
           [
             process.execPath,
-            join(import.meta.dir, "../../packages/cli-core/src/cli.ts"),
+            join(import.meta.dirname, "../../packages/cli-core/src/cli.ts"),
             "init",
             "--dry-run",
             "--json",

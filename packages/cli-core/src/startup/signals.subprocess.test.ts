@@ -10,7 +10,7 @@
 
 import { describe, expect, test } from "bun:test";
 
-const SIGNALS_MODULE = `${import.meta.dir}/signals.ts`;
+const SIGNALS_MODULE = `${import.meta.dirname}/signals.ts`;
 
 type Outcome = { exitCode: number | null; signalCode: string | null };
 

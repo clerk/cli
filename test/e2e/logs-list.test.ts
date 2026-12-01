@@ -17,7 +17,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createTestUser, deleteTestUser } from "./lib/test-user.ts";
 
-const CLI_PATH = join(import.meta.dir, "../../packages/cli-core/src/cli.ts");
+const CLI_PATH = join(import.meta.dirname, "../../packages/cli-core/src/cli.ts");
 
 let APP_ID: string;
 let configDir: string;

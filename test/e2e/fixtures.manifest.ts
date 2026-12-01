@@ -8,7 +8,7 @@ import type { FixtureConfig } from "./lib/types.ts";
  * template's `latest` dependency specs to exact pins and generates the
  * lockfile, exactly as it does for scaffolder-generated fixtures.
  */
-const TEMPLATES_DIR = join(import.meta.dir, "templates");
+const TEMPLATES_DIR = join(import.meta.dirname, "templates");
 
 function copyTemplateCmd(name: string): string[] {
   return ["cp", "-R", `${join(TEMPLATES_DIR, name)}/.`, "."];

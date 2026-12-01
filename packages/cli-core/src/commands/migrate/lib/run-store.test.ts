@@ -1,5 +1,12 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { vi } from "vitest";
 import * as crypto from "node:crypto";
+
+// Run IDs end in two random bytes; one test scripts them to force a collision.
+vi.mock("node:crypto", async (importOriginal) => {
+  const crypto = await importOriginal<typeof import("node:crypto")>();
+  return { ...crypto, randomBytes: vi.fn(crypto.randomBytes) };
+});
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -375,13 +382,14 @@ describe("locks and interruptions", () => {
   test("a run ID that is already taken gets a new one, not a shared folder", async () => {
     // Only the two-byte ID suffixes are scripted: building the service graph
     // may draw random bytes of its own.
-    const original = crypto.randomBytes;
+    const { randomBytes: original } =
+      await vi.importActual<typeof import("node:crypto")>("node:crypto");
     const suffixes = [
       [0xab, 0xcd],
       [0xab, 0xcd],
       [0x12, 0x34],
     ];
-    const bytes = spyOn(crypto, "randomBytes").mockImplementation(((size: number) => {
+    const bytes = vi.mocked(crypto.randomBytes).mockImplementation(((size: number) => {
       const suffix = size === 2 ? suffixes.shift() : undefined;
       return suffix ? Buffer.from(suffix) : original(size);
     }) as never);

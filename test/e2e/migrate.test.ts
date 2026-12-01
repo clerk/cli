@@ -25,7 +25,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const CLI_PATH = join(import.meta.dir, "../../packages/cli-core/src/cli.ts");
+const CLI_PATH = join(import.meta.dirname, "../../packages/cli-core/src/cli.ts");
 
 let APP_ID: string;
 let workDir: string;

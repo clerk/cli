@@ -20,7 +20,7 @@ import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 
-const FIXTURES_DIR = join(import.meta.dir, "../test/e2e/fixtures");
+const FIXTURES_DIR = join(import.meta.dirname, "../test/e2e/fixtures");
 
 const SEVERITIES = ["info", "low", "moderate", "high", "critical"] as const;
 type Severity = (typeof SEVERITIES)[number];

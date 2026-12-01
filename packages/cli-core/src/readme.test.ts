@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { join } from "node:path";
 import { createProgram } from "./cli-program.ts";
 
-const README_PATH = join(import.meta.dir, "../../../README.md");
+const README_PATH = join(import.meta.dirname, "../../../README.md");
 
 const ANSI_ESCAPE_PATTERN = new RegExp(String.raw`\x1b\[[0-9;]*m`, "g");
 const stripAnsi = (value: string): string => value.replace(ANSI_ESCAPE_PATTERN, "");
