@@ -369,6 +369,7 @@ describe("what the migrate hooks record for telemetry", () => {
       expect(payload.stage).toBe("migrate_export_read");
     }),
   );
+
   it.effect("an export with a bad --output records no source or stage", () =>
     Effect.gen(function* () {
       const payload = yield* payloadOf([

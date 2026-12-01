@@ -79,6 +79,7 @@ class World {
   respond: (request: RecordedRequest) => Response | Promise<Response> = () => new Response("{}");
   /** Wraps the in-memory FileSystem, to fail or stall one call. */
   fileSystem: (memory: FileSystem.FileSystem) => FileSystem.FileSystem = (memory) => memory;
+
   get config(): Record<string, unknown> {
     return JSON.parse(this.files[CONFIG_PATH] ?? "{}") as Record<string, unknown>;
   }
@@ -118,6 +119,7 @@ const fresh = Effect.gen(function* () {
 
 const exitOf = (options: FeedbackOptions, mode: Mode = "agent", extra: FakePlatformOptions = {}) =>
   runCommand(feedbackProgram(options, program), world.platform(extra).layer, mode);
+
 /** Run to completion in agent mode, and the one JSON line it printed last. */
 const run = Effect.fnUntraced(function* (options: FeedbackOptions) {
   const exit = yield* exitOf(options);
@@ -825,6 +827,7 @@ describe("sending", () => {
       expect(yield* run(report)).toMatchObject({ sent: false, reason: "rate_limited" });
     }),
   );
+
   it.effect("a telemetry URL containing sandbox does not make a failed send uncounted", () =>
     Effect.gen(function* () {
       yield* fresh;
@@ -1383,6 +1386,7 @@ describe("an opt-out that lands during a human-mode prompt", () => {
       expect(world.config.machineUuid).toBeUndefined();
     }),
   );
+
   // Only the send path turns a failure into send_failed. A prompt or editor
   // that fails is the person's problem to see, with its own message.
   it.effect.each([
