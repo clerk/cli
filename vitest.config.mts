@@ -9,20 +9,11 @@
  * Every test file runs in its own forked worker, so module state, env and
  * `process.exitCode` never carry over between files.
  */
-import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 import { bunFileImports } from "./packages/cli-core/src/test/vite-bun-file-imports.ts";
 
 export default defineConfig({
   plugins: [bunFileImports()],
-  // TRANSITIONAL: removed once no test imports `bun:test`.
-  resolve: {
-    alias: {
-      "bun:test": fileURLToPath(
-        new URL("./packages/cli-core/src/test/bun-test-compat.ts", import.meta.url),
-      ),
-    },
-  },
   test: {
     pool: "forks",
     isolate: true,
