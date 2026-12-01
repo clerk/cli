@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { gitInit, linkProject } from "./lib/fixture-setup.ts";
 import { log } from "./lib/logger.ts";
+import { CLI_PATH, clerk } from "./lib/cli.ts";
 
 const FIXTURES_DIR = join(import.meta.dirname, "fixtures");
-const CLI_PATH = join(import.meta.dirname, "../../packages/cli-core/src/cli.ts");
 
 /** Native Apple integration requires Xcode; Android has its own test below. */
 const PLATFORMS = [
@@ -101,7 +101,7 @@ test.skipIf(process.platform !== "darwin")(
       ).text();
 
       const result =
-        await Bun.$`bun ${CLI_PATH} --mode human init --dry-run --prebuilt-auth-ui --xcode-target MyApp --no-skills`
+        await clerk`--mode human init --dry-run --prebuilt-auth-ui --xcode-target MyApp --no-skills`
           .cwd(projectDir)
           .env({
             ...process.env,
@@ -161,7 +161,7 @@ test.each(PLATFORMS.filter(() => process.platform === "darwin"))(
       }
       await gitInit(projectDir);
       if (iosPlatformStub) {
-        const linked = await Bun.$`bun ${CLI_PATH} --mode human link --app app_native_fixture`
+        const linked = await clerk`--mode human link --app app_native_fixture`
           .cwd(projectDir)
           .env({
             CLERK_CONFIG_DIR: configDir,
@@ -174,7 +174,7 @@ test.each(PLATFORMS.filter(() => process.platform === "darwin"))(
         expect(linked.exitCode).toBe(0);
       } else await linkProject(projectDir, configDir);
 
-      const result = await Bun.$`bun ${CLI_PATH} --mode human init --yes --no-skills`
+      const result = await clerk`--mode human init --yes --no-skills`
         .cwd(projectDir)
         .env({
           CLERK_CONFIG_DIR: configDir,
@@ -372,7 +372,7 @@ test("clerk init sets up an Android project, reruns without changes, passes doct
     await gitInit(projectDir);
     await linkProject(projectDir, configDir);
     const run = async (...args: string[]) =>
-      Bun.$`bun ${CLI_PATH} --mode human init --yes --no-skills --android-fingerprint ${E2E_FINGERPRINT} ${args}`
+      clerk`--mode human init --yes --no-skills --android-fingerprint ${E2E_FINGERPRINT} ${args}`
         .cwd(projectDir)
         .env(env)
         .quiet()
@@ -433,7 +433,7 @@ test("clerk init sets up an Android project, reruns without changes, passes doct
     );
     expect(await readFile(join(projectDir, "app/build.gradle.kts"), "utf8")).toBe(build);
 
-    const doctor = await Bun.$`bun ${CLI_PATH} --mode human doctor --json`
+    const doctor = await clerk`--mode human doctor --json`
       .cwd(projectDir)
       .env(env)
       .quiet()

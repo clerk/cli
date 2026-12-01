@@ -20,14 +20,13 @@ import type {
   FixSummary,
 } from "../../packages/cli-core/src/commands/security/types.ts";
 import { CHECK_IDS } from "../../packages/cli-core/src/commands/security/catalog.ts";
-
-const CLI_PATH = join(import.meta.dirname, "../../packages/cli-core/src/cli.ts");
+import { clerk } from "./lib/cli.ts";
 
 let APP_ID: string;
 let configDir: string | undefined;
 
 function securityJson(args: string[]) {
-  return Bun.$`bun ${CLI_PATH} security ${args} --json --app ${APP_ID}`
+  return clerk`security ${args} --json --app ${APP_ID}`
     .env({ ...process.env, CLERK_CONFIG_DIR: configDir, CLERK_TELEMETRY_DISABLED: "1" })
     .quiet();
 }
