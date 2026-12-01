@@ -3,6 +3,7 @@
 minimumReleaseAge = 172800
 
 [test]
-# Clears env vars that would point tests at real client configs, and loads the
+# Isolates unit tests from the host (see src/test/preload.ts), and loads the
 # version module first so its macro resolves the same way in every test worker.
+# E2E uses test/e2e/bunfig.toml instead.
 preload = ["./packages/cli-core/src/test/preload.ts", "./packages/cli-core/src/test/version-preload.ts"]
