@@ -1451,6 +1451,12 @@ link sent to it. That is how most auth platforms treat an unconfirmed address, b
 sign in with one nobody proved they own, so it is opt-in. `-y`, `--json`, and
 agent mode never ask, and keep them unverified without the flag.
 
+Clerk links a social sign-in to a reserved email. When the provider returns it as
+verified, Clerk also signs the user out of their existing sessions and blocks
+password sign-in until they reset their password, so a user imported with a
+password resets it after their first social sign-in. See
+[account linking](https://clerk.com/docs/guides/configure/auth-strategies/social-connections/account-linking#reserved-email-address).
+
 A run records its choice (`reserveUnverified` in `run.json`), and a continued
 run reuses it without asking, so every user of one run is created the same way.
 A run recorded before the choice existed asks once, and records the answer.

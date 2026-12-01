@@ -359,7 +359,7 @@ export async function exportAuthJs(
     if (!accounts && users.length > 0) {
       log.warn(
         `No account table beside ${tableName}, so the export could not tell who signs in with OAuth. ` +
-          "Auth.js leaves an OAuth user's email unverified, and Clerk won't link a social sign-in to an unverified email.",
+          "Auth.js leaves an OAuth user's email unverified, and Clerk won't link a social sign-in to an email that is unverified in Clerk.",
       );
     }
     if (oauthUnverified > 0) {
