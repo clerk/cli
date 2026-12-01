@@ -1,29 +1,8 @@
-import { createArgument } from "@commander-js/extra-typings";
-import type { Program } from "../../cli-program.ts";
+import { Argument, Command } from "effect/cli";
+import { action, HelpText } from "../../lib/command.ts";
 import { SUPPORTED_SHELLS } from "./scripts.ts";
 
-export function registerCompletion(program: Program): void {
-  program
-    .command("completion")
-    .description("Generate shell autocompletion script")
-    .addArgument(
-      createArgument("[shell]", `Shell type (${SUPPORTED_SHELLS.join(", ")})`).choices(
-        SUPPORTED_SHELLS,
-      ),
-    )
-    .setExamples([
-      { command: "clerk completion bash", description: "Output bash completion script" },
-      { command: "clerk completion zsh", description: "Output zsh completion script" },
-      { command: "clerk completion fish", description: "Output fish completion script" },
-      {
-        command: "clerk completion powershell",
-        description: "Output PowerShell completion script",
-      },
-    ])
-    .addHelpText(
-      "after",
-      `
-Tutorial — enable completions for your shell:
+const COMPLETION_HELP_TEXT = `Tutorial — enable completions for your shell:
 
   Bash:
     $ eval "$(clerk completion bash)"                          # Current session only
@@ -41,11 +20,23 @@ Tutorial — enable completions for your shell:
 
   PowerShell:
     $ clerk completion powershell | Out-String | Invoke-Expression  # Current session
-    $ clerk completion powershell >> $PROFILE                       # Permanent`,
-    )
-    .action(async (shell?: string) => {
-      // Loaded on demand so other commands don't pay Effect's startup cost.
-      const { completion } = await import("./completion.ts");
-      await completion(shell);
-    });
-}
+    $ clerk completion powershell >> $PROFILE                       # Permanent`;
+
+export const completionCommand = Command.make(
+  "completion",
+  {
+    shell: Argument.Literals("shell", SUPPORTED_SHELLS).pipe(
+      Argument.withDescription(`Shell type (${SUPPORTED_SHELLS.join(", ")})`),
+    ),
+  },
+  action("completion", async ({ shell }) => (await import("./completion.ts")).completion(shell)),
+).pipe(
+  Command.withDescription("Generate shell autocompletion script"),
+  Command.withExamples([
+    { command: "clerk completion bash", description: "Output bash completion script" },
+    { command: "clerk completion zsh", description: "Output zsh completion script" },
+    { command: "clerk completion fish", description: "Output fish completion script" },
+    { command: "clerk completion powershell", description: "Output PowerShell completion script" },
+  ]),
+  Command.annotate(HelpText, COMPLETION_HELP_TEXT),
+);

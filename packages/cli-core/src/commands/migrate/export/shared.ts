@@ -302,7 +302,7 @@ function writeFailure(error: unknown): string {
 }
 
 /**
- * The Commander action behind every export: runs the export's program and
+ * The action behind every export: runs the export's program and
  * leaves the process with the exit code it settled on (1 for a truncated
  * export).
  */

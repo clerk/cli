@@ -4,11 +4,9 @@
  *
  * The frame combinators close based on how the wrapped effect ended — success,
  * interruption, or failure — so commands no longer track a close status by
- * hand. Rendering delegates to the legacy helpers in `spinner.ts` and `ui.ts`.
+ * hand. Rendering delegates to the helpers in `spinner.ts` and `ui.ts`.
  */
 
-import { Writable } from "node:stream";
-import { spinner as clackSpinner } from "@clack/prompts";
 import { Cause, Clock, Context, Effect, Exit, Layer, Option } from "effect";
 import { Mode } from "./mode.ts";
 import { UserAbortError } from "./errors.ts";
@@ -17,20 +15,20 @@ import { animateHeader } from "../startup/gradient.ts";
 import { applyPrefix, isInsideGutter, log, markDrawn } from "../startup/log.ts";
 import { Log } from "./log.ts";
 import { printNextSteps } from "./next-steps.ts";
-import { bar, createSpinner, INTERRUPTED, intro, outro, pausedOutro } from "../startup/spinner.ts";
-import { getUiOutput, ui } from "../startup/ui.ts";
+import {
+  bar,
+  createSpinner,
+  INTERRUPTED,
+  intro,
+  outro,
+  pausedOutro,
+  spinnerIndicator,
+} from "../startup/spinner.ts";
+import { ui } from "../startup/ui.ts";
 
 // Close the open frame, animating its "Next steps" header when given steps.
 const closeFrame = (messageOrSteps?: string | ReadonlyArray<string>) =>
   Effect.promise(async () => outro(messageOrSteps));
-
-// Spinner frames go through `log.ui` when no UI output has been installed.
-const logUiOutput = new Writable({
-  write(chunk, _encoding, callback) {
-    log.ui(typeof chunk === "string" ? chunk : chunk.toString("utf8"));
-    callback();
-  },
-});
 
 const isUserAbort = (cause: Cause.Cause<unknown>) =>
   Option.exists(Cause.findErrorOption(cause), (error) => error instanceof UserAbortError);
@@ -177,8 +175,7 @@ const makeOutput = (stderr: ProgressStream) =>
     ) => {
       if (!mode.isHuman) return use(() => Effect.void);
       // Ctrl-C and an aborted prompt stop a step; they do not fail it. Ctrl-C
-      // ends it as clack's own SIGINT handler does, with "Canceled", and an
-      // aborted prompt keeps the step's message.
+      // ends it with "Canceled", and an aborted prompt keeps the step's message.
       if (options?.transient)
         return Effect.acquireUseRelease(
           Effect.sync(() => createSpinner(message, null)),
@@ -193,8 +190,7 @@ const makeOutput = (stderr: ProgressStream) =>
         );
       return Effect.acquireUseRelease(
         Effect.sync(() => {
-          markDrawn();
-          const s = clackSpinner({ output: getUiOutput() ?? logUiOutput });
+          const s = spinnerIndicator();
           s.start(message);
           return s;
         }),
@@ -384,9 +380,6 @@ const makeOutput = (stderr: ProgressStream) =>
        * handed (human mode only). At a terminal the lines redraw in place, at
        * most every 100ms; otherwise the last line prints at each milestone.
        * The display is drawn first and once more when `f` succeeds.
-       *
-       * Unlike a spinner, this leaves stdin alone, so Ctrl-C reaches the CLI's
-       * interrupt handler instead of clack's.
        */
       withProgress,
       /**

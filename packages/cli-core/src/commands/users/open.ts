@@ -250,7 +250,7 @@ export const usersOpenProgram = Effect.fn("users.open")(function* (options: User
 });
 
 /**
- * Commander action for `clerk users open`.
+ * The action for `clerk users open`.
  */
 export async function open(options: UsersOpenOptions = {}): Promise<void> {
   await runCliEffect(usersOpenProgram(options), MainLayer);

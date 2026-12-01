@@ -90,7 +90,7 @@ export const mcpRunProgram = Effect.fn("mcp.run")(function* (
 });
 
 /**
- * Commander action for the removed `clerk mcp run`.
+ * The action for the removed `clerk mcp run`.
  */
 export async function mcpRun(): Promise<void> {
   // An interactive terminal never sends a request; don't wait on it.

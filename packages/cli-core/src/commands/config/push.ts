@@ -268,14 +268,14 @@ export const configPutProgram = Effect.fn("config.put")(function* (options: Conf
 });
 
 /**
- * Commander action for `clerk config patch`.
+ * The action for `clerk config patch`.
  */
 export async function configPatch(options: ConfigPushOptions): Promise<void> {
   await runCliEffect(configPatchProgram(options), MainLayer);
 }
 
 /**
- * Commander action for `clerk config put`.
+ * The action for `clerk config put`.
  */
 export async function configPut(options: ConfigPushOptions): Promise<void> {
   await runCliEffect(configPutProgram(options), MainLayer);

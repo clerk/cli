@@ -1,25 +1,38 @@
-import { createArgument } from "@commander-js/extra-typings";
-import type { Program } from "../../cli-program.ts";
+import { Argument, Command } from "effect/cli";
+import { action, optionalArgument, switchFlag } from "../../lib/command.ts";
 
-export function registerOpen(program: Program): void {
-  const open = program.command("open").description("Open Clerk resources in your browser");
+const dashboardConfig = {
+  subpath: optionalArgument(
+    Argument.String("subpath").pipe(
+      Argument.withDescription("Optional dashboard subpath (e.g. users, api-keys, settings)"),
+    ),
+  ),
+  print: switchFlag("print", "Print the URL without opening the browser"),
+};
 
-  open
-    .command("dashboard", { isDefault: true })
-    .description("Open the linked app's dashboard in your browser")
-    .addArgument(
-      createArgument("[subpath]", "Optional dashboard subpath (e.g. users, api-keys, settings)"),
-    )
-    .option("--print", "Print the URL without opening the browser")
-    .setExamples([
-      { command: "clerk open", description: "Open the linked app's dashboard" },
-      { command: "clerk open users", description: "Open the users page" },
-      { command: "clerk open api-keys", description: "Open the API keys page" },
-      { command: "clerk open --print", description: "Print the dashboard URL" },
-    ])
-    .action(async (subpath, options) => {
-      // Loaded on demand so other commands don't pay Effect's startup cost.
-      const { openDashboard } = await import("./dashboard.ts");
-      await openDashboard(subpath, options);
-    });
-}
+const openDashboard = action(
+  "open dashboard",
+  async ({ subpath, ...options }: { subpath: string | undefined; print: true | undefined }) =>
+    (await import("./dashboard.ts")).openDashboard(subpath, options),
+);
+
+const DASHBOARD_EXAMPLES = [
+  { command: "clerk open", description: "Open the linked app's dashboard" },
+  { command: "clerk open users", description: "Open the users page" },
+  { command: "clerk open api-keys", description: "Open the API keys page" },
+  { command: "clerk open --print", description: "Print the dashboard URL" },
+];
+
+const dashboard = Command.make("dashboard", dashboardConfig, openDashboard).pipe(
+  Command.withDescription("Open the linked app's dashboard in your browser"),
+  Command.withExamples(DASHBOARD_EXAMPLES),
+);
+
+// `dashboard` is the default: `clerk open [subpath]` takes its argument and
+// flags and runs it. A first word that names a subcommand (`dashboard`) runs
+// that subcommand instead of opening it as a subpath.
+export const openCommand = Command.make("open", dashboardConfig, openDashboard).pipe(
+  Command.withDescription("Open Clerk resources in your browser"),
+  Command.withExamples(DASHBOARD_EXAMPLES),
+  Command.withSubcommands([dashboard]),
+);

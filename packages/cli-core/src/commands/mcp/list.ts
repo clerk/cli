@@ -116,7 +116,7 @@ export const mcpListProgram = Effect.fn("mcp.list")(
 );
 
 /**
- * Commander action for `clerk mcp list`.
+ * The action for `clerk mcp list`.
  */
 export async function mcpList(options: McpOptions = {}): Promise<void> {
   await runCliEffect(mcpListProgram(options), MainLayer);

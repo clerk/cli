@@ -18,13 +18,10 @@
   },
   "dependencies": {
     "@bacons/xcode": "1.0.0-alpha.33",
-    "@clack/prompts": "^1.8.1",
     "@clerk/cli-extras": "workspace:*",
-    "@commander-js/extra-typings": "^15.0.0",
     "@effect/platform-bun": "4.1.7",
     "@napi-rs/keyring": "^2.1.1",
     "@xmldom/xmldom": "0.8.15",
-    "commander": "^15.0.0",
     "csv-parser": "^3.2.1",
     "effect": "4.1.7",
     "env-paths": "^4.0.0",

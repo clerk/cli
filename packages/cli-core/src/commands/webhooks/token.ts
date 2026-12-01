@@ -38,7 +38,7 @@ export const webhooksTokenProgram = Effect.fn("webhooks.token")(function* (
 });
 
 /**
- * Commander action for `clerk webhooks token`.
+ * The action for `clerk webhooks token`.
  */
 export async function webhooksToken(options: WebhooksTokenOptions = {}): Promise<void> {
   await runCliEffect(webhooksTokenProgram(options), MainLayer);

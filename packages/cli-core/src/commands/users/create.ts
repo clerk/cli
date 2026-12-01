@@ -220,7 +220,7 @@ export const usersCreateProgram = Effect.fn("users.create")(function* (options: 
 });
 
 /**
- * Commander action for `clerk users create`.
+ * The action for `clerk users create`.
  */
 export async function create(options: CreateUserOptions): Promise<void> {
   await runCliEffect(usersCreateProgram(options), MainLayer);

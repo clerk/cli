@@ -1357,7 +1357,7 @@ export const initProgram = Effect.fn("init")(function* (
 });
 
 /**
- * Commander action for `clerk init`.
+ * The action for `clerk init`.
  */
 export async function init(options: InitOptions = {}): Promise<void> {
   await runCliEffect(initProgram(options), MainLayer);

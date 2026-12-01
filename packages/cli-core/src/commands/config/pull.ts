@@ -55,7 +55,7 @@ export const configPullProgram = Effect.fn("config.pull")(
 );
 
 /**
- * Commander action for `clerk config pull`.
+ * The action for `clerk config pull`.
  */
 export async function configPull(options: ConfigPullOptions): Promise<void> {
   await runCliEffect(configPullProgram(options), MainLayer);

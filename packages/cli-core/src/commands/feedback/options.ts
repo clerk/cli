@@ -1,17 +1,16 @@
 /**
- * What `registerFeedback` and the `__complete` path build the command from,
- * kept apart from the handler so registration loads none of it.
+ * What the `feedback` command definition builds its help from, kept apart
+ * from the handler so defining the command loads none of it.
  */
 
 import { FEEDBACK_FIELD_MAX_LENGTH } from "../../startup/constants.ts";
-import type { Example } from "../../startup/help.ts";
 import type { TelemetryEnvelope } from "../../startup/telemetry.ts";
 
 /**
  * Same values as the MCP server's `submit_feedback` tool, so the two read the
  * same. They are not stored together: this event goes to the telemetry
- * warehouse, not the MCP server's feedback store. The one list the help text,
- * the prompt and the shell completion all derive from.
+ * warehouse, not the MCP server's feedback store. The one list the help text
+ * and the prompt derive from.
  */
 export const FEEDBACK_OUTCOME_CHOICES = [
   { value: "blocked", description: "Could not finish" },
@@ -55,7 +54,7 @@ export const ATTACHED_FIELD_PHRASES: readonly string[] = [
 /** The ceiling as the help text and the usage error print it. */
 export const FIELD_MAX_LENGTH_TEXT = `${FEEDBACK_FIELD_MAX_LENGTH.toLocaleString("en-US")} characters`;
 
-export const FEEDBACK_EXAMPLES: Example[] = [
+export const FEEDBACK_EXAMPLES: { command: string; description: string }[] = [
   {
     command:
       'clerk feedback --goal "pull keys" --attempted "clerk env pull" --issue "wrote .env only" --outcome worked_around',

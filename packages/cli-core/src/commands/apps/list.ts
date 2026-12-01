@@ -55,7 +55,7 @@ export const appsListProgram = Effect.fn("apps.list")(
 );
 
 /**
- * Commander action for `clerk apps list`.
+ * The action for `clerk apps list`.
  */
 export async function list(options: AppsOptions = {}): Promise<void> {
   await runCliEffect(appsListProgram(options), MainLayer);

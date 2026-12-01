@@ -138,14 +138,14 @@ export const orgsDisableProgram = Effect.fn("orgs.disable")(function* (options: 
 });
 
 /**
- * Commander action for `clerk enable orgs`.
+ * The action for `clerk enable orgs`.
  */
 export async function orgsEnable(options: OrgsOptions): Promise<void> {
   await runCliEffect(orgsEnableProgram(options), MainLayer);
 }
 
 /**
- * Commander action for `clerk disable orgs`.
+ * The action for `clerk disable orgs`.
  */
 export async function orgsDisable(options: OrgsOptions): Promise<void> {
   await runCliEffect(orgsDisableProgram(options), MainLayer);

@@ -151,14 +151,6 @@ export type TelemetryTarget = {
   standIn?: true;
 };
 
-/** Structural slice of Commander's Command — avoids its generic types. */
-export type TelemetryCommand = {
-  name(): string;
-  options: readonly { name(): string; attributeName(): string }[];
-  getOptionValueSource(key: string): string | undefined;
-  parent: TelemetryCommand | null;
-};
-
 type TelemetryContext = {
   command: string;
   flags: string;
@@ -242,46 +234,27 @@ export async function getTelemetryStatus(
   return { enabled: true };
 }
 
-/** "users list" for `clerk users list` — root name excluded, never raw argv. */
-function commandPathOf(cmd: TelemetryCommand): string {
-  const parts: string[] = [];
-  for (let c: TelemetryCommand | null = cmd; c && c.parent; c = c.parent) {
-    parts.unshift(c.name());
-  }
-  return parts.join(" ");
-}
-
-/** Names of flags explicitly set on the CLI (own + inherited), never values. */
-function collectSetFlagNames(cmd: TelemetryCommand): string[] {
-  const names: string[] = [];
-  for (let c: TelemetryCommand | null = cmd; c; c = c.parent) {
-    for (const option of c.options) {
-      if (c.getOptionValueSource(option.attributeName()) === "cli") {
-        names.push(option.name());
-      }
-    }
-  }
-  return names;
-}
-
-/** Pure in-memory; never throws. */
-export function startCommandTelemetry(actionCommand: TelemetryCommand): void {
+/**
+ * Open the event for one command run. `command` is its path below the root
+ * ("users list" for `clerk users list`), never raw argv; `flags` names the
+ * flags the command line set (`json`, `no-browser`), never their values.
+ */
+export function startCommandTelemetry(command: string, flags: readonly string[]): void {
   try {
-    const command = commandPathOf(actionCommand);
     // A process runs one command, but tests reuse the module — start each run
     // owing an event.
     finalized = false;
     // `completion` runs without a user asking for it: every new shell with
     // `eval "$(clerk completion zsh)"` in its rc file re-runs it, so a handful
-    // of machines drowned out the real command mix. (`__complete`, fired on
-    // each Tab press, exits in cli.ts before Commander reaches this hook.)
+    // of machines drowned out the real command mix. (Tab itself never runs
+    // the CLI: the completion script is static.)
     if (command === "completion") {
       context = null;
       return;
     }
     context = {
       command,
-      flags: collectSetFlagNames(actionCommand).join(","),
+      flags: flags.join(","),
       startedAt: Date.now(),
       stage: null,
       softExit: null,

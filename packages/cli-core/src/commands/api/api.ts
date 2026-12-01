@@ -37,7 +37,7 @@ export const apiProgram = Effect.fn("api")(
 );
 
 /**
- * Commander action for `clerk api`.
+ * The action for `clerk api`.
  */
 export async function api(
   endpoint: string | undefined,

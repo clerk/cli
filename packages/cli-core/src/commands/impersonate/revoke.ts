@@ -136,7 +136,7 @@ export const revokeProgram = Effect.fn("impersonate.revoke")(function* (options:
 });
 
 /**
- * Commander action for `clerk impersonate revoke`.
+ * The action for `clerk impersonate revoke`.
  */
 export async function revoke(options: RevokeOptions): Promise<void> {
   await runCliEffect(revokeProgram(options), MainLayer);

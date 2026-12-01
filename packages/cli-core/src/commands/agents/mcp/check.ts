@@ -361,7 +361,7 @@ export const agentsMcpCheckProgram = Effect.fn("agents.mcp.check")(function* (
 });
 
 /**
- * Commander action for `clerk agents mcp check`.
+ * The action for `clerk agents mcp check`.
  */
 export async function check(
   url: string | undefined,

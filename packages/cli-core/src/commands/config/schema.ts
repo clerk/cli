@@ -44,7 +44,7 @@ export const configSchemaProgram = Effect.fn("config.schema")(
 );
 
 /**
- * Commander action for `clerk config schema`.
+ * The action for `clerk config schema`.
  */
 export async function configSchema(options: ConfigSchemaOptions): Promise<void> {
   await runCliEffect(configSchemaProgram(options), MainLayer);

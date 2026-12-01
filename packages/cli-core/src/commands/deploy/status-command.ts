@@ -141,7 +141,7 @@ export function deployStatusExitCode(report: DeployStatusReport): number {
 }
 
 /**
- * Commander action for `clerk deploy status`.
+ * The action for `clerk deploy status`.
  */
 export async function deployStatus(options: DeployStatusOptions = {}): Promise<void> {
   const report = await runCliEffect(deployStatusProgram(options), MainLayer);

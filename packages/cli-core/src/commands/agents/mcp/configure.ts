@@ -322,7 +322,7 @@ export const agentsMcpConfigureProgram = Effect.fn("agents.mcp.configure")(funct
 });
 
 /**
- * Commander action for `clerk agents mcp configure`.
+ * The action for `clerk agents mcp configure`.
  */
 export async function configure(url: string, options: ConfigureOptions = {}): Promise<void> {
   await runCliEffect(agentsMcpConfigureProgram(url, options, process.cwd()), MainLayer);

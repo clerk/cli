@@ -52,7 +52,7 @@ export const securityAuditProgram = Effect.fn("security.audit")(function* (
 });
 
 /**
- * Commander action for `clerk security audit`.
+ * The action for `clerk security audit`.
  */
 export async function securityAudit(options: AuditOptions = {}): Promise<void> {
   await runCliEffect(securityAuditProgram(options), MainLayer);

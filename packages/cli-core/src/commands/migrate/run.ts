@@ -1886,7 +1886,7 @@ export const migrateImportProgram = Effect.fn("migrate.import")(function* (
 });
 
 /**
- * Commander action for `clerk migrate import`.
+ * The action for `clerk migrate import`.
  */
 export async function run(options: MigrateRunOptions): Promise<void> {
   const result: MigrateRunResult = await runCliEffect(migrateImportProgram(options), MainLayer);

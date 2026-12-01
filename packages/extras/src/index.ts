@@ -1,13 +1,20 @@
-import type { Command } from "@commander-js/extra-typings";
 import { clerkBird } from "./clerk-bird/index.ts";
 
+/** An extra command: plain data, so `@clerk/cli-core` can add it to its tree. */
+export interface Extra {
+  readonly name: string;
+  readonly description: string;
+  readonly action: () => void | Promise<void>;
+}
+
 /**
- * Register easter-egg / extra commands on the main Clerk CLI program.
+ * Easter-egg / extra commands for the main Clerk CLI program.
  * Kept in a separate package so the core CLI stays focused on its real surface area.
  */
-export function registerExtras(program: Command): void {
-  program
-    .command("bird")
-    .description("Play Clerk Bird, a Flappy Bird game in your terminal")
-    .action(clerkBird);
-}
+export const extras: readonly Extra[] = [
+  {
+    name: "bird",
+    description: "Play Clerk Bird, a Flappy Bird game in your terminal",
+    action: clerkBird,
+  },
+];

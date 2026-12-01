@@ -48,7 +48,7 @@ export const authLogoutProgram = Effect.fn("auth.logout")(
 );
 
 /**
- * Commander action for `clerk auth logout`.
+ * The action for `clerk auth logout`.
  */
 export async function logout(): Promise<void> {
   return runCliEffect(authLogoutProgram(), MainLayer);
