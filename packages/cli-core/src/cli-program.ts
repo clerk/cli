@@ -11,7 +11,7 @@ import {
   Terminal,
 } from "effect";
 import { CliConfig, CliError as EffectCliError, CliOutput, Command, GlobalFlag } from "effect/cli";
-import type { HelpDoc } from "effect/cli/HelpDoc";
+import type { FlagDoc, HelpDoc } from "effect/cli/HelpDoc";
 import { ChildProcessSpawner } from "effect/process";
 import { extras } from "@clerk/cli-extras";
 import { agentsCommand } from "./commands/agents/index.ts";
@@ -107,11 +107,24 @@ export type Program = typeof rootCommand;
  * Renders a help screen with `effect/cli`'s formatter, then the command's
  * `HelpText` annotation when it has one.
  */
+/**
+ * Every switch takes an attached value only (`booleanFlag`), which effect/cli's
+ * help spells `--x [=boolean]`; list it as the plain switch it reads as.
+ */
+const asSwitch = (flags: ReadonlyArray<FlagDoc> | undefined) =>
+  flags?.map((flag) => (flag.type === "[=boolean]" ? { ...flag, type: "boolean" } : flag));
+
 export function formatHelp(
   doc: HelpDoc,
   colors = !colorDisabled() && process.stdout.isTTY === true,
 ): string {
-  const lines = CliOutput.defaultFormatter({ colors }).formatHelpDoc(doc).split("\n");
+  const switches: HelpDoc = {
+    ...doc,
+    flags: asSwitch(doc.flags)!,
+    inheritedFlags: asSwitch(doc.inheritedFlags),
+    globalFlags: asSwitch(doc.globalFlags),
+  };
+  const lines = CliOutput.defaultFormatter({ colors }).formatHelpDoc(switches).split("\n");
   // effect/cli's formatter leaves no blank line between a lone SUBCOMMANDS
   // table and the EXAMPLES heading that follows it.
   const examples = lines.indexOf(colors ? bold("EXAMPLES") : "EXAMPLES");

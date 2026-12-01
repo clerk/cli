@@ -2,6 +2,7 @@ import { Effect, Option } from "effect";
 import { Command, Flag } from "effect/cli";
 import {
   action,
+  booleanFlag,
   ModeFlag,
   optional,
   repeatedFlag,
@@ -104,12 +105,12 @@ const config = {
     "File holding the Google Web client secret or the Google Cloud OAuth client JSON download; - reads standard input",
   ),
   relink: switchFlag("relink", "Let --app replace this folder's link to a different application"),
-  yes: Flag.Boolean("yes").pipe(
+  yes: booleanFlag("yes").pipe(
     Flag.withAlias("y"),
     Flag.withDefault(false),
     Flag.withDescription("Skip confirmation prompts"),
   ),
-  skills: Flag.Boolean("skills").pipe(
+  skills: booleanFlag("skills").pipe(
     Flag.withDefault(true),
     Flag.withDescription("Skip the optional agent skills install prompt (--no-skills)"),
   ),

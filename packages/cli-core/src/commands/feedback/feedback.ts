@@ -199,6 +199,13 @@ function defaultChild(node: CommandTree): CommandTree | undefined {
 }
 
 /**
+ * Groups whose own handler records the path of the subcommand it replaced, so
+ * usage data keeps one name across the move to `effect/cli` (`deploy` is
+ * recorded as `deploy run`, which the warehouse's deploy contract reads).
+ */
+const RECORDED_AS: ReadonlyMap<string, string> = new Map([["deploy", "deploy run"]]);
+
+/**
  * Whether a group runs a handler of its own when named bare. The tree does
  * not record handlers, so a group that declares no flags or arguments of its
  * own (`auth`, `apps`) is taken to print its help instead.
@@ -221,11 +228,10 @@ function runsItself(node: CommandTree): boolean {
  * found. Walk rules, as the parser dispatches: a word that names a
  * child (or a child's alias) is that child. Otherwise a group with a default child
  * hands the word to that child, which must take an argument (`open users` →
- * `open dashboard`; `deploy run` takes none, so `deploy statsu` is an
- * error); otherwise the word is the group's own argument if it takes one
+ * `open dashboard`); otherwise the word is the group's own argument if it takes one
  * (`impersonate user_123` → `impersonate`), and an error if not (`users
- * lst`). A group with a default child is recorded as that child (`deploy` →
- * `deploy run`). A bare group that runs nothing itself (`auth`) never appears
+ * lst`). A group with a default child is recorded as that child, and `deploy`
+ * as `deploy run` (`RECORDED_AS`). A bare group that runs nothing itself (`auth`) never appears
  * in usage events, so it is an error that names its subcommands.
  */
 export function resolveCommand(tree: CommandTree, input: string): CommandResolution {
@@ -271,7 +277,8 @@ export function resolveCommand(tree: CommandTree, input: string): CommandResolut
         .map((c) => `${parts.join(" ")} ${c.name}`),
     };
   }
-  return { path: parts.join(" ") };
+  const path = parts.join(" ");
+  return { path: RECORDED_AS.get(path) ?? path };
 }
 
 function trimmedOrUndefined(value: string | undefined): string | undefined {

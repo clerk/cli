@@ -5,7 +5,14 @@
 
 import { Effect, Option } from "effect";
 import { Flag } from "effect/cli";
-import { action, ModeFlag, optional, stringFlag, switchFlag } from "../../lib/command.ts";
+import {
+  action,
+  booleanFlag,
+  ModeFlag,
+  optional,
+  stringFlag,
+  switchFlag,
+} from "../../lib/command.ts";
 import { markMigrateRequests } from "../../startup/fetch.ts";
 import { setMode } from "../../startup/mode.ts";
 import { setTelemetryTarget } from "../../startup/telemetry.ts";
@@ -14,7 +21,7 @@ import { RUNS_DIR_DESCRIPTION } from "./lib/runs-dir.ts";
 
 /** `-y, --yes`. */
 export const yesFlag = (description: string) =>
-  Flag.Boolean("yes").pipe(
+  booleanFlag("yes").pipe(
     Flag.withAlias("y"),
     Flag.withDefault(false),
     Flag.withDescription(description),

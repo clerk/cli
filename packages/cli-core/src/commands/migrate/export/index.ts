@@ -4,7 +4,7 @@
  */
 
 import { Command, Flag } from "effect/cli";
-import { optional, stringFlag, switchFlag } from "../../../lib/command.ts";
+import { booleanFlag, optional, stringFlag, switchFlag } from "../../../lib/command.ts";
 import { throwUsageError } from "../../../startup/errors.ts";
 import { setTelemetryMigrateSource, setTelemetryStage } from "../../../startup/telemetry.ts";
 import {
@@ -124,7 +124,7 @@ const workos = Command.make(
     apiKey: stringFlag("api-key", "WorkOS secret API key, the one starting `sk_`"),
     // `--with-identities` is true, `--no-with-identities` false, neither asks.
     withIdentities: optional(
-      Flag.Boolean("with-identities").pipe(
+      booleanFlag("with-identities").pipe(
         Flag.withDescription(
           "Also record each user's OAuth providers — one extra request per user (--no-with-identities skips it without being asked)",
         ),

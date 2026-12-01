@@ -1,11 +1,11 @@
 import { Command, Flag } from "effect/cli";
-import { action, stringFlag, switchFlag } from "../../lib/command.ts";
+import { action, booleanFlag, stringFlag, switchFlag } from "../../lib/command.ts";
 
 export const updateCommand = Command.make(
   "update",
   {
     channel: stringFlag("channel", "Release channel to update to (e.g. latest, canary)"),
-    yes: Flag.Boolean("yes").pipe(
+    yes: booleanFlag("yes").pipe(
       Flag.withAlias("y"),
       Flag.withDefault(false),
       Flag.withDescription("Skip confirmation prompt"),

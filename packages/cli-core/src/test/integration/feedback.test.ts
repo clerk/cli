@@ -168,7 +168,7 @@ describe("agent mode through the real program", () => {
     expect(feedbackEvents.map((e) => e.payload.command)).toEqual([
       "users list",
       "apps list",
-      "deploy",
+      "deploy run",
       "users list",
     ]);
     // Nothing after the command name is ever sent.

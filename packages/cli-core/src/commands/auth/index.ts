@@ -1,12 +1,12 @@
 import { Command, Flag } from "effect/cli";
-import { action } from "../../lib/command.ts";
+import { action, booleanFlag } from "../../lib/command.ts";
 import { printBanner } from "../../startup/banner.ts";
 
 const LOGIN_DESCRIPTION = "Log in to your Clerk account";
 const LOGOUT_DESCRIPTION = "Log out of your Clerk account";
 
 const loginConfig = {
-  yes: Flag.Boolean("yes").pipe(
+  yes: booleanFlag("yes").pipe(
     Flag.withAlias("y"),
     Flag.withDefault(false),
     Flag.withDescription("Proceed with OAuth without prompting when already logged in"),

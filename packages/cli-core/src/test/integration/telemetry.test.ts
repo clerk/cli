@@ -210,7 +210,7 @@ test("`clerk deploy` under an agent with no production instance records stage no
 
   expect(JSON.parse(result.stdout).state).toBe("not_started");
   const event = onlyEvent();
-  expect(event.payload.command).toBe("deploy");
+  expect(event.payload.command).toBe("deploy run");
   expect(event.payload.outcome).toBe("success");
   expect(event.payload.exit_code).toBe(0);
   expect(event.payload.stage).toBe("not_started");

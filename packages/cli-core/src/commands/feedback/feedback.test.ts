@@ -220,8 +220,8 @@ describe("resolveCommand", () => {
     // takes none, so `clerk security audt` fails to parse and no usage event
     // carries it; a typo there must not be recorded as a real `security audit`.
     ["security audt", null],
-    // `deploy` runs the deploy wizard itself; `deploy run` is no longer a command.
-    ["deploy", "deploy"],
+    // `deploy` runs the deploy wizard itself, recorded as `deploy run`, which is no longer a command.
+    ["deploy", "deploy run"],
     ["deploy run", null],
     // Aliases resolve to the canonical name.
     ["imp", "impersonate"],

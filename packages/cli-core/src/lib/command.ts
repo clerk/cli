@@ -26,11 +26,19 @@ import { startCommandTelemetry } from "../startup/telemetry.ts";
 import { maybeNotifyUpdate } from "../startup/update-check.ts";
 import { CURRENT_VERSION } from "../startup/version.ts";
 
+/**
+ * A boolean flag that never takes the next word as its value: `--json true`
+ * is the switch and an argument. Its value can still be attached
+ * (`--json=false`), and `--no-json` comes with it. Every boolean flag is one.
+ */
+export const booleanFlag = (name: string): Flag.Flag<boolean> =>
+  Flag.Boolean(name).pipe(Flag.withOptionalValue("true"));
+
 // ── Global flags ─────────────────────────────────────────────────────────────
 
 /** `--verbose`: debug output for the run. */
 export const Verbose = GlobalFlag.Setting("verbose")({
-  flag: Flag.Boolean("verbose").pipe(
+  flag: booleanFlag("verbose").pipe(
     Flag.withDefault(false),
     Flag.withDescription("Show detailed output (enables debug messages)"),
   ),
@@ -74,7 +82,7 @@ export const HelpText = Context.Service<"clerk/cli/HelpText", string>("clerk/cli
  * switch that was set from one that wasn't (`--no-<name>` reads as unset).
  */
 export const switchFlag = (name: string, description: string): Flag.Flag<true | undefined> =>
-  Flag.Boolean(name).pipe(
+  booleanFlag(name).pipe(
     Flag.withDefault(false),
     Flag.withDescription(description),
     Flag.map((value) => (value ? true : undefined)),

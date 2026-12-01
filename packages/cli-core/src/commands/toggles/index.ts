@@ -1,5 +1,5 @@
 import { Command, Flag } from "effect/cli";
-import { action, repeatedFlag, stringFlag, switchFlag } from "../../lib/command.ts";
+import { action, booleanFlag, repeatedFlag, stringFlag, switchFlag } from "../../lib/command.ts";
 
 const target = () => ({
   app: stringFlag("app", "Application ID to target"),
@@ -54,7 +54,7 @@ const enableBilling = Command.make(
     ...target(),
     yes: yes(),
     dryRun: dryRun(),
-    skills: Flag.Boolean("skills").pipe(
+    skills: booleanFlag("skills").pipe(
       Flag.withDefault(true),
       Flag.withDescription("Skip the optional `clerk-billing` agent skill install"),
     ),

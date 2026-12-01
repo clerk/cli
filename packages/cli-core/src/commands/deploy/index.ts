@@ -15,7 +15,7 @@ export const deployCommand = Command.make(
     ),
     yes: switchFlag("yes", "Skip the confirmations before the production instance is created"),
   },
-  action("deploy", async (input) => (await import("./run.ts")).deploy(input)),
+  action("deploy run", async (input) => (await import("./run.ts")).deploy(input)),
 ).pipe(
   Command.withShortDescription(DEPLOY_COMMAND_SUMMARY),
   Command.withDescription(DEPLOY_COMMAND_DESCRIPTION),

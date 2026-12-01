@@ -96,12 +96,64 @@ describe("parse errors", () => {
       argv: ["users", "list", "--limit", "abc"],
       message: "Must be an integer",
     },
+    // A switch never takes the next word as its value, even one that reads as a boolean.
+    {
+      name: "a switch followed by a boolean word",
+      argv: ["apps", "list", "--json", "true"],
+      message: 'Unexpected positional argument: "true"',
+    },
+    {
+      name: "a short switch followed by a boolean word",
+      argv: ["update", "-y", "true"],
+      message: 'Unexpected positional argument: "true"',
+    },
+    {
+      name: "a negated switch followed by a boolean word",
+      argv: ["apps", "list", "--no-json", "false"],
+      message: 'Unexpected positional argument: "false"',
+    },
+    {
+      name: "a negated switch with an attached value",
+      argv: ["apps", "list", "--no-json=false"],
+      message: "--no-json",
+    },
+    { name: "a nameless flag", argv: ["--=x"], message: 'Unknown subcommand "--=x"' },
+    {
+      name: "a nameless flag where no argument is taken",
+      argv: ["users", "list", "--=x"],
+      message: 'Unexpected positional argument: "--=x"',
+    },
+    { name: "help given twice", argv: ["--help", "--help"], message: "at most 1 value" },
+    { name: "-h given twice", argv: ["users", "-h", "-h"], message: "at most 1 value" },
+    {
+      name: "a built-in given twice with values",
+      argv: ["--version=true", "--version=true"],
+      message: "at most 1 value",
+    },
   ])("$name: exit 2 with a usage_error envelope", async ({ argv, message }) => {
     const result = await clerk.raw("--mode", "agent", ...argv);
     expect(result.exitCode).toBe(2);
     const error = envelope(result.stderr);
     expect(error.code).toBe("usage_error");
     expect(error.message).toContain(message);
+  });
+
+  test("an attached switch value still parses", async () => {
+    // `--json=false` sets the switch off; the run gets as far as the API call.
+    const result = await clerk.raw("--mode", "agent", "users", "list", "--json=false");
+    expect(envelope(result.stderr).code).not.toBe("usage_error");
+  });
+
+  // effect/cli answers a built-in by its presence, whatever its value.
+  test.each([
+    { argv: ["--no-version"], expected: /^\d+\.\d+\.\d+/ },
+    { argv: ["--version=false"], expected: /^\d+\.\d+\.\d+/ },
+    { argv: ["--no-help"], expected: /^DESCRIPTION/ },
+    { argv: ["users", "--help=false"], expected: /^DESCRIPTION\n {2}Manage Clerk users/ },
+  ])("$argv is answered as the built-in it names", async ({ argv, expected }) => {
+    const result = await clerk.raw(...argv);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toMatch(expected);
   });
 
   test("human mode prints the error and where to read usage", async () => {
