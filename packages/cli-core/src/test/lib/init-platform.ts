@@ -102,6 +102,7 @@ export function makeInitWorld(): InitWorld {
   const root = dirname(PROJECT);
   const configDir = join(root, "config");
   const bin = join(root, "bin");
+  const configPath = join(configDir, "config.json");
   let files: Record<string, string> = {};
   const executables: string[] = [];
 
@@ -117,14 +118,14 @@ export function makeInitWorld(): InitWorld {
       return files[join(PROJECT, path)];
     },
     profiles() {
-      return parseProfiles(files[join(configDir, "config.json")] ?? "{}");
+      return parseProfiles(files[configPath] ?? "{}");
     },
     addExecutable(name) {
       files[join(bin, name)] = "#!/bin/sh\n";
       executables.push(join(bin, name));
     },
     writeConfig(contents) {
-      files[join(configDir, "config.json")] = contents;
+      files[configPath] = contents;
     },
     platformFiles: () => ({ files, executables }),
     settle(left) {
