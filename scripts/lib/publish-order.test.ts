@@ -5,30 +5,20 @@ describe("publishDependenciesBeforePackage", () => {
   test("publishes the dependent package only after every dependency is available", async () => {
     const events: string[] = [];
     const resolvers: Array<() => void> = [];
+    // A dependency whose availability waits until the test releases it.
+    const gatedDependency = (name: string) => ({
+      publish: async () => {
+        events.push(`${name}:publish`);
+      },
+      waitUntilAvailable: async () => {
+        events.push(`${name}:wait`);
+        await new Promise<void>((resolve) => resolvers.push(resolve));
+        events.push(`${name}:available`);
+      },
+    });
 
     const publish = publishDependenciesBeforePackage(
-      [
-        {
-          publish: async () => {
-            events.push("linux:publish");
-          },
-          waitUntilAvailable: async () => {
-            events.push("linux:wait");
-            await new Promise<void>((resolve) => resolvers.push(resolve));
-            events.push("linux:available");
-          },
-        },
-        {
-          publish: async () => {
-            events.push("darwin:publish");
-          },
-          waitUntilAvailable: async () => {
-            events.push("darwin:wait");
-            await new Promise<void>((resolve) => resolvers.push(resolve));
-            events.push("darwin:available");
-          },
-        },
-      ],
+      [gatedDependency("linux"), gatedDependency("darwin")],
       {
         publish: async () => {
           events.push("clerk:publish");

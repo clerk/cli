@@ -10,6 +10,13 @@ function makeTmpDir(): string {
   return mkdtempSync(join(tmpdir(), "flap-rankings-"));
 }
 
+/** Writes `contents` to a rankings file in a fresh temp dir and returns its path. */
+async function writeRankings(contents: string): Promise<string> {
+  const file = join(makeTmpDir(), "rankings.json");
+  await Bun.write(file, contents);
+  return file;
+}
+
 describe("insertEntry", () => {
   it("inserts the first entry at rank 1", () => {
     const result = insertEntry([], { name: "alice", score: 10, ts: 1 });
@@ -117,26 +124,19 @@ describe("loadRankings", () => {
   });
 
   it("returns an empty list when the file contains malformed JSON", async () => {
-    const dir = makeTmpDir();
-    const file = join(dir, "rankings.json");
-    await Bun.write(file, "{ this is not json");
+    const file = await writeRankings("{ this is not json");
     const result = await loadRankings(file);
     expect(result).toEqual([]);
   });
 
   it("returns an empty list when the entries field is missing", async () => {
-    const dir = makeTmpDir();
-    const file = join(dir, "rankings.json");
-    await Bun.write(file, JSON.stringify({ version: 1 }));
+    const file = await writeRankings(JSON.stringify({ version: 1 }));
     const result = await loadRankings(file);
     expect(result).toEqual([]);
   });
 
   it("filters out malformed entries while keeping valid ones", async () => {
-    const dir = makeTmpDir();
-    const file = join(dir, "rankings.json");
-    await Bun.write(
-      file,
+    const file = await writeRankings(
       JSON.stringify({
         version: 1,
         entries: [
@@ -153,10 +153,7 @@ describe("loadRankings", () => {
   });
 
   it("truncates overlong names to MAX_NAME_LEN", async () => {
-    const dir = makeTmpDir();
-    const file = join(dir, "rankings.json");
-    await Bun.write(
-      file,
+    const file = await writeRankings(
       JSON.stringify({
         version: 1,
         entries: [{ name: "this-name-is-way-too-long", score: 1, ts: 1 }],
@@ -168,10 +165,7 @@ describe("loadRankings", () => {
   });
 
   it("caps loaded entries to MAX_RANKINGS", async () => {
-    const dir = makeTmpDir();
-    const file = join(dir, "rankings.json");
-    await Bun.write(
-      file,
+    const file = await writeRankings(
       JSON.stringify({
         version: 1,
         entries: Array.from({ length: 50 }, (_, i) => ({ name: `p${i}`, score: i, ts: i })),

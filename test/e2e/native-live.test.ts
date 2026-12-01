@@ -37,6 +37,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isMyAppRegistration(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    value.app_id_prefix === APP_ID_PREFIX &&
+    value.bundle_id === BUNDLE_IDENTIFIER
+  );
+}
+
 function requireEnvironment(name: string): string {
   const value = process.env[name];
   if (!value) throw new Error(`Missing required env var: ${name}`);
@@ -290,12 +298,7 @@ liveTest(
 
       const registrations = await readJSONResponse(apiKey, `${nativeBase}/native_applications/ios`);
       expect(Array.isArray(registrations)).toBe(true);
-      const matchingRegistrations = (registrations as unknown[]).filter(
-        (value) =>
-          isRecord(value) &&
-          value.app_id_prefix === APP_ID_PREFIX &&
-          value.bundle_id === BUNDLE_IDENTIFIER,
-      );
+      const matchingRegistrations = (registrations as unknown[]).filter(isMyAppRegistration);
       expect(matchingRegistrations).toHaveLength(1);
 
       const entitlements = await Bun.file(join(projectDir, "MyApp", "MyApp.entitlements")).text();
@@ -333,14 +336,7 @@ liveTest(
         `${nativeBase}/native_applications/ios`,
       );
       expect(Array.isArray(registrationsAfterRerun)).toBe(true);
-      expect(
-        (registrationsAfterRerun as unknown[]).filter(
-          (value) =>
-            isRecord(value) &&
-            value.app_id_prefix === APP_ID_PREFIX &&
-            value.bundle_id === BUNDLE_IDENTIFIER,
-        ),
-      ).toHaveLength(1);
+      expect((registrationsAfterRerun as unknown[]).filter(isMyAppRegistration)).toHaveLength(1);
 
       const doctor = await runCLI(projectDir, configDir, apiKey, [
         "doctor",
