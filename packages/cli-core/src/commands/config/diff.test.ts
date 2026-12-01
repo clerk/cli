@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { diffLines, hasConfigChanges, writeOutcome } from "./diff.ts";
 
 describe("diffLines", () => {
@@ -153,8 +153,8 @@ describe("writeOutcome", () => {
       "Done",
     );
 
-    expect(outcome.warning).toStartWith(
-      "This field didn't come back in Clerk's Backend API response: protect.x.",
+    expect(outcome.warning).toMatch(
+      /^This field didn't come back in Clerk's Backend API response: protect\.x\./,
     );
     expect(outcome.warning).toContain("check it for a typo");
     expect(outcome.success).toBe("Done");
@@ -166,7 +166,7 @@ describe("writeOutcome", () => {
       "Done",
     );
 
-    expect(outcome.warning).toStartWith("These fields didn't come back");
+    expect(outcome.warning).toMatch(/^These fields didn't come back/);
     expect(outcome.warning).toContain("check them for a typo");
   });
 

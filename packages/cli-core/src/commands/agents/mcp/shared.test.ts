@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { type McpInstance, setupPrompt } from "./shared.ts";
 
 const target = {

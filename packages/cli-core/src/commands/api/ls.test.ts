@@ -1,10 +1,8 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { Exit } from "effect";
-import { _resetMode } from "../../startup/mode.ts";
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, Exit } from "effect";
 import { OPENAPI_SPEC_URLS } from "../../startup/constants.ts";
 import { apiPlatform, cachedCatalog, catalogCachePath, MINIMAL_SPEC } from "../../test/lib/api.ts";
-import { runCommandEffect } from "../../test/lib/command.ts";
-import { useCaptureLog } from "../../test/lib/stubs.ts";
+import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
 import { apiProgram } from "./api.ts";
 
 const LONG_PATH_SPEC = `
@@ -31,69 +29,91 @@ function runLs(
       throw new Error("Should not fetch");
     },
   });
-  return runCommandEffect(apiProgram("ls", filter, options), platform.layer, "agent");
+  return runCommand(apiProgram("ls", filter, options), platform.layer, "agent");
 }
 
+/** The `log.*` output of a test, with `ui.*` output kept off the terminal. */
+const output = Effect.gen(function* () {
+  yield* captureUi;
+  return yield* captureLog;
+});
+
 describe("api ls", () => {
-  const captured = useCaptureLog();
+  it.effect("prints all endpoints in table format", () =>
+    Effect.gen(function* () {
+      const captured = yield* output;
+      const exit = yield* runLs(undefined);
 
-  afterEach(() => {
-    _resetMode();
-  });
+      expect(exit).toEqual(Exit.succeed("success"));
+      // Check that output contains method, path, and summary
+      expect(captured.out).toContain("GET");
+      expect(captured.out).toContain("/users");
+      expect(captured.out).toContain("List all users");
 
-  test("prints all endpoints in table format", async () => {
-    const exit = await runLs(undefined);
+      // Footer
+      expect(captured.err).toContain("4 endpoints");
+    }),
+  );
 
-    expect(exit).toEqual(Exit.succeed("success"));
-    // Check that output contains method, path, and summary
-    expect(captured.out).toContain("GET");
-    expect(captured.out).toContain("/users");
-    expect(captured.out).toContain("List all users");
+  it.effect("filters endpoints by keyword", () =>
+    Effect.gen(function* () {
+      const captured = yield* output;
+      yield* runLs("organizations");
 
-    // Footer
-    expect(captured.err).toContain("4 endpoints");
-  });
+      expect(captured.out).toContain("/organizations");
+      expect(captured.err).toContain('1 endpoint matching "organizations"');
+    }),
+  );
 
-  test("filters endpoints by keyword", async () => {
-    await runLs("organizations");
+  it.effect("shows message when no matches", () =>
+    Effect.gen(function* () {
+      const captured = yield* output;
+      yield* runLs("zzzzz");
 
-    expect(captured.out).toContain("/organizations");
-    expect(captured.err).toContain('1 endpoint matching "organizations"');
-  });
+      expect(captured.out).toBe("");
+      expect(captured.err).toContain('No endpoints matching "zzzzz"');
+    }),
+  );
 
-  test("shows message when no matches", async () => {
-    await runLs("zzzzz");
+  it.effect("uses platform catalog when --platform set", () =>
+    Effect.gen(function* () {
+      const captured = yield* output;
+      yield* runLs(
+        undefined,
+        { platform: true },
+        cachedCatalog(LONG_PATH_SPEC, { platform: true }),
+      );
 
-    expect(captured.out).toBe("");
-    expect(captured.err).toContain('No endpoints matching "zzzzz"');
-  });
+      expect(captured.out).toContain("/organizations/{organization_id}/memberships/{user_id}");
+    }),
+  );
 
-  test("uses platform catalog when --platform set", async () => {
-    await runLs(undefined, { platform: true }, cachedCatalog(LONG_PATH_SPEC, { platform: true }));
+  it.effect("a corrupt cache is a miss: the catalog is fetched again", () =>
+    Effect.gen(function* () {
+      const captured = yield* output;
+      const platform = apiPlatform({
+        files: { [catalogCachePath()]: "{not json" },
+        respond: () => new Response(MINIMAL_SPEC),
+      });
 
-    expect(captured.out).toContain("/organizations/{organization_id}/memberships/{user_id}");
-  });
+      const exit = yield* runCommand(apiProgram("ls", undefined, {}), platform.layer, "agent");
 
-  test("a corrupt cache is a miss: the catalog is fetched again", async () => {
-    const platform = apiPlatform({
-      files: { [catalogCachePath()]: "{not json" },
-      respond: () => new Response(MINIMAL_SPEC),
-    });
+      expect(exit).toEqual(Exit.succeed("success"));
+      expect(platform.requests.map((r) => r.url)).toEqual([OPENAPI_SPEC_URLS.bapi]);
+      expect(captured.out).toContain("List all users");
+    }),
+  );
 
-    const exit = await runCommandEffect(apiProgram("ls", undefined, {}), platform.layer, "agent");
+  it.effect("long path (>=50 chars) is separated from summary by at least two spaces", () =>
+    Effect.gen(function* () {
+      const captured = yield* output;
+      const longPath = "/organizations/{organization_id}/memberships/{user_id}";
 
-    expect(exit).toEqual(Exit.succeed("success"));
-    expect(platform.requests.map((r) => r.url)).toEqual([OPENAPI_SPEC_URLS.bapi]);
-    expect(captured.out).toContain("List all users");
-  });
+      yield* runLs(undefined, {}, cachedCatalog(LONG_PATH_SPEC));
 
-  test("long path (>=50 chars) is separated from summary by at least two spaces", async () => {
-    const longPath = "/organizations/{organization_id}/memberships/{user_id}";
-
-    await runLs(undefined, {}, cachedCatalog(LONG_PATH_SPEC));
-
-    expect(captured.out).toContain(`${longPath}  Get organization membership`);
-  });
+      expect(captured.out).toContain(`${longPath}  Get organization membership`);
+    }),
+  );
 });
 
 const BAPI_SPEC = `
@@ -237,7 +257,7 @@ function runLsFetching(
       throw new Error(`Unexpected fetch: ${request.url}`);
     },
   });
-  const run = runCommandEffect(
+  const run = runCommand(
     apiProgram("ls", filter, { platform: options.platform }),
     platform.layer,
     options.mode ?? "human",
@@ -246,120 +266,137 @@ function runLsFetching(
 }
 
 describe("api ls <path> shows request body fields", () => {
-  const captured = useCaptureLog();
-
-  afterEach(() => {
-    _resetMode();
-  });
-
-  test.each([{ mode: "human" as const }, { mode: "agent" as const }])(
+  it.effect.each([{ mode: "human" as const }, { mode: "agent" as const }])(
     "prints Backend body fields with types and required markers ($mode mode)",
-    async ({ mode }) => {
-      const { platform, run } = runLsFetching("/users", { mode });
-      expect(await run).toEqual(Exit.succeed("success"));
+    ({ mode }) =>
+      Effect.gen(function* () {
+        const captured = yield* output;
+        const { platform, run } = runLsFetching("/users", { mode });
+        expect(yield* run).toEqual(Exit.succeed("success"));
 
-      expect(platform.requests.map((r) => `${r.method} ${r.url}`)).toEqual([
-        `GET ${OPENAPI_SPEC_URLS.bapi}`,
-      ]);
-      const out = lines(captured.out);
-      const post = out.indexOf("POST  /users  Create a new user");
-      expect(post).toBeGreaterThan(-1);
-      expect(out.slice(post + 1, post + 5)).toEqual([
-        "Body (application/json, required):",
-        "email_address  string[]  Email addresses to add to the user.",
-        "first_name  string | null  The first name to assign to the user",
-        "password  string  required  The plaintext password to give the user.",
-      ]);
-    },
+        expect(platform.requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+          `GET ${OPENAPI_SPEC_URLS.bapi}`,
+        ]);
+        const out = lines(captured.out);
+        const post = out.indexOf("POST  /users  Create a new user");
+        expect(post).toBeGreaterThan(-1);
+        expect(out.slice(post + 1, post + 5)).toEqual([
+          "Body (application/json, required):",
+          "email_address  string[]  Email addresses to add to the user.",
+          "first_name  string | null  The first name to assign to the user",
+          "password  string  required  The plaintext password to give the user.",
+        ]);
+      }),
   );
 
-  test("leaves endpoints without a body as a single row", async () => {
-    await runLsFetching("/users").run;
+  it.effect("leaves endpoints without a body as a single row", () =>
+    Effect.gen(function* () {
+      const captured = yield* output;
+      yield* runLsFetching("/users").run;
 
-    const out = lines(captured.out);
-    const get = out.indexOf("GET  /users  List all users");
-    expect(get).toBeGreaterThan(-1);
-    expect(out[get + 1]).toBe("POST  /users  Create a new user");
-    expect(out).toContain("GET  /users/{user_id}  Retrieve a user");
-  });
+      const out = lines(captured.out);
+      const get = out.indexOf("GET  /users  List all users");
+      expect(get).toBeGreaterThan(-1);
+      expect(out[get + 1]).toBe("POST  /users  Create a new user");
+      expect(out).toContain("GET  /users/{user_id}  Retrieve a user");
+    }),
+  );
 
-  test("keyword filters list rows only, without body fields", async () => {
-    await runLsFetching("users").run;
+  it.effect("keyword filters list rows only, without body fields", () =>
+    Effect.gen(function* () {
+      const captured = yield* output;
+      yield* runLsFetching("users").run;
 
-    expect(captured.out).toContain("Create a new user");
-    expect(captured.out).not.toContain("Body (");
-  });
+      expect(captured.out).toContain("Create a new user");
+      expect(captured.out).not.toContain("Body (");
+    }),
+  );
 
-  test("accepts a /v1-prefixed path", async () => {
-    await runLsFetching("/v1/users").run;
+  it.effect("accepts a /v1-prefixed path", () =>
+    Effect.gen(function* () {
+      const captured = yield* output;
+      yield* runLsFetching("/v1/users").run;
 
-    expect(lines(captured.out)).toContain("Body (application/json, required):");
-  });
+      expect(lines(captured.out)).toContain("Body (application/json, required):");
+    }),
+  );
 
-  test("refetches a fresh catalog cached before body fields were kept", async () => {
-    const legacy = {
-      endpoints: [
-        {
-          method: "POST",
-          path: "/users",
-          summary: "Create a new user",
-          tag: "Users",
-          operationId: "CreateUser",
-          pathParams: [],
-          hasRequestBody: true,
-        },
-      ],
-      tags: ["Users"],
-      fetchedAt: 0,
-    };
-    const { platform, run } = runLsFetching("/users", {
-      files: { [catalogCachePath()]: JSON.stringify(legacy) },
-    });
-    await run;
+  it.effect("refetches a fresh catalog cached before body fields were kept", () =>
+    Effect.gen(function* () {
+      const captured = yield* output;
+      const legacy = {
+        endpoints: [
+          {
+            method: "POST",
+            path: "/users",
+            summary: "Create a new user",
+            tag: "Users",
+            operationId: "CreateUser",
+            pathParams: [],
+            hasRequestBody: true,
+          },
+        ],
+        tags: ["Users"],
+        fetchedAt: 0,
+      };
+      const { platform, run } = runLsFetching("/users", {
+        files: { [catalogCachePath()]: JSON.stringify(legacy) },
+      });
+      yield* run;
 
-    expect(platform.requests.map((r) => r.url)).toEqual([OPENAPI_SPEC_URLS.bapi]);
-    expect(lines(captured.out)).toContain("Body (application/json, required):");
-  });
+      expect(platform.requests.map((r) => r.url)).toEqual([OPENAPI_SPEC_URLS.bapi]);
+      expect(lines(captured.out)).toContain("Body (application/json, required):");
+    }),
+  );
 
-  test("marks a body that declares no fields", async () => {
-    await runLsFetching("/users/{user_id}/logout").run;
+  it.effect("marks a body that declares no fields", () =>
+    Effect.gen(function* () {
+      const captured = yield* output;
+      yield* runLsFetching("/users/{user_id}/logout").run;
 
-    const out = lines(captured.out);
-    const post = out.indexOf("POST  /users/{user_id}/logout  Log out a user");
-    expect(post).toBeGreaterThan(-1);
-    expect(out.slice(post + 1, post + 3)).toEqual(["Body (application/json):", "(no fields)"]);
-  });
+      const out = lines(captured.out);
+      const post = out.indexOf("POST  /users/{user_id}/logout  Log out a user");
+      expect(post).toBeGreaterThan(-1);
+      expect(out.slice(post + 1, post + 3)).toEqual(["Body (application/json):", "(no fields)"]);
+    }),
+  );
 
-  test("describes the items of an array body", async () => {
-    await runLsFetching("/invitations/bulk").run;
+  it.effect("describes the items of an array body", () =>
+    Effect.gen(function* () {
+      const captured = yield* output;
+      yield* runLsFetching("/invitations/bulk").run;
 
-    const out = lines(captured.out);
-    const post = out.indexOf("POST  /invitations/bulk  Create multiple invitations");
-    expect(post).toBeGreaterThan(-1);
-    expect(out.slice(post + 1, post + 4)).toEqual([
-      "Body (application/json, array of object):",
-      "email_address  string  required",
-      "notify  boolean",
-    ]);
-  });
+      const out = lines(captured.out);
+      const post = out.indexOf("POST  /invitations/bulk  Create multiple invitations");
+      expect(post).toBeGreaterThan(-1);
+      expect(out.slice(post + 1, post + 4)).toEqual([
+        "Body (application/json, array of object):",
+        "email_address  string  required",
+        "notify  boolean",
+      ]);
+    }),
+  );
 
-  test("prints Platform body fields resolved through $ref and allOf", async () => {
-    const path = "/platform/applications/{applicationID}/instances/{envOrInsID}/oauth_resources";
-    const { platform, run } = runLsFetching(path, { platform: true });
-    await run;
+  it.effect("prints Platform body fields resolved through $ref and allOf", () =>
+    Effect.gen(function* () {
+      const captured = yield* output;
+      const path = "/platform/applications/{applicationID}/instances/{envOrInsID}/oauth_resources";
+      const { platform, run } = runLsFetching(path, { platform: true });
+      yield* run;
 
-    expect(platform.requests.map((r) => `${r.method} ${r.url}`)).toEqual([
-      `GET ${OPENAPI_SPEC_URLS.platform}`,
-    ]);
-    const out = lines(captured.out);
-    const post = out.indexOf(`POST  ${path}  Create an OAuth resource`);
-    expect(post).toBeGreaterThan(-1);
-    expect(out.slice(post + 1, post + 6)).toEqual([
-      "Body (application/json, required):",
-      "uri  string  required  The resource URI.",
-      "name  string",
-      "mcp_server  boolean  Whether the resource is an MCP server.",
-      'kind  "api" | "mcp"',
-    ]);
-  });
+      expect(platform.requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+        `GET ${OPENAPI_SPEC_URLS.platform}`,
+      ]);
+      const out = lines(captured.out);
+      const post = out.indexOf(`POST  ${path}  Create an OAuth resource`);
+      expect(post).toBeGreaterThan(-1);
+      expect(out.slice(post + 1, post + 6)).toEqual([
+        "Body (application/json, required):",
+        "uri  string  required  The resource URI.",
+        "name  string",
+        "mcp_server  boolean  Whether the resource is an MCP server.",
+        'kind  "api" | "mcp"',
+      ]);
+    }),
+  );
 });

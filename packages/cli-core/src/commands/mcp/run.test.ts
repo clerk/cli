@@ -1,12 +1,10 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest";
 import { type Duration, Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
-import { _resetMode } from "../../startup/mode.ts";
 import { ERROR_CODE } from "../../startup/errors.ts";
 import { toFailure } from "../../lib/errors.ts";
-import { runCommandEffect } from "../../test/lib/command.ts";
+import { captureLog, runCommand } from "../../test/lib/effect.ts";
 import { failureOf, fakePlatform } from "../../test/lib/platform.ts";
-import { useCaptureLog } from "../../test/lib/stubs.ts";
 import { mcpRunProgram } from "./run.ts";
 
 async function* lines(...chunks: string[]): AsyncIterable<string> {
@@ -20,7 +18,7 @@ async function* neverEnding(first?: string): AsyncIterable<string> {
 }
 
 /** Run the stub, letting `elapse` of fake time pass, and return the error it fails with. */
-async function runAndCatch(
+const runAndCatch = Effect.fn("runAndCatch")(function* (
   input: AsyncIterable<string> | undefined,
   elapse: Duration.Input = "0 millis",
 ) {
@@ -29,63 +27,77 @@ async function runAndCatch(
     yield* TestClock.adjust(elapse);
     return yield* Fiber.join(fiber);
   });
-  const exit = await runCommandEffect(program, fakePlatform().layer, "agent");
+  const exit = yield* runCommand(program, fakePlatform().layer, "agent");
   return toFailure(failureOf(exit));
-}
+});
 
 describe("mcp run (removed)", () => {
-  const captured = useCaptureLog();
+  it.effect("fails with MCP_BRIDGE_REMOVED pointing at `clerk mcp install`", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const error = yield* runAndCatch(undefined);
 
-  afterEach(() => {
-    _resetMode();
-  });
+      expect(error).toMatchObject({ kind: "cli" });
+      expect(error).toMatchObject({ code: ERROR_CODE.MCP_BRIDGE_REMOVED });
+      expect(error.message).toContain("clerk mcp install");
+      expect(captured.out).toBe("");
+    }),
+  );
 
-  test("fails with MCP_BRIDGE_REMOVED pointing at `clerk mcp install`", async () => {
-    const error = await runAndCatch(undefined);
+  it.effect("answers the client's initialize request with a JSON-RPC error", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const initialize = JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {},
+      });
+      yield* runAndCatch(lines(initialize.slice(0, 10), `${initialize.slice(10)}\n`, "ignored\n"));
 
-    expect(error).toMatchObject({ kind: "cli" });
-    expect(error).toMatchObject({ code: ERROR_CODE.MCP_BRIDGE_REMOVED });
-    expect(error.message).toContain("clerk mcp install");
-    expect(captured.out).toBe("");
-  });
+      const reply = JSON.parse(captured.out) as {
+        jsonrpc: string;
+        id: number;
+        error: { code: number; message: string };
+      };
+      expect(reply.jsonrpc).toBe("2.0");
+      expect(reply.id).toBe(1);
+      expect(reply.error.code).toBe(-32000);
+      expect(reply.error.message).toContain("clerk mcp install");
+    }),
+  );
 
-  test("answers the client's initialize request with a JSON-RPC error", async () => {
-    const initialize = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
-    await runAndCatch(lines(initialize.slice(0, 10), `${initialize.slice(10)}\n`, "ignored\n"));
+  it.effect("gives up on stdin that stays open without sending a line", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const error = yield* runAndCatch(neverEnding(), "5 seconds");
 
-    const reply = JSON.parse(captured.out) as {
-      jsonrpc: string;
-      id: number;
-      error: { code: number; message: string };
-    };
-    expect(reply.jsonrpc).toBe("2.0");
-    expect(reply.id).toBe(1);
-    expect(reply.error.code).toBe(-32000);
-    expect(reply.error.message).toContain("clerk mcp install");
-  });
+      expect(error).toMatchObject({ code: ERROR_CODE.MCP_BRIDGE_REMOVED });
+      expect(captured.out).toBe("");
+    }),
+  );
 
-  test("gives up on stdin that stays open without sending a line", async () => {
-    const error = await runAndCatch(neverEnding(), "5 seconds");
+  it.effect("gives up on an oversized first line", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const error = yield* runAndCatch(neverEnding("x".repeat(70_000)));
 
-    expect(error).toMatchObject({ code: ERROR_CODE.MCP_BRIDGE_REMOVED });
-    expect(captured.out).toBe("");
-  });
+      expect(error).toMatchObject({ code: ERROR_CODE.MCP_BRIDGE_REMOVED });
+      expect(captured.out).toBe("");
+    }),
+  );
 
-  test("gives up on an oversized first line", async () => {
-    const error = await runAndCatch(neverEnding("x".repeat(70_000)));
-
-    expect(error).toMatchObject({ code: ERROR_CODE.MCP_BRIDGE_REMOVED });
-    expect(captured.out).toBe("");
-  });
-
-  test.each([
+  it.effect.each<[string, string]>([
     ["a notification (no id)", `${JSON.stringify({ jsonrpc: "2.0", method: "x" })}\n`],
     ["non-JSON input", "hello\n"],
     ["empty input", ""],
-  ])("writes nothing to stdout for %s", async (_label, input) => {
-    const error = await runAndCatch(lines(input));
+  ])("writes nothing to stdout for %s", ([_label, input]) =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const error = yield* runAndCatch(lines(input));
 
-    expect(error).toMatchObject({ code: ERROR_CODE.MCP_BRIDGE_REMOVED });
-    expect(captured.out).toBe("");
-  });
+      expect(error).toMatchObject({ code: ERROR_CODE.MCP_BRIDGE_REMOVED });
+      expect(captured.out).toBe("");
+    }),
+  );
 });

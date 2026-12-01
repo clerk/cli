@@ -1,5 +1,5 @@
 import { Writable } from "node:stream";
-import { afterEach, beforeEach, type spyOn } from "bun:test";
+import { afterEach, beforeEach, type MockInstance } from "vitest";
 import {
   type CapturedLogs,
   isInsideGutter,
@@ -9,7 +9,7 @@ import {
 import { setUiOutput } from "../../startup/ui.ts";
 import type { TelemetryCommand, TelemetryResult } from "../../startup/telemetry.ts";
 
-export function capturedOutput(spy: ReturnType<typeof spyOn>): string {
+export function capturedOutput(spy: MockInstance): string {
   return spy.mock.calls.map((c: unknown[]) => c[0]).join("\n");
 }
 

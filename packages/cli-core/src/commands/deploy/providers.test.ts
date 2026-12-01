@@ -1,8 +1,7 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { _resetMode } from "../../startup/mode.ts";
-import { runCommandEffect } from "../../test/lib/command.ts";
+import { describe, expect, it, test } from "@effect/vitest";
+import { Effect } from "effect";
+import { captureLog, runCommand } from "../../test/lib/effect.ts";
 import { fakePlatform } from "../../test/lib/platform.ts";
-import { useCaptureLog } from "../../test/lib/stubs.ts";
 import {
   buildOAuthProviderDescriptors,
   hasProviderRequiredCredentials,
@@ -385,42 +384,43 @@ describe("providerSetupIntro", () => {
 });
 
 describe("showOAuthWalkthrough", () => {
-  const captured = useCaptureLog();
-
-  afterEach(() => {
-    _resetMode();
-  });
-
-  const walkthrough = async (provider: string) => {
-    captured.clear();
-    await runCommandEffect(
-      showOAuthWalkthrough(provider, "example.com", "https://clerk.example.com"),
-      fakePlatform().layer,
+  const walkthrough = Effect.fn("walkthrough")(function* (
+    provider: string,
+    customDomain?: string,
+    platform = fakePlatform(),
+  ) {
+    const captured = yield* captureLog;
+    yield* runCommand(
+      showOAuthWalkthrough(provider, "example.com", customDomain),
+      platform.layer,
       "human",
     );
     return Bun.stripANSI(captured.err);
-  };
-
-  test("the consent-screen TIP is Google-only", async () => {
-    const github = await walkthrough("github");
-    const google = await walkthrough("google");
-
-    expect(github).toContain("Configure your GitHub OAuth app");
-    expect(github).not.toContain("consent screen's app name");
-    expect(google).toContain("consent screen's app name");
-    expect(google).not.toContain("undefined");
   });
 
-  test("prints the guide's URL when no browser opens", async () => {
-    captured.clear();
-    await runCommandEffect(
-      showOAuthWalkthrough("github", "example.com"),
-      fakePlatform({ spawn: () => ({ exitCode: 1 }) }).layer,
-      "human",
-    );
+  it.effect("the consent-screen TIP is Google-only", () =>
+    Effect.gen(function* () {
+      const github = yield* walkthrough("github", "https://clerk.example.com");
+      const google = yield* walkthrough("google", "https://clerk.example.com");
 
-    expect(Bun.stripANSI(captured.err)).toContain(
-      "Open the setup guide: https://clerk.com/docs/authentication/social-connections/github",
-    );
-  });
+      expect(github).toContain("Configure your GitHub OAuth app");
+      expect(github).not.toContain("consent screen's app name");
+      expect(google).toContain("consent screen's app name");
+      expect(google).not.toContain("undefined");
+    }),
+  );
+
+  it.effect("prints the guide's URL when no browser opens", () =>
+    Effect.gen(function* () {
+      const err = yield* walkthrough(
+        "github",
+        undefined,
+        fakePlatform({ spawn: () => ({ exitCode: 1 }) }),
+      );
+
+      expect(err).toContain(
+        "Open the setup guide: https://clerk.com/docs/authentication/social-connections/github",
+      );
+    }),
+  );
 });
