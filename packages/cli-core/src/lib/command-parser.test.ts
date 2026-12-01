@@ -182,6 +182,18 @@ describe("parseAndRun", () => {
     expect((await run(argv)).outcome).toMatchObject({ _tag: tag });
   });
 
+  test.each([
+    [["auth", "login", "--no-browser", "false"], "false"],
+    [["auth", "login", "-y", "true"], "true"],
+  ])("a negated or short switch never takes the next word: %j", async (argv, word) => {
+    const { outcome, calls } = await run(argv);
+    expect(outcome).toMatchObject({
+      _tag: "UsageError",
+      message: expect.stringContaining(`Unexpected positional argument: "${word}"`),
+    });
+    expect(calls).toEqual([]);
+  });
+
   test("a throwing action ends with its error", async () => {
     const { outcome } = await run(["fail"]);
     expect(outcome).toMatchObject({ _tag: "ActionFailed" });
