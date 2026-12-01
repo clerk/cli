@@ -313,7 +313,7 @@ describe("buildDeployStatusReport", () => {
       try {
         const proc = Bun.spawn(
           ["bash", "-c", wrapper!.replace("<command>", command).replace("<path>", file)],
-          { stdout: "pipe", stderr: "pipe" },
+          { env: process.env, stdout: "pipe", stderr: "pipe" },
         );
 
         expect(await proc.exited).toBe(exitCode);

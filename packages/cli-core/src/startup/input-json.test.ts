@@ -295,6 +295,9 @@ describe("expandInputJson", () => {
       stdinData: string,
     ): Promise<{ result?: string[]; error?: string }> {
       const proc = Bun.spawn(["bun", "run", scriptPath, JSON.stringify(argv)], {
+        // Without an env, Bun passes the env the worker started with, not the
+        // sandboxed one the test setup built.
+        env: process.env,
         stdin: "pipe",
         stdout: "pipe",
         stderr: "pipe",
