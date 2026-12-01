@@ -1,0 +1,147 @@
+[
+  {
+    "argv": ["api", "-XPOST", "/users"],
+    "exit": 2,
+    "answer": "no_secret_key"
+  },
+  {
+    "argv": ["api", "-X", "POST", "/users"],
+    "exit": 2,
+    "answer": "no_secret_key"
+  },
+  {
+    "argv": ["api", "-X=POST", "/users"],
+    "exit": 2,
+    "answer": "no_secret_key"
+  },
+  {
+    "argv": ["api", "--method=POST", "/users"],
+    "exit": 2,
+    "answer": "no_secret_key"
+  },
+  {
+    "argv": ["api", "--method", "POST", "/users"],
+    "exit": 2,
+    "answer": "no_secret_key"
+  },
+  {
+    "argv": ["api", "-dvalue", "/users"],
+    "exit": 2,
+    "answer": "invalid_json"
+  },
+  {
+    "argv": ["api", "/users", "-d", "-v is a value"],
+    "exit": 0,
+    "answer": "version"
+  },
+  {
+    "argv": ["migrate", "export", "auth0", "-y", "-o./vh.json"],
+    "exit": 2,
+    "answer": "usage_error"
+  },
+  {
+    "argv": ["migrate", "export", "auth0", "-yo", "vh.json"],
+    "exit": 2,
+    "answer": "usage_error"
+  },
+  {
+    "argv": ["migrate", "export", "auth0", "-yoshop.json"],
+    "exit": 2,
+    "answer": "usage_error"
+  },
+  {
+    "argv": ["apps", "create", "--json", "yes"],
+    "exit": 1,
+    "answer": "auth_required"
+  },
+  {
+    "argv": ["apps", "create", "--json", "false"],
+    "exit": 1,
+    "answer": "auth_required"
+  },
+  {
+    "argv": ["apps", "create", "myapp", "--json", "false"],
+    "exit": 1,
+    "answer": "text"
+  },
+  {
+    "argv": ["apps", "create", "--json=false", "myapp"],
+    "exit": 1,
+    "answer": "text"
+  },
+  {
+    "argv": ["apps", "create", "--no-json", "myapp"],
+    "exit": 1,
+    "answer": "text"
+  },
+  {
+    "argv": ["apps", "create", "-zv", "myapp"],
+    "exit": 1,
+    "answer": "text"
+  },
+  {
+    "argv": ["apps", "create", "myapp", "--json", "--json"],
+    "exit": 1,
+    "answer": "auth_required"
+  },
+  {
+    "argv": ["--verbose", "apps", "list"],
+    "exit": 1,
+    "answer": "auth_required"
+  },
+  {
+    "argv": ["apps", "--mode", "agent", "list"],
+    "exit": 1,
+    "answer": "auth_required"
+  },
+  {
+    "argv": ["apps", "list", "--mode=agent"],
+    "exit": 1,
+    "answer": "auth_required"
+  },
+  {
+    "argv": ["env", "pull", "--file", "a", "--file=b"],
+    "exit": 1,
+    "answer": "not_linked"
+  },
+  {
+    "argv": ["env", "pull", "--file"],
+    "exit": 1,
+    "answer": "text"
+  },
+  {
+    "argv": ["--version", "yes"],
+    "exit": 0,
+    "answer": "version"
+  },
+  {
+    "argv": ["-v"],
+    "exit": 0,
+    "answer": "version"
+  },
+  {
+    "argv": ["-vh"],
+    "exit": 0,
+    "answer": "version"
+  },
+  {
+    "argv": ["--mode", "human", "apps", "zz"],
+    "exit": 1,
+    "answer": "text"
+  },
+  {
+    "argv": ["--mode", "agent", "apps", "zz"],
+    "exit": 1,
+    "answer": "text"
+  },
+  {
+    "argv": ["mcp", "uninstall", "--client", "bogus"],
+    "exit": 2,
+    "answer": "mcp_client_not_supported"
+  },
+  {
+    "argv": ["mcp", "install", "--client=bogus"],
+    "exit": 2,
+    "answer": "mcp_client_not_supported"
+  }
+]
