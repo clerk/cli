@@ -1,9 +1,17 @@
 import { PassThrough } from "node:stream";
+import { openSync } from "node:fs";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Queue } from "effect";
+import { onTestFinished, vi } from "vitest";
 import { type KeyInput, makeTtyTerminal, openKeyInput } from "./terminal.ts";
 
 const TTY_PATH = process.platform === "win32" ? "CONIN$" : "/dev/tty";
+
+// An ESM export can only be replaced by mocking its module.
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, openSync: vi.fn(fs.openSync) };
+});
 
 /** A stream that records its raw-mode changes. */
 const fakeStream = (isTTY: boolean) => {
@@ -26,6 +34,38 @@ const terminalOver = (stdin: KeyInput["stream"], tty: KeyInput["stream"]) => {
   );
   return { terminal, opened };
 };
+
+/** Puts `stream` in place of `process.stdin` until the test ends. */
+const replaceStdin = (stream: KeyInput["stream"]) => {
+  const stdin = vi.spyOn(process, "stdin", "get").mockReturnValue(stream as typeof process.stdin);
+  onTestFinished(() => stdin.mockRestore());
+};
+
+describe("the live terminal's defaults", () => {
+  it.effect("reads the process's stdin", () =>
+    Effect.gen(function* () {
+      const stdin = fakeStream(true);
+      replaceStdin(stdin.stream);
+
+      expect(openKeyInput().stream).toBe(stdin.stream);
+      yield* Effect.scoped(makeTtyTerminal().readInput);
+
+      expect(stdin.rawModes).toEqual([true, false]);
+    }),
+  );
+
+  it.effect("opens the controlling terminal read-only", () =>
+    Effect.sync(() => {
+      vi.mocked(openSync).mockImplementationOnce(() => {
+        throw new Error("ENXIO");
+      });
+
+      openKeyInput(fakeStream(false).stream);
+
+      expect(openSync).toHaveBeenCalledWith(TTY_PATH, "r");
+    }),
+  );
+});
 
 describe("the live terminal's keys", () => {
   it.effect("reads a TTY stdin in raw mode for the reader's scope only", () =>
