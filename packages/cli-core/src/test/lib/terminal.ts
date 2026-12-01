@@ -1,4 +1,5 @@
 import { type Cause, Effect, Layer, Option, Queue, Terminal } from "effect";
+import { isQuit } from "../../lib/terminal.ts";
 
 /**
  * A key for a {@link scriptedTerminal}: text typed a character at a time, or a
@@ -104,4 +105,3 @@ export const scriptedTerminal = (keys: ReadonlyArray<KeyPress> = []): ScriptedTe
     until: (check) => waitFor(() => check(plain()), "the expected output"),
   };
 };
-import { isQuit } from "../../lib/terminal.ts";
