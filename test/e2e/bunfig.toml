@@ -1,0 +1,7 @@
+[test]
+# E2E's own config, read because E2E runs from this directory (`bun --cwd=test/e2e test`, see
+# `test:e2e` in the root package.json). Bun's `--parallel` workers read the bunfig.toml in the
+# working directory and ignore `--config`. The root bunfig.toml preloads the unit test preload,
+# which clears the credentials E2E needs. Loads the version module first so its macro resolves
+# the same way in every worker.
+preload = ["./preload.ts", "../../packages/cli-core/src/test/version-preload.ts"]

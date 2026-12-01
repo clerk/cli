@@ -827,6 +827,9 @@ describe("deploy status", () => {
     /** A folder with no profile, holding the given keyless file, as the working directory. */
     async function unlinkedFolder(state: "init_app" | "sdk_app" | "plain") {
       folder = await mkdtemp(join(tmpdir(), "clerk-status-unlinked-test-"));
+      // An empty config: the profile the outer `beforeEach` links at the real working directory
+      // would otherwise match through the directory walk when `tmpdir()` is inside it.
+      _setConfigDir(join(folder, ".config"));
       cwdSpy = spyOn(process, "cwd").mockReturnValue(folder);
       if (state === "init_app") {
         await mkdir(join(folder, ".clerk"), { recursive: true });
