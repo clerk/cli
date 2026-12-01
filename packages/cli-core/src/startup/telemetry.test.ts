@@ -1,15 +1,17 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { describe, expect, it } from "@effect/vitest";
+import { Effect } from "effect";
+import { afterEach, beforeEach, test, vi } from "vitest";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  _setConfigDir,
+  getTelemetryDisabled,
+  getTelemetryNoticeShown,
   markTelemetryNoticeShown,
   readConfig,
   setProfile,
   writeConfig,
 } from "./config.ts";
-import * as config from "./config.ts";
 import {
   declareSoftExitError,
   declareSoftExitOutcome,
@@ -32,24 +34,41 @@ import {
 import { CliError, ERROR_CODE, EXIT_CODE, UserAbortError } from "./errors.ts";
 import { apiFailure, CommandFailure, failureOfThrown } from "./failure.ts";
 import { abortInFlight, beginInterrupt, _resetInterruptState } from "./signals.ts";
-import { setLogLevel } from "./log.ts";
-import { captureTelemetryPayload, fakeTelemetryCommand, useCaptureLog } from "../test/lib/stubs.ts";
+import { captureLog, forceMode, withLogLevel } from "../test/lib/effect.ts";
+import { captureTelemetryPayload, fakeTelemetryCommand } from "../test/lib/stubs.ts";
+
+// Counts the config reads two tests pin, passing every call through to the
+// real module: `vi.spyOn` cannot patch an ESM namespace export.
+vi.mock(import("./config.ts"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    getTelemetryDisabled: vi.fn(actual.getTelemetryDisabled),
+    getTelemetryNoticeShown: vi.fn(actual.getTelemetryNoticeShown),
+  };
+});
 
 /** What `clerk telemetry disable` persists. */
 async function setTelemetryDisabled(disabled: boolean): Promise<void> {
   await writeConfig({ ...(await readConfig()), telemetryDisabled: disabled });
 }
 
-// Isolate config I/O (machine uuid, notice flag) from the real user config dir.
-let configDir: string;
+// A fresh config dir per test (machine uuid, notice flag), inside the file's
+// sandbox temp dir. The config undoes every `vi.stubEnv` and `vi.stubGlobal`
+// after each test.
 beforeEach(async () => {
-  configDir = await mkdtemp(join(tmpdir(), "clerk-telemetry-test-"));
-  _setConfigDir(configDir);
+  vi.stubEnv("CLERK_CONFIG_DIR", await mkdtemp(join(tmpdir(), "clerk-telemetry-test-")));
 });
-afterEach(async () => {
-  _setConfigDir(undefined);
-  await rm(configDir, { recursive: true, force: true });
-});
+
+/**
+ * Clears the telemetry env, so a pre-set CLERK_TELEMETRY_DISABLED, DO_NOT_TRACK
+ * or CLERK_TELEMETRY_URL in the shell can't decide whether telemetry is on.
+ */
+function clearTelemetryEnv(): void {
+  vi.stubEnv("CLERK_TELEMETRY_URL", undefined);
+  vi.stubEnv("CLERK_TELEMETRY_DISABLED", undefined);
+  vi.stubEnv("DO_NOT_TRACK", undefined);
+}
 
 describe("telemetryEnabled", () => {
   const RELEASE_BUILD = false;
@@ -191,22 +210,7 @@ describe("telemetryResultForError", () => {
 });
 
 describe("finalizeAndSendTelemetry", () => {
-  const originalFetch = globalThis.fetch;
-
-  // Isolate from ambient env: clear before each test too (not just after) so a
-  // pre-set CLERK_TELEMETRY_DISABLED/DO_NOT_TRACK/CLERK_TELEMETRY_URL in the
-  // shell can't change whether telemetry is enabled for the first test.
-  beforeEach(() => {
-    delete process.env.CLERK_TELEMETRY_URL;
-    delete process.env.CLERK_TELEMETRY_DISABLED;
-    delete process.env.DO_NOT_TRACK;
-  });
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-    delete process.env.CLERK_TELEMETRY_URL;
-    delete process.env.CLERK_TELEMETRY_DISABLED;
-    delete process.env.DO_NOT_TRACK;
-  });
+  beforeEach(clearTelemetryEnv);
 
   function fakeCommand(): TelemetryCommand {
     return fakeTelemetryCommand("list");
@@ -222,10 +226,10 @@ describe("finalizeAndSendTelemetry", () => {
 
   test("no-op when telemetry is disabled (no fetch, no throw)", async () => {
     let called = 0;
-    globalThis.fetch = (async () => {
+    vi.stubGlobal("fetch", async () => {
       called += 1;
       return new Response("{}");
-    }) as unknown as typeof fetch;
+    });
     // dev version + no CLERK_TELEMETRY_URL → disabled
     startCommandTelemetry(fakeCommand());
     await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
@@ -234,10 +238,10 @@ describe("finalizeAndSendTelemetry", () => {
 
   test("swallows network failures", async () => {
     await markTelemetryNoticeShown(); // past the grace run — reach the send path
-    process.env.CLERK_TELEMETRY_URL = "https://unreachable.invalid/v1/event";
-    globalThis.fetch = (async () => {
+    vi.stubEnv("CLERK_TELEMETRY_URL", "https://unreachable.invalid/v1/event");
+    vi.stubGlobal("fetch", async () => {
       throw new Error("network down");
-    }) as unknown as typeof fetch;
+    });
     startCommandTelemetry(fakeCommand());
     // Must resolve, not reject.
     await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
@@ -245,8 +249,8 @@ describe("finalizeAndSendTelemetry", () => {
 
   test("the deadline bounds the whole telemetry job, not just the fetch", async () => {
     await markTelemetryNoticeShown();
-    process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
-    globalThis.fetch = (() => new Promise(() => {})) as unknown as typeof fetch; // hangs forever
+    vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
+    vi.stubGlobal("fetch", () => new Promise(() => {})); // hangs forever
     startCommandTelemetry(fakeCommand());
     const started = Date.now();
     await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 }, 100);
@@ -255,11 +259,11 @@ describe("finalizeAndSendTelemetry", () => {
 
   test("no send when telemetry is disabled via persisted config", async () => {
     let called = 0;
-    globalThis.fetch = (async () => {
+    vi.stubGlobal("fetch", async () => {
       called += 1;
       return new Response("{}");
-    }) as unknown as typeof fetch;
-    process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
+    });
+    vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
     await writeConfig({ ...(await readConfig()), telemetryDisabled: true });
     startCommandTelemetry(fakeCommand());
     await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
@@ -293,9 +297,9 @@ describe("finalizeAndSendTelemetry", () => {
 
     test("an aborted normal flush leaves the run for the shutdown flush to report", async () => {
       await markTelemetryNoticeShown();
-      process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
+      vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
       const landed: string[] = [];
-      globalThis.fetch = fetchThatOnlyLandsAborts(landed);
+      vi.stubGlobal("fetch", fetchThatOnlyLandsAborts(landed));
       startCommandTelemetry(fakeCommand());
 
       beginInterrupt();
@@ -311,9 +315,9 @@ describe("finalizeAndSendTelemetry", () => {
 
     test("a flush still in flight when the interrupt lands still yields one event", async () => {
       await markTelemetryNoticeShown();
-      process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
+      vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
       const landed: string[] = [];
-      globalThis.fetch = fetchThatOnlyLandsAborts(landed);
+      vi.stubGlobal("fetch", fetchThatOnlyLandsAborts(landed));
       startCommandTelemetry(fakeCommand());
 
       const normal = finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 }, 1000);
@@ -328,9 +332,9 @@ describe("finalizeAndSendTelemetry", () => {
 
     test("the shutdown flush is not held up by a normal flush that ignores the interrupt", async () => {
       await markTelemetryNoticeShown();
-      process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
+      vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
       const landed: string[] = [];
-      globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
         const body = String(init?.body ?? "");
         if (body.includes('"outcome":"abort"')) {
           landed.push(body);
@@ -339,7 +343,7 @@ describe("finalizeAndSendTelemetry", () => {
         // Stands in for the config, Git, and user-agent reads a normal flush
         // does around its POST: slow, and blind to the interrupt signal.
         return new Promise<Response>(() => {});
-      }) as unknown as typeof fetch;
+      });
       startCommandTelemetry(fakeCommand());
 
       const normal = finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 }, 300);
@@ -355,12 +359,12 @@ describe("finalizeAndSendTelemetry", () => {
 
     test("a landed normal flush is not reported a second time", async () => {
       await markTelemetryNoticeShown();
-      process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
+      vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
       const bodies: string[] = [];
-      globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
         bodies.push(String(init?.body ?? ""));
         return new Response("{}");
-      }) as unknown as typeof fetch;
+      });
       startCommandTelemetry(fakeCommand());
 
       await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
@@ -372,136 +376,141 @@ describe("finalizeAndSendTelemetry", () => {
   });
 
   describe("sandbox-looking failures", () => {
-    const captured = useCaptureLog();
-
-    test("permission-shaped telemetry failures never trigger the sandbox warning", async () => {
-      await markTelemetryNoticeShown();
-      process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
-      globalThis.fetch = (async () => {
-        throw new Error("EPERM: operation not permitted");
-      }) as unknown as typeof fetch;
-      // Agent mode (no TTY in tests) — the mode where the sandbox hint fires.
-      startCommandTelemetry(fakeCommand());
-      await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-      expect(captured.err).not.toContain("Host-only");
-    });
+    it.live("permission-shaped telemetry failures never trigger the sandbox warning", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        // Agent mode: the mode where the sandbox hint fires.
+        yield* forceMode("agent");
+        yield* Effect.promise(async () => {
+          await markTelemetryNoticeShown();
+          vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
+          vi.stubGlobal("fetch", async () => {
+            throw new Error("EPERM: operation not permitted");
+          });
+          startCommandTelemetry(fakeCommand());
+          await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
+          expect(captured.err).not.toContain("Host-only");
+        });
+      }),
+    );
   });
 
   describe("verbose payload dump", () => {
-    const captured = useCaptureLog();
-
-    test("dumps the event payload at debug level before the POST", async () => {
-      await markTelemetryNoticeShown();
-      globalThis.fetch = (async () => new Response("{}")) as unknown as typeof fetch;
-      process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
-      setLogLevel("debug");
-      try {
-        startCommandTelemetry(fakeCommand());
-        await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-      } finally {
-        setLogLevel("info");
-      }
-      expect(captured.err).toContain("telemetry: event {");
-      expect(captured.err).toContain('"machine_uuid"');
-    });
+    it.live("dumps the event payload at debug level before the POST", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        yield* withLogLevel("debug");
+        yield* Effect.promise(async () => {
+          await markTelemetryNoticeShown();
+          vi.stubGlobal("fetch", async () => new Response("{}"));
+          vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
+          startCommandTelemetry(fakeCommand());
+          await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
+          expect(captured.err).toContain("telemetry: event {");
+          expect(captured.err).toContain('"machine_uuid"');
+        });
+      }),
+    );
   });
 
   describe("first-run notice (agent mode, non-CI)", () => {
-    const captured = useCaptureLog();
-    let originalCi: string | undefined;
-
     beforeEach(() => {
-      originalCi = process.env.CI;
-      delete process.env.CI;
-      process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
-    });
-    afterEach(() => {
-      if (originalCi === undefined) delete process.env.CI;
-      else process.env.CI = originalCi;
+      vi.stubEnv("CI", undefined);
+      vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
     });
 
-    test("agents get the notice and the no-send grace run too", async () => {
-      let called = 0;
-      globalThis.fetch = (async () => {
-        called += 1;
-        return new Response("{}");
-      }) as unknown as typeof fetch;
+    it.live("agents get the notice and the no-send grace run too", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        yield* forceMode("agent");
+        yield* Effect.promise(async () => {
+          let called = 0;
+          vi.stubGlobal("fetch", async () => {
+            called += 1;
+            return new Response("{}");
+          });
 
-      // No CLERK_MODE and no TTY in tests → agent mode.
-      startCommandTelemetry(fakeCommand());
-      await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-      expect(called).toBe(0);
-      expect(captured.err).toContain("Nothing has been sent during this run");
+          startCommandTelemetry(fakeCommand());
+          await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
+          expect(called).toBe(0);
+          expect(captured.err).toContain("Nothing has been sent during this run");
 
-      startCommandTelemetry(fakeCommand());
-      await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-      expect(called).toBe(1);
-    });
+          startCommandTelemetry(fakeCommand());
+          await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
+          expect(called).toBe(1);
+        });
+      }),
+    );
 
-    test("CI sends from the first run with no notice", async () => {
-      process.env.CI = "true";
-      let called = 0;
-      globalThis.fetch = (async () => {
-        called += 1;
-        return new Response("{}");
-      }) as unknown as typeof fetch;
+    it.live("CI sends from the first run with no notice", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        yield* forceMode("agent");
+        yield* Effect.promise(async () => {
+          vi.stubEnv("CI", "true");
+          let called = 0;
+          vi.stubGlobal("fetch", async () => {
+            called += 1;
+            return new Response("{}");
+          });
 
-      startCommandTelemetry(fakeCommand());
-      await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-      expect(called).toBe(1);
-      expect(captured.err).not.toContain("usage telemetry");
-    });
+          startCommandTelemetry(fakeCommand());
+          await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
+          expect(called).toBe(1);
+          expect(captured.err).not.toContain("usage telemetry");
+        });
+      }),
+    );
   });
 
   describe("first-run notice (human, non-CI)", () => {
-    const captured = useCaptureLog();
-    let originalCi: string | undefined;
-    let originalMode: string | undefined;
-
     beforeEach(() => {
-      originalCi = process.env.CI;
-      originalMode = process.env.CLERK_MODE;
-      delete process.env.CI;
-      process.env.CLERK_MODE = "human";
-      process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
-    });
-    afterEach(() => {
-      if (originalCi === undefined) delete process.env.CI;
-      else process.env.CI = originalCi;
-      if (originalMode === undefined) delete process.env.CLERK_MODE;
-      else process.env.CLERK_MODE = originalMode;
+      vi.stubEnv("CI", undefined);
+      vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
     });
 
-    test("the run that shows the notice sends nothing; the next run sends", async () => {
-      let called = 0;
-      globalThis.fetch = (async () => {
-        called += 1;
-        return new Response("{}");
-      }) as unknown as typeof fetch;
+    it.live("the run that shows the notice sends nothing; the next run sends", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        yield* forceMode("human");
+        yield* Effect.promise(async () => {
+          let called = 0;
+          vi.stubGlobal("fetch", async () => {
+            called += 1;
+            return new Response("{}");
+          });
 
-      startCommandTelemetry(fakeCommand());
-      await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-      expect(called).toBe(0);
-      expect(captured.err).toContain("Nothing has been sent during this run");
+          startCommandTelemetry(fakeCommand());
+          await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
+          expect(called).toBe(0);
+          expect(captured.err).toContain("Nothing has been sent during this run");
 
-      startCommandTelemetry(fakeCommand());
-      await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-      expect(called).toBe(1);
-    });
+          startCommandTelemetry(fakeCommand());
+          await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
+          expect(called).toBe(1);
+        });
+      }),
+    );
 
-    test("no notice and no skip once it has already been shown", async () => {
-      await markTelemetryNoticeShown();
-      let called = 0;
-      globalThis.fetch = (async () => {
-        called += 1;
-        return new Response("{}");
-      }) as unknown as typeof fetch;
+    it.live("no notice and no skip once it has already been shown", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        yield* forceMode("human");
+        yield* Effect.promise(async () => {
+          await markTelemetryNoticeShown();
+          let called = 0;
+          vi.stubGlobal("fetch", async () => {
+            called += 1;
+            return new Response("{}");
+          });
 
-      startCommandTelemetry(fakeCommand());
-      await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-      expect(called).toBe(1);
-      expect(captured.err).not.toContain("usage telemetry");
-    });
+          startCommandTelemetry(fakeCommand());
+          await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
+          expect(called).toBe(1);
+          expect(captured.err).not.toContain("usage telemetry");
+        });
+      }),
+    );
   });
 
   describe("stage", () => {
@@ -606,12 +615,12 @@ describe("finalizeAndSendTelemetry", () => {
   // taken when finalization began, so that late write changes nothing.
   test("a component written after finalization begins does not reach the event", async () => {
     await markTelemetryNoticeShown();
-    process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
+    vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
     const posted: string[] = [];
-    globalThis.fetch = (async (_url: unknown, init?: { body?: string }) => {
+    vi.stubGlobal("fetch", async (_url: unknown, init?: { body?: string }) => {
       posted.push(init?.body ?? "");
       return new Response("{}");
-    }) as unknown as typeof fetch;
+    });
     startCommandTelemetry(fakeCommand());
 
     const sending = finalizeAndSendTelemetry({ outcome: "error", exitCode: 1 });
@@ -965,19 +974,10 @@ describe("finalizeAndSendTelemetry", () => {
 // The per-run flush decides the first-run notice from the opt-out it read, so
 // it posts without reading it again.
 describe("the per-run flush reads the opt-out once", () => {
-  const originalFetch = globalThis.fetch;
   beforeEach(() => {
-    delete process.env.CLERK_TELEMETRY_URL;
-    delete process.env.CLERK_TELEMETRY_DISABLED;
-    delete process.env.DO_NOT_TRACK;
-    process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
-    globalThis.fetch = (async () => new Response("{}")) as unknown as typeof fetch;
-  });
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-    delete process.env.CLERK_TELEMETRY_URL;
-    delete process.env.CLERK_TELEMETRY_DISABLED;
-    delete process.env.DO_NOT_TRACK;
+    clearTelemetryEnv();
+    vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
+    vi.stubGlobal("fetch", async () => new Response("{}"));
   });
 
   test("one read of the persisted opt-out per flush", async () => {
@@ -985,14 +985,10 @@ describe("the per-run flush reads the opt-out once", () => {
     // Warms the User-Agent cache, which reads the config on first use.
     startCommandTelemetry(fakeTelemetryCommand("list"));
     await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-    const reads = spyOn(config, "getTelemetryDisabled");
-    try {
-      startCommandTelemetry(fakeTelemetryCommand("list"));
-      await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-      expect(reads).toHaveBeenCalledTimes(1);
-    } finally {
-      reads.mockRestore();
-    }
+    vi.mocked(getTelemetryDisabled).mockClear();
+    startCommandTelemetry(fakeTelemetryCommand("list"));
+    await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
+    expect(getTelemetryDisabled).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1000,24 +996,14 @@ describe("the per-run flush reads the opt-out once", () => {
 // every command, so it must cost one config read: the CI check, then the one
 // read-and-mark.
 describe("showTelemetryNoticeOnce reads the config once", () => {
-  const originalCi = process.env.CI;
-  afterEach(() => {
-    if (originalCi === undefined) delete process.env.CI;
-    else process.env.CI = originalCi;
-  });
-
   test.each([
     ["a machine that has shown the notice", true],
     ["a fresh machine", false],
   ])("%s: no separate read of the notice flag", async (_label, alreadyShown) => {
-    delete process.env.CI;
+    vi.stubEnv("CI", undefined);
     if (alreadyShown) await markTelemetryNoticeShown();
-    const peek = spyOn(config, "getTelemetryNoticeShown");
-    try {
-      await showTelemetryNoticeOnce();
-      expect(peek).not.toHaveBeenCalled();
-    } finally {
-      peek.mockRestore();
-    }
+    vi.mocked(getTelemetryNoticeShown).mockClear();
+    await showTelemetryNoticeOnce();
+    expect(getTelemetryNoticeShown).not.toHaveBeenCalled();
   });
 });

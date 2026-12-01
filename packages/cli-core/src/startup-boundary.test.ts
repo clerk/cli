@@ -10,7 +10,7 @@
  * subprocess never takes.
  */
 
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {

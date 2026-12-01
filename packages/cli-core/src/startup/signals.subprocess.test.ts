@@ -8,10 +8,10 @@
  * that suppresses re-raising explicitly cleared from the child's environment.
  */
 
-import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { describe, expect, test } from "vitest";
 
 const SIGNALS_MODULE = `${import.meta.dirname}/signals.ts`;
 const RUNTIME_MODULE = `${import.meta.dirname}/../lib/runtime.ts`;

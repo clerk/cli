@@ -1,4 +1,4 @@
-import { test, expect, afterEach, describe } from "bun:test";
+import { afterEach, describe, expect, test } from "vitest";
 
 import { getMode, setMode, _resetMode, resolveMode, isHuman, isAgent } from "./mode.ts";
 

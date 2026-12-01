@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { DEFAULT_PROFILES } from "./environment.ts";
 
 describe("DEFAULT_PROFILES", () => {
