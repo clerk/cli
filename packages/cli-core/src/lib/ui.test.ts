@@ -659,26 +659,24 @@ describe("Output", () => {
       }),
     );
 
-    it.effect(
-      "stops as Canceled, not Failed, when interrupted, as clack's SIGINT handler does",
-      () =>
-        Effect.gen(function* () {
-          yield* captureLog;
-          const ui = yield* captureUi;
-          const exit = yield* runExit(
-            "human",
-            Effect.gen(function* () {
-              const fiber = yield* Effect.forkChild(spin(Effect.never));
-              yield* Effect.yieldNow;
-              yield* Fiber.interrupt(fiber);
-            }),
-          );
+    it.effect("stops as Canceled, not Failed, when interrupted", () =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        const ui = yield* captureUi;
+        const exit = yield* runExit(
+          "human",
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(spin(Effect.never));
+            yield* Effect.yieldNow;
+            yield* Fiber.interrupt(fiber);
+          }),
+        );
 
-          expect(Exit.isSuccess(exit)).toBe(true);
-          expect(ui.out).toMatch(/■\S*\s+Canceled\n/);
-          expect(ui.out).not.toContain("◇");
-          expect(ui.out).not.toContain("Failed");
-        }),
+        expect(Exit.isSuccess(exit)).toBe(true);
+        expect(ui.out).toMatch(/■\S*\s+Canceled\n/);
+        expect(ui.out).not.toContain("◇");
+        expect(ui.out).not.toContain("Failed");
+      }),
     );
 
     it.effect("stops with the message, not Failed or Canceled, when the user aborts", () =>

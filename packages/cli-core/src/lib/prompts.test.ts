@@ -1,6 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Cause, Context, Effect, Exit, FileSystem, Layer, Option } from "effect";
-import { ChildProcessSpawner } from "effect/process";
+import { Cause, Context, Effect, Exit, Layer, Option } from "effect";
 import { UserAbortError as StartupUserAbortError } from "../startup/errors.ts";
 import {
   InitError,
@@ -9,11 +8,12 @@ import {
   UsageError,
   UserAbortError,
 } from "./errors.ts";
-import { Log } from "./log.ts";
 import { captureLog, forceMode, runCommand } from "../test/lib/effect.ts";
 import { fakePlatform } from "../test/lib/platform.ts";
+import { unusedEditorPlatform } from "../test/lib/terminal.ts";
 import {
   answeredByYes,
+  filterChoices,
   type ConfirmOptions,
   type EditorOptions,
   type MultiselectOptions,
@@ -39,15 +39,6 @@ const terminal = (overrides: Partial<PromptTerminal>): PromptTerminal => ({
 });
 
 // Only the editor uses the platform; these tests never open it.
-const unusedEditorPlatform = Layer.mergeAll(
-  Log.layer,
-  Layer.succeed(FileSystem.FileSystem, FileSystem.makeNoop({})),
-  Layer.succeed(
-    ChildProcessSpawner.ChildProcessSpawner,
-    ChildProcessSpawner.make(() => Effect.die("unexpected spawn")),
-  ),
-);
-
 const layerFor = (overrides: Partial<PromptTerminal>) =>
   Prompts.layerFrom(terminal(overrides)).pipe(Layer.provide(unusedEditorPlatform));
 
@@ -866,4 +857,18 @@ describe("a flag's value checked by the prompt's validate", () => {
         );
       }),
   );
+});
+
+describe("filterChoices", () => {
+  const CHOICES = [{ name: "Next.js" }, { name: "Nuxt" }, { name: "Astro" }];
+
+  it.each([
+    { term: undefined, names: ["Next.js", "Nuxt", "Astro"] },
+    { term: "", names: ["Next.js", "Nuxt", "Astro"] },
+    { term: "nu", names: ["Nuxt"] },
+    { term: "N", names: ["Next.js", "Nuxt"] },
+    { term: "zz", names: [] },
+  ])("keeps the choices whose name contains $term, ignoring case", ({ term, names }) => {
+    expect(filterChoices(CHOICES, term).map((choice) => choice.name)).toStrictEqual(names);
+  });
 });

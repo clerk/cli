@@ -1,0 +1,30 @@
+DESCRIPTION
+  Manage the Clerk remote MCP server connection for AI editors and CLIs
+
+USAGE
+  clerk mcp <subcommand> [flags]
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+SUBCOMMANDS
+  install      Register the Clerk remote MCP server in supported clients
+  list         List Clerk MCP entries registered across detected clients
+  uninstall    Remove the Clerk MCP entry from supported clients
+
+EXAMPLES
+  # Install into all detected MCP clients
+  clerk mcp install
+
+  # Install into Claude Code only
+  clerk mcp install --client claude
+
+  # Show registered Clerk entries
+  clerk mcp list
+
+  # Remove the Clerk entry from all clients
+  clerk mcp uninstall

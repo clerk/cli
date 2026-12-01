@@ -9,7 +9,8 @@
 import { describe, expect, it } from "@effect/vitest";
 import { join } from "node:path";
 import { Cause, Effect, Exit, Fiber, FileSystem, PlatformError } from "effect";
-import { createProgram } from "../../cli-program.ts";
+import { Argument, Command, Completions } from "effect/cli";
+import { rootCommand } from "../../cli-program.ts";
 import { UserAbortError } from "../../lib/errors.ts";
 import { EMAIL_MARKER, REDACTED } from "../../lib/redact.ts";
 import { FEEDBACK_DAILY_LIMIT, GITHUB_ISSUES_URL } from "../../startup/constants.ts";
@@ -38,7 +39,6 @@ import {
   FEEDBACK_EVENT,
   feedbackProgram,
   resolveCommand,
-  type CommandTree,
   type FeedbackOptions,
   type FeedbackResult,
 } from "./feedback.ts";
@@ -48,7 +48,8 @@ const CONFIG_PATH = `${CONFIG_DIR}/config.json`;
 const SENDS_PATH = `${CONFIG_DIR}/cache/feedback-sends.json`;
 const CAPTURE_URL = "https://capture.invalid/v1/event";
 const MACHINE_UUID = "00000000-0000-4000-8000-000000000000";
-const program = createProgram();
+const program = Completions.fromCommand(rootCommand);
+const noop = () => Effect.void;
 
 const COMPLETE: FeedbackOptions = {
   goal: "pull the dev keys",
@@ -200,25 +201,31 @@ const configUnreadable =
 describe("resolveCommand", () => {
   // The result must be a name usage events record (`commandPathOf` in
   // telemetry.ts): the command whose action ran. Verified against the real
-  // tree: `deploy` and `open` are the only groups with a default child;
-  // `impersonate` is the only group with its own argument; `users` runs a
-  // menu when bare.
+  // tree: `open`, `security` and `logs` keep a default child (the group
+  // carries its flags and arguments); `impersonate` is a group with its own
+  // argument; `users` runs a menu when bare.
   it.each([
     ["users list", "users list"],
     ["clerk users list", "users list"],
     ["  clerk   users   list  ", "users list"],
     ["feedback", "feedback"],
     // A group with a default child is recorded as that child.
-    ["deploy", "deploy run"],
-    ["clerk deploy", "deploy run"],
-    ["deploy run", "deploy run"],
+    ["security", "security audit"],
+    ["clerk security", "security audit"],
+    ["security audit", "security audit"],
     ["open", "open dashboard"],
     // A word that is not a subcommand is the default child's argument.
     ["open users", "open dashboard"],
-    // ...but only when the default child takes an argument. `deploy run` takes
-    // none, so `clerk deploy statsu` fails in Commander and no usage event
-    // carries it; a typo there must not be recorded as a real `deploy run`.
-    ["deploy statsu", null],
+    // ...but only when the default child takes an argument. `security audit`
+    // takes none, so `clerk security audt` fails to parse and no usage event
+    // carries it; a typo there must not be recorded as a real `security audit`.
+    ["security audt", null],
+    // `deploy` runs the deploy wizard itself, recorded as `deploy run`, which is no longer a command.
+    ["deploy", "deploy run"],
+    ["deploy run", null],
+    // Aliases resolve to the canonical name.
+    ["imp", "impersonate"],
+    ["auth signin", "auth login"],
     // A group with its own argument is recorded as itself.
     ["impersonate user_123", "impersonate"],
     // A group that runs a menu when bare is a real command name.
@@ -274,71 +281,56 @@ describe("resolveCommand", () => {
   );
 
   it("an alias resolves to the canonical name", () => {
-    const leaf: CommandTree = {
-      name: () => "list",
-      aliases: () => ["ls"],
-      commands: [],
-      parent: null,
-    };
-    const group: CommandTree = {
-      name: () => "users",
-      aliases: () => [],
-      commands: [leaf],
-      parent: null,
-    };
-    const root: CommandTree = {
-      name: () => "clerk",
-      aliases: () => [],
-      commands: [group],
-      parent: null,
-    };
-    expect(resolveCommand(root, "users ls").path).toBe("users list");
+    const root = Command.make("clerk").pipe(
+      Command.withSubcommands([
+        Command.make("users").pipe(
+          Command.withSubcommands([
+            Command.make("list", {}, noop).pipe(Command.withAlias("ls")),
+            Command.make("open", {}, noop),
+          ]),
+        ),
+      ]),
+    );
+    const tree = Completions.fromCommand(root);
+    expect(resolveCommand(tree, "users ls").path).toBe("users list");
+    // ...and a bare group lists each subcommand once, under its own name.
+    expect(resolveCommand(tree, "users")).toEqual({
+      path: null,
+      reason: "bare_group",
+      group: "users",
+      subcommands: ["users list", "users open"],
+    });
   });
 
-  // Commander dispatches a group's default child before it considers the
-  // group's own action or arguments (`_parseCommand`), so a group with all
-  // three is recorded as its default child. No group in the real tree has
-  // all three, hence a small tree built for the test.
-  describe("a group with its own action, its own argument and a default child", () => {
-    const node = (
-      name: string,
-      extra: Partial<CommandTree> & { commands?: CommandTree[] } = {},
-    ): CommandTree => ({
-      name: () => name,
-      aliases: () => [],
-      commands: [],
-      parent: null,
-      ...extra,
-    });
-    const withArgument = node("takes", { registeredArguments: [{}] });
-    const withoutArgument = node("plain");
-    const root = node("clerk", {
-      commands: [
-        node("grp", {
-          commands: [withArgument],
-          registeredArguments: [{}],
-          _actionHandler: () => {},
-          _defaultCommandName: "takes",
-        }),
-        node("strict", {
-          commands: [withoutArgument],
-          registeredArguments: [{}],
-          _actionHandler: () => {},
-          _defaultCommandName: "plain",
-        }),
-      ],
-    });
+  // effect/cli has no default subcommand: a group that had one carries its
+  // default child's flags, arguments and handler (which records the child's
+  // path), so the default child is the one shaped exactly like the group. The
+  // parser dispatches a subcommand name first, then the group's own argument.
+  describe("a group shaped like one of its children", () => {
+    const word = Argument.String("word").pipe(Argument.optional);
+    const root = Command.make("clerk").pipe(
+      Command.withSubcommands([
+        Command.make("grp", { word }, noop).pipe(
+          Command.withSubcommands([Command.make("takes", { word }, noop)]),
+        ),
+        Command.make("strict", {}, noop).pipe(
+          Command.withSubcommands([Command.make("plain", {}, noop)]),
+        ),
+      ]),
+    );
+    const tree = Completions.fromCommand(root);
 
     it.each([
-      // Bare: the default child runs, not the group's action.
+      // Bare: recorded as the default child.
       ["grp", "grp takes"],
       // An unknown word goes to the default child, which takes an argument.
       ["grp foo", "grp takes"],
-      ["strict", "strict plain"],
-      // The default child takes no argument, so Commander rejects the extra word.
+      // A group and child with no flags or arguments look like a bare group
+      // (the tree does not record handlers), so neither is a usage event name.
+      ["strict", null],
       ["strict foo", null],
     ])("%j → %j", (input, expected) => {
-      expect(resolveCommand(root, input).path).toBe(expected);
+      expect(resolveCommand(tree, input).path).toBe(expected);
     });
   });
 });

@@ -1,0 +1,38 @@
+DESCRIPTION
+  Migrate users into Clerk from another auth platform or another Clerk instance
+
+USAGE
+  clerk migrate <subcommand> [flags]
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+SUBCOMMANDS
+  import     Import users from an exported JSON or CSV file
+  export     Export users from an auth platform, ready for `clerk migrate import`
+  undo       Delete the users an import run created
+  runs       List migration runs, or show one
+  sources    List the sources an import can read, or show one in full
+
+EXAMPLES
+  # Export users from Supabase into a new run
+  clerk migrate export supabase
+
+  # Check an export against the instance, and write nothing
+  clerk migrate import 20260929-141502-a1b2 --dry-run
+
+  # Import it. Run it again to continue after a failure
+  clerk migrate import 20260929-141502-a1b2 --yes
+
+  # List every migration run
+  clerk migrate runs
+
+  # Delete the users an import created
+  clerk migrate undo 20260929-141502-a1b2
+
+  # What each source brings across
+  clerk migrate sources

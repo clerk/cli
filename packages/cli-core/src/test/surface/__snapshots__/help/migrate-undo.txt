@@ -1,0 +1,32 @@
+DESCRIPTION
+  Delete the users an import run created
+
+USAGE
+  clerk migrate undo [flags] <run-id>
+
+ARGUMENTS
+  run-id string    The import run to undo (see `clerk migrate runs`)
+
+FLAGS
+  --dry-run              Show what would be deleted, and delete nothing
+  --yes, -y              Delete without prompting
+  --include-signed-in    With --yes, also delete users who signed in since the import
+  --json                 Output as JSON; never prompts, so pair it with --yes to delete
+  --secret-key string    Backend API secret key to use
+  --app string           Application ID to target (works from any directory)
+  --instance string      Instance to target (dev, prod, or a full instance ID)
+  --runs-dir string      Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Preview what would be deleted
+  clerk migrate undo 20260929-141502-a1b2 --dry-run
+
+  # Delete without prompting
+  clerk migrate undo 20260929-141502-a1b2 --yes

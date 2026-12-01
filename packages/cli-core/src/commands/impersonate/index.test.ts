@@ -1,24 +1,34 @@
 import { test, expect, describe } from "vitest";
-import { createProgram } from "../../cli-program.ts";
+import { Completions } from "effect/cli";
+import { rootCommand } from "../../cli-program.ts";
+
+const tree = Completions.fromCommand(rootCommand);
+const find = (name: string) => tree.subcommands.find((c) => c.name === name);
 
 describe("impersonate command wiring", () => {
-  test("registers `impersonate` with `imp` alias and an optional `[user]` argument", () => {
-    const program = createProgram();
-    const impersonateCommand = program.commands.find((c) => c.name() === "impersonate");
+  test("registers `impersonate` with an `imp` alias and an optional `user` argument", () => {
+    const impersonate = find("impersonate");
 
-    expect(impersonateCommand).toBeDefined();
-    expect(impersonateCommand?.aliases()).toContain("imp");
-    expect(impersonateCommand?.registeredArguments[0]?.name()).toBe("user");
-    expect(impersonateCommand?.registeredArguments[0]?.required).toBe(false);
+    expect(impersonate).toBeDefined();
+    // An alias is listed as a copy of the command under its own name.
+    expect(find("imp")?.arguments).toBe(impersonate?.arguments);
+    expect(impersonate?.arguments).toEqual([
+      expect.objectContaining({ name: "user", required: false, variadic: false }),
+    ]);
   });
 
-  test("registers a required `revoke <actorTokenId>` subcommand", () => {
-    const program = createProgram();
-    const impersonateCommand = program.commands.find((c) => c.name() === "impersonate");
-    const revokeCommand = impersonateCommand?.commands.find((c) => c.name() === "revoke");
+  test("registers a `revoke <actorTokenId>` subcommand that requires the token", () => {
+    const revoke = find("impersonate")?.subcommands.find((c) => c.name === "revoke");
 
-    expect(revokeCommand).toBeDefined();
-    expect(revokeCommand?.registeredArguments[0]?.name()).toBe("actorTokenId");
-    expect(revokeCommand?.registeredArguments[0]?.required).toBe(true);
+    expect(revoke?.arguments).toEqual([
+      expect.objectContaining({ name: "actorTokenId", required: true }),
+    ]);
+    // The targeting flags are shared from the group, not redeclared.
+    expect(revoke?.flags.map((f) => f.name).toSorted()).toEqual([
+      "app",
+      "instance",
+      "secret-key",
+      "user",
+    ]);
   });
 });

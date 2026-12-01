@@ -1,0 +1,30 @@
+DESCRIPTION
+  Revoke an actor token, or its impersonation session if already accepted
+
+USAGE
+  clerk impersonate revoke [flags] <actorTokenId>
+
+ARGUMENTS
+  actorTokenId string    Actor token ID to revoke
+
+FLAGS
+  --user string    Impersonated user's ID (user_...) — required to end the session once the token was accepted
+
+INHERITED FLAGS
+  --secret-key string    Backend API secret key to use
+  --app string           Application ID to target (works from any directory)
+  --instance string      Instance to target (dev, prod, or a full instance ID)
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Revoke a pending actor token
+  clerk imp revoke act_29w9...
+
+  # Also end the live impersonation session if the token was already accepted
+  clerk imp revoke act_29w9... --user user_2x9k

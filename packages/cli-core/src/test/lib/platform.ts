@@ -14,6 +14,7 @@ import {
   Layer,
   Option,
   PlatformError,
+  Redacted,
   type Scope,
   Result,
   Sink,
@@ -513,7 +514,7 @@ const fileInfo = (type: FileSystem.File.Type, mode: number, size = 0): FileSyste
   mtime: Option.none(),
   atime: Option.none(),
   birthtime: Option.none(),
-  dev: 0,
+  dev: 0n,
   ino: Option.none(),
   mode,
   nlink: Option.none(),
@@ -798,6 +799,10 @@ function pipedStdin(command: ChildProcess.Command): Effect.Effect<string | undef
   return Stream.mkString(Stream.decodeText(stream)).pipe(Effect.orDie);
 }
 
+/** A command word or env value as the process would see it, with a `Redacted` revealed. */
+const unwrap = (value: string | Redacted.Redacted<string>) =>
+  Redacted.isRedacted(value) ? Redacted.value(value) : value;
+
 function scriptedSpawner(
   spawned: SpawnedCommand[],
   killed: SpawnedCommand[],
@@ -812,10 +817,14 @@ function scriptedSpawner(
       const { cwd, env } = command.options;
       const call: SpawnedCommand = {
         command: command.command,
-        args: command.args,
+        args: command.args.map(unwrap),
         ...(cwd && { cwd }),
         ...(stdin !== undefined && { stdin }),
-        ...(env && { env }),
+        ...(env && {
+          env: Object.fromEntries(
+            Object.entries(env).map(([k, v]) => [k, v === undefined ? v : unwrap(v)]),
+          ),
+        }),
       };
       spawned.push(call);
       const scripted = script?.(call);

@@ -1,0 +1,22 @@
+DESCRIPTION
+  Log in to your Clerk account
+
+USAGE
+  clerk auth login [flags]
+
+FLAGS
+  --yes, -y    Proceed with OAuth without prompting when already logged in
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Log in via browser (OAuth)
+  clerk auth login
+
+  # Re-authenticate via OAuth without confirmation when already signed in
+  clerk auth login -y

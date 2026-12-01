@@ -2,14 +2,7 @@ import { test, expect, describe } from "vitest";
 import { Effect, Exit } from "effect";
 import { UsageError } from "../../lib/errors.ts";
 import { failureOf } from "../../test/lib/platform.ts";
-import {
-  collectChoice,
-  GROUP_TYPE_CHOICES,
-  groupedCount,
-  moreEventsNote,
-  resolveListView,
-  type GroupedOptions,
-} from "./grouped.ts";
+import { groupedCount, moreEventsNote, resolveListView, type GroupedOptions } from "./grouped.ts";
 import type { LogGroup, LogListItem } from "./shared.ts";
 
 function group(overrides: Partial<LogGroup> = {}): LogGroup {
@@ -70,20 +63,6 @@ describe("resolveListView", () => {
     const error = failureOf(exit);
     expect(error).toBeInstanceOf(UsageError);
     expect(error?.message).toContain(message);
-  });
-});
-
-describe("collectChoice", () => {
-  const parse = collectChoice("--group-type", GROUP_TYPE_CHOICES);
-
-  test("collects repeated values", () => {
-    expect(parse("sign_up", parse("sign_in"))).toEqual(["sign_in", "sign_up"]);
-  });
-
-  test("rejects a value outside the choices as a usage error", () => {
-    expect(() => parse("sign_out")).toThrow(
-      'Invalid --group-type value "sign_out". Use sign_in or sign_up.',
-    );
   });
 });
 

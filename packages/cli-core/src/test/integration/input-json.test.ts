@@ -31,9 +31,9 @@ beforeEach(async () => {
   });
 });
 
-test("init --input-json passes options through Commander pipeline", async () => {
+test("init --input-json passes options through the parser", async () => {
   // {"yes":true} expands to --yes; init still fails (no framework in test cwd) but
-  // the "unknown option" path would surface a different stderr if Commander rejected
+  // the "unknown option" path would surface a different stderr if the parser rejected
   // the expanded flag, so this proves expansion + acceptance.
   const result = await clerk.raw("init", "--input-json", '{"yes":true}');
   expect(result.stderr).not.toContain("unknown option");
@@ -97,8 +97,8 @@ test("rejects missing value after --input-json", async () => {
   expect(result.exitCode).not.toBe(0);
 });
 
-test("rejects unknown options via Commander", async () => {
-  // Commander's own unknown-option error
+test("rejects unknown options via the parser", async () => {
+  // The parser's own unknown-option error.
   const result = await clerk.raw("init", "--input-json", '{"totallyFakeOption":"yes"}');
   expect(result.exitCode).not.toBe(0);
 });
@@ -142,7 +142,7 @@ test("camelCase keys are converted to kebab-case flags", async () => {
   expect(stderr).toContain("[dry-run]");
 });
 
-test("Commander rejects invalid choice values from --input-json", async () => {
+test("the parser rejects invalid choice values from --input-json", async () => {
   // --framework only accepts known framework names
   const result = await clerk.raw(
     "--mode",
@@ -205,7 +205,7 @@ test("--input-json before nested subcommand errors on non-root flags", async () 
   // the root program. Non-root flags like --json are unknown at the root level.
   const result = await clerk.raw("--input-json", '{"json":true}', "apps", "list");
   expect(result.exitCode).not.toBe(0);
-  expect(result.stderr).toContain("unknown option");
+  expect(result.stderr).toContain("Unrecognized flag: --json");
 });
 
 test("--input-json after nested subcommand targets that subcommand", async () => {
@@ -218,7 +218,7 @@ test("--input-json after nested subcommand targets that subcommand", async () =>
 
 test("noSkills negated boolean via --input-json", async () => {
   // noSkills:true → --no-skills. Init will exit non-zero (no framework in test cwd)
-  // but Commander would surface "unknown option" before the action runs if the
+  // but the parser would surface "unknown option" before the action runs if the
   // negated flag wasn't accepted.
   const result = await clerk.raw("init", "--input-json", '{"yes":true,"noSkills":true}');
   expect(result.stderr).not.toContain("unknown option");

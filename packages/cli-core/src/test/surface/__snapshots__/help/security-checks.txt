@@ -1,0 +1,22 @@
+DESCRIPTION
+  List the recommendations the audit checks, without contacting Clerk
+
+USAGE
+  clerk security checks [flags]
+
+FLAGS
+  --json    Output the catalog as JSON
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # List recommendation ids by severity
+  clerk security checks
+
+  # Emit the catalog as JSON
+  clerk security checks --json

@@ -1,0 +1,40 @@
+DESCRIPTION
+  Deploy a Clerk application to production.
+
+Running `clerk deploy` with no subcommand starts an interactive setup that
+creates the production instance, prints the DNS records you must add, collects
+production OAuth credentials, and verifies the domain. It needs a terminal;
+re-run it at any time to resume where you left off.
+
+When run by an agent (or without a TTY), it never prompts. It prints a JSON
+status report with the current state and a `nextAction` field saying what to
+do next, and creates the production instance only when `--domain` is passed.
+`clerk deploy status` prints the same report; add `--wait` to keep checking
+until DNS, SSL, and email DNS are verified.
+
+USAGE
+  clerk deploy <subcommand> [flags]
+
+FLAGS
+  --domain string    Production domain you own (skips the prompt; in agent mode, creates the production instance)
+  --yes              Skip the confirmations before the production instance is created
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+SUBCOMMANDS
+  status    Show production deploy status (read-only)
+
+EXAMPLES
+  # Interactive production setup
+  clerk deploy
+
+  # Use this domain without prompting
+  clerk deploy --domain example.com
+
+  # Verify DNS, SSL, email DNS, and OAuth
+  clerk deploy status --wait

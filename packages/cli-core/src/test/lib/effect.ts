@@ -46,7 +46,6 @@ import {
   telemetryResultForSoftExit,
 } from "../../startup/telemetry.ts";
 import { getUiOutput, setUiOutput } from "../../startup/ui.ts";
-import { fakeTelemetryCommand } from "./stubs.ts";
 
 /** What `log.*` wrote while {@link captureLog} was active. */
 export interface CapturedOutput {
@@ -107,7 +106,7 @@ class BufferedStream extends Writable {
   }
 }
 
-/** What the clack-backed `ui.*` helpers wrote while {@link captureUi} was active. */
+/** What the frame, spinner and `ui.*` helpers wrote while {@link captureUi} was active. */
 export interface CapturedUi {
   readonly stream: Writable;
   readonly out: string;
@@ -267,8 +266,8 @@ const telemetryResultOf = (ending: TelemetryEnding | undefined): TelemetryResult
 };
 
 /**
- * Opens a telemetry context for `command` (a space separated path, see
- * `fakeTelemetryCommand`) and captures the event finalizing it posts: yield the
+ * Opens a telemetry context for `command` (a space separated path below the
+ * root, `"deploy status"`) and captures the event finalizing it posts: yield the
  * command's program, then `payload(ending)`.
  *
  * Models the two `runProgram` branches that send an event: a failure is
@@ -313,7 +312,7 @@ export const captureTelemetry = (
     });
     // Past the grace run, which sends nothing.
     yield* Effect.promise(() => markTelemetryNoticeShown());
-    startCommandTelemetry(fakeTelemetryCommand(command));
+    startCommandTelemetry(command, []);
 
     return {
       payload: (ending?: TelemetryEnding) =>

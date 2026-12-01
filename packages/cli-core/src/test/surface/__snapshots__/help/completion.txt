@@ -1,0 +1,48 @@
+DESCRIPTION
+  Generate shell autocompletion script
+
+USAGE
+  clerk completion [flags] <shell>
+
+ARGUMENTS
+  shell choice    Shell type (bash, zsh, fish, powershell)
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Output bash completion script
+  clerk completion bash
+
+  # Output zsh completion script
+  clerk completion zsh
+
+  # Output fish completion script
+  clerk completion fish
+
+  # Output PowerShell completion script
+  clerk completion powershell
+
+Tutorial — enable completions for your shell:
+
+  Bash:
+    $ eval "$(clerk completion bash)"                          # Current session only
+    $ clerk completion bash > /etc/bash_completion.d/clerk     # Permanent (Linux)
+    $ echo 'eval "$(clerk completion bash)"' >> ~/.bashrc      # Permanent (append)
+
+  Zsh:
+    $ eval "$(clerk completion zsh)"                           # Current session only
+    $ mkdir -p ~/.zfunc && clerk completion zsh > ~/.zfunc/_clerk  # Permanent
+    # Then add to ~/.zshrc: fpath=(~/.zfunc $fpath); autoload -Uz compinit && compinit
+
+  Fish:
+    $ mkdir -p ~/.config/fish/completions
+    $ clerk completion fish > ~/.config/fish/completions/clerk.fish  # Auto-discovered
+
+  PowerShell:
+    $ clerk completion powershell | Out-String | Invoke-Expression  # Current session
+    $ clerk completion powershell >> $PROFILE                       # Permanent

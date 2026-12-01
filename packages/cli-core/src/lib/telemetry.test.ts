@@ -8,7 +8,6 @@ import {
   preserveExitCode,
 } from "../test/lib/effect.ts";
 import { fakePlatform } from "../test/lib/platform.ts";
-import { fakeTelemetryCommand } from "../test/lib/stubs.ts";
 import { CURRENT_VERSION } from "../startup/version.ts";
 import { ERROR_CODE, EXIT_CODE } from "../startup/errors.ts";
 import { McpError } from "./errors.ts";
@@ -72,7 +71,7 @@ describe("Telemetry.softFail", () => {
   it.effect("records the error's code and exits non-zero without failing the program", () =>
     Effect.gen(function* () {
       yield* preserveExitCode;
-      startCommandTelemetry(fakeTelemetryCommand("mcp install"));
+      startCommandTelemetry("mcp install", []);
       const error = new McpError({
         message: "broken config",
         code: ERROR_CODE.MCP_CLIENT_CONFIG_INVALID,
@@ -110,7 +109,7 @@ describe("Telemetry.setPauseStep", () => {
 describe("Telemetry.declareSoftExitOutcome", () => {
   it.effect("records a nonzero exit as the declared outcome", () =>
     Effect.gen(function* () {
-      startCommandTelemetry(fakeTelemetryCommand("deploy status"));
+      startCommandTelemetry("deploy status", []);
       const platform = fakePlatform({ env: { CLERK_CONFIG_DIR: CONFIG_DIR } });
 
       yield* runCommand(

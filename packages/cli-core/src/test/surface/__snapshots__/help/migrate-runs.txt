@@ -1,0 +1,29 @@
+DESCRIPTION
+  List migration runs, or show one
+
+USAGE
+  clerk migrate runs [flags] [<run-id>]
+
+ARGUMENTS
+  run-id string    A run to show in full (optional)
+
+FLAGS
+  --json               Output as JSON
+  --runs-dir string    Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # List every run, newest first
+  clerk migrate runs
+
+  # Show one run: counts, errors, and the users that did not make it
+  clerk migrate runs 20260929-141502-a1b2
+
+  # Machine-readable listing
+  clerk migrate runs --json

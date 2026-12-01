@@ -67,7 +67,7 @@ describe("agent mode through the real program", () => {
     expect(error.examples?.length).toBeGreaterThan(0);
   });
 
-  test("an invalid --outcome is exit 2 with the JSON envelope, not Commander's plain text", async () => {
+  test("an invalid --outcome is exit 2 with the JSON envelope, not the parser's plain text", async () => {
     const result = await clerk.raw("--mode", "agent", "feedback", ...COMPLETE, "--outcome", "nope");
     expect(result.exitCode).toBe(2);
     expect(parseJsonError(result.stderr).code).toBe("usage_error");
@@ -95,8 +95,9 @@ describe("agent mode through the real program", () => {
 
   test.each([
     [
+      // A value that starts with `-` is attached with `=`; as the next word it would parse as a flag.
       "as flags",
-      (attempted: string, issue: string) => ["--attempted", attempted, "--issue", issue],
+      (attempted: string, issue: string) => [`--attempted=${attempted}`, `--issue=${issue}`],
     ],
     [
       "through --input-json",
@@ -157,7 +158,7 @@ describe("agent mode through the real program", () => {
     expect(http.requests).toHaveLength(0);
   });
 
-  test("--command lands as the usage-event spelling: leading clerk dropped, default child, trailing arguments dropped", async () => {
+  test("--command lands as the usage-event spelling: leading clerk dropped, trailing arguments dropped", async () => {
     await readyToSend();
     await clerk("--mode", "agent", "feedback", ...COMPLETE, "--command", "clerk users list");
     await clerk("--mode", "agent", "feedback", ...COMPLETE, "--command", "apps list");
@@ -292,7 +293,7 @@ describe("human mode", () => {
   });
 
   test("an invalid --outcome is exit 2 with plain text", async () => {
-    const result = await clerk.raw("feedback", ...COMPLETE, "--outcome", "nope");
+    const result = await clerk.raw("feedback", ...COMPLETE.slice(0, -2), "--outcome", "nope");
     expect(result.exitCode).toBe(2);
     expect(result.stderr).toContain('Invalid --outcome "nope"');
     expect(result.stderr).not.toContain('"code"');
@@ -330,12 +331,11 @@ describe("first run", () => {
 
 describe("help", () => {
   test("`clerk feedback --help` names the three triggers and the rules", async () => {
-    // Under the harness Commander's help signal is an error `runProgram`
-    // catches (production exits 0 inside Commander), so only stdout is checked.
+    // Only stdout is checked: help is printed before any command runs.
     const result = await clerk.raw("feedback", "--help");
     // The help is word-wrapped at 80 columns; compare on one line.
     const help = result.stdout.replace(/\s+/g, " ");
-    expect(help).toContain("Usage: clerk feedback [options]");
+    expect(help).toContain("USAGE clerk feedback [flags]");
     expect(help).toContain("exited 0 but did something other than what you expected");
     expect(help).toContain("confusing or wrong");
     expect(help).toContain("capability you needed is missing");

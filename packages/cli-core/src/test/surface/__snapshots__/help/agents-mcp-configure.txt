@@ -1,0 +1,35 @@
+DESCRIPTION
+  Register an MCP server URL as an OAuth resource so Clerk issues tokens for it; the first server on an instance also turns on the audience claim and client ID metadata documents
+
+USAGE
+  clerk agents mcp configure [flags] <url>
+
+ARGUMENTS
+  url string    Public https URL of the MCP server, e.g. https://mcp.example.com/mcp
+
+FLAGS
+  --app string         Application ID to target (works from any directory)
+  --instance string    Instance to target (dev, prod, or a full instance ID)
+  --json               Output the result as JSON
+  --dry-run            Show what would change without writing anything
+  --yes                Skip confirmation prompts
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Register an MCP server on the linked development instance
+  clerk agents mcp configure https://mcp.example.com/mcp
+
+  # Show what registering it on production would change
+  clerk agents mcp configure https://mcp.example.com/mcp --instance prod --dry-run
+
+  # Register it on production
+  clerk agents mcp configure https://mcp.example.com/mcp --instance prod
+
+  # Target an application directly and emit JSON
+  clerk agents mcp configure https://mcp.example.com/mcp --app app_123 --json

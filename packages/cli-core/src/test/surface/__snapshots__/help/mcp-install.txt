@@ -1,0 +1,28 @@
+DESCRIPTION
+  Register the Clerk remote MCP server in supported clients
+
+USAGE
+  clerk mcp install [flags]
+
+FLAGS
+  --client string    MCP client to target (repeatable; claude, cursor, vscode, windsurf, gemini, codex, opencode, openclaw, warp, hermes, fx, copilot). Default: all detected.
+  --name string      Entry name in the client config (default: "clerk")
+  --all              Install into every detected client without prompting
+  --json             Output as JSON
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Pick clients interactively (or all in agent mode)
+  clerk mcp install
+
+  # Install into every detected client
+  clerk mcp install --all
+
+  # Install into specific clients
+  clerk mcp install --client claude --client vscode

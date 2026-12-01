@@ -1,0 +1,47 @@
+DESCRIPTION
+  Import users from an exported JSON or CSV file
+
+USAGE
+  clerk migrate import [flags] [<file|export-run-id>]
+
+ARGUMENTS
+  file|export-run-id string The export file, or the ID of the export run that wrote it (optional)
+
+FLAGS
+  --source string                     Where the file came from: a built-in source, or a source you wrote (https://clerk.com/docs/guides/development/migrating/custom-source). Not needed for a file from `clerk migrate export`, though a source you wrote replaces its own
+  --dry-run                           Check the file against the instance, report, and write nothing
+  --allow-partial                     Import the users that pass the checks, and skip the rest
+  --new-run                           Start a new run instead of continuing an earlier one of this file
+  --require-password                  Import only users that have a password
+  --skip-legal-checks                 Import users with no legal acceptance on record into an instance that requires it
+  --reserve-unverified                Create emails and phones the auth platform never verified as reserved (usable for sign-in, locked to the user) instead of unverified
+  --firebase-signer-key string        Firebase base64 signer key (overrides the export file), or CLERK_FIREBASE_SIGNER_KEY (does not)
+  --firebase-salt-separator string    Firebase base64 salt separator, or CLERK_FIREBASE_SALT_SEPARATOR
+  --firebase-rounds integer           Firebase scrypt rounds, or CLERK_FIREBASE_ROUNDS
+  --firebase-mem-cost integer         Firebase scrypt memory cost, or CLERK_FIREBASE_MEM_COST
+  --yes, -y                           Import without prompting
+  --json                              Output as JSON; never prompts, so pair it with --yes to import
+  --secret-key string                 Backend API secret key to use
+  --app string                        Application ID to target (works from any directory)
+  --instance string                   Instance to target (dev, prod, or a full instance ID)
+  --runs-dir string                   Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Check what an export run wrote, and write nothing
+  clerk migrate import 20260929-141502-a1b2 --dry-run
+
+  # Import a file. Run it again to continue after a failure
+  clerk migrate import users.json --source supabase --yes
+
+  # Import a Clerk Dashboard export, skipping users that would be rejected
+  clerk migrate import users.json --source clerk --allow-partial --yes
+
+  # Import with a source you wrote
+  clerk migrate import users.json --source ./my-source.ts --yes

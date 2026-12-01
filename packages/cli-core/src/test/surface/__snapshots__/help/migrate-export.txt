@@ -1,0 +1,35 @@
+DESCRIPTION
+  Export users from an auth platform, ready for `clerk migrate import`
+
+USAGE
+  clerk migrate export <subcommand> [flags]
+
+FLAGS
+  --runs-dir string    Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)
+  --json               Print the result as JSON; never prompts
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+SUBCOMMANDS
+  clerk         Export users from a Clerk instance
+  auth0         Export users from an Auth0 tenant
+  firebase      Export users from a Firebase project
+  workos        Export users from a WorkOS tenant
+  supabase      Export users from a Supabase Postgres database
+  authjs        Export users from an Auth.js database
+  betterauth    Export users from a Better Auth database
+
+EXAMPLES
+  # Pick a platform interactively
+  clerk migrate export
+
+  # Export from a Clerk instance into a new run
+  clerk migrate export clerk
+
+  # Export from an Auth0 tenant; asks for the secret, masked
+  clerk migrate export auth0 --domain my-tenant.us.auth0.com --client-id …

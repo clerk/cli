@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { beforeEach, vi } from "vitest";
-import { createProgram, runProgram } from "../../../cli-program.ts";
+import { runProgram } from "../../../cli-program.ts";
 import { _setPlatformOverride, type PlatformServices } from "../../../lib/runtime.ts";
 import { _resetInterruptState } from "../../../startup/signals.ts";
 import { _resetMode } from "../../../startup/mode.ts";
@@ -304,9 +304,6 @@ const exitWith = (code: number): never => {
 };
 
 async function execCLI(...args: string[]): Promise<CLIResult> {
-  const program = createProgram();
-  program.exitOverride();
-
   if (!output) {
     throw new Error("clerk() called outside a test that uses useIntegrationTestHarness()");
   }
@@ -318,17 +315,11 @@ async function execCLI(...args: string[]): Promise<CLIResult> {
   _resetInterruptState();
 
   let exitCode = 0;
-
   try {
-    await runProgram(program, args, { from: "user", exit: exitWith });
+    await runProgram(args, { exit: exitWith });
   } catch (error: unknown) {
-    if ((error as any)?.code?.startsWith?.("commander.")) {
-      exitCode = (error as any).exitCode ?? 1;
-    } else if (error instanceof ProcessExit) {
-      exitCode = error.code;
-    } else {
-      throw error;
-    }
+    if (!(error instanceof ProcessExit)) throw error;
+    exitCode = error.code;
   }
 
   return { stdout: output.out, stderr: output.err, exitCode };
@@ -349,7 +340,7 @@ async function clerkStrict(...args: string[]): Promise<CLIResult> {
 clerkStrict.raw = execCLI;
 
 /**
- * Execute a CLI command through commander's full parsing pipeline.
+ * Execute a CLI command through the CLI's full parsing pipeline.
  *
  * **Strict mode (default):** Throws if the command exits non-zero.
  * **Raw mode (`clerk.raw`):** Always returns the result without throwing.
@@ -431,7 +422,7 @@ const integrationHarness = (options: IntegrationTestHarnessOptions) =>
   Effect.gen(function* () {
     const tempDir = yield* tempDirectory;
     yield* workingIn(tempDir);
-    // The Effect-free startup code (the `preAction` hook, the mode, the
+    // The Effect-free startup code (the action hooks, the mode, the
     // telemetry send) reads `process.env` and the global `fetch`, which no
     // layer reaches; vitest undoes both stubs after the test. The platform
     // reads the same environment.

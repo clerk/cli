@@ -9,7 +9,7 @@ import {
 import { createHash } from "node:crypto";
 import { Effect, Exit, Fiber, Option } from "effect";
 import { TestClock } from "effect/testing";
-import { fakeTelemetryCommand, frameClose } from "../../test/lib/stubs.ts";
+import { frameClose } from "../../test/lib/stubs.ts";
 import {
   fakePlatform,
   type FakePlatformOptions,
@@ -894,9 +894,7 @@ describe("auth login (Effect)", () => {
 
   describe("telemetry stages", () => {
     // Each test starts a run, so the stage read afterwards is the one its event would carry.
-    const telemetryRun = Effect.sync(() =>
-      startCommandTelemetry(fakeTelemetryCommand("auth login")),
-    );
+    const telemetryRun = Effect.sync(() => startCommandTelemetry("auth login", []));
 
     it.effect("a completed login waits at awaiting_callback and ends at done", () =>
       Effect.gen(function* () {

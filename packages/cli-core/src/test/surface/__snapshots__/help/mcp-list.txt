@@ -1,0 +1,19 @@
+DESCRIPTION
+  List Clerk MCP entries registered across detected clients
+
+USAGE
+  clerk mcp list [flags]
+
+FLAGS
+  --json    Output as JSON
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # List Clerk entries everywhere
+  clerk mcp list

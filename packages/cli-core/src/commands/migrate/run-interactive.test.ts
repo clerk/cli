@@ -170,7 +170,7 @@ const importOptions: MigrateRunOptions = {
 
 /**
  * Captures what the run prints until the test ends: `log.*` in `captured`,
- * the clack frame in `ui`, and both, plain, from `printed()`.
+ * the frame in `ui`, and both, plain, from `printed()`.
  */
 const output = Effect.gen(function* () {
   const captured = yield* captureLog;

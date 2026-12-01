@@ -1,0 +1,41 @@
+DESCRIPTION
+  Check your project's Clerk integration health
+
+USAGE
+  clerk doctor [flags]
+
+FLAGS
+  --verbose                       Show detailed output for each check
+  --json                          Output results as JSON
+  --spotlight                     Only show warnings and failures
+  --fix                           Attempt to auto-fix issues
+  --xcode-project string          Xcode project or workspace to check
+  --xcode-target string           Xcode app target to check, by name or ID
+  --xcode-configuration string    Xcode build configuration to check
+  --app-id-prefix string          Apple App ID Prefix to check the native registration against, such as a legacy prefix
+  --android-module string         Android application module to check, relative to the project
+  --android-package string        Installed applicationId to check, including any variant suffix
+  --android-fingerprint string    SHA-256 signing certificate fingerprints to check against the registration
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Run all health checks
+  clerk doctor
+
+  # Show detailed output for each check
+  clerk doctor --verbose
+
+  # Output results as machine-readable JSON
+  clerk doctor --json
+
+  # Auto-fix detected issues
+  clerk doctor --fix
+
+  # Only show warnings and failures
+  clerk doctor --spotlight

@@ -1,0 +1,35 @@
+DESCRIPTION
+  Enable organizations on the linked instance
+
+USAGE
+  clerk enable orgs [flags]
+
+FLAGS
+  --app string            Application ID to target
+  --instance string       Instance to target (dev, prod, or instance ID)
+  --force-selection       Force organization selection on login
+  --auto-create           Auto-create an organization for new users
+  --max-members string    Maximum members per organization
+  --domains               Enable verified domains
+  --yes                   Skip confirmation prompts
+  --dry-run               Show the patch that would be sent without applying it
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Enable organizations
+  clerk enable orgs
+
+  # Enable and force org selection
+  clerk enable orgs --force-selection
+
+  # Enable with auto-creation and member limit
+  clerk enable orgs --auto-create --max-members 10
+
+  # Preview the patch without applying it
+  clerk enable orgs --dry-run

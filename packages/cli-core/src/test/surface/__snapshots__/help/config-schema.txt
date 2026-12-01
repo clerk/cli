@@ -1,0 +1,28 @@
+DESCRIPTION
+  Pull instance config schema from Clerk
+
+USAGE
+  clerk config schema [flags]
+
+FLAGS
+  --app string         Application ID to target (works from any directory)
+  --instance string    Instance to target (dev, prod, or a full instance ID)
+  --output string      Write schema to a file instead of stdout
+  --keys string        Top-level schema sections to retrieve, comma-separated or repeated (e.g. auth_email,session)
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Print full config schema
+  clerk config schema
+
+  # Schema for specific top-level keys
+  clerk config schema --keys auth_email,session
+
+  # Save schema to a file
+  clerk config schema --output schema.json

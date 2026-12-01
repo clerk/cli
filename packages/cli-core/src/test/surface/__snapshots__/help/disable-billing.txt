@@ -1,0 +1,29 @@
+DESCRIPTION
+  Disable billing for organizations and/or users (does not disable organizations themselves)
+
+USAGE
+  clerk disable billing [flags]
+
+FLAGS
+  --for string         Billing targets (orgs and/or users), comma-separated or repeated (e.g. orgs,users). Defaults to both when omitted.
+  --app string         Application ID to target
+  --instance string    Instance to target (dev, prod, or instance ID)
+  --yes                Skip confirmation prompts
+  --dry-run            Show the patch that would be sent without applying it
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Disable billing for organizations and users
+  clerk disable billing
+
+  # Disable billing for organizations only
+  clerk disable billing --for orgs
+
+  # Disable billing for users only
+  clerk disable billing --for users
