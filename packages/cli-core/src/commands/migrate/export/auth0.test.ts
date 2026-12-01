@@ -217,6 +217,24 @@ describe("resolveAuth0Credentials", () => {
     expect(captured.err).toContain("Auth0 needs a machine-to-machine application with the");
   });
 
+  test("asks for a credential whose variable is set but empty", async () => {
+    const { drive, platform } = setup({
+      env: { AUTH0_DOMAIN: "", AUTH0_CLIENT_ID: "cid", AUTH0_CLIENT_SECRET: "csec" },
+      texts: ["t.auth0.com"],
+    });
+    const resolved = valueOf(await drive(resolveAuth0Credentials({}), "human"));
+    expect(resolved).toEqual(CREDENTIALS);
+    expect(platform.prompted).toEqual(["Auth0 tenant domain (e.g. my-tenant.us.auth0.com)"]);
+  });
+
+  test("names a credential whose variable is set but empty as missing", async () => {
+    const exit = await resolve(
+      {},
+      { AUTH0_DOMAIN: "t.auth0.com", AUTH0_CLIENT_ID: "", AUTH0_CLIENT_SECRET: "s" },
+    );
+    expect(errorOf(exit).message).toMatch(/Missing: --client-id \(or AUTH0_CLIENT_ID\)\./);
+  });
+
   // Agent mode is the signal there is nobody to ask.
   test("names every missing credential at once rather than one at a time", async () => {
     const exit = await resolve({});
