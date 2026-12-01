@@ -17,7 +17,7 @@ import { telemetryResultForError } from "../startup/telemetry.ts";
 import expected from "./failure-report.expected.json";
 
 // A known failure without a code renders as plain text even in agent mode.
-test("every failure that prints in agent mode prints the JSON envelope", () => {
+it("every failure that prints in agent mode prints the JSON envelope", () => {
   const uncoded = Object.entries(expected as Record<string, { agent: string }>)
     .filter(([, row]) => row.agent !== "" && !row.agent.startsWith('{"error":{"code":"'))
     .map(([name]) => name);

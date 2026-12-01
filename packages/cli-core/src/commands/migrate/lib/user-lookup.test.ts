@@ -143,7 +143,6 @@ it.effect("fails, rather than looping or stopping short, when the cursor does no
       platform.layer,
     );
 
-    // As main's plain `CliError`: exit 1, no error code.
     expect(reportedFailureOf(exit)).toEqual({
       kind: "cli",
       code: "migrate_failed",
