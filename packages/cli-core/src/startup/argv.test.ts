@@ -114,11 +114,21 @@ test.each([
   [["logs", "list", "--json=false"], "Unrecognized flag: --json=false"],
   [["logs", "list", "--no-json"], "Unrecognized flag: --no-json"],
   [["auth", "login", "--browser"], "Unrecognized flag: --browser"],
+  [["api", "--=users"], "Unrecognized flag: -- in command clerk api"],
+  [["--=x", "api"], "Unrecognized flag: -- in command clerk"],
 ])("rejects %j", (argv, error) => {
   const prepared = prepareArgv(root, argv);
   expect(prepared.error).toBe(error);
   expect(prepared.argv).not.toContain("-v");
 });
+
+// As any unknown flag does, `--=x` gives way to the version.
+test.each([[["--version", "--=x"]], [["api", "--=x", "-v"]], [["api", "--", "--=x"]]])(
+  "leaves %j to the parser",
+  (argv) => {
+    expect(prepareArgv(root, argv).error).toBeUndefined();
+  },
+);
 
 test.each([
   [["--mode", "agent", "logs", "--zz"], "agent"],

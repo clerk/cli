@@ -152,6 +152,8 @@ export function prepareArgv(root: CommandSpec, argv: readonly string[]): Prepare
   };
   // `--version`, and `--help` with a value: the CLI has always read the first of each.
   const builtIns = new Set<string>();
+  // `--=x`: no flag has an empty name, but effect/cli reads the word as a positional.
+  let namelessFlag: string | undefined;
   const words = [...argv];
   let mode: string | undefined;
   let error: string | undefined;
@@ -203,6 +205,10 @@ export function prepareArgv(root: CommandSpec, argv: readonly string[]): Prepare
       const [flag, attached] = splitAttached(word);
       const spec = lookup(flag);
       if (!spec) {
+        if (word.startsWith("--=")) {
+          const command = ["clerk", ...chain.slice(1).map((c) => c.name)].join(" ");
+          namelessFlag ??= `Unrecognized flag: -- in command ${command}`;
+        }
         if (isUndeclaredForm(chain, flag)) error ??= `Unrecognized flag: ${word}`;
         else out.push(word);
         continue;
@@ -251,6 +257,8 @@ export function prepareArgv(root: CommandSpec, argv: readonly string[]): Prepare
     positionals++;
     out.push(word);
   }
+  // As any unknown flag does, it gives way to the version.
+  if (!builtIns.has("--version")) error ??= namelessFlag;
   return {
     argv: out.filter((_, i) => !superseded.has(i)),
     path: chain.slice(1).map((c) => c.name),
