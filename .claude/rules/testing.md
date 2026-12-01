@@ -37,7 +37,7 @@ bun run test                                   # the `unit` project in vitest.co
 bun --bun vitest run --project unit <paths>    # a subset
 ```
 
-`vitest.config.mts` at the repo root defines two projects, `unit` (`packages/*/src`, `scripts`) and `e2e` (`test/e2e`, see `rules/e2e.md`). Each test file runs in its own forked worker (`pool: "forks"`, `isolate: true`), so module state, env vars and globals never leak between files. Always pass `--bun`: without it vitest runs on Node, where `Bun.*`, `bun:sqlite` and `import.meta.dir` are missing. Use `import.meta.dirname`/`import.meta.filename` in code tests load, since vite's module runner provides those but not Bun's `import.meta.dir`/`path`. `bun run test` first runs `scripts/check-bun-version.ts`, which fails fast when Bun is older than the `engines.bun` floor.
+`vitest.config.mts` at the repo root defines two projects, `unit` (`packages/*/src`, `scripts`, and the root `install.test.ts` for `install.sh`) and `e2e` (`test/e2e`, see `rules/e2e.md`). Each test file runs in its own forked worker (`pool: "forks"`, `isolate: true`), so module state, env vars and globals never leak between files. Always pass `--bun`: without it vitest runs on Node, where `Bun.*`, `bun:sqlite` and `import.meta.dir` are missing. Use `import.meta.dirname`/`import.meta.filename` in code tests load, since vite's module runner provides those but not Bun's `import.meta.dir`/`path`. `bun run test` first runs `scripts/check-bun-version.ts`, which fails fast when Bun is older than the `engines.bun` floor.
 
 ## Test isolation
 
@@ -60,8 +60,11 @@ The CLI's process-wide state lives in the Effect-free startup modules, which can
 | `runCommand(program, platform)` | Runs a command program over `testMainLayer` and returns its `Exit` |
 | `testMainLayer(platform, mode)` | Every service a command program needs, over a fake platform        |
 | `captureTelemetry(command)`     | The telemetry event the command's run posts                        |
+| `preserveExitCode`              | `process.exitCode`, which a soft exit sets                         |
 
-Fake the outside world through the platform layer, never by patching globals (the one exception: the integration harness sets `process.stdin.isTTY`, which no Layer reaches): `fakePlatform({ env, files, … }).layer`, `mcpPlatform()`, `apiPlatform()`, the integration harness's `integrationPlatform`. The config dir is `CLERK_CONFIG_DIR` in the fake platform's `env`. When a function under test reads a process global (an env var, `fetch`, `console`, the clock), add an optional parameter that defaults to the global and pass a value in the test, with a test that pins the default.
+Fake the outside world through the platform layer, never by patching globals: `fakePlatform({ env, files, … }).layer`, `mcpPlatform()`, `apiPlatform()`, the integration harness's `integrationPlatform`. The config dir is `CLERK_CONFIG_DIR` in the fake platform's `env`. When a function under test reads a process global (an env var, `fetch`, `console`, the clock), add an optional parameter that defaults to the global and pass a value in the test, with a test that pins the default.
+
+The exception is a process property no Layer reaches (`stdin`/`stdout`/`stderr` `isTTY` and `write`, `process.platform`, the cwd, `process.exit`/`kill`, `process.exitCode`). Set it with `vi.spyOn(process, …)` or a patch that something puts back (a scoped `acquireRelease` fixture such as `preserveExitCode`, or `onTestFinished`). A file whose tests all need the same value may set it in `beforeEach` instead, since each file has its own worker.
 
 ## Mocks and stubs
 

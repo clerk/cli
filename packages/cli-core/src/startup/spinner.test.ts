@@ -55,31 +55,31 @@ setMode("human");
 // ── Stderr capture ───────────────────────────────────────────────────────────
 
 let stderrChunks: string[] = [];
-const originalWrite = process.stderr.write.bind(process.stderr);
 
-function captureStderr<T>(fn: () => T): T {
+/** Collects stderr writes into `stderrChunks` until the spy is restored. */
+function spyStderr() {
   stderrChunks = [];
-  process.stderr.write = ((chunk: string | Uint8Array) => {
+  return vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => {
     stderrChunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
     return true;
-  }) as typeof process.stderr.write;
+  }) as never);
+}
+
+function captureStderr<T>(fn: () => T): T {
+  const spy = spyStderr();
   try {
     return fn();
   } finally {
-    process.stderr.write = originalWrite;
+    spy.mockRestore();
   }
 }
 
 async function captureStderrAsync<T>(fn: () => Promise<T>): Promise<T> {
-  stderrChunks = [];
-  process.stderr.write = ((chunk: string | Uint8Array) => {
-    stderrChunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
-    return true;
-  }) as typeof process.stderr.write;
+  const spy = spyStderr();
   try {
     return await fn();
   } finally {
-    process.stderr.write = originalWrite;
+    spy.mockRestore();
   }
 }
 
