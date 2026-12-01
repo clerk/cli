@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe } from "vitest";
 import { computeScore } from "./score.ts";
 import type { Finding, FindingStatus, SecurityGrade, Severity } from "./types.ts";
 

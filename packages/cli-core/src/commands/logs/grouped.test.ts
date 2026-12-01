@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe } from "vitest";
 import { Effect, Exit } from "effect";
 import { UsageError } from "../../lib/errors.ts";
 import { failureOf } from "../../test/lib/platform.ts";

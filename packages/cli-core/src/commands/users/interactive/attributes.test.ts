@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe } from "vitest";
 import { isEnabled, isRequired } from "./attributes.ts";
 import type { UserSettingsJSON } from "@clerk/shared/types";
 

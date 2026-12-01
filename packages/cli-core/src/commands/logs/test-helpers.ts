@@ -6,15 +6,12 @@
 
 import { Clock, Duration, Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
-import { makeMainLayer, type MainServices } from "../../lib/runtime.ts";
-import { setMode } from "../../startup/mode.ts";
+import type { MainServices } from "../../lib/runtime.ts";
+import { testMainLayer } from "../../test/lib/effect.ts";
 import { jsonResponse, type RecordedRequest } from "../../test/lib/platform.ts";
 import { usersPlatform, type UsersPlatformOptions } from "../../test/lib/users.ts";
 
-export {
-  USERS_CONFIG_DIR as LOGS_CONFIG_DIR,
-  USERS_CWD as LOGS_CWD,
-} from "../../test/lib/users.ts";
+export { USERS_CWD as LOGS_CWD } from "../../test/lib/users.ts";
 
 export const ANSI_ESCAPE_PATTERN = new RegExp(String.raw`\x1b\[[0-9;]*m`, "g");
 
@@ -120,30 +117,27 @@ const settle = Effect.promise(async () => new Promise((resolve) => setTimeout(re
  * Run a logs program in `mode` with the clock at `now`, to its end or until a
  * {@link STOP} answer or `clock` asks for Ctrl-C, which interrupts it.
  */
-export async function runLogs<A, E>(
+export const runLogs = Effect.fn("runLogs")(function* <A, E>(
   program: Effect.Effect<A, E, MainServices>,
   platform: LogsPlatform,
   mode: "human" | "agent" = "human",
   { now = 0, clock }: { now?: number; clock?: FollowClock } = {},
 ) {
-  setMode(mode);
   const timed = clock
     ? Effect.provideService(program, Clock.Clock, clock.clock)
     : Effect.andThen(TestClock.setTime(now), program);
-  return Effect.runPromiseExit(
-    Effect.gen(function* () {
-      const fiber = yield* Effect.forkChild(timed);
-      while (fiber.pollUnsafe() === undefined) {
-        if (platform.state.stop || clock?.stopped) {
-          yield* Fiber.interrupt(fiber);
-          break;
-        }
-        yield* settle;
+  return yield* Effect.gen(function* () {
+    const fiber = yield* Effect.forkChild(timed);
+    while (fiber.pollUnsafe() === undefined) {
+      if (platform.state.stop || clock?.stopped) {
+        yield* Fiber.interrupt(fiber);
+        break;
       }
-      return yield* Fiber.join(fiber);
-    }).pipe(Effect.provide(makeMainLayer(platform.layer))),
-  );
-}
+      yield* settle;
+    }
+    return yield* Fiber.await(fiber);
+  }).pipe(Effect.provide(testMainLayer(platform.layer, mode)));
+});
 
 /** How long one follow request may take; a sleep this long is its timeout. */
 const REQUEST_TIMEOUT_MS = 30_000;

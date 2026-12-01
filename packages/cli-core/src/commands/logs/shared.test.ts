@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe } from "vitest";
 import { formatLogLocation, formatLogRange, formatLogTime, pad, type Log } from "./shared.ts";
 
 function makeLog(device: NonNullable<Log["event_context"]>["device"]): Log {
