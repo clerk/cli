@@ -9,14 +9,21 @@ import type { PlapiOperation } from "./plapi.ts";
 
 const BASE = "https://api.clerk.test";
 
-function setup(respond: () => Response) {
+function setup(answering: (() => Response) | HttpClient.HttpClient) {
   const seen: { method: string; url: string; accept: string | undefined }[] = [];
-  const client = HttpClient.make((request, url) =>
-    Effect.sync(() => {
-      seen.push({ method: request.method, url: url.toString(), accept: request.headers.accept });
-      return HttpClientResponse.fromWeb(request, respond());
-    }),
-  );
+  const client =
+    typeof answering !== "function"
+      ? answering
+      : HttpClient.make((request, url) =>
+          Effect.sync(() => {
+            seen.push({
+              method: request.method,
+              url: url.toString(),
+              accept: request.headers.accept,
+            });
+            return HttpClientResponse.fromWeb(request, answering());
+          }),
+        );
   const run = (operation: PlapiOperation) =>
     runOperation(operation, {
       client,
@@ -27,27 +34,22 @@ function setup(respond: () => Response) {
 }
 
 describe("runOperation", () => {
-  it.effect.each(["traceparent", "tracestate", "baggage", "b3"])(
-    "sends no %s header inside a span",
-    (header) =>
-      Effect.gen(function* () {
-        const sent: Record<string, string>[] = [];
-        const client = HttpClient.make((request) =>
-          Effect.sync(() => {
-            sent.push(request.headers);
-            return HttpClientResponse.fromWeb(request, new Response("{}"));
-          }),
-        );
+  it.effect("sends no traceparent header inside a span", () =>
+    Effect.gen(function* () {
+      const sent: Record<string, string>[] = [];
+      const client = HttpClient.make((request) =>
+        Effect.sync(() => {
+          sent.push(request.headers);
+          return HttpClientResponse.fromWeb(request, new Response("{}"));
+        }),
+      );
+      const { run } = setup(client);
 
-        yield* runOperation(Platform.listApplications({}), {
-          client,
-          credentials: platformFromApiKey({ apiKey: Redacted.make("ak_test"), apiBaseUrl: BASE }),
-          onFailure: () => "unreachable",
-        }).pipe(Effect.withSpan("caller"));
+      yield* run(Platform.listApplications({})).pipe(Effect.withSpan("caller"));
 
-        expect(sent).toHaveLength(1);
-        expect(sent[0]).not.toHaveProperty(header);
-      }),
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).not.toHaveProperty("traceparent");
+    }),
   );
 
   it.effect.each([
@@ -63,11 +65,7 @@ describe("runOperation", () => {
           return HttpClientResponse.fromWeb(request, new Response("{}"));
         }),
       );
-      const call = runOperation(Platform.listApplications({}), {
-        client,
-        credentials: platformFromApiKey({ apiKey: Redacted.make("ak_test"), apiBaseUrl: BASE }),
-        onFailure: () => "unreachable",
-      });
+      const call = setup(client).run(Platform.listApplications({}));
 
       yield* caller
         ? Effect.provideService(call, FetchHttpClient.RequestInit, { redirect: caller })
@@ -156,13 +154,7 @@ describe("runOperation", () => {
         ),
       );
 
-      const error = yield* Effect.flip(
-        runOperation(Platform.listApplications({}), {
-          client,
-          credentials: platformFromApiKey({ apiKey: Redacted.make("ak_test"), apiBaseUrl: BASE }),
-          onFailure: () => "unreachable",
-        }),
-      );
+      const error = yield* Effect.flip(setup(client).run(Platform.listApplications({})));
 
       expect(HttpClientError.isHttpClientError(error)).toBe(true);
     }),

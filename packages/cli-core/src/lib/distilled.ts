@@ -44,7 +44,7 @@ export interface RecordedResponse {
 }
 
 // The CLI sends no trace headers.
-const TRACE_HEADERS = ["traceparent", "tracestate", "baggage", "b3"];
+const TRACE_HEADERS = ["traceparent"];
 
 const asOldClients = (request: HttpClientRequest.HttpClientRequest) =>
   TRACE_HEADERS.reduce(

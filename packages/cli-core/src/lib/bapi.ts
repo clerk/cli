@@ -95,7 +95,7 @@ export class Bapi extends Context.Service<Bapi>()("clerk-cli/lib/Bapi", {
         credentials: fromApiKey({
           apiKey: Redacted.make(secretKey),
           apiBaseUrl: `${bapiBaseUrl}/v1`,
-          ...(options.apiVersion ? { apiVersion: options.apiVersion } : {}),
+          apiVersion: options.apiVersion,
         }),
         onFailure: ({ status, body, url, headers }) =>
           new BapiRequestError({ status, body, url, headers }),

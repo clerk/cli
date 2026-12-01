@@ -1,6 +1,6 @@
+import * as Clerk from "@distilled.cloud/clerk";
 import { Effect, Option } from "effect";
 import { Bapi } from "../../lib/bapi.ts";
-import * as Clerk from "@distilled.cloud/clerk";
 import { profileLabel } from "../../startup/config.ts";
 import { CliConfig, type ResolvedProfile } from "../../lib/config.ts";
 import { Credentials } from "../../lib/credentials.ts";
