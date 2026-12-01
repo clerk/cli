@@ -18,7 +18,7 @@ const announce = Effect.gen(function* () {
 });
 ```
 
-Only the code that runs without Effect (the startup path in `cli-program.ts`, telemetry, the update notice, the frame and spinner renderers) imports `log` itself:
+Only the code that runs without Effect (the startup path in `cli-program.ts` and the handler hooks in `lib/command.ts`, telemetry, the update notice, the frame and spinner renderers) imports `log` itself:
 
 ```ts
 import { log } from "<relative-path>/startup/log.ts";

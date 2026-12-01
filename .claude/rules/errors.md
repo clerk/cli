@@ -88,7 +88,7 @@ const debugFailure = (error: CliFailure) =>
 
 ## Startup code — `CliError` and `UserAbortError`
 
-Code that runs before an Effect program, and so must not load Effect, throws the two `startup/errors.ts` classes, `CliError` and `UserAbortError`, which the handler reads through `failureOfThrown` in `startup/failure.ts`: option parsers (`startup/option-parsers.ts`), the action hooks in `cli-program.ts`, `--input-json` expansion (`startup/input-json.ts`), experiment gating (`startup/experimental.ts`), and the post-command update check (`startup/update-check.ts`). Prompts are not startup code: they render on Effect (`lib/prompt-render.ts`) and fail with the tagged `UserAbortError` themselves.
+Code that runs before an Effect program, and so must not load Effect, throws the two `startup/errors.ts` classes, `CliError` and `UserAbortError`, which the handler reads through `failureOfThrown` in `startup/failure.ts`: option parsers (`startup/option-parsers.ts`), the action hooks in `lib/command.ts`, `--input-json` expansion (`startup/input-json.ts`), experiment gating (`startup/experimental.ts`), and the post-command update check (`startup/update-check.ts`). Prompts are not startup code: they render on Effect (`lib/prompt-render.ts`) and fail with the tagged `UserAbortError` themselves.
 
 ```ts
 import { throwUsageError } from "./errors.ts";
