@@ -6,9 +6,9 @@ import { fixtures, type FixtureName } from "../fixtures.manifest.ts";
 import type { FixtureConfig } from "./types.ts";
 import { log } from "./logger.ts";
 
-const FIXTURES_DIR = join(import.meta.dir, "..", "fixtures");
+const FIXTURES_DIR = join(import.meta.dirname, "..", "fixtures");
 // Path to CLI entry point relative to this file (test/e2e/lib/ -> packages/cli-core/src/cli.ts)
-const CLI_PATH = join(import.meta.dir, "../../../packages/cli-core/src/cli.ts");
+const CLI_PATH = join(import.meta.dirname, "../../../packages/cli-core/src/cli.ts");
 
 function requireEnv(name: string): string {
   const val = process.env[name];

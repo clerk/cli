@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { EXIT_CODE } from "./errors.ts";
 import {
   _resetInterruptState,
@@ -12,6 +12,10 @@ import {
   runInterruptSequence,
   whileAwaitingUser,
 } from "./signals.ts";
+import { finalizeAndSendTelemetry } from "./telemetry.ts";
+
+// `runInterruptSequence` loads telemetry lazily; each test scripts the flush.
+vi.mock("./telemetry.ts", () => ({ finalizeAndSendTelemetry: vi.fn(async () => {}) }));
 
 /**
  * Re-raising is a real `process.kill`, which a stubbed `process.exit` cannot
@@ -21,7 +25,7 @@ import {
 const NO_RERAISE = "CLERK_CLI_NO_SIGNAL_RERAISE";
 
 function stubExit() {
-  return spyOn(process, "exit").mockImplementation((() => {
+  return vi.spyOn(process, "exit").mockImplementation((() => {
     throw new Error("process.exit");
   }) as never);
 }
@@ -29,6 +33,7 @@ function stubExit() {
 let exitSpy: ReturnType<typeof stubExit>;
 
 beforeEach(() => {
+  vi.mocked(finalizeAndSendTelemetry).mockReset();
   process.env[NO_RERAISE] = "1";
   _resetInterruptState();
   exitSpy = stubExit();
@@ -113,7 +118,7 @@ describe("exitInterrupted", () => {
     // Guards the re-raise: claiming to die from a signal we never received
     // would misreport the run. Asserted against `process.kill` directly so the
     // env escape hatch cannot make this pass for the wrong reason.
-    const killSpy = spyOn(process, "kill").mockImplementation((() => true) as never);
+    const killSpy = vi.spyOn(process, "kill").mockImplementation((() => true) as never);
     try {
       delete process.env[NO_RERAISE];
       expect(interruptedExitCode()).toBeNull();
@@ -132,8 +137,8 @@ describe("exitInterrupted", () => {
     // Exercised with a clean exit, which the guard must short-circuit even
     // though an interrupt was recorded and the escape hatch is off.
     exitSpy.mockRestore();
-    exitSpy = spyOn(process, "exit").mockImplementation((() => {}) as never);
-    const killSpy = spyOn(process, "kill").mockImplementation((() => true) as never);
+    exitSpy = vi.spyOn(process, "exit").mockImplementation((() => {}) as never);
+    const killSpy = vi.spyOn(process, "kill").mockImplementation((() => true) as never);
     try {
       delete process.env[NO_RERAISE];
       beginInterrupt();
@@ -149,7 +154,7 @@ describe("exitInterrupted", () => {
 
 describe("runInterruptSequence", () => {
   /** `finalizeAndSendTelemetry`'s shape, so `.mock.calls` stays typed. */
-  const flushSpy = () => mock(async (_result: { outcome: string; exitCode: number }) => {});
+  const flushSpy = () => vi.fn(async (_result: { outcome: string; exitCode: number }) => {});
 
   function fakeTty(): () => void {
     const original = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
@@ -162,10 +167,10 @@ describe("runInterruptSequence", () => {
 
   test("aborts in-flight work, restores the cursor, and flushes telemetry", async () => {
     const flush = flushSpy();
-    mock.module("./telemetry.ts", () => ({ finalizeAndSendTelemetry: flush }));
+    vi.mocked(finalizeAndSendTelemetry).mockImplementation(flush);
     const restoreTty = fakeTty();
     const writes: string[] = [];
-    const errSpy = spyOn(process.stderr, "write").mockImplementation(((chunk: string) => {
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string) => {
       writes.push(String(chunk));
       return true;
     }) as never);
@@ -190,11 +195,11 @@ describe("runInterruptSequence", () => {
 
   test("waits for work holding the exit to settle before reporting", async () => {
     const order: string[] = [];
-    mock.module("./telemetry.ts", () => ({
-      finalizeAndSendTelemetry: mock(async () => {
+    vi.mocked(finalizeAndSendTelemetry).mockImplementation(
+      vi.fn(async () => {
         order.push("flush");
       }),
-    }));
+    );
     const { promise: drained, resolve: finishDrain } = Promise.withResolvers<void>();
     void holdExitUntilSettled(drained.then(() => order.push("drained")));
 
@@ -209,7 +214,7 @@ describe("runInterruptSequence", () => {
 
   test("a hold that never settles is abandoned once the budget runs out", async () => {
     const flush = flushSpy();
-    mock.module("./telemetry.ts", () => ({ finalizeAndSendTelemetry: flush }));
+    vi.mocked(finalizeAndSendTelemetry).mockImplementation(flush);
     void holdExitUntilSettled(new Promise(() => {}));
 
     await expect(runInterruptSequence(20)).rejects.toThrow("process.exit");
@@ -221,7 +226,7 @@ describe("runInterruptSequence", () => {
   test("a stalled hold gives the shell back within 250ms", async () => {
     expect(INTERRUPT_HOLD_MS).toBe(250);
     const flush = flushSpy();
-    mock.module("./telemetry.ts", () => ({ finalizeAndSendTelemetry: flush }));
+    vi.mocked(finalizeAndSendTelemetry).mockImplementation(flush);
     void holdExitUntilSettled(new Promise(() => {}));
 
     const started = performance.now();
@@ -233,7 +238,7 @@ describe("runInterruptSequence", () => {
 
   test("a hold with its own budget is waited on past the default cap", async () => {
     const flush = flushSpy();
-    mock.module("./telemetry.ts", () => ({ finalizeAndSendTelemetry: flush }));
+    vi.mocked(finalizeAndSendTelemetry).mockImplementation(flush);
     const order: string[] = [];
     flush.mockImplementation(async () => {
       order.push("flush");
@@ -250,7 +255,7 @@ describe("runInterruptSequence", () => {
 
   test("a hold that never settles is abandoned at its own budget", async () => {
     const flush = flushSpy();
-    mock.module("./telemetry.ts", () => ({ finalizeAndSendTelemetry: flush }));
+    vi.mocked(finalizeAndSendTelemetry).mockImplementation(flush);
     void holdExitUntilSettled(new Promise(() => {}), 30);
 
     const started = performance.now();
@@ -262,7 +267,7 @@ describe("runInterruptSequence", () => {
 
   test("a rejected hold still lets the interrupt report and exit", async () => {
     const flush = flushSpy();
-    mock.module("./telemetry.ts", () => ({ finalizeAndSendTelemetry: flush }));
+    vi.mocked(finalizeAndSendTelemetry).mockImplementation(flush);
     holdExitUntilSettled(Promise.reject(new Error("interrupted"))).catch(() => {});
 
     await expect(runInterruptSequence()).rejects.toThrow("process.exit");
@@ -272,7 +277,7 @@ describe("runInterruptSequence", () => {
 
   test("a second Ctrl-C exits immediately without re-flushing", async () => {
     const flush = flushSpy();
-    mock.module("./telemetry.ts", () => ({ finalizeAndSendTelemetry: flush }));
+    vi.mocked(finalizeAndSendTelemetry).mockImplementation(flush);
 
     beginInterrupt(); // stand in for the first press having already landed
     await expect(runInterruptSequence()).rejects.toThrow("process.exit");
@@ -314,7 +319,7 @@ describe("CLI_SIGNAL_HANDLER", () => {
   function stubExitQuietly(): Promise<number> {
     const { promise, resolve } = Promise.withResolvers<number>();
     exitSpy.mockRestore();
-    exitSpy = spyOn(process, "exit").mockImplementation(((code: number) => {
+    exitSpy = vi.spyOn(process, "exit").mockImplementation(((code: number) => {
       resolve(code);
     }) as never);
     return promise;
@@ -322,7 +327,7 @@ describe("CLI_SIGNAL_HANDLER", () => {
 
   test("returns void so process.on never sees a promise", async () => {
     const exited = stubExitQuietly();
-    mock.module("./telemetry.ts", () => ({ finalizeAndSendTelemetry: mock(async () => {}) }));
+    vi.mocked(finalizeAndSendTelemetry).mockImplementation(vi.fn(async () => {}));
 
     expect(CLI_SIGNAL_HANDLER()).toBeUndefined();
 
@@ -331,9 +336,9 @@ describe("CLI_SIGNAL_HANDLER", () => {
 
   test("a failing interrupt sequence still exits instead of rejecting", async () => {
     const exited = stubExitQuietly();
-    mock.module("./telemetry.ts", () => ({
-      finalizeAndSendTelemetry: mock(() => Promise.reject(new Error("flush exploded"))),
-    }));
+    vi.mocked(finalizeAndSendTelemetry).mockImplementation(
+      vi.fn(() => Promise.reject(new Error("flush exploded"))),
+    );
 
     CLI_SIGNAL_HANDLER();
 
@@ -347,17 +352,17 @@ describe("CLI_SIGNAL_HANDLER", () => {
     // wrapper exists to prevent. Drive it with the escape hatch off so the
     // re-raise is actually attempted.
     const exited = stubExitQuietly();
-    const killSpy = spyOn(process, "kill").mockImplementation((() => {
+    const killSpy = vi.spyOn(process, "kill").mockImplementation((() => {
       throw new Error("kill: operation not permitted");
     }) as never);
     // Stubbed so restoring the default disposition cannot strip the runner's
     // own SIGINT listeners; only the re-raise attempt is under test here.
-    const removeAllSpy = spyOn(process, "removeAllListeners").mockImplementation(
-      (() => process) as never,
+    const removeAllSpy = vi
+      .spyOn(process, "removeAllListeners")
+      .mockImplementation((() => process) as never);
+    vi.mocked(finalizeAndSendTelemetry).mockImplementation(
+      vi.fn(() => Promise.reject(new Error("flush exploded"))),
     );
-    mock.module("./telemetry.ts", () => ({
-      finalizeAndSendTelemetry: mock(() => Promise.reject(new Error("flush exploded"))),
-    }));
 
     try {
       delete process.env[NO_RERAISE];

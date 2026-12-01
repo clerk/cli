@@ -341,7 +341,7 @@ describe("resolveCommand", () => {
 // The help text is built from the same list, so this pins the README to it: a
 // reader of either learns every field the envelope attaches.
 describe("the README names every attached field the help text names", () => {
-  const readme = Bun.file(join(import.meta.dir, "README.md")).text();
+  const readme = Bun.file(join(import.meta.dirname, "README.md")).text();
   test.each(ATTACHED_FIELD_PHRASES.map((phrase) => [phrase]))("%s", async (phrase) => {
     expect(await readme).toContain(phrase);
   });

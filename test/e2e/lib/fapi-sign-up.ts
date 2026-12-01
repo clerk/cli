@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { log } from "./logger.ts";
 
-const CLI_PATH = join(import.meta.dir, "../../../packages/cli-core/src/cli.ts");
+const CLI_PATH = join(import.meta.dirname, "../../../packages/cli-core/src/cli.ts");
 /** The code FAPI accepts for a `+clerk_test` email address. */
 const TEST_CODE = "424242";
 

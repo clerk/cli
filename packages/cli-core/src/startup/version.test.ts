@@ -22,7 +22,7 @@ async function compileVersionFixture(version: string | undefined): Promise<Compi
   try {
     await Bun.write(
       entrypoint,
-      `import { CURRENT_VERSION, IS_DEV_BUILD } from ${JSON.stringify(join(import.meta.dir, "version.ts"))};\n` +
+      `import { CURRENT_VERSION, IS_DEV_BUILD } from ${JSON.stringify(join(import.meta.dirname, "version.ts"))};\n` +
         `console.log(JSON.stringify({ current: CURRENT_VERSION, isDev: IS_DEV_BUILD }));\n`,
     );
 

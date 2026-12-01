@@ -57,7 +57,7 @@ function loadFileProfiles(): Record<string, EnvProfileConfig> | undefined {
   // Try repo root (cwd) first, then fall back to path relative to this source file
   const candidates = [
     join(process.cwd(), ".env-profiles.json"),
-    join(import.meta.dir, "..", "..", "..", "..", ".env-profiles.json"),
+    join(import.meta.dirname, "..", "..", "..", "..", ".env-profiles.json"),
   ];
   for (const path of candidates) {
     try {

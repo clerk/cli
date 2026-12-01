@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { gitInit, linkProject } from "./lib/fixture-setup.ts";
 import { log } from "./lib/logger.ts";
 
-const FIXTURES_DIR = join(import.meta.dir, "fixtures");
-const CLI_PATH = join(import.meta.dir, "../../packages/cli-core/src/cli.ts");
+const FIXTURES_DIR = join(import.meta.dirname, "fixtures");
+const CLI_PATH = join(import.meta.dirname, "../../packages/cli-core/src/cli.ts");
 
 /** Native Apple integration requires Xcode; Android has its own test below. */
 const PLATFORMS = [

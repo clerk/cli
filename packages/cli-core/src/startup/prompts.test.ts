@@ -1,4 +1,11 @@
-import { test, expect, mock, beforeEach, spyOn } from "bun:test";
+import { test, expect, beforeEach, vi } from "vitest";
+
+// The controlling terminal is opened with `createReadStream`; tests that run
+// without a TTY substitute the stream.
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, createReadStream: vi.fn(fs.createReadStream) };
+});
 import { captureLog } from "../test/lib/stubs.ts";
 
 // Sentinel for cancellation. Tests choose this symbol; the mocked
@@ -13,7 +20,7 @@ let textResults: Array<string | symbol> = [];
 let lastPasswordConfig: Record<string, unknown> | undefined;
 let passwordResult: string | symbol = "";
 
-mock.module("@clack/prompts", () => ({
+vi.mock("@clack/prompts", () => ({
   confirm: async (config: Record<string, unknown>) => {
     lastConfirmConfig = config;
     return confirmResult;
@@ -75,10 +82,10 @@ test("confirm translates default to initialValue", async () => {
 
 test("confirm opens the controlling terminal when stdin is not a TTY", async () => {
   Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: false });
-  const mockStream = { close: mock(() => {}), on: mock(() => mockStream) };
-  const createReadStreamSpy = spyOn(await import("node:fs"), "createReadStream").mockReturnValue(
-    mockStream as never,
-  );
+  const mockStream = { close: vi.fn(() => {}), on: vi.fn(() => mockStream) };
+  const createReadStreamSpy = vi
+    .mocked((await import("node:fs")).createReadStream)
+    .mockReturnValueOnce(mockStream as never);
 
   await confirm({ message: "Continue?" });
 
@@ -86,8 +93,6 @@ test("confirm opens the controlling terminal when stdin is not a TTY", async () 
   expect(createReadStreamSpy).toHaveBeenCalledWith(expectedPath);
   expect(lastConfirmConfig?.input).toBe(mockStream);
   expect(mockStream.close).toHaveBeenCalled();
-
-  createReadStreamSpy.mockRestore();
 });
 
 test("confirm throws UserAbortError when clack returns cancel symbol", async () => {

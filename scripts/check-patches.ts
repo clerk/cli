@@ -154,7 +154,7 @@ export async function checkPatches(opts: CheckPatchesOptions): Promise<CheckPatc
 }
 
 if (import.meta.main) {
-  const repoRoot = resolve(import.meta.dir, "..");
+  const repoRoot = resolve(import.meta.dirname, "..");
   const result = await checkPatches({ repoRoot });
   if (result.failures.length > 0) {
     console.error("✗ patch check failed:");

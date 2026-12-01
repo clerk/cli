@@ -25,7 +25,7 @@ import {
 import { fixtures } from "../test/e2e/fixtures.manifest.ts";
 import type { FixtureConfig } from "../test/e2e/lib/types.ts";
 
-const E2E_DIR = join(import.meta.dir, "../test/e2e");
+const E2E_DIR = join(import.meta.dirname, "../test/e2e");
 const DEFAULT_FIXTURES_DIR = join(E2E_DIR, "fixtures");
 const NPM_ENV = {
   ...process.env,

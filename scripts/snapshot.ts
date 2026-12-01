@@ -3,8 +3,8 @@ import { parseArgs } from "node:util";
 import { isPublished } from "./lib/npm.ts";
 import { replaceChangesetsCommit } from "./lib/prerelease-version.ts";
 
-const CHANGESET_CONFIG = join(import.meta.dir, "../.changeset/config.json");
-const WRAPPER_PKG = join(import.meta.dir, "../packages/cli/package.json");
+const CHANGESET_CONFIG = join(import.meta.dirname, "../.changeset/config.json");
+const WRAPPER_PKG = join(import.meta.dirname, "../packages/cli/package.json");
 
 const { values, positionals } = parseArgs({
   args: Bun.argv.slice(2),
@@ -40,7 +40,7 @@ try {
 
   // Create temp changeset
   const snapshot = `---\n"clerk": patch\n---\n\nSnapshot release\n`;
-  await Bun.write(join(import.meta.dir, "../.changeset/snapshot-temp.md"), snapshot);
+  await Bun.write(join(import.meta.dirname, "../.changeset/snapshot-temp.md"), snapshot);
 
   // Run changeset version --snapshot <name>
   const result = Bun.spawnSync(["bunx", "changeset", "version", "--snapshot", name], {

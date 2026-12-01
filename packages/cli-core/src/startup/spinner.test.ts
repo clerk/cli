@@ -1,5 +1,6 @@
-import { test, expect, mock, beforeEach } from "bun:test";
+import { test, expect, beforeEach, vi } from "vitest";
 import { isInsideGutter } from "./log.ts";
+import { setMode } from "./mode.ts";
 
 // ── Mock state for @clack/prompts ────────────────────────────────────────────
 
@@ -14,7 +15,7 @@ interface SpinnerCall {
 }
 let spinnerCalls: SpinnerCall[] = [];
 
-mock.module("@clack/prompts", () => ({
+vi.mock("@clack/prompts", () => ({
   intro: (title?: string) => {
     introCalls++;
     lastIntroTitle = title;
@@ -48,12 +49,8 @@ mock.module("@clack/prompts", () => ({
   password: async () => "",
 }));
 
-mock.module("./mode.ts", () => ({
-  isHuman: () => true,
-  isAgent: () => false,
-  getMode: () => "human",
-  setMode: () => {},
-}));
+// Spinners only render for humans; the mode is process state, and this file runs in its own process.
+setMode("human");
 
 // ── Stderr capture ───────────────────────────────────────────────────────────
 

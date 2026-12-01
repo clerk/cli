@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { checkPatches } from "./check-patches.ts";
 
-const repoRoot = resolve(import.meta.dir, "..");
+const repoRoot = resolve(import.meta.dirname, "..");
 
 // Real-repo happy path: verifies the current repo state end-to-end.
 test("checkPatches: real repo state has zero failures", async () => {

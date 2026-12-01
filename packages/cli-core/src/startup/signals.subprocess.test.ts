@@ -13,8 +13,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const SIGNALS_MODULE = `${import.meta.dir}/signals.ts`;
-const RUNTIME_MODULE = `${import.meta.dir}/../lib/runtime.ts`;
+const SIGNALS_MODULE = `${import.meta.dirname}/signals.ts`;
+const RUNTIME_MODULE = `${import.meta.dirname}/../lib/runtime.ts`;
 
 type Outcome = { exitCode: number | null; signalCode: string | null };
 
@@ -72,7 +72,7 @@ async function signalWithChild(signal: "SIGTERM" | "SIGHUP" | "SIGINT") {
   `;
   const { CLERK_CLI_NO_SIGNAL_RERAISE: _suppressed, ...cleanEnv } = process.env;
   const proc = Bun.spawn(["bun", "-e", source], {
-    cwd: import.meta.dir,
+    cwd: import.meta.dirname,
     stdout: "ignore",
     stderr: "ignore",
     env: { ...cleanEnv, CLERK_TELEMETRY_DISABLED: "1" },

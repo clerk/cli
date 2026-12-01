@@ -6,8 +6,7 @@ import * as BunChildProcessSpawner from "@effect/platform-bun/BunChildProcessSpa
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import * as BunPath from "@effect/platform-bun/BunPath";
 import { Effect, Layer } from "effect";
-import { Git } from "../../../lib/git.ts";
-import { REPOSITORY_GIT_VARIABLES } from "../../../startup/git-env.ts";
+import { Git, REPOSITORY_SELECTING_GIT_VARS } from "../../../lib/git.ts";
 import { Log } from "../../../lib/log.ts";
 
 // The per-file checks native setup makes before and after editing a project, against real
@@ -31,7 +30,9 @@ const gitTracked = async (root: string, path: string) =>
 const roots: string[] = [];
 const inheritedGitEnv: Record<string, string | undefined> = {};
 beforeAll(() => {
-  for (const name of Object.keys(process.env).filter((key) => REPOSITORY_GIT_VARIABLES.has(key))) {
+  for (const name of Object.keys(process.env).filter((key) =>
+    (REPOSITORY_SELECTING_GIT_VARS as ReadonlyArray<string>).includes(key),
+  )) {
     inheritedGitEnv[name] = process.env[name];
     delete process.env[name];
   }

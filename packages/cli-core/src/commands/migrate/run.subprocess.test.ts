@@ -28,7 +28,7 @@ afterAll(() => {
 
 test("a real Ctrl-C mid-import leaves the run ID and folder on screen", async () => {
   const source = `
-    const { CLI_SIGNAL_HANDLER } = await import(${JSON.stringify(`${import.meta.dir}/../../startup/signals.ts`)});
+    const { CLI_SIGNAL_HANDLER } = await import(${JSON.stringify(`${import.meta.dirname}/../../startup/signals.ts`)});
     process.on("SIGINT", CLI_SIGNAL_HANDLER);
     setTimeout(() => process.exit(99), 10_000); // guard against a hang
     globalThis.fetch = async (input, init) => {
@@ -45,7 +45,7 @@ test("a real Ctrl-C mid-import leaves the run ID and folder on screen", async ()
       }
       return new Response("unavailable", { status: 503 });
     };
-    const { run } = await import(${JSON.stringify(`${import.meta.dir}/run.ts`)});
+    const { run } = await import(${JSON.stringify(`${import.meta.dirname}/run.ts`)});
     await run({ source: "clerk", input: "export.json", yes: true, secretKey: "sk_test_x" });
   `;
 

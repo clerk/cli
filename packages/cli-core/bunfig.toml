@@ -1,4 +1,0 @@
-[test]
-# Isolates unit tests from the host (see src/test/preload.ts). Mirrors the
-# root bunfig.toml, which Bun ignores when tests run from this directory.
-preload = ["./src/test/preload.ts"]

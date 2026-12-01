@@ -276,7 +276,7 @@ describe("expandInputJson", () => {
       await Bun.write(
         scriptPath,
         `
-        import { expandInputJson } from "${join(import.meta.dir, "input-json.ts")}";
+        import { expandInputJson } from "${join(import.meta.dirname, "input-json.ts")}";
         const argv = JSON.parse(process.argv[2]);
         try {
           const result = await expandInputJson(argv);
