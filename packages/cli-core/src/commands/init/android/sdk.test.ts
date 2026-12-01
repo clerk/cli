@@ -9,6 +9,9 @@ import {
 } from "./sdk.ts";
 
 const build = `dependencies {\n    implementation("androidx.core:core-ktx:1.18.0")\n}\n`;
+/** Plans the core SDK at the 1.3.0 baseline into `build` with nothing installed, unless `input` overrides it. */
+const planFor = (input: Partial<Parameters<typeof planSdkDependencies>[0]>) =>
+  planSdkDependencies({ build, sdk: "core", minimumVersion: "1.3.0", dependencies: [], ...input });
 
 describe("SDK dependencies", () => {
   test("finds literal and catalog dependencies, not commented ones", () => {
@@ -37,12 +40,7 @@ describe("SDK dependencies", () => {
   });
 
   test("adds a literal dependency without a catalog", () => {
-    const plan = planSdkDependencies({
-      build,
-      sdk: "core",
-      minimumVersion: "1.3.0",
-      dependencies: [],
-    });
+    const plan = planFor({});
     expect(plan.build).toContain(
       'dependencies {\n    implementation("com.clerk:clerk-android-api:1.3.0")\n    implementation("androidx',
     );
@@ -51,12 +49,7 @@ describe("SDK dependencies", () => {
   });
 
   test("adds a dependencies block when the script has none", () => {
-    const plan = planSdkDependencies({
-      build: "android {}\n",
-      sdk: "core",
-      minimumVersion: "1.3.0",
-      dependencies: [],
-    });
+    const plan = planFor({ build: "android {}\n" });
     expect(plan.build).toBe(
       'android {}\n\ndependencies {\n    implementation("com.clerk:clerk-android-api:1.3.0")\n}\n',
     );
@@ -65,13 +58,7 @@ describe("SDK dependencies", () => {
   test("adds the UI artifact and lifecycle-viewmodel-compose through the catalog", () => {
     const catalogSource =
       '[versions]\nagp = "9.2.1"\n\n[libraries]\ncore = "androidx.core:core-ktx:1.18.0"\n\n[plugins]\nandroid-application = { id = "com.android.application", version.ref = "agp" }\n';
-    const plan = planSdkDependencies({
-      build,
-      catalogSource,
-      sdk: "ui",
-      minimumVersion: "1.3.0",
-      dependencies: [],
-    });
+    const plan = planFor({ catalogSource, sdk: "ui" });
     expect(plan.catalog).toContain(
       'agp = "9.2.1"\nclerk = "1.3.0"\nlifecycleViewmodelCompose = "2.10.0"\n\n[libraries]',
     );
@@ -93,13 +80,7 @@ describe("SDK dependencies", () => {
   test("reuses an existing catalog entry for the same module", () => {
     const catalogSource =
       '[libraries]\nauth = { module = "com.clerk:clerk-android-api", version = "1.3.0" }\n';
-    const plan = planSdkDependencies({
-      build,
-      catalogSource,
-      sdk: "core",
-      minimumVersion: "1.3.0",
-      dependencies: [],
-    });
+    const plan = planFor({ catalogSource });
     expect(plan.catalog).toBe(catalogSource);
     expect(plan.build).toContain("implementation(libs.auth)");
   });
@@ -121,30 +102,16 @@ describe("SDK dependencies", () => {
       'through "clerk-api" without a plain version',
     ],
   ])("refuses to wire up %s the module doesn't use", (_, catalogSource, message) => {
-    expect(() =>
-      planSdkDependencies({
-        build,
-        catalogSource,
-        sdk: "core",
-        minimumVersion: "1.3.0",
-        dependencies: [],
-      }),
-    ).toThrow(message);
+    expect(() => planFor({ catalogSource })).toThrow(message);
   });
 
   test("refuses a shared clerk version below the baseline", () => {
     // The API entry is declared but unused, so nothing has flagged its version yet.
     const catalogSource =
       '[versions]\nclerk = "1.0.0"\n\n[libraries]\nclerk-android-api = { module = "com.clerk:clerk-android-api", version.ref = "clerk" }\n';
-    expect(() =>
-      planSdkDependencies({
-        build,
-        catalogSource,
-        sdk: "ui",
-        minimumVersion: "1.3.0",
-        dependencies: [],
-      }),
-    ).toThrow('com.clerk:clerk-android-ui 1.0.0 through the "clerk" version, below the 1.3.0');
+    expect(() => planFor({ catalogSource, sdk: "ui" })).toThrow(
+      'com.clerk:clerk-android-ui 1.0.0 through the "clerk" version, below the 1.3.0',
+    );
   });
 
   test.each([
@@ -153,13 +120,7 @@ describe("SDK dependencies", () => {
   ])("reports the catalog's own lifecycle entry as it is declared (%s)", (version, added) => {
     // The UI artifact depends on lifecycle itself, so Gradle raises an older entry.
     const catalogSource = `[libraries]\nlifecycle-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose"${version && `, ${version}`} }\n`;
-    const plan = planSdkDependencies({
-      build,
-      catalogSource,
-      sdk: "ui",
-      minimumVersion: "1.3.0",
-      dependencies: [],
-    });
+    const plan = planFor({ catalogSource, sdk: "ui" });
     expect(plan.build).toContain("implementation(libs.lifecycle.compose)");
     expect(plan.added).toEqual(["com.clerk:clerk-android-ui:1.3.0", added]);
   });
@@ -167,11 +128,10 @@ describe("SDK dependencies", () => {
   test("reuses a clerk version only Clerk artifacts reference", () => {
     const catalogSource =
       '[versions]\nclerk = "1.4.0"\n\n[libraries]\nclerk-android-api = { module = "com.clerk:clerk-android-api", version.ref = "clerk" }\n';
-    const plan = planSdkDependencies({
+    const plan = planFor({
       build: "dependencies {\n    implementation(libs.clerk.android.api)\n}\n",
       catalogSource,
       sdk: "ui",
-      minimumVersion: "1.3.0",
       dependencies: [
         { product: "core", version: "1.4.0", via: "catalog", alias: "clerk-android-api" },
       ],
@@ -187,50 +147,22 @@ describe("SDK dependencies", () => {
   test("refuses a clerk version another module references", () => {
     const catalogSource =
       '[versions]\nclerk = "2.0"\n\n[libraries]\nclerk-sdk = { module = "com.example:clerk-sdk", version.ref = "clerk" }\n';
-    expect(() =>
-      planSdkDependencies({
-        build,
-        catalogSource,
-        sdk: "core",
-        minimumVersion: "1.3.0",
-        dependencies: [],
-      }),
-    ).toThrow('"clerk" version for another module');
+    expect(() => planFor({ catalogSource })).toThrow('"clerk" version for another module');
   });
 
   test("refuses a catalog that already uses the alias for something else", () => {
     const catalogSource = '[versions]\nclerk = "9"\n[libraries]\nother = "a:b:1"\n';
-    expect(() =>
-      planSdkDependencies({
-        build,
-        catalogSource,
-        sdk: "core",
-        minimumVersion: "1.3.0",
-        dependencies: [],
-      }),
-    ).toThrow("already defines");
+    expect(() => planFor({ catalogSource })).toThrow("already defines");
   });
 
   test("leaves an installed SDK alone", () => {
-    const plan = planSdkDependencies({
-      build,
-      sdk: "core",
-      minimumVersion: "1.3.0",
-      dependencies: [{ product: "ui", via: "literal", version: "1.3.0" }],
-    });
+    const plan = planFor({ dependencies: [{ product: "ui", via: "literal", version: "1.3.0" }] });
     expect(plan.build).toBe(build);
     expect(plan.added).toEqual([]);
   });
 
   test("refuses more than one top-level dependencies block", () => {
-    expect(() =>
-      planSdkDependencies({
-        build: "dependencies {}\ndependencies {}\n",
-        sdk: "core",
-        minimumVersion: "1.3.0",
-        dependencies: [],
-      }),
-    ).toThrow("more than one");
+    expect(() => planFor({ build: "dependencies {}\ndependencies {}\n" })).toThrow("more than one");
   });
 });
 

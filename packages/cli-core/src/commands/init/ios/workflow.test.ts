@@ -495,25 +495,23 @@ it.live("a connection dropped after Clerk creates the registration reconciles it
       }),
       (server) => Effect.sync(() => server.close()),
     );
-    {
-      const f = yield* fixture();
-      const api = f.dependencies.api!;
-      const create = api.createIOSApplication.bind(api);
-      api.createIOSApplication = async (...args) => {
-        await create(...args);
-        const { port } = server.address() as AddressInfo;
-        await fetch(`http://127.0.0.1:${port}/`, { method: "POST", body: "{}" });
-        throw new Error("The dropped connection should have thrown");
-      };
-      expect(
-        (yield* runNativeEffect(
-          applySetup(yield* runNativeEffect(prepareSetup(f.options), f.dependencies)),
-          f.dependencies,
-        )).remote,
-      ).toBe("verified");
-      expect(f.state.applications).toHaveLength(1);
-      expect(f.state.events).toEqual(["register", "enable"]);
-    }
+    const f = yield* fixture();
+    const api = f.dependencies.api!;
+    const create = api.createIOSApplication.bind(api);
+    api.createIOSApplication = async (...args) => {
+      await create(...args);
+      const { port } = server.address() as AddressInfo;
+      await fetch(`http://127.0.0.1:${port}/`, { method: "POST", body: "{}" });
+      throw new Error("The dropped connection should have thrown");
+    };
+    expect(
+      (yield* runNativeEffect(
+        applySetup(yield* runNativeEffect(prepareSetup(f.options), f.dependencies)),
+        f.dependencies,
+      )).remote,
+    ).toBe("verified");
+    expect(f.state.applications).toHaveLength(1);
+    expect(f.state.events).toEqual(["register", "enable"]);
   }),
 );
 

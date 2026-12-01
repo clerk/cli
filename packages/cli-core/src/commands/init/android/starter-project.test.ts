@@ -93,12 +93,11 @@ describe("writeAndroidStarter", () => {
       minimumVersion: CLERK_ANDROID_MINIMUM_VERSION,
     });
   // Git answers in the new project as if it weren't inside a repository yet.
-  const freshGit: AndroidScenario["spawn"] = ({ command, args }) =>
-    command !== "git"
-      ? undefined
-      : args[0] === "rev-parse"
-        ? { exitCode: 128, stderr: "not a git repository" }
-        : { exitCode: 0 };
+  const freshGit: AndroidScenario["spawn"] = ({ command, args }) => {
+    if (command !== "git") return undefined;
+    if (args[0] === "rev-parse") return { exitCode: 128, stderr: "not a git repository" };
+    return { exitCode: 0 };
+  };
 
   describe("writes every file", () => {
     // Each case writes its own in-memory starter, so no state is shared across the table.

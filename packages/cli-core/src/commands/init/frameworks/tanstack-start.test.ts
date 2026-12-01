@@ -8,7 +8,12 @@ import {
   runInit,
 } from "../../../test/lib/init-platform.ts";
 import { failureOf } from "../../../test/lib/platform.ts";
-import { PROJECT, planInProject, runInProject } from "../../../test/lib/scaffold-platform.ts";
+import {
+  findAction,
+  PROJECT,
+  planInProject,
+  runInProject,
+} from "../../../test/lib/scaffold-platform.ts";
 import { captureLog } from "../../../test/lib/effect.ts";
 import type { InitOptions } from "../init.ts";
 import { tanstackStart } from "./tanstack-start.ts";
@@ -405,8 +410,8 @@ it.effect("asks for an upgrade instead of creating start.ts for an older Start a
   Effect.gen(function* () {
     const result = yield* plan(makeCtx({ deps: { "@tanstack/react-start": "^1.168.0" } }));
 
-    const serverAction = result.actions.find((action) => action.path === "src/start.ts");
-    expect(serverAction?.type).toBe("skip");
+    const serverAction = findAction(result.actions, "src/start.ts");
+    expect(serverAction.type).toBe("skip");
     expect(result.postInstructions).toContain(
       "Upgrade @tanstack/react-start to ^1.168.10 and @tanstack/react-router to ^1.170.7 before adding CSRF middleware",
     );
@@ -420,7 +425,7 @@ it.effect.each(["latest", "catalog:", "workspace:*", "*"])(
     Effect.gen(function* () {
       const result = yield* plan(makeCtx({ deps: { "@tanstack/react-start": specifier } }));
 
-      expect(result.actions.find((action) => action.path === "src/start.ts")?.type).toBe("skip");
+      expect(findAction(result.actions, "src/start.ts").type).toBe("skip");
       expect(
         result.postInstructions.some((msg) =>
           msg.startsWith(`Could not confirm @tanstack/react-start (${specifier})`),
@@ -438,7 +443,7 @@ it.effect("uses the installed Start version over the declared specifier", () =>
       }),
     });
 
-    expect(result.actions.find((action) => action.path === "src/start.ts")?.type).toBe("create");
+    expect(findAction(result.actions, "src/start.ts").type).toBe("create");
   }),
 );
 
@@ -454,9 +459,9 @@ export const startInstance = createStart(() => ({
 }));
 `,
     });
-    const action = result.actions.find((item) => item.path === "src/start.ts");
-    expect(action?.type).toBe("modify");
-    if (action?.type !== "modify") throw new Error("Expected modify action");
+    const action = findAction(result.actions, "src/start.ts");
+    expect(action.type).toBe("modify");
+    if (action.type !== "modify") throw new Error("Expected modify action");
     expect(action.content).toContain("requestMiddleware: [csrfMiddleware, clerkMiddleware()]");
     expect(action.content.match(/requestMiddleware:/g)).toHaveLength(1);
     expect(action.content).toContain(
@@ -476,9 +481,9 @@ const clerk = clerkMiddleware();
 export const startInstance = createStart(() => ({ requestMiddleware: [csrfMiddleware, clerk] }));
 `,
     });
-    const action = result.actions.find((item) => item.path === "src/start.ts");
-    expect(action?.type).toBe("skip");
-    if (action?.type !== "skip") throw new Error("Expected skip action");
+    const action = findAction(result.actions, "src/start.ts");
+    expect(action.type).toBe("skip");
+    if (action.type !== "skip") throw new Error("Expected skip action");
     expect(action.skipReason).toBe("Already has Clerk middleware");
   }),
 );
@@ -495,9 +500,9 @@ export const startInstance = createStart(() => {
 });
 `,
     });
-    const action = result.actions.find((item) => item.path === "src/start.ts");
-    expect(action?.type).toBe("modify");
-    if (action?.type !== "modify") throw new Error("Expected modify action");
+    const action = findAction(result.actions, "src/start.ts");
+    expect(action.type).toBe("modify");
+    if (action.type !== "modify") throw new Error("Expected modify action");
     expect(action.content).toContain("requestMiddleware: [csrfMiddleware, clerk]");
     expect(action.content.match(/clerkMiddleware\(\)/g)).toHaveLength(1);
   }),
@@ -540,9 +545,9 @@ export const startInstance = createStart(() => ({ requestMiddleware: [csrfMiddle
     const result = yield* plan(makeCtx(), {
       "src/start.ts": source,
     });
-    const action = result.actions.find((item) => item.path === "src/start.ts");
-    expect(action?.type).toBe("skip");
-    if (action?.type !== "skip") throw new Error("Expected skip action");
+    const action = findAction(result.actions, "src/start.ts");
+    expect(action.type).toBe("skip");
+    if (action.type !== "skip") throw new Error("Expected skip action");
     expect(action.skipReason).toBe("Already has Clerk middleware");
   }),
 );
@@ -554,9 +559,9 @@ it.effect("registers Clerk under its aliased import name", () =>
 ${CSRF_SETUP}export const startInstance = createStart(() => ({ requestMiddleware: [csrfMiddleware] }));
 `,
     });
-    const action = result.actions.find((item) => item.path === "src/start.ts");
-    expect(action?.type).toBe("modify");
-    if (action?.type !== "modify") throw new Error("Expected modify action");
+    const action = findAction(result.actions, "src/start.ts");
+    expect(action.type).toBe("modify");
+    if (action.type !== "modify") throw new Error("Expected modify action");
     expect(action.content).toContain("requestMiddleware: [csrfMiddleware, clerk()]");
     expect(action.content).not.toContain("clerkMiddleware()");
     expect(action.content.match(/@clerk\/tanstack-react-start\/server/g)).toHaveLength(1);
@@ -574,9 +579,9 @@ export const startInstance = createStart(() => {
 });
 `,
     });
-    const action = result.actions.find((item) => item.path === "src/start.ts");
-    expect(action?.type).toBe("modify");
-    if (action?.type !== "modify") throw new Error("Expected modify action");
+    const action = findAction(result.actions, "src/start.ts");
+    expect(action.type).toBe("modify");
+    if (action.type !== "modify") throw new Error("Expected modify action");
     expect(action.content).toContain(
       "requestMiddleware: [csrfMiddleware, auth, clerkMiddleware()]",
     );
@@ -593,9 +598,9 @@ export const startInstance = createStart(() => {
 });
 `,
     });
-    const action = result.actions.find((item) => item.path === "src/start.ts");
-    expect(action?.type).toBe("modify");
-    if (action?.type !== "modify") throw new Error("Expected modify action");
+    const action = findAction(result.actions, "src/start.ts");
+    expect(action.type).toBe("modify");
+    if (action.type !== "modify") throw new Error("Expected modify action");
     expect(action.content).toContain(
       "requestMiddleware: [csrfMiddleware, customMiddleware, clerkMiddleware()]",
     );
@@ -610,9 +615,9 @@ it.effect("adds a requestMiddleware property when the existing config has none",
 export const startInstance = createStart(() => ({ defaultSsr: false }));
 `,
     });
-    const action = result.actions.find((item) => item.path === "src/start.ts");
-    expect(action?.type).toBe("modify");
-    if (action?.type !== "modify") throw new Error("Expected modify action");
+    const action = findAction(result.actions, "src/start.ts");
+    expect(action.type).toBe("modify");
+    if (action.type !== "modify") throw new Error("Expected modify action");
     expect(action.content).toContain("requestMiddleware: [csrfMiddleware, clerkMiddleware()]");
     expect(action.content).toContain("createCsrfMiddleware");
     expect(action.content).toContain("defaultSsr: false");
@@ -626,9 +631,9 @@ it.effect("reports unsupported start config without writing an unused import", (
 export const startInstance = createStart(getConfig);
 `,
     });
-    const action = result.actions.find((item) => item.path === "src/start.ts");
-    expect(action?.type).toBe("skip");
-    if (action?.type !== "skip") throw new Error("Expected skip action");
+    const action = findAction(result.actions, "src/start.ts");
+    expect(action.type).toBe("skip");
+    if (action.type !== "skip") throw new Error("Expected skip action");
     expect(action.skipReason).toContain("add clerkMiddleware() manually");
     expect(result.postInstructions).toContain(
       "Add clerkMiddleware() from @clerk/tanstack-react-start/server to requestMiddleware in src/start.ts, after any CSRF middleware",
@@ -643,9 +648,9 @@ it.effect("does not replace a requestMiddleware value it cannot safely extend", 
 export const startInstance = createStart(() => ({ requestMiddleware: customMiddleware }));
 `,
     });
-    const action = result.actions.find((item) => item.path === "src/start.ts");
-    expect(action?.type).toBe("skip");
-    if (action?.type !== "skip") throw new Error("Expected skip action");
+    const action = findAction(result.actions, "src/start.ts");
+    expect(action.type).toBe("skip");
+    if (action.type !== "skip") throw new Error("Expected skip action");
     expect(action.skipReason).toContain("add clerkMiddleware() manually");
   }),
 );
@@ -665,8 +670,8 @@ export const startInstance = createStart(() => {
 });
 `,
       });
-      const action = result.actions.find((item) => item.path === "src/start.ts");
-      expect(action?.type).toBe("skip");
+      const action = findAction(result.actions, "src/start.ts");
+      expect(action.type).toBe("skip");
       expect(result.postInstructions.some((msg) => msg.includes("clerkMiddleware()"))).toBe(true);
     }),
 );
@@ -684,9 +689,9 @@ export const startInstance = createStart(() => {
 });
 `,
     });
-    const action = result.actions.find((item) => item.path === "src/start.ts");
-    expect(action?.type).toBe("modify");
-    if (action?.type !== "modify") throw new Error("Expected modify action");
+    const action = findAction(result.actions, "src/start.ts");
+    expect(action.type).toBe("modify");
+    if (action.type !== "modify") throw new Error("Expected modify action");
     expect(action.content).toContain("requestMiddleware: [csrfMiddleware, clerkMiddleware()]");
     expect(action.content).toMatch(
       /import \{[^}]*createCsrfMiddleware[^}]*\} from "@tanstack\/react-start"/,
@@ -698,7 +703,7 @@ export const startInstance = createStart(() => {
     const rerun = yield* plan(makeCtx(), {
       "src/start.ts": action.content,
     });
-    expect(rerun.actions.find((item) => item.path === "src/start.ts")?.type).toBe("skip");
+    expect(findAction(rerun.actions, "src/start.ts").type).toBe("skip");
     expect(rerun.postInstructions.some((msg) => msg.includes("CSRF"))).toBe(false);
   }),
 );
@@ -713,7 +718,7 @@ export const startInstance = createStart(() => ({ requestMiddleware: [clerkMiddl
     const result = yield* plan(makeCtx({ deps: { "@tanstack/react-start": "^1.167.17" } }), {
       "src/start.ts": original,
     });
-    expect(result.actions.find((item) => item.path === "src/start.ts")?.type).toBe("skip");
+    expect(findAction(result.actions, "src/start.ts").type).toBe("skip");
     expect(
       result.postInstructions.some((msg) => msg.includes("Upgrade @tanstack/react-start")),
     ).toBe(true);
@@ -731,9 +736,9 @@ export const startInstance = createStart(() => ({ requestMiddleware: [clerkMiddl
     const result = yield* plan(makeCtx({ deps: { "@tanstack/react-start": "workspace:*" } }), {
       "src/start.ts": original,
     });
-    const action = result.actions.find((item) => item.path === "src/start.ts");
-    expect(action?.type).toBe("skip");
-    if (action?.type !== "skip") throw new Error("Expected skip action");
+    const action = findAction(result.actions, "src/start.ts");
+    expect(action.type).toBe("skip");
+    if (action.type !== "skip") throw new Error("Expected skip action");
     expect(action.skipReason).toBe("Could not safely add CSRF middleware automatically");
     expect(result.postInstructions.some((msg) => msg.startsWith("Add clerkMiddleware()"))).toBe(
       false,
@@ -755,9 +760,9 @@ export const startInstance = createStart(() => {
 })
 `,
     });
-    const action = result.actions.find((item) => item.path === "src/start.ts");
-    expect(action?.type).toBe("modify");
-    if (action?.type !== "modify") throw new Error("Expected modify action");
+    const action = findAction(result.actions, "src/start.ts");
+    expect(action.type).toBe("modify");
+    if (action.type !== "modify") throw new Error("Expected modify action");
     expect(action.content)
       .toBe(`import { createCsrfMiddleware, createStart } from '@tanstack/react-start'
 import { clerkMiddleware } from '@clerk/tanstack-react-start/server'
@@ -793,9 +798,9 @@ export const startInstance = createStart(() => ({
 }))
 `,
     });
-    const action = result.actions.find((item) => item.path === "src/start.ts");
-    expect(action?.type).toBe("modify");
-    if (action?.type !== "modify") throw new Error("Expected modify action");
+    const action = findAction(result.actions, "src/start.ts");
+    expect(action.type).toBe("modify");
+    if (action.type !== "modify") throw new Error("Expected modify action");
     expect(action.content).toContain(`  requestMiddleware: [
     csrfMiddleware,
     authkitMiddleware(),
@@ -817,9 +822,9 @@ import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
 export const startInstance = createStart(() => ({ requestMiddleware: [clerkMiddleware()] }));
 `,
     });
-    const action = result.actions.find((item) => item.path === "src/start.ts");
-    expect(action?.type).toBe("modify");
-    if (action?.type !== "modify") throw new Error("Expected modify action");
+    const action = findAction(result.actions, "src/start.ts");
+    expect(action.type).toBe("modify");
+    if (action.type !== "modify") throw new Error("Expected modify action");
     expect(action.content).toContain('import { getRequest } from "@tanstack/react-start/server";');
     expect(action.content).toContain(
       'import { createCsrfMiddleware, createStart } from "@tanstack/react-start";',
@@ -837,7 +842,7 @@ export const startInstance = createStart(() => ({
 }));
 `,
     });
-    expect(result.actions.find((item) => item.path === "src/start.ts")?.type).toBe("skip");
+    expect(findAction(result.actions, "src/start.ts").type).toBe("skip");
     expect(result.postInstructions.some((msg) => msg.includes("createCsrfMiddleware"))).toBe(true);
   }),
 );
@@ -851,7 +856,7 @@ export const startInstance = createStart(() => ({
 }));
 `,
     });
-    expect(result.actions.find((item) => item.path === "src/start.ts")?.type).toBe("skip");
+    expect(findAction(result.actions, "src/start.ts").type).toBe("skip");
     expect(result.postInstructions.some((msg) => msg.includes("Add clerkMiddleware()"))).toBe(true);
     expect(result.postInstructions.some((msg) => msg.includes("createCsrfMiddleware"))).toBe(true);
   }),
@@ -868,7 +873,7 @@ export const startInstance = createStart(() => ({
 }));
 `,
     });
-    expect(result.actions.find((item) => item.path === "src/start.ts")?.type).toBe("skip");
+    expect(findAction(result.actions, "src/start.ts").type).toBe("skip");
     expect(result.postInstructions.some((msg) => msg.includes("CSRF"))).toBe(false);
   }),
 );
@@ -961,10 +966,10 @@ function RootDocument({ children }: { children: React.ReactNode }) {
 `,
       },
     );
-    const rootAction = result.actions.find((a) => a.path === "src/routes/__root.tsx");
+    const rootAction = findAction(result.actions, "src/routes/__root.tsx");
 
-    expect(rootAction?.type).toBe("modify");
-    if (rootAction?.type !== "modify") throw new Error("Expected modify action");
+    expect(rootAction.type).toBe("modify");
+    if (rootAction.type !== "modify") throw new Error("Expected modify action");
 
     expect(rootAction.content).toContain('<Show when="signed-out">');
     expect(rootAction.content).toContain("<SignInButton />");
@@ -996,10 +1001,10 @@ function RootDocument({ children }: { children: React.ReactNode }) {
 }
 `,
     });
-    const rootAction = result.actions.find((a) => a.path === "src/routes/__root.tsx");
+    const rootAction = findAction(result.actions, "src/routes/__root.tsx");
 
-    expect(rootAction?.type).toBe("modify");
-    if (rootAction?.type !== "modify") throw new Error("Expected modify action");
+    expect(rootAction.type).toBe("modify");
+    if (rootAction.type !== "modify") throw new Error("Expected modify action");
 
     expect(rootAction.content).toContain("ClerkProvider");
     expect(rootAction.content).not.toContain("<Show");
@@ -1033,10 +1038,8 @@ it.effect(
         { unreadable: ["node_modules/@tanstack/react-start/package.json"] },
       );
 
-      expect(result.actions.find((action) => action.path === "src/start.ts")?.type).toBe("create");
-      expect(unreadable.actions.find((action) => action.path === "src/start.ts")?.type).toBe(
-        "skip",
-      );
+      expect(findAction(result.actions, "src/start.ts").type).toBe("create");
+      expect(findAction(unreadable.actions, "src/start.ts").type).toBe("skip");
     }),
 );
 
