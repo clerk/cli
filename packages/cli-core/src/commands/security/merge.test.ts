@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe } from "vitest";
 import { findCheck } from "./catalog.ts";
 import { INSECURE_CONFIG } from "./fixtures.ts";
 import { deepMerge, projectPatches, withoutGated } from "./merge.ts";

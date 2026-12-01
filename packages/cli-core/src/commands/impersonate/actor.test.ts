@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { buildActorStamp, CLERK_CLI_ISSUER } from "./actor.ts";
 
 describe("buildActorStamp", () => {

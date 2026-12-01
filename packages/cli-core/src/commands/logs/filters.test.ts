@@ -1,8 +1,8 @@
-import { test, expect, describe } from "bun:test";
+import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { Log } from "../../lib/log.ts";
 import { reportedFailureOf, asCliFailure } from "../../test/lib/platform.ts";
-import { captureLog } from "../../test/lib/stubs.ts";
+import { captureLog } from "../../test/lib/effect.ts";
 import { ERROR_CODE, EXIT_CODE } from "../../startup/errors.ts";
 import {
   resolveFilters as resolveFiltersEffect,
@@ -32,11 +32,11 @@ const rejection = (options: TimeRangeOptions, now: number) =>
   asCliFailure(reportedFailureOf(Effect.runSyncExit(resolveTimeRange(options, now)))).message;
 
 describe("resolveFilters", () => {
-  test("sends nothing without filter flags", () => {
+  it("sends nothing without filter flags", () => {
     expect(resolveFilters({})).toEqual([]);
   });
 
-  test.each<[string, LogFilterOptions, Array<[string, string]>]>([
+  it.each<[string, LogFilterOptions, Array<[string, string]>]>([
     ["--type", { type: "user.created" }, [["type", "user.created"]]],
     ["--type with a trailing wildcard", { type: "sign_in.*" }, [["type", "sign_in.*"]]],
     ["--user", { user: "user_123" }, [["user_id", "user_123"]]],
@@ -90,20 +90,26 @@ describe("resolveFilters", () => {
     expect(resolveFilters(options)).toEqual(expected);
   });
 
-  test("--end-user-only still sends its parameter but warns that it does nothing", async () => {
-    const capture = captureLog();
-    const params = await capture.run(() => resolveFilters({ endUserOnly: true }));
-    expect(params).toEqual([["end_user_facing_only", "true"]]);
-    expect(capture.err).toContain("`--end-user-only` is deprecated and has no effect.");
-  });
+  it.effect("--end-user-only still sends its parameter but warns that it does nothing", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const params = yield* resolveFiltersEffect({ endUserOnly: true }).pipe(
+        Effect.provide(Log.layer),
+      );
+      expect(params).toEqual([["end_user_facing_only", "true"]]);
+      expect(captured.err).toContain("`--end-user-only` is deprecated and has no effect.");
+    }),
+  );
 
-  test("no deprecation warning without --end-user-only", async () => {
-    const capture = captureLog();
-    await capture.run(() => resolveFilters({ actor: "user_1" }));
-    expect(capture.err).not.toContain("--end-user-only");
-  });
+  it.effect("no deprecation warning without --end-user-only", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      yield* resolveFiltersEffect({ actor: "user_1" }).pipe(Effect.provide(Log.layer));
+      expect(captured.err).not.toContain("--end-user-only");
+    }),
+  );
 
-  test.each<[string, LogFilterOptions, string]>([
+  it.each<[string, LogFilterOptions, string]>([
     [
       "--user with --identifier",
       { user: "user_1", identifier: "a@b.co" },
@@ -183,7 +189,7 @@ describe("resolveFilters", () => {
     expect(rejectedWith(options)).toContain(message);
   });
 
-  test.each<[string, LogFilterOptions]>([
+  it.each<[string, LogFilterOptions]>([
     ["--payload-filter", { payloadFilter: ["user_id=user_1"] }],
     ["--fields", { fields: "user_id" }],
   ])("%s without --type points at clerk logs schema", (_flag, options) => {
@@ -198,7 +204,7 @@ describe("resolveFilters", () => {
     ]);
   });
 
-  test.each([
+  it.each([
     ["--type", "type"],
     ["--user", "user"],
     ["--identifier", "identifier"],
@@ -214,7 +220,7 @@ describe("resolveFilters", () => {
     expect(rejectedWith({ [key]: "  " })).toContain(`${flag} needs a value`);
   });
 
-  test("leaves payload path limits to the API", () => {
+  it("leaves payload path limits to the API", () => {
     const value = "値".repeat(200);
     const fields = Array.from({ length: 11 }, (_, i) => `f${i}`).join(",");
     expect(
@@ -231,38 +237,38 @@ describe("resolveFilters", () => {
 describe("resolveTimeRange", () => {
   const now = Date.UTC(2026, 10, 9, 18, 0);
 
-  test("sends no bounds without time flags", () => {
+  it("sends no bounds without time flags", () => {
     expect(resolve({}, now)).toEqual({ after: undefined, before: undefined });
   });
 
-  test("turns --since into now minus the duration", () => {
+  it("turns --since into now minus the duration", () => {
     expect(resolve({ since: HOUR }, now)).toEqual({
       after: now - HOUR,
       before: undefined,
     });
   });
 
-  test("passes --from and --to through", () => {
+  it("passes --from and --to through", () => {
     expect(resolve({ from: 1_000, to: 2_000 }, now)).toEqual({
       after: 1_000,
       before: 2_000,
     });
   });
 
-  test("combines --since with --to", () => {
+  it("combines --since with --to", () => {
     expect(resolve({ since: HOUR, to: now }, now)).toEqual({
       after: now - HOUR,
       before: now,
     });
   });
 
-  test("rejects --since with --from", () => {
+  it("rejects --since with --from", () => {
     expect(rejection({ since: HOUR, from: 1_000 }, now)).toContain(
       "Pass either --since or --from, not both.",
     );
   });
 
-  test.each([
+  it.each([
     ["--from", { from: 2_000, to: 1_000 }],
     ["--since", { since: HOUR, to: now - 2 * HOUR }],
   ])("rejects a %s that starts after --to", (flag, options) => {

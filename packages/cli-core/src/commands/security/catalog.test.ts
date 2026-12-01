@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe } from "vitest";
 import { hasConfigChanges } from "../config/diff.ts";
 import { isKnownDashboardPath } from "../open/dashboard-paths.ts";
 import { CHECKS, CHECK_IDS, findCheck } from "./catalog.ts";
@@ -440,7 +440,10 @@ describe("custom flow notes", () => {
   ])("%s tells custom flows what to handle", (id) => {
     const note = findCheck(id)!.customFlows!;
     expect(note.note.length).toBeGreaterThan(0);
-    expect(note.docsUrl).toStartWith("https://clerk.com/docs/guides/development/custom-flows/");
+    expect(
+      note.docsUrl.startsWith("https://clerk.com/docs/guides/development/custom-flows/"),
+      note.docsUrl,
+    ).toBe(true);
   });
 
   test("the note rides along on unmet findings only", () => {

@@ -1,18 +1,15 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest";
+import { captureLog, captureUi } from "../../test/lib/effect.ts";
 import { Effect, Exit } from "effect";
 import { HttpClientError } from "effect/http";
 import { BapiResponseError, UsageError } from "../../lib/errors.ts";
-import { _setConfigDir } from "../../startup/config.ts";
 import { ERROR_CODE } from "../../startup/errors.ts";
-import { _resetMode } from "../../startup/mode.ts";
 import { failureOf, reportedFailureOf } from "../../test/lib/platform.ts";
-import { captureUi, useCaptureLog } from "../../test/lib/stubs.ts";
 import { DEV_INSTANCE, PROD_INSTANCE } from "../../test/lib/users.ts";
 import { logsListProgram, MAX_REQUESTS, readLogsPage, type LogsListOptions } from "./list.ts";
 import {
   type Answer,
   body,
-  LOGS_CONFIG_DIR,
   LOGS_CWD,
   logsPlatform,
   type LogsPlatformOptions,
@@ -21,6 +18,12 @@ import {
   plain,
   runLogs,
 } from "./test-helpers.ts";
+
+/** The log output of a test, with ui output kept off the terminal. */
+const logOutput = Effect.gen(function* () {
+  yield* captureUi;
+  return yield* captureLog;
+});
 
 const NOW = Date.UTC(2026, 10, 9, 18, 0, 0);
 
@@ -58,427 +61,505 @@ const messageOf = (exit: Exit.Exit<unknown, unknown>) => reportedFailureOf(exit)
 const isConnectionFailure = (exit: Exit.Exit<unknown, unknown>) =>
   HttpClientError.isHttpClientError(failureOf(exit));
 
-let ui: ReturnType<typeof captureUi>;
-
-beforeEach(() => {
-  _setConfigDir(LOGS_CONFIG_DIR);
-  ui = captureUi();
-  ui.install();
-});
-
-afterEach(() => {
-  ui.teardown();
-  _setConfigDir(undefined);
-  _resetMode();
-});
-
 describe("logs list", () => {
-  const captured = useCaptureLog();
-
-  test("resolves the secret key from the targeting options", async () => {
-    const { run, requests } = setup([], {
-      env: { CLERK_SECRET_KEY: "" },
-      apps: { app_123: [DEV_INSTANCE, PROD_INSTANCE] },
-    });
-
-    const exit = await run({ json: true, app: "app_123", instance: "prod" });
-
-    expect(exit).toEqual(Exit.succeed(undefined));
-    expect(requests()[0]!.headers.authorization).toBe("Bearer sk_live_prod");
-  });
-
-  test("prefers --secret-key over the other targeting options", async () => {
-    const { run, requests } = setup();
-
-    await run({ json: true, secretKey: "sk_test_override", app: "app_123", instance: "prod" });
-
-    expect(requests()[0]!.headers.authorization).toBe("Bearer sk_test_override");
-  });
-
-  test("requests the flat view with the pinned API version and the default limit", async () => {
-    const { run, requests, requestedUrl } = setup();
-
-    await run({ json: true });
-
-    expect(requests()).toHaveLength(1);
-    expect(requests()[0]!.method).toBe("GET");
-    expect(requestedUrl().pathname).toBe("/v1/logs");
-    expect(requestedUrl().search).toBe("?view=flat&limit=50");
-    expect(requests()[0]!.headers.authorization).toBe("Bearer sk_test_123");
-    expect(requests()[0]!.headers["clerk-api-version"]).toBe("2026-08-20");
-  });
-
-  test("wraps the network read in a spinner", async () => {
-    const { run } = setup();
-
-    await run();
-
-    expect(ui.out).toContain("Fetching logs");
-  });
-
-  test("keeps the spinner for a human with --json, and stdout is only the JSON", async () => {
-    const { run } = setup();
-
-    await run({ json: true });
-
-    expect(ui.out).toContain("Fetching logs");
-    expect(ui.out).not.toContain("Listing logs");
-    expect(JSON.parse(captured.out).data).toHaveLength(1);
-  });
-
-  test("draws no spinner in agent mode", async () => {
-    const { run } = setup();
-
-    await run({}, "agent");
-
-    expect(ui.out).toBe("");
-    expect(JSON.parse(captured.out).data).toHaveLength(1);
-  });
-
-  test("passes --limit and --cursor through", async () => {
-    const { run, requestedUrl } = setup();
-
-    await run({ json: true, limit: 10, cursor: "cur_prev" });
-
-    const url = requestedUrl(0);
-    expect(url.pathname).toBe("/v1/logs");
-    expect(url.searchParams.get("limit")).toBe("10");
-    expect(url.searchParams.get("starting_after")).toBe("cur_prev");
-  });
-
-  test("sends the time range as event_time_after / event_time_before on every page", async () => {
-    const { run, requestedUrl } = setup([
-      page([], { next_page_status: "unknown", starting_after: "cur_1" }),
-      page([makeLog("log_1")], { next_page_status: "false" }),
-    ]);
-
-    await run({ json: true, from: 1_000, to: 2_000 });
-
-    expect(requestedUrl(0).searchParams.get("event_time_after")).toBe("1000");
-    expect(requestedUrl(0).searchParams.get("event_time_before")).toBe("2000");
-    expect(requestedUrl(1).searchParams.get("event_time_after")).toBe("1000");
-    expect(requestedUrl(1).searchParams.get("event_time_before")).toBe("2000");
-  });
-
-  test("turns --since into event_time_after relative to now", async () => {
-    const { run, requestedUrl } = setup();
-
-    await run({ json: true, since: 3_600_000 });
-
-    expect(requestedUrl(0).searchParams.get("event_time_after")).toBe(String(NOW - 3_600_000));
-    expect(requestedUrl(0).searchParams.get("event_time_before")).toBeNull();
-  });
-
-  test("sends no time bounds without time flags", async () => {
-    const { run, requestedUrl } = setup();
-
-    await run({ json: true });
-
-    expect(requestedUrl(0).searchParams.has("event_time_after")).toBe(false);
-    expect(requestedUrl(0).searchParams.has("event_time_before")).toBe(false);
-  });
-
-  test("rejects an invalid time range before resolving a key or calling the API", async () => {
-    const { run, platform } = setup();
-
-    const exit = await run({ json: true, since: 3_600_000, from: 1_000 });
-
-    expect(failureOf(exit)).toBeInstanceOf(UsageError);
-    expect(messageOf(exit)).toBe("Pass either --since or --from, not both.");
-    expect(platform.requests).toHaveLength(0);
-  });
-
-  test("encodes repeated payload filters as bracketed params", async () => {
-    const { run, requests, requestedUrl } = setup();
-
-    await run({
-      json: true,
-      type: "user.created",
-      payloadFilter: ["user_id=user_1", "email_address=a+b@example.com"],
-    });
-
-    expect(requests()[0]!.url).toContain("payload_filter%5Buser_id%5D=user_1");
-    expect(requests()[0]!.url).toContain("payload_filter%5Bemail_address%5D=a%2Bb%40example.com");
-    expect(requestedUrl(0).searchParams.get("payload_filter[email_address]")).toBe(
-      "a+b@example.com",
-    );
-  });
-
-  test("sends the event filters on every page", async () => {
-    const { run, requests, requestedUrl } = setup([
-      page([], { next_page_status: "unknown", starting_after: "cur_1" }),
-      page([makeLog("log_1")], { next_page_status: "false" }),
-    ]);
-
-    await run({
-      json: true,
-      type: "user.created",
-      user: "user_123",
-      payloadFilter: ["user_id=user_123"],
-      fields: "user_id",
-      endUserOnly: true,
-    });
-
-    expect(requests()).toHaveLength(2);
-    const later = requestedUrl(1).searchParams;
-    expect(later.get("starting_after")).toBe("cur_1");
-    expect(later.get("type")).toBe("user.created");
-    expect(later.get("user_id")).toBe("user_123");
-    expect(later.get("payload_filter[user_id]")).toBe("user_123");
-    expect(later.get("payload_fields")).toBe("user_id");
-    expect(later.get("end_user_facing_only")).toBe("true");
-  });
-
-  test("rejects invalid filters before resolving a key or calling the API", async () => {
-    const { run, platform } = setup();
-
-    const exit = await run({ json: true, user: "user_1", actor: "user_2" });
-
-    expect(messageOf(exit)).toBe("--user can't be combined with --actor.");
-    expect(platform.requests).toHaveLength(0);
-  });
-
-  test("adds a PAYLOAD column with the requested fields when --fields is set", async () => {
-    const { run } = setup([
-      page(
-        [
-          makeLog("log_1", { payload: { user_id: "user_123", has_password: true } }),
-          makeLog("log_2", { payload: { "device.os": "iOS", nested: { a: 1 } } }),
-          makeLog("log_3", { payload: {} }),
-        ],
-        { next_page_status: "false" },
-      ),
-    ]);
-
-    await run({ type: "user.*", fields: "user_id,has_password" });
-
-    const err = plain(captured.err);
-    expect(err).toMatch(/LOCATION\s+PAYLOAD\s+LOG ID/);
-    expect(err).toContain("user_id=user_123 has_password=true");
-    expect(err).toContain("device.os=iOS nested.a=1");
-    expect(err).toMatch(/Lima, PE\s+-\s+log_3/);
-  });
-
-  test("escapes control characters in payload strings in the PAYLOAD column", async () => {
-    const { run } = setup([
-      page([makeLog("log_1", { payload: { username: "a\x1b[2Jb\x9bc\nd" } })], {
-        next_page_status: "false",
-      }),
-    ]);
-
-    await run({ type: "user.created", fields: "username" });
-
-    expect(captured.err).toContain("username=a\\u001b[2Jb\\u009bc\\u000ad");
-    expect(captured.err).not.toContain("\x1b[2J");
-    expect(captured.err).not.toContain("\x9b");
-  });
-
-  test("leaves the PAYLOAD column out without --fields", async () => {
-    const { run } = setup();
-
-    await run();
-
-    expect(plain(captured.err)).not.toContain("PAYLOAD");
-  });
-
-  test("passes payloads through unchanged in JSON output", async () => {
-    const entry = makeLog("log_1", { payload: { user_id: "user_123" } });
-    const { run } = setup([page([entry], { next_page_status: "false" })]);
-
-    await run({ json: true, type: "user.created", fields: "user_id" });
-
-    expect(JSON.parse(captured.out).data).toEqual([entry]);
-  });
-
-  test("keeps paging while next_page_status is unknown, asking only for what is left", async () => {
-    const { run, requests, requestedUrl } = setup([
-      page([], { next_page_status: "unknown", starting_after: "cur_1" }),
-      page([makeLog("log_1")], { next_page_status: "unknown", starting_after: "cur_2" }),
-      page([makeLog("log_2"), makeLog("log_3")], {
-        next_page_status: "true",
-        starting_after: "cur_3",
-      }),
-    ]);
-
-    await run({ json: true, limit: 3 });
-
-    expect(requests()).toHaveLength(3);
-    expect(requestedUrl(0).searchParams.get("starting_after")).toBeNull();
-    expect(requestedUrl(1).searchParams.get("starting_after")).toBe("cur_1");
-    expect(requestedUrl(2).searchParams.get("starting_after")).toBe("cur_2");
-    expect(requestedUrl(2).searchParams.get("limit")).toBe("2");
-
-    const output = JSON.parse(captured.out);
-    expect(output.data.map((entry: { id: string }) => entry.id)).toEqual([
-      "log_1",
-      "log_2",
-      "log_3",
-    ]);
-    expect(output.cursor.next).toBe("cur_3");
-  });
-
-  test("stops when the API reports no more pages", async () => {
-    const { run, requests } = setup([
-      page([makeLog("log_1")], { next_page_status: "false", starting_after: "cur_1" }),
-    ]);
-
-    await run({ json: true });
-
-    expect(requests()).toHaveLength(1);
-    expect(JSON.parse(captured.out).cursor.next).toBeNull();
-  });
-
-  test("stops with an error when the API repeats the cursor it was given", async () => {
-    const { run, requests } = setup([], {
-      fallback: () => page([], { next_page_status: "unknown", starting_after: "cur_stuck" }),
-    });
-
-    const exit = await run({ json: true, cursor: "cur_stuck" });
-
-    expect(messageOf(exit)).toContain("same cursor twice");
-    expect(requests()).toHaveLength(1);
-  });
-
-  test("returns the cursor to continue from after the request budget runs out", async () => {
-    let request = 0;
-    const { run, requests } = setup([], {
-      fallback: () => {
-        request += 1;
-        return page([], { next_page_status: "unknown", starting_after: `cur_${request}` });
-      },
-    });
-
-    await run({ json: true });
-
-    expect(requests()).toHaveLength(MAX_REQUESTS);
-    const output = JSON.parse(captured.out);
-    expect(output.data).toEqual([]);
-    expect(output.cursor.next).toBe(`cur_${MAX_REQUESTS}`);
-  });
-
-  test("prints a { data, cursor } envelope with the searched range and retention", async () => {
-    const { run } = setup([
-      page([], {
-        next_page_status: "unknown",
-        starting_after: "cur_1",
-        searched_from: 3_000,
-        searched_to: 4_000,
-      }),
-      page([makeLog("log_1")], {
-        next_page_status: "false",
-        retention_limit_reached: true,
-        retention_days: 7,
-        searched_from: 1_000,
-        searched_to: 3_000,
-      }),
-    ]);
-
-    await run({ json: true });
-
-    expect(JSON.parse(captured.out)).toEqual({
-      data: [makeLog("log_1")],
-      cursor: {
-        next: null,
-        retention_limit_reached: true,
-        retention_days: 7,
-        searched_from: 1_000,
-        searched_to: 4_000,
-      },
-    });
-  });
-
-  test("prints JSON in agent mode without --json", async () => {
-    const { run } = setup();
-
-    await run({}, "agent");
-
-    expect(JSON.parse(captured.out).data).toHaveLength(1);
-    expect(captured.err).not.toContain("TIME");
-  });
-
-  test("prints a table and a summary pointing at the next cursor", async () => {
-    const { run } = setup([
-      page([makeLog("log_1"), makeLog("log_2", { actor: "", type: "session.created" })], {
-        next_page_status: "true",
-        starting_after: "cur_next",
-      }),
-    ]);
-
-    await run({ limit: 2 });
-
-    expect(captured.out).toBe("");
-    const err = plain(captured.err);
-    expect(err).toMatch(/TIME\s+TYPE\s+ACTOR\s+SUBJECT\s+LOCATION\s+LOG ID/);
-    expect(captured.err).toContain("user.created");
-    expect(captured.err).toContain("session.created");
-    expect(captured.err).toContain("Lima, PE");
-    expect(captured.err).toContain("log_2");
-    expect(captured.err).toContain("2 logs");
-    expect(captured.err).toContain("--cursor cur_next");
-    expect(ui.out).toContain("Listing logs");
-  });
-
-  test("warns when no logs are found", async () => {
-    const { run } = setup([page([], { next_page_status: "false" })]);
-
-    await run();
-
-    expect(captured.err).toContain("No logs found.");
-    expect(captured.err).not.toContain("--cursor");
-  });
-
-  test.each([
+  it.effect("resolves the secret key from the targeting options", () =>
+    Effect.gen(function* () {
+      yield* logOutput;
+      const { run, requests } = setup([], {
+        env: { CLERK_SECRET_KEY: "" },
+        apps: { app_123: [DEV_INSTANCE, PROD_INSTANCE] },
+      });
+
+      const exit = yield* run({ json: true, app: "app_123", instance: "prod" });
+
+      expect(exit).toEqual(Exit.succeed(undefined));
+      expect(requests()[0]!.headers.authorization).toBe("Bearer sk_live_prod");
+    }),
+  );
+
+  it.effect("prefers --secret-key over the other targeting options", () =>
+    Effect.gen(function* () {
+      yield* logOutput;
+      const { run, requests } = setup();
+
+      yield* run({ json: true, secretKey: "sk_test_override", app: "app_123", instance: "prod" });
+
+      expect(requests()[0]!.headers.authorization).toBe("Bearer sk_test_override");
+    }),
+  );
+
+  it.effect("requests the flat view with the pinned API version and the default limit", () =>
+    Effect.gen(function* () {
+      yield* logOutput;
+      const { run, requests, requestedUrl } = setup();
+
+      yield* run({ json: true });
+
+      expect(requests()).toHaveLength(1);
+      expect(requests()[0]!.method).toBe("GET");
+      expect(requestedUrl().pathname).toBe("/v1/logs");
+      expect(requestedUrl().search).toBe("?view=flat&limit=50");
+      expect(requests()[0]!.headers.authorization).toBe("Bearer sk_test_123");
+      expect(requests()[0]!.headers["clerk-api-version"]).toBe("2026-08-20");
+    }),
+  );
+
+  it.effect("wraps the network read in a spinner", () =>
+    Effect.gen(function* () {
+      const ui = yield* captureUi;
+      yield* captureLog;
+      const { run } = setup();
+
+      yield* run();
+
+      expect(ui.out).toContain("Fetching logs");
+    }),
+  );
+
+  it.effect("keeps the spinner for a human with --json, and stdout is only the JSON", () =>
+    Effect.gen(function* () {
+      const ui = yield* captureUi;
+      const captured = yield* captureLog;
+      const { run } = setup();
+
+      yield* run({ json: true });
+
+      expect(ui.out).toContain("Fetching logs");
+      expect(ui.out).not.toContain("Listing logs");
+      expect(JSON.parse(captured.out).data).toHaveLength(1);
+    }),
+  );
+
+  it.effect("draws no spinner in agent mode", () =>
+    Effect.gen(function* () {
+      const ui = yield* captureUi;
+      const captured = yield* captureLog;
+      const { run } = setup();
+
+      yield* run({}, "agent");
+
+      expect(ui.out).toBe("");
+      expect(JSON.parse(captured.out).data).toHaveLength(1);
+    }),
+  );
+
+  it.effect("passes --limit and --cursor through", () =>
+    Effect.gen(function* () {
+      yield* logOutput;
+      const { run, requestedUrl } = setup();
+
+      yield* run({ json: true, limit: 10, cursor: "cur_prev" });
+
+      const url = requestedUrl(0);
+      expect(url.pathname).toBe("/v1/logs");
+      expect(url.searchParams.get("limit")).toBe("10");
+      expect(url.searchParams.get("starting_after")).toBe("cur_prev");
+    }),
+  );
+
+  it.effect("sends the time range as event_time_after / event_time_before on every page", () =>
+    Effect.gen(function* () {
+      yield* logOutput;
+      const { run, requestedUrl } = setup([
+        page([], { next_page_status: "unknown", starting_after: "cur_1" }),
+        page([makeLog("log_1")], { next_page_status: "false" }),
+      ]);
+
+      yield* run({ json: true, from: 1_000, to: 2_000 });
+
+      expect(requestedUrl(0).searchParams.get("event_time_after")).toBe("1000");
+      expect(requestedUrl(0).searchParams.get("event_time_before")).toBe("2000");
+      expect(requestedUrl(1).searchParams.get("event_time_after")).toBe("1000");
+      expect(requestedUrl(1).searchParams.get("event_time_before")).toBe("2000");
+    }),
+  );
+
+  it.effect("turns --since into event_time_after relative to now", () =>
+    Effect.gen(function* () {
+      yield* logOutput;
+      const { run, requestedUrl } = setup();
+
+      yield* run({ json: true, since: 3_600_000 });
+
+      expect(requestedUrl(0).searchParams.get("event_time_after")).toBe(String(NOW - 3_600_000));
+      expect(requestedUrl(0).searchParams.get("event_time_before")).toBeNull();
+    }),
+  );
+
+  it.effect("sends no time bounds without time flags", () =>
+    Effect.gen(function* () {
+      yield* logOutput;
+      const { run, requestedUrl } = setup();
+
+      yield* run({ json: true });
+
+      expect(requestedUrl(0).searchParams.has("event_time_after")).toBe(false);
+      expect(requestedUrl(0).searchParams.has("event_time_before")).toBe(false);
+    }),
+  );
+
+  it.effect("rejects an invalid time range before resolving a key or calling the API", () =>
+    Effect.gen(function* () {
+      yield* logOutput;
+      const { run, platform } = setup();
+
+      const exit = yield* run({ json: true, since: 3_600_000, from: 1_000 });
+
+      expect(failureOf(exit)).toBeInstanceOf(UsageError);
+      expect(messageOf(exit)).toBe("Pass either --since or --from, not both.");
+      expect(platform.requests).toHaveLength(0);
+    }),
+  );
+
+  it.effect("encodes repeated payload filters as bracketed params", () =>
+    Effect.gen(function* () {
+      yield* logOutput;
+      const { run, requests, requestedUrl } = setup();
+
+      yield* run({
+        json: true,
+        type: "user.created",
+        payloadFilter: ["user_id=user_1", "email_address=a+b@example.com"],
+      });
+
+      expect(requests()[0]!.url).toContain("payload_filter%5Buser_id%5D=user_1");
+      expect(requests()[0]!.url).toContain("payload_filter%5Bemail_address%5D=a%2Bb%40example.com");
+      expect(requestedUrl(0).searchParams.get("payload_filter[email_address]")).toBe(
+        "a+b@example.com",
+      );
+    }),
+  );
+
+  it.effect("sends the event filters on every page", () =>
+    Effect.gen(function* () {
+      yield* logOutput;
+      const { run, requests, requestedUrl } = setup([
+        page([], { next_page_status: "unknown", starting_after: "cur_1" }),
+        page([makeLog("log_1")], { next_page_status: "false" }),
+      ]);
+
+      yield* run({
+        json: true,
+        type: "user.created",
+        user: "user_123",
+        payloadFilter: ["user_id=user_123"],
+        fields: "user_id",
+        endUserOnly: true,
+      });
+
+      expect(requests()).toHaveLength(2);
+      const later = requestedUrl(1).searchParams;
+      expect(later.get("starting_after")).toBe("cur_1");
+      expect(later.get("type")).toBe("user.created");
+      expect(later.get("user_id")).toBe("user_123");
+      expect(later.get("payload_filter[user_id]")).toBe("user_123");
+      expect(later.get("payload_fields")).toBe("user_id");
+      expect(later.get("end_user_facing_only")).toBe("true");
+    }),
+  );
+
+  it.effect("rejects invalid filters before resolving a key or calling the API", () =>
+    Effect.gen(function* () {
+      yield* logOutput;
+      const { run, platform } = setup();
+
+      const exit = yield* run({ json: true, user: "user_1", actor: "user_2" });
+
+      expect(messageOf(exit)).toBe("--user can't be combined with --actor.");
+      expect(platform.requests).toHaveLength(0);
+    }),
+  );
+
+  it.effect("adds a PAYLOAD column with the requested fields when --fields is set", () =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      const { run } = setup([
+        page(
+          [
+            makeLog("log_1", { payload: { user_id: "user_123", has_password: true } }),
+            makeLog("log_2", { payload: { "device.os": "iOS", nested: { a: 1 } } }),
+            makeLog("log_3", { payload: {} }),
+          ],
+          { next_page_status: "false" },
+        ),
+      ]);
+
+      yield* run({ type: "user.*", fields: "user_id,has_password" });
+
+      const err = plain(captured.err);
+      expect(err).toMatch(/LOCATION\s+PAYLOAD\s+LOG ID/);
+      expect(err).toContain("user_id=user_123 has_password=true");
+      expect(err).toContain("device.os=iOS nested.a=1");
+      expect(err).toMatch(/Lima, PE\s+-\s+log_3/);
+    }),
+  );
+
+  it.effect("escapes control characters in payload strings in the PAYLOAD column", () =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      const { run } = setup([
+        page([makeLog("log_1", { payload: { username: "a\x1b[2Jb\x9bc\nd" } })], {
+          next_page_status: "false",
+        }),
+      ]);
+
+      yield* run({ type: "user.created", fields: "username" });
+
+      expect(captured.err).toContain("username=a\\u001b[2Jb\\u009bc\\u000ad");
+      expect(captured.err).not.toContain("\x1b[2J");
+      expect(captured.err).not.toContain("\x9b");
+    }),
+  );
+
+  it.effect("leaves the PAYLOAD column out without --fields", () =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      const { run } = setup();
+
+      yield* run();
+
+      expect(plain(captured.err)).not.toContain("PAYLOAD");
+    }),
+  );
+
+  it.effect("passes payloads through unchanged in JSON output", () =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      const entry = makeLog("log_1", { payload: { user_id: "user_123" } });
+      const { run } = setup([page([entry], { next_page_status: "false" })]);
+
+      yield* run({ json: true, type: "user.created", fields: "user_id" });
+
+      expect(JSON.parse(captured.out).data).toEqual([entry]);
+    }),
+  );
+
+  it.effect("keeps paging while next_page_status is unknown, asking only for what is left", () =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      const { run, requests, requestedUrl } = setup([
+        page([], { next_page_status: "unknown", starting_after: "cur_1" }),
+        page([makeLog("log_1")], { next_page_status: "unknown", starting_after: "cur_2" }),
+        page([makeLog("log_2"), makeLog("log_3")], {
+          next_page_status: "true",
+          starting_after: "cur_3",
+        }),
+      ]);
+
+      yield* run({ json: true, limit: 3 });
+
+      expect(requests()).toHaveLength(3);
+      expect(requestedUrl(0).searchParams.get("starting_after")).toBeNull();
+      expect(requestedUrl(1).searchParams.get("starting_after")).toBe("cur_1");
+      expect(requestedUrl(2).searchParams.get("starting_after")).toBe("cur_2");
+      expect(requestedUrl(2).searchParams.get("limit")).toBe("2");
+
+      const output = JSON.parse(captured.out);
+      expect(output.data.map((entry: { id: string }) => entry.id)).toEqual([
+        "log_1",
+        "log_2",
+        "log_3",
+      ]);
+      expect(output.cursor.next).toBe("cur_3");
+    }),
+  );
+
+  it.effect("stops when the API reports no more pages", () =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      const { run, requests } = setup([
+        page([makeLog("log_1")], { next_page_status: "false", starting_after: "cur_1" }),
+      ]);
+
+      yield* run({ json: true });
+
+      expect(requests()).toHaveLength(1);
+      expect(JSON.parse(captured.out).cursor.next).toBeNull();
+    }),
+  );
+
+  it.effect("stops with an error when the API repeats the cursor it was given", () =>
+    Effect.gen(function* () {
+      yield* logOutput;
+      const { run, requests } = setup([], {
+        fallback: () => page([], { next_page_status: "unknown", starting_after: "cur_stuck" }),
+      });
+
+      const exit = yield* run({ json: true, cursor: "cur_stuck" });
+
+      expect(messageOf(exit)).toContain("same cursor twice");
+      expect(requests()).toHaveLength(1);
+    }),
+  );
+
+  it.effect("returns the cursor to continue from after the request budget runs out", () =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      let request = 0;
+      const { run, requests } = setup([], {
+        fallback: () => {
+          request += 1;
+          return page([], { next_page_status: "unknown", starting_after: `cur_${request}` });
+        },
+      });
+
+      yield* run({ json: true });
+
+      expect(requests()).toHaveLength(MAX_REQUESTS);
+      const output = JSON.parse(captured.out);
+      expect(output.data).toEqual([]);
+      expect(output.cursor.next).toBe(`cur_${MAX_REQUESTS}`);
+    }),
+  );
+
+  it.effect("prints a { data, cursor } envelope with the searched range and retention", () =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      const { run } = setup([
+        page([], {
+          next_page_status: "unknown",
+          starting_after: "cur_1",
+          searched_from: 3_000,
+          searched_to: 4_000,
+        }),
+        page([makeLog("log_1")], {
+          next_page_status: "false",
+          retention_limit_reached: true,
+          retention_days: 7,
+          searched_from: 1_000,
+          searched_to: 3_000,
+        }),
+      ]);
+
+      yield* run({ json: true });
+
+      expect(JSON.parse(captured.out)).toEqual({
+        data: [makeLog("log_1")],
+        cursor: {
+          next: null,
+          retention_limit_reached: true,
+          retention_days: 7,
+          searched_from: 1_000,
+          searched_to: 4_000,
+        },
+      });
+    }),
+  );
+
+  it.effect("prints JSON in agent mode without --json", () =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      const { run } = setup();
+
+      yield* run({}, "agent");
+
+      expect(JSON.parse(captured.out).data).toHaveLength(1);
+      expect(captured.err).not.toContain("TIME");
+    }),
+  );
+
+  it.effect("prints a table and a summary pointing at the next cursor", () =>
+    Effect.gen(function* () {
+      const ui = yield* captureUi;
+      const captured = yield* captureLog;
+      const { run } = setup([
+        page([makeLog("log_1"), makeLog("log_2", { actor: "", type: "session.created" })], {
+          next_page_status: "true",
+          starting_after: "cur_next",
+        }),
+      ]);
+
+      yield* run({ limit: 2 });
+
+      expect(captured.out).toBe("");
+      const err = plain(captured.err);
+      expect(err).toMatch(/TIME\s+TYPE\s+ACTOR\s+SUBJECT\s+LOCATION\s+LOG ID/);
+      expect(captured.err).toContain("user.created");
+      expect(captured.err).toContain("session.created");
+      expect(captured.err).toContain("Lima, PE");
+      expect(captured.err).toContain("log_2");
+      expect(captured.err).toContain("2 logs");
+      expect(captured.err).toContain("--cursor cur_next");
+      expect(ui.out).toContain("Listing logs");
+    }),
+  );
+
+  it.effect("warns when no logs are found", () =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      const { run } = setup([page([], { next_page_status: "false" })]);
+
+      yield* run();
+
+      expect(captured.err).toContain("No logs found.");
+      expect(captured.err).not.toContain("--cursor");
+    }),
+  );
+
+  it.effect.each([
     [7, "Results only go back 7 days, your plan's log retention."],
     [1, "Results only go back 1 day, your plan's log retention."],
-  ])("warns when a %i-day retention cut the results", async (days, warning) => {
-    const { run } = setup([
-      page([makeLog("log_1")], {
-        next_page_status: "false",
-        retention_limit_reached: true,
-        retention_days: days,
-      }),
-    ]);
+  ])("warns when a %i-day retention cut the results", ([days, warning]) =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      const { run } = setup([
+        page([makeLog("log_1")], {
+          next_page_status: "false",
+          retention_limit_reached: true,
+          retention_days: days,
+        }),
+      ]);
 
-    await run();
+      yield* run();
 
-    expect(captured.err).toContain(warning);
-  });
+      expect(captured.err).toContain(warning);
+    }),
+  );
 
-  test("propagates API errors from the first request without printing data", async () => {
-    const { run } = setup([connectionFailure()]);
+  it.effect("propagates API errors from the first request without printing data", () =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      const { run } = setup([connectionFailure()]);
 
-    const exit = await run({ json: true });
+      const exit = yield* run({ json: true });
 
-    expect(isConnectionFailure(exit)).toBe(true);
-    expect(captured.out).toBe("");
-  });
+      expect(isConnectionFailure(exit)).toBe(true);
+      expect(captured.out).toBe("");
+    }),
+  );
 
-  test("propagates API errors when no logs were collected before the failure", async () => {
-    const { run } = setup([
-      page([], { next_page_status: "unknown", starting_after: "cur_1" }),
-      connectionFailure(),
-    ]);
+  it.effect("propagates API errors when no logs were collected before the failure", () =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      const { run } = setup([
+        page([], { next_page_status: "unknown", starting_after: "cur_1" }),
+        connectionFailure(),
+      ]);
 
-    const exit = await run({ json: true });
+      const exit = yield* run({ json: true });
 
-    expect(isConnectionFailure(exit)).toBe(true);
-    expect(captured.out).toBe("");
-  });
+      expect(isConnectionFailure(exit)).toBe(true);
+      expect(captured.out).toBe("");
+    }),
+  );
 
-  test("prints the logs already fetched as JSON when a later page fails", async () => {
-    const { run, requestedUrl } = setup([
-      page([makeLog("log_1")], { next_page_status: "unknown", starting_after: "cur_1" }),
-      connectionFailure(),
-    ]);
+  it.effect("prints the logs already fetched as JSON when a later page fails", () =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      const { run, requestedUrl } = setup([
+        page([makeLog("log_1")], { next_page_status: "unknown", starting_after: "cur_1" }),
+        connectionFailure(),
+      ]);
 
-    const exit = await run({ json: true, limit: 5 });
+      const exit = yield* run({ json: true, limit: 5 });
 
-    expect(isConnectionFailure(exit)).toBe(true);
-    const output = JSON.parse(captured.out);
-    expect(output.data.map((entry: { id: string }) => entry.id)).toEqual(["log_1"]);
-    expect(output.cursor.next).toBe("cur_1");
-    expect(requestedUrl(1).searchParams.get("starting_after")).toBe("cur_1");
-  });
+      expect(isConnectionFailure(exit)).toBe(true);
+      const output = JSON.parse(captured.out);
+      expect(output.data.map((entry: { id: string }) => entry.id)).toEqual(["log_1"]);
+      expect(output.cursor.next).toBe("cur_1");
+      expect(requestedUrl(1).searchParams.get("starting_after")).toBe("cur_1");
+    }),
+  );
 
   const malformedBodies = [
     { label: "null", body: null },
@@ -491,50 +572,57 @@ describe("logs list", () => {
     { label: "an object whose data holds an array", body: { data: [[]] } },
   ];
 
-  test.each(malformedBodies)(
+  it.effect.each(malformedBodies)(
     "keeps the logs already fetched when a later page's body is $label",
-    async ({ body: malformed }) => {
+    ({ body: malformed }) =>
+      Effect.gen(function* () {
+        const captured = yield* logOutput;
+        const { run } = setup([
+          page([makeLog("log_1")], { next_page_status: "unknown", starting_after: "cur_1" }),
+          body(malformed),
+        ]);
+
+        const exit = yield* run({ json: true, limit: 5 });
+
+        expect(messageOf(exit)).toBe("The Logs API returned an unexpected response.");
+        const output = JSON.parse(captured.out);
+        expect(output.data.map((entry: { id: string }) => entry.id)).toEqual(["log_1"]);
+        expect(output.cursor.next).toBe("cur_1");
+      }),
+  );
+
+  it.effect.each(malformedBodies)(
+    "fails without printing data when the first page's body is $label",
+    ({ body: malformed }) =>
+      Effect.gen(function* () {
+        const captured = yield* logOutput;
+        const { run } = setup([body(malformed)]);
+
+        const exit = yield* run({ json: true });
+
+        expect(messageOf(exit)).toBe("The Logs API returned an unexpected response.");
+        expect(captured.out).toBe("");
+      }),
+  );
+
+  it.effect("prints the table and a warning when a later page fails", () =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
       const { run } = setup([
         page([makeLog("log_1")], { next_page_status: "unknown", starting_after: "cur_1" }),
-        body(malformed),
+        connectionFailure(),
       ]);
 
-      const exit = await run({ json: true, limit: 5 });
+      const exit = yield* run({ limit: 5 });
 
-      expect(messageOf(exit)).toBe("The Logs API returned an unexpected response.");
-      const output = JSON.parse(captured.out);
-      expect(output.data.map((entry: { id: string }) => entry.id)).toEqual(["log_1"]);
-      expect(output.cursor.next).toBe("cur_1");
-    },
-  );
-
-  test.each(malformedBodies)(
-    "fails without printing data when the first page's body is $label",
-    async ({ body: malformed }) => {
-      const { run } = setup([body(malformed)]);
-
-      const exit = await run({ json: true });
-
-      expect(messageOf(exit)).toBe("The Logs API returned an unexpected response.");
+      expect(isConnectionFailure(exit)).toBe(true);
       expect(captured.out).toBe("");
-    },
+      expect(captured.err).toContain("log_1");
+      expect(captured.err).toContain("1 log");
+      expect(captured.err).toContain("Listing stopped early because a request failed");
+      expect(captured.err).toContain("--cursor cur_1");
+    }),
   );
-
-  test("prints the table and a warning when a later page fails", async () => {
-    const { run } = setup([
-      page([makeLog("log_1")], { next_page_status: "unknown", starting_after: "cur_1" }),
-      connectionFailure(),
-    ]);
-
-    const exit = await run({ limit: 5 });
-
-    expect(isConnectionFailure(exit)).toBe(true);
-    expect(captured.out).toBe("");
-    expect(captured.err).toContain("log_1");
-    expect(captured.err).toContain("1 log");
-    expect(captured.err).toContain("Listing stopped early because a request failed");
-    expect(captured.err).toContain("--cursor cur_1");
-  });
 });
 
 function makeGroup(groupId: string, overrides: Record<string, unknown> = {}) {
@@ -560,86 +648,103 @@ function makeGroup(groupId: string, overrides: Record<string, unknown> = {}) {
 }
 
 describe("logs list --grouped", () => {
-  const captured = useCaptureLog();
-
   const setupGrouped = (answers: Answer[] = []) =>
     setup(answers, {
       fallback: () => page([makeGroup("sia_1")], { next_page_status: "false" }),
     });
 
-  test("requests view=grouped with the default limit", async () => {
-    const { run, requests, requestedUrl } = setupGrouped();
+  it.effect("requests view=grouped with the default limit", () =>
+    Effect.gen(function* () {
+      yield* logOutput;
+      const { run, requests, requestedUrl } = setupGrouped();
 
-    await run({ json: true, grouped: true });
+      yield* run({ json: true, grouped: true });
 
-    expect(requestedUrl().search).toBe("?view=grouped&limit=50");
-    expect(requests()[0]!.headers["clerk-api-version"]).toBe("2026-08-20");
-    expect(requests()[0]!.headers.authorization).toBe("Bearer sk_test_123");
-  });
+      expect(requestedUrl().search).toBe("?view=grouped&limit=50");
+      expect(requests()[0]!.headers["clerk-api-version"]).toBe("2026-08-20");
+      expect(requests()[0]!.headers.authorization).toBe("Bearer sk_test_123");
+    }),
+  );
 
-  test("sends repeated --group-type and --status, deduplicated, with the event filters and time range", async () => {
-    const { run, requestedUrl } = setupGrouped();
+  it.effect(
+    "sends repeated --group-type and --status, deduplicated, with the event filters and time range",
+    () =>
+      Effect.gen(function* () {
+        yield* logOutput;
+        const { run, requestedUrl } = setupGrouped();
 
-    await run({
-      json: true,
-      grouped: true,
-      groupType: ["sign_in", "sign_up", "sign_in"],
-      status: ["failed"],
-      type: "sign_in.*",
-      from: 1_000,
-      limit: 100,
-      cursor: "cur_prev",
-    });
+        yield* run({
+          json: true,
+          grouped: true,
+          groupType: ["sign_in", "sign_up", "sign_in"],
+          status: ["failed"],
+          type: "sign_in.*",
+          from: 1_000,
+          limit: 100,
+          cursor: "cur_prev",
+        });
 
-    const params = requestedUrl(0).searchParams;
-    expect(params.get("view")).toBe("grouped");
-    expect(params.get("limit")).toBe("100");
-    expect(params.getAll("group_type")).toEqual(["sign_in", "sign_up"]);
-    expect(params.getAll("status")).toEqual(["failed"]);
-    expect(params.get("type")).toBe("sign_in.*");
-    expect(params.get("event_time_after")).toBe("1000");
-    expect(params.get("starting_after")).toBe("cur_prev");
-  });
+        const params = requestedUrl(0).searchParams;
+        expect(params.get("view")).toBe("grouped");
+        expect(params.get("limit")).toBe("100");
+        expect(params.getAll("group_type")).toEqual(["sign_in", "sign_up"]);
+        expect(params.getAll("status")).toEqual(["failed"]);
+        expect(params.get("type")).toBe("sign_in.*");
+        expect(params.get("event_time_after")).toBe("1000");
+        expect(params.get("starting_after")).toBe("cur_prev");
+      }),
+  );
 
-  test("keeps paging while next_page_status is unknown, with the group filters on every page", async () => {
-    const { run, requests, requestedUrl } = setupGrouped([
-      page([], { next_page_status: "unknown", starting_after: "gcur_1" }),
-      page([makeGroup("sia_1")], { next_page_status: "true", starting_after: "gcur_2" }),
-    ]);
+  it.effect(
+    "keeps paging while next_page_status is unknown, with the group filters on every page",
+    () =>
+      Effect.gen(function* () {
+        const captured = yield* logOutput;
+        const { run, requests, requestedUrl } = setupGrouped([
+          page([], { next_page_status: "unknown", starting_after: "gcur_1" }),
+          page([makeGroup("sia_1")], { next_page_status: "true", starting_after: "gcur_2" }),
+        ]);
 
-    await run({ json: true, grouped: true, groupType: ["sign_in"], limit: 1 });
+        yield* run({ json: true, grouped: true, groupType: ["sign_in"], limit: 1 });
 
-    expect(requests()).toHaveLength(2);
-    const later = requestedUrl(1).searchParams;
-    expect(later.get("view")).toBe("grouped");
-    expect(later.get("starting_after")).toBe("gcur_1");
-    expect(later.get("group_type")).toBe("sign_in");
-    expect(JSON.parse(captured.out).cursor.next).toBe("gcur_2");
-  });
+        expect(requests()).toHaveLength(2);
+        const later = requestedUrl(1).searchParams;
+        expect(later.get("view")).toBe("grouped");
+        expect(later.get("starting_after")).toBe("gcur_1");
+        expect(later.get("group_type")).toBe("sign_in");
+        expect(JSON.parse(captured.out).cursor.next).toBe("gcur_2");
+      }),
+  );
 
-  test.each([
+  it.effect.each([
     { label: "null", data: [null] },
     { label: "a string", data: [makeGroup("sia_1"), "sia_2"] },
     { label: "an array", data: [[]] },
-  ])("fails cleanly when a grouped page's data holds $label", async ({ data }) => {
-    const { run } = setupGrouped([page(data, { next_page_status: "false" })]);
+  ])("fails cleanly when a grouped page's data holds $label", ({ data }) =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      const { run } = setupGrouped([page(data, { next_page_status: "false" })]);
 
-    const exit = await run({ json: true, grouped: true });
+      const exit = yield* run({ json: true, grouped: true });
 
-    expect(messageOf(exit)).toBe("The Logs API returned an unexpected response.");
-    expect(captured.out).toBe("");
-  });
+      expect(messageOf(exit)).toBe("The Logs API returned an unexpected response.");
+      expect(captured.out).toBe("");
+    }),
+  );
 
-  test("never sends group parameters without --grouped", async () => {
-    const { run, requestedUrl } = setupGrouped();
+  it.effect("never sends group parameters without --grouped", () =>
+    Effect.gen(function* () {
+      yield* logOutput;
+      const { run, requestedUrl } = setupGrouped();
 
-    await run({ json: true });
+      yield* run({ json: true });
 
-    const params = requestedUrl(0).searchParams;
-    expect(params.get("view")).toBe("flat");
-    expect(params.has("group_type")).toBe(false);
-    expect(params.has("status")).toBe(false);
-  });
+      const params = requestedUrl(0).searchParams;
+      expect(params.get("view")).toBe("flat");
+      expect(params.has("group_type")).toBe(false);
+      expect(params.has("status")).toBe(false);
+    }),
+  );
 
   const invalidGrouped: Array<{ label: string; options: LogsListOptions; message: string }> = [
     {
@@ -659,121 +764,137 @@ describe("logs list --grouped", () => {
     },
   ];
 
-  test.each(invalidGrouped)(
+  it.effect.each(invalidGrouped)(
     "rejects $label before resolving a key or calling the API",
-    async ({ options, message }) => {
-      const { run, platform } = setupGrouped();
+    ({ options, message }) =>
+      Effect.gen(function* () {
+        yield* logOutput;
+        const { run, platform } = setupGrouped();
 
-      const exit = await run({ json: true, ...options });
+        const exit = yield* run({ json: true, ...options });
 
-      expect(messageOf(exit)).toContain(message);
-      expect(platform.requests).toHaveLength(0);
-    },
-  );
-
-  test.each(invalidGrouped)(
-    "rejects $label before opening the Listing logs frame",
-    async ({ options, message }) => {
-      const { run } = setupGrouped();
-
-      const exit = await run(options);
-
-      expect(messageOf(exit)).toContain(message);
-      expect(ui.out).not.toContain("Listing logs");
-    },
-  );
-
-  test("passes groups and ungrouped logs through unchanged in JSON output", async () => {
-    const items = [
-      makeGroup("sia_1"),
-      makeLog("log_free", { type: "user.updated" }),
-      makeGroup("sua_1", { group_type: "sign_up", status: null, status_label: null }),
-    ];
-    const { run } = setupGrouped([
-      page(items, { next_page_status: "false", searched_from: 1_000, searched_to: 2_000 }),
-    ]);
-
-    await run({ json: true, grouped: true });
-
-    expect(JSON.parse(captured.out)).toEqual({
-      data: items,
-      cursor: {
-        next: null,
-        retention_limit_reached: false,
-        retention_days: null,
-        searched_from: 1_000,
-        searched_to: 2_000,
-      },
-    });
-  });
-
-  test("prints one row per group with its events indented, and ungrouped logs as rows of their own", async () => {
-    const { run } = setupGrouped([
-      page(
-        [
-          makeGroup("sia_1"),
-          makeLog("log_free", { type: "user.updated" }),
-          makeGroup("sua_1", {
-            group_type: "sign_up",
-            status: "failed",
-            events: [makeLog("log_s1", { type: "sign_up.created" })],
-            event_count: 1,
-          }),
-          makeGroup("sia_2", {
-            status: null,
-            status_label: null,
-            events: [makeLog("log_p1", { type: "sign_in.created" })],
-            event_count: 1,
-          }),
-        ],
-        { next_page_status: "true", starting_after: "gcur_next" },
-      ),
-    ]);
-
-    await run({ grouped: true, limit: 4 });
-
-    expect(captured.out).toBe("");
-    const lines = framedLines(captured.err);
-    const header = lines.findIndex((line) =>
-      /STARTED\s+TYPE\s+GROUP\s+STATUS\s+SUBJECT\s+EVENTS/.test(line),
-    );
-    expect(header).toBeGreaterThanOrEqual(0);
-    const table = lines.slice(header + 1, header + 15);
-    // The event rows' own header, indented like them.
-    expect(table[0]).toMatch(/^ {2}TIME\s+TYPE\s+ACTOR\s+SUBJECT\s+LOCATION\s+LOG ID$/);
-    // A blank line before each block.
-    expect(table[1]).toBe("");
-    expect(table[2]).toMatch(/^\S.*sign_in\s+sia_1\s+completed\s+user_123\s+2$/);
-    expect(table[3]).toMatch(/^ {2}\S.*sign_in\.created .*log_g1$/);
-    expect(table[4]).toMatch(/^ {2}\S.*sign_in\.completed .*log_g2$/);
-    expect(table[5]).toBe("");
-    expect(table[6]).toMatch(/^\S.*\s-\s+-\s+user_123\s+1$/);
-    expect(table[7]).toMatch(/^ {2}\S.*user\.updated .*log_free$/);
-    expect(table[8]).toBe("");
-    expect(table[9]).toMatch(/sign_up\s+sua_1\s+failed\s+user_123\s+1$/);
-    expect(table[10]).toMatch(/^ {2}\S.*sign_up\.created .*log_s1$/);
-    expect(table[11]).toBe("");
-    // A flow that hasn't concluded leaves STATUS empty.
-    expect(table[12]).toMatch(/sign_in\s+sia_2\s+user_123\s+1$/);
-    expect(table[13]).toMatch(/^ {2}\S.*sign_in\.created .*log_p1$/);
-    expect(captured.err).toContain("3 groups, 1 log outside a group");
-    expect(captured.err).toContain("--cursor gcur_next");
-  });
-
-  test("colors the status green when completed and red when failed", async () => {
-    const { run } = setupGrouped([
-      page([makeGroup("sia_1"), makeGroup("sia_2", { status: "failed" })], {
-        next_page_status: "false",
+        expect(messageOf(exit)).toContain(message);
+        expect(platform.requests).toHaveLength(0);
       }),
-    ]);
+  );
 
-    await run({ grouped: true });
+  it.effect.each(invalidGrouped)(
+    "rejects $label before opening the Listing logs frame",
+    ({ options, message }) =>
+      Effect.gen(function* () {
+        const ui = yield* captureUi;
+        yield* captureLog;
+        const { run } = setupGrouped();
 
-    expect(captured.err).toContain("\x1b[32mcompleted\x1b[0m");
-    expect(captured.err).toContain("\x1b[31mfailed\x1b[0m");
-  });
+        const exit = yield* run(options);
 
-  test.each([
+        expect(messageOf(exit)).toContain(message);
+        expect(ui.out).not.toContain("Listing logs");
+      }),
+  );
+
+  it.effect("passes groups and ungrouped logs through unchanged in JSON output", () =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      const items = [
+        makeGroup("sia_1"),
+        makeLog("log_free", { type: "user.updated" }),
+        makeGroup("sua_1", { group_type: "sign_up", status: null, status_label: null }),
+      ];
+      const { run } = setupGrouped([
+        page(items, { next_page_status: "false", searched_from: 1_000, searched_to: 2_000 }),
+      ]);
+
+      yield* run({ json: true, grouped: true });
+
+      expect(JSON.parse(captured.out)).toEqual({
+        data: items,
+        cursor: {
+          next: null,
+          retention_limit_reached: false,
+          retention_days: null,
+          searched_from: 1_000,
+          searched_to: 2_000,
+        },
+      });
+    }),
+  );
+
+  it.effect(
+    "prints one row per group with its events indented, and ungrouped logs as rows of their own",
+    () =>
+      Effect.gen(function* () {
+        const captured = yield* logOutput;
+        const { run } = setupGrouped([
+          page(
+            [
+              makeGroup("sia_1"),
+              makeLog("log_free", { type: "user.updated" }),
+              makeGroup("sua_1", {
+                group_type: "sign_up",
+                status: "failed",
+                events: [makeLog("log_s1", { type: "sign_up.created" })],
+                event_count: 1,
+              }),
+              makeGroup("sia_2", {
+                status: null,
+                status_label: null,
+                events: [makeLog("log_p1", { type: "sign_in.created" })],
+                event_count: 1,
+              }),
+            ],
+            { next_page_status: "true", starting_after: "gcur_next" },
+          ),
+        ]);
+
+        yield* run({ grouped: true, limit: 4 });
+
+        expect(captured.out).toBe("");
+        const lines = framedLines(captured.err);
+        const header = lines.findIndex((line) =>
+          /STARTED\s+TYPE\s+GROUP\s+STATUS\s+SUBJECT\s+EVENTS/.test(line),
+        );
+        expect(header).toBeGreaterThanOrEqual(0);
+        const table = lines.slice(header + 1, header + 15);
+        // The event rows' own header, indented like them.
+        expect(table[0]).toMatch(/^ {2}TIME\s+TYPE\s+ACTOR\s+SUBJECT\s+LOCATION\s+LOG ID$/);
+        // A blank line before each block.
+        expect(table[1]).toBe("");
+        expect(table[2]).toMatch(/^\S.*sign_in\s+sia_1\s+completed\s+user_123\s+2$/);
+        expect(table[3]).toMatch(/^ {2}\S.*sign_in\.created .*log_g1$/);
+        expect(table[4]).toMatch(/^ {2}\S.*sign_in\.completed .*log_g2$/);
+        expect(table[5]).toBe("");
+        expect(table[6]).toMatch(/^\S.*\s-\s+-\s+user_123\s+1$/);
+        expect(table[7]).toMatch(/^ {2}\S.*user\.updated .*log_free$/);
+        expect(table[8]).toBe("");
+        expect(table[9]).toMatch(/sign_up\s+sua_1\s+failed\s+user_123\s+1$/);
+        expect(table[10]).toMatch(/^ {2}\S.*sign_up\.created .*log_s1$/);
+        expect(table[11]).toBe("");
+        // A flow that hasn't concluded leaves STATUS empty.
+        expect(table[12]).toMatch(/sign_in\s+sia_2\s+user_123\s+1$/);
+        expect(table[13]).toMatch(/^ {2}\S.*sign_in\.created .*log_p1$/);
+        expect(captured.err).toContain("3 groups, 1 log outside a group");
+        expect(captured.err).toContain("--cursor gcur_next");
+      }),
+  );
+
+  it.effect("colors the status green when completed and red when failed", () =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      const { run } = setupGrouped([
+        page([makeGroup("sia_1"), makeGroup("sia_2", { status: "failed" })], {
+          next_page_status: "false",
+        }),
+      ]);
+
+      yield* run({ grouped: true });
+
+      expect(captured.err).toContain("\x1b[32mcompleted\x1b[0m");
+      expect(captured.err).toContain("\x1b[31mfailed\x1b[0m");
+    }),
+  );
+
+  it.effect.each([
     {
       label: "the matching count when event filters were applied",
       overrides: {
@@ -791,61 +912,73 @@ describe("logs list --grouped", () => {
       note: "  more events not shown; read them with `clerk logs get sia_1 --cursor ecur_1`",
       events: "80",
     },
-  ])("notes the events a group left out, with $label", async ({ overrides, note, events }) => {
-    const { run } = setupGrouped([
-      page([makeGroup("sia_1", overrides)], { next_page_status: "false" }),
-    ]);
+  ])("notes the events a group left out, with $label", ({ overrides, note, events }) =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      const { run } = setupGrouped([
+        page([makeGroup("sia_1", overrides)], { next_page_status: "false" }),
+      ]);
 
-    await run({ grouped: true });
+      yield* run({ grouped: true });
 
-    const lines = framedLines(captured.err);
-    expect(lines.find((line) => line.includes("sia_1"))).toMatch(new RegExp(`\\s${events}$`));
-    expect(lines[lines.findIndex((line) => line.includes("log_g2")) + 1]).toBe(note);
-  });
+      const lines = framedLines(captured.err);
+      expect(lines.find((line) => line.includes("sia_1"))).toMatch(new RegExp(`\\s${events}$`));
+      expect(lines[lines.findIndex((line) => line.includes("log_g2")) + 1]).toBe(note);
+    }),
+  );
 
-  test("adds the PAYLOAD column to event rows with --fields", async () => {
-    const { run } = setupGrouped([
-      page(
-        [
-          makeGroup("sua_1", {
-            events: [makeLog("log_s1", { type: "sign_up.created", payload: { status: "x" } })],
-          }),
-        ],
-        { next_page_status: "false" },
-      ),
-    ]);
+  it.effect("adds the PAYLOAD column to event rows with --fields", () =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      const { run } = setupGrouped([
+        page(
+          [
+            makeGroup("sua_1", {
+              events: [makeLog("log_s1", { type: "sign_up.created", payload: { status: "x" } })],
+            }),
+          ],
+          { next_page_status: "false" },
+        ),
+      ]);
 
-    await run({ grouped: true, type: "sign_up.created", fields: "status" });
+      yield* run({ grouped: true, type: "sign_up.created", fields: "status" });
 
-    expect(plain(captured.err)).toMatch(/sign_up\.created .*status=x\s+log_s1/);
-  });
+      expect(plain(captured.err)).toMatch(/sign_up\.created .*status=x\s+log_s1/);
+    }),
+  );
 
-  test("warns when no groups are found", async () => {
-    const { run } = setupGrouped([page([], { next_page_status: "false" })]);
+  it.effect("warns when no groups are found", () =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      const { run } = setupGrouped([page([], { next_page_status: "false" })]);
 
-    await run({ grouped: true });
+      yield* run({ grouped: true });
 
-    expect(captured.err).toContain("No logs found.");
-    expect(captured.err).toContain("0 groups");
-  });
+      expect(captured.err).toContain("No logs found.");
+      expect(captured.err).toContain("0 groups");
+    }),
+  );
 
-  test("keeps the groups already fetched when a later page fails", async () => {
-    const { run } = setupGrouped([
-      page([makeGroup("sia_1")], { next_page_status: "unknown", starting_after: "gcur_1" }),
-      connectionFailure(),
-    ]);
+  it.effect("keeps the groups already fetched when a later page fails", () =>
+    Effect.gen(function* () {
+      const captured = yield* logOutput;
+      const { run } = setupGrouped([
+        page([makeGroup("sia_1")], { next_page_status: "unknown", starting_after: "gcur_1" }),
+        connectionFailure(),
+      ]);
 
-    const exit = await run({ json: true, grouped: true, limit: 5 });
+      const exit = yield* run({ json: true, grouped: true, limit: 5 });
 
-    expect(isConnectionFailure(exit)).toBe(true);
-    const output = JSON.parse(captured.out);
-    expect(output.data.map((item: { group_id: string }) => item.group_id)).toEqual(["sia_1"]);
-    expect(output.cursor.next).toBe("gcur_1");
-  });
+      expect(isConnectionFailure(exit)).toBe(true);
+      const output = JSON.parse(captured.out);
+      expect(output.data.map((item: { group_id: string }) => item.group_id)).toEqual(["sia_1"]);
+      expect(output.cursor.next).toBe("gcur_1");
+    }),
+  );
 });
 
 describe("readLogsPage", () => {
-  test("gives the unexpected-response error a code, so agent mode prints it as JSON", () => {
+  it("gives the unexpected-response error a code, so agent mode prints it as JSON", () => {
     const exit = Effect.runSyncExit(readLogsPage({ nope: 1 }));
 
     expect(failureOf(exit)).toBeInstanceOf(BapiResponseError);

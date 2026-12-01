@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe } from "vitest";
 import { EXIT_CODE } from "../../startup/errors.ts";
 import { parseDuration, parseTimestamp } from "./time.ts";
 

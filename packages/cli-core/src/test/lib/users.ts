@@ -13,7 +13,7 @@ import {
   type RecordedRequest,
 } from "./platform.ts";
 
-/** The config directory the tests point `_setConfigDir` at. */
+/** The config directory {@link usersPlatform} points `CLERK_CONFIG_DIR` at. */
 export const USERS_CONFIG_DIR = "/fake-clerk";
 
 /** The directory the commands run in. */
@@ -85,7 +85,12 @@ export function usersPlatform(options: UsersPlatformOptions = {}) {
   return fakePlatform({
     spawn: notARepo,
     ...options,
-    env: { CLERK_PLATFORM_API_KEY: "ak_test_key", CLERK_BACKEND_API_URL: BAPI_URL, ...env },
+    env: {
+      CLERK_CONFIG_DIR: USERS_CONFIG_DIR,
+      CLERK_PLATFORM_API_KEY: "ak_test_key",
+      CLERK_BACKEND_API_URL: BAPI_URL,
+      ...env,
+    },
     files: { [`${USERS_CONFIG_DIR}/config.json`]: JSON.stringify({ profiles }), ...files },
     respond: (request) => {
       const url = new URL(request.url);

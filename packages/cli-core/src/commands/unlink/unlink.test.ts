@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Exit } from "effect";
-import { captureUi, frameClose, useCaptureLog } from "../../test/lib/stubs.ts";
-import { runCommandEffect } from "../../test/lib/command.ts";
+import { describe, expect, it } from "@effect/vitest";
+import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
+import { Exit, Effect } from "effect";
+import { frameClose } from "../../test/lib/stubs.ts";
 import {
   failureOf,
   fakePlatform,
@@ -9,11 +9,16 @@ import {
   notARepo,
   type SpawnedCommand,
 } from "../../test/lib/platform.ts";
-import { _resetMode } from "../../startup/mode.ts";
 import type { Profile } from "../../startup/config.ts";
 import { NotLinkedError, toFailure, UsageError, UserAbortError } from "../../lib/errors.ts";
 import { ERROR_CODE, EXIT_CODE } from "../../startup/errors.ts";
 import { unlinkProgram } from "./unlink.ts";
+
+/** The log output of a test, with ui output kept off the terminal. */
+const output = Effect.gen(function* () {
+  yield* captureUi;
+  return yield* captureLog;
+});
 
 const CONFIG_DIR = "/clerk";
 const CONFIG_PATH = `${CONFIG_DIR}/config.json`;
@@ -40,7 +45,7 @@ interface RunOptions extends FakePlatformOptions {
   readonly mode?: "human" | "agent";
 }
 
-async function runUnlink(
+const runUnlink = Effect.fn("runUnlink")(function* (
   options: { yes?: boolean } = {},
   {
     profiles = { [CWD]: profile, "/elsewhere": otherProfile },
@@ -54,130 +59,144 @@ async function runUnlink(
     spawn: notARepo,
     ...platformOptions,
   });
-  const exit = await runCommandEffect(
-    unlinkProgram({ ...options, cwd: CWD }),
-    platform.layer,
-    mode,
-  );
+  const exit = yield* runCommand(unlinkProgram({ ...options, cwd: CWD }), platform.layer, mode);
   return { exit, platform };
-}
+});
 
 const linkedPaths = (platform: ReturnType<typeof fakePlatform>) =>
   Object.keys((JSON.parse(platform.files[CONFIG_PATH]!) as { profiles: object }).profiles);
 
 describe("unlink", () => {
-  const captured = useCaptureLog();
-  let uiCapture: ReturnType<typeof captureUi>;
-
-  beforeEach(() => {
-    uiCapture = captureUi();
-    uiCapture.install();
-  });
-
-  afterEach(() => {
-    uiCapture.teardown();
-    _resetMode();
-  });
-
   describe("agent mode", () => {
-    test("requires --yes", async () => {
-      const { exit, platform } = await runUnlink({}, { mode: "agent" });
+    it.effect("requires --yes", () =>
+      Effect.gen(function* () {
+        yield* output;
+        const { exit, platform } = yield* runUnlink({}, { mode: "agent" });
 
-      const error = failureOf(exit);
-      expect(error).toBeInstanceOf(UsageError);
-      expect(error?.message).toBe("Pass --yes to unlink in agent mode.");
-      expect(toFailure(error)).toMatchObject({ kind: "cli", exitCode: EXIT_CODE.USAGE });
-      expect(linkedPaths(platform)).toStrictEqual([CWD, "/elsewhere"]);
-      expect(platform.spawned).toHaveLength(0);
-    });
+        const error = failureOf(exit);
+        expect(error).toBeInstanceOf(UsageError);
+        expect(error?.message).toBe("Pass --yes to unlink in agent mode.");
+        expect(toFailure(error)).toMatchObject({ kind: "cli", exitCode: EXIT_CODE.USAGE });
+        expect(linkedPaths(platform)).toStrictEqual([CWD, "/elsewhere"]);
+        expect(platform.spawned).toHaveLength(0);
+      }),
+    );
 
-    test("unlinks without prompting when --yes is passed", async () => {
-      const { exit, platform } = await runUnlink({ yes: true }, { mode: "agent" });
+    it.effect("unlinks without prompting when --yes is passed", () =>
+      Effect.gen(function* () {
+        const captured = yield* output;
+        const { exit, platform } = yield* runUnlink({ yes: true }, { mode: "agent" });
 
-      expect(exit).toStrictEqual(Exit.succeed(undefined));
-      expect(platform.prompted).toHaveLength(0);
-      expect(linkedPaths(platform)).toStrictEqual(["/elsewhere"]);
-      expect(Bun.stripANSI(captured.out)).toContain(`Unlinked app_123 from ${CWD}`);
-    });
+        expect(exit).toStrictEqual(Exit.succeed(undefined));
+        expect(platform.prompted).toHaveLength(0);
+        expect(linkedPaths(platform)).toStrictEqual(["/elsewhere"]);
+        expect(Bun.stripANSI(captured.out)).toContain(`Unlinked app_123 from ${CWD}`);
+      }),
+    );
   });
 
   describe("not linked", () => {
-    test.each([["human" as const], ["agent" as const]])(
+    it.effect.each([["human" as const], ["agent" as const]])(
       "fails with not_linked before opening the frame (%s mode)",
-      async (mode) => {
-        const { exit, platform } = await runUnlink(
-          { yes: true },
-          { mode, profiles: { "/elsewhere": otherProfile } },
-        );
+      ([mode]) =>
+        Effect.gen(function* () {
+          const ui = yield* captureUi;
+          yield* captureLog;
+          const { exit, platform } = yield* runUnlink(
+            { yes: true },
+            { mode, profiles: { "/elsewhere": otherProfile } },
+          );
 
-        const error = failureOf(exit);
-        expect(error).toBeInstanceOf(NotLinkedError);
-        expect(error?.message).toBe("This directory is not linked to a Clerk application");
-        expect(toFailure(error)).toMatchObject({ kind: "cli", code: ERROR_CODE.NOT_LINKED });
-        expect(linkedPaths(platform)).toStrictEqual(["/elsewhere"]);
-        expect(uiCapture.out).not.toContain("Unlinking project");
-      },
+          const error = failureOf(exit);
+          expect(error).toBeInstanceOf(NotLinkedError);
+          expect(error?.message).toBe("This directory is not linked to a Clerk application");
+          expect(toFailure(error)).toMatchObject({ kind: "cli", code: ERROR_CODE.NOT_LINKED });
+          expect(linkedPaths(platform)).toStrictEqual(["/elsewhere"]);
+          expect(ui.out).not.toContain("Unlinking project");
+        }),
     );
   });
 
   describe("confirmation", () => {
-    test("skips the prompt with --yes", async () => {
-      const { exit, platform } = await runUnlink({ yes: true });
+    it.effect("skips the prompt with --yes", () =>
+      Effect.gen(function* () {
+        yield* output;
+        const { exit, platform } = yield* runUnlink({ yes: true });
 
-      expect(exit).toStrictEqual(Exit.succeed(undefined));
-      expect(platform.prompted).toHaveLength(0);
-      expect(linkedPaths(platform)).toStrictEqual(["/elsewhere"]);
-    });
+        expect(exit).toStrictEqual(Exit.succeed(undefined));
+        expect(platform.prompted).toHaveLength(0);
+        expect(linkedPaths(platform)).toStrictEqual(["/elsewhere"]);
+      }),
+    );
 
-    test("removes the profile when the user confirms", async () => {
-      const { exit, platform } = await runUnlink({}, { confirms: [true] });
+    it.effect("removes the profile when the user confirms", () =>
+      Effect.gen(function* () {
+        yield* output;
+        const { exit, platform } = yield* runUnlink({}, { confirms: [true] });
 
-      expect(exit).toStrictEqual(Exit.succeed(undefined));
-      expect(platform.prompted).toStrictEqual([`Unlink app_123 from ${CWD}?`]);
-      expect(linkedPaths(platform)).toStrictEqual(["/elsewhere"]);
-    });
+        expect(exit).toStrictEqual(Exit.succeed(undefined));
+        expect(platform.prompted).toStrictEqual([`Unlink app_123 from ${CWD}?`]);
+        expect(linkedPaths(platform)).toStrictEqual(["/elsewhere"]);
+      }),
+    );
 
-    test("names the repository root and removes the profile linked to the remote", async () => {
-      const { exit, platform } = await runUnlink(
-        {},
-        {
-          confirms: [true],
-          spawn: inRepo,
-          profiles: { [REMOTE]: profile, "/elsewhere": otherProfile },
-        },
-      );
+    it.effect("names the repository root and removes the profile linked to the remote", () =>
+      Effect.gen(function* () {
+        const captured = yield* output;
+        const { exit, platform } = yield* runUnlink(
+          {},
+          {
+            confirms: [true],
+            spawn: inRepo,
+            profiles: { [REMOTE]: profile, "/elsewhere": otherProfile },
+          },
+        );
 
-      expect(exit).toStrictEqual(Exit.succeed(undefined));
-      expect(platform.prompted).toStrictEqual(["Unlink app_123 from /project?"]);
-      expect(linkedPaths(platform)).toStrictEqual(["/elsewhere"]);
-      expect(Bun.stripANSI(captured.out)).toContain("Unlinked app_123 from /project");
-    });
+        expect(exit).toStrictEqual(Exit.succeed(undefined));
+        expect(platform.prompted).toStrictEqual(["Unlink app_123 from /project?"]);
+        expect(linkedPaths(platform)).toStrictEqual(["/elsewhere"]);
+        expect(Bun.stripANSI(captured.out)).toContain("Unlinked app_123 from /project");
+      }),
+    );
 
-    test("keeps the profile and leaves the frame open when the user declines", async () => {
-      const { exit, platform } = await runUnlink({}, { confirms: [false] });
+    it.effect("keeps the profile and leaves the frame open when the user declines", () =>
+      Effect.gen(function* () {
+        const ui = yield* captureUi;
+        const captured = yield* captureLog;
+        const { exit, platform } = yield* runUnlink({}, { confirms: [false] });
 
-      expect(failureOf(exit)).toBeInstanceOf(UserAbortError);
-      expect(linkedPaths(platform)).toStrictEqual([CWD, "/elsewhere"]);
-      expect(captured.out).not.toContain("Unlinked");
-      expect(uiCapture.out).toContain("Unlinking project");
-      expect(frameClose(uiCapture.out)).toBeUndefined();
-    });
+        expect(failureOf(exit)).toBeInstanceOf(UserAbortError);
+        expect(linkedPaths(platform)).toStrictEqual([CWD, "/elsewhere"]);
+        expect(captured.out).not.toContain("Unlinked");
+        expect(ui.out).toContain("Unlinking project");
+        expect(frameClose(ui.out)).toBeUndefined();
+      }),
+    );
   });
 
   describe("output", () => {
-    test("prints the unlinked application to stdout", async () => {
-      await runUnlink({ yes: true });
+    it.effect("prints the unlinked application to stdout", () =>
+      Effect.gen(function* () {
+        const captured = yield* output;
+        yield* runUnlink({ yes: true });
 
-      expect(Bun.stripANSI(captured.out)).toContain(`Unlinked app_123 from ${CWD}`);
-    });
+        expect(Bun.stripANSI(captured.out)).toContain(`Unlinked app_123 from ${CWD}`);
+      }),
+    );
 
-    test("opens the frame and closes it with the unlink next steps", async () => {
-      await runUnlink({ yes: true });
+    it.effect("opens the frame and closes it with the unlink next steps", () =>
+      Effect.gen(function* () {
+        const ui = yield* captureUi;
+        const captured = yield* captureLog;
+        yield* runUnlink({ yes: true });
 
-      const ui = uiCapture.out + captured.err;
-      expect(ui).toContain("Unlinking project");
-      expect(ui).toContain("Run `clerk link` to connect this directory to a different application");
-      expect(frameClose(uiCapture.out)).toBe("Next steps");
-    });
+        const shown = ui.out + captured.err;
+        expect(shown).toContain("Unlinking project");
+        expect(shown).toContain(
+          "Run `clerk link` to connect this directory to a different application",
+        );
+        expect(frameClose(ui.out)).toBe("Next steps");
+      }),
+    );
   });
 });
