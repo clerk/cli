@@ -24,9 +24,9 @@
  * problem than an agent without one.
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { detectAiAgent, type EnvLike } from "../../lib/env-signals.ts";
 import { log } from "../../lib/log.ts";
 
@@ -170,9 +170,9 @@ interface PluginInstall {
 }
 
 /**
- * Plugins Claude Code has loaded in `cwd`: installed for the user, or for a
- * project `cwd` is inside, enabled in the settings Claude Code reads there, and
- * installed before the current session started.
+ * Plugins Claude Code has loaded in `cwd`: installed for the user or for the
+ * project in `cwd`, enabled in the settings Claude Code reads there, and
+ * installed and enabled before the current session started.
  */
 async function enabledClaudePlugins(
   cwd: string,
@@ -187,25 +187,35 @@ async function enabledClaudePlugins(
   if (!plugins) return [];
 
   // Most specific first: local overrides project overrides user.
-  const settings = await Promise.all(
-    [
-      join(cwd, ".claude", "settings.local.json"),
-      join(cwd, ".claude", "settings.json"),
-      join(configDir, "settings.json"),
-    ].map(readJson),
-  );
-  const isEnabled = (plugin: string): boolean => {
-    for (const file of settings) {
+  const settingsPaths = [
+    join(cwd, ".claude", "settings.local.json"),
+    join(cwd, ".claude", "settings.json"),
+    join(configDir, "settings.json"),
+  ];
+  const settings = await Promise.all(settingsPaths.map(readJson));
+  /** The settings file that decides whether `plugin` is enabled, when one enables it. */
+  const enabledBy = (plugin: string): string | undefined => {
+    for (const [i, file] of settings.entries()) {
       const value =
         isRecord(file) && isRecord(file.enabledPlugins) ? file.enabledPlugins[plugin] : undefined;
-      if (typeof value === "boolean") return value;
+      if (typeof value === "boolean") return value ? settingsPaths[i] : undefined;
     }
-    return false;
+    return undefined;
   };
 
   const found: { plugin: string; skillsDir: string }[] = [];
   for (const [plugin, installs] of Object.entries(plugins)) {
-    if (!Array.isArray(installs) || !isEnabled(plugin)) continue;
+    const settingsPath = enabledBy(plugin);
+    if (!Array.isArray(installs) || !settingsPath) continue;
+    // Claude Code reads enabledPlugins at session start too, so a plugin
+    // enabled mid-session isn't loaded yet. A settings file changed since the
+    // session started can't prove when it was enabled.
+    if (!unchangedSince(settingsPath, sessionStart)) {
+      log.debug(
+        `skills: ${settingsPath} changed after this session started, so ${plugin} may not be loaded`,
+      );
+      continue;
+    }
     for (const install of installs as PluginInstall[]) {
       if (typeof install?.installPath !== "string" || !appliesTo(install, cwd)) continue;
       if (!loadedBy(install, sessionStart)) {
@@ -227,10 +237,19 @@ function appliesTo(install: PluginInstall, cwd: string): boolean {
     (install.scope === "project" || install.scope === "local") &&
     typeof install.projectPath === "string"
   ) {
-    const rel = relative(resolve(install.projectPath), resolve(cwd));
-    return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+    // Claude Code loads a project plugin only when started in that folder, not a subfolder.
+    return resolve(install.projectPath) === resolve(cwd);
   }
   return false;
+}
+
+function unchangedSince(path: string, sessionStart: number | undefined): boolean {
+  if (sessionStart === undefined) return false;
+  try {
+    return statSync(path).mtimeMs <= sessionStart;
+  } catch {
+    return false;
+  }
 }
 
 /** Whether a session that started at `sessionStart` loaded this install. */

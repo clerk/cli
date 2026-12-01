@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { useCaptureLog } from "../../test/lib/stubs.ts";
@@ -57,6 +57,13 @@ describe("findExistingSkills", () => {
     await Bun.write(join(dir, name, "SKILL.md"), `---\nname: ${name}\n---\n`);
   }
 
+  /** Writes Claude Code settings as they were when the session started. */
+  async function writeSettings(path: string, settings: unknown): Promise<void> {
+    await Bun.write(path, JSON.stringify(settings));
+    const before = new Date(SESSION_START - 60_000);
+    await utimes(path, before, before);
+  }
+
   async function installPlugin(
     skills: readonly string[],
     {
@@ -79,10 +86,9 @@ describe("findExistingSkills", () => {
       }),
     );
     if (enabled !== undefined) {
-      await Bun.write(
-        join(configDir, "settings.json"),
-        JSON.stringify({ enabledPlugins: { [PLUGIN]: enabled } }),
-      );
+      await writeSettings(join(configDir, "settings.json"), {
+        enabledPlugins: { [PLUGIN]: enabled },
+      });
     }
     return installPath;
   }
@@ -127,22 +133,24 @@ describe("findExistingSkills", () => {
 
   test("lets project settings override the user's enabled plugins", async () => {
     await installPlugin(SKILLS);
-    await Bun.write(
-      join(cwd, ".claude", "settings.json"),
-      JSON.stringify({ enabledPlugins: { [PLUGIN]: false } }),
-    );
+    await writeSettings(join(cwd, ".claude", "settings.json"), {
+      enabledPlugins: { [PLUGIN]: false },
+    });
     expect((await find())?.missing).toEqual(SKILLS);
 
-    await Bun.write(
-      join(cwd, ".claude", "settings.local.json"),
-      JSON.stringify({ enabledPlugins: { [PLUGIN]: true } }),
-    );
+    await writeSettings(join(cwd, ".claude", "settings.local.json"), {
+      enabledPlugins: { [PLUGIN]: true },
+    });
     expect((await find())?.missing).toEqual([]);
   });
 
-  test("counts a project-scoped plugin only inside its project", async () => {
-    await installPlugin(SKILLS, { install: { scope: "project", projectPath: root } });
+  test("counts a project-scoped plugin only in its project's own folder", async () => {
+    await installPlugin(SKILLS, { install: { scope: "project", projectPath: cwd } });
     expect((await find())?.missing).toEqual([]);
+
+    // Claude Code started in a subfolder doesn't load the parent project's plugin.
+    await installPlugin(SKILLS, { install: { scope: "project", projectPath: root } });
+    expect((await find())?.missing).toEqual(SKILLS);
 
     await installPlugin(SKILLS, {
       install: { scope: "project", projectPath: join(root, "other") },
@@ -207,6 +215,16 @@ describe("findExistingSkills", () => {
 
   test("doesn't count a plugin installed after this session started, which Claude Code hasn't loaded", async () => {
     await installPlugin(SKILLS, { install: { installedAt: "2026-11-02T09:05:00.000Z" } });
+    expect((await find())?.missing).toEqual(SKILLS);
+  });
+
+  test("doesn't count a plugin enabled in settings changed after this session started", async () => {
+    await installPlugin(SKILLS);
+    // Rewriting the file gives it a current mtime, after SESSION_START.
+    await Bun.write(
+      join(home, ".claude", "settings.json"),
+      JSON.stringify({ enabledPlugins: { [PLUGIN]: true } }),
+    );
     expect((await find())?.missing).toEqual(SKILLS);
   });
 
