@@ -140,6 +140,7 @@ describe("createArchive", () => {
 
     // Verify archive contains "clerk"
     const result = Bun.spawnSync(["tar", "tzf", archivePath], {
+      env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     const files = result.stdout.toString().trim().split("\n");

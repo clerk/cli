@@ -17,8 +17,8 @@ if (process.env.CLERK_BACKEND_API_URL && !process.env.CLERK_API_URL) {
   process.env.CLERK_API_URL = process.env.CLERK_BACKEND_API_URL;
 }
 
-// Run clerkSetup once for the entire process (fetches testing token from BAPI).
-// All fixtures share the same Clerk app, so one setup is sufficient.
+// Run clerkSetup once per worker (it fetches a testing token from BAPI). Vitest
+// runs each fixture file in its own worker, so every file fetches its own.
 let clerkSetupDone: Promise<void> | null = null;
 function ensureClerkSetup(opts: { publishableKey: string; secretKey: string }): Promise<void> {
   if (!clerkSetupDone) {
