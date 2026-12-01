@@ -19,11 +19,11 @@
   "dependencies": {
     "@bacons/xcode": "1.0.0-alpha.33",
     "@clerk/cli-extras": "workspace:*",
-    "@effect/platform-bun": "4.0.3",
+    "@effect/platform-bun": "4.1.7",
     "@napi-rs/keyring": "^2.1.1",
     "@xmldom/xmldom": "0.8.15",
     "csv-parser": "^3.2.1",
-    "effect": "4.0.3",
+    "effect": "4.1.7",
     "env-paths": "^4.0.0",
     "jsonc-parser": "^3.3.1",
     "magicast": "^0.5.5",
