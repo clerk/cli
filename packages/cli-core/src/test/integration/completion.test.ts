@@ -12,12 +12,12 @@ useIntegrationTestHarness();
 
 const program = createProgram();
 
-function completionNames(...args: string[]): string[] {
-  return generateCompletions(program, args).completions.map((c) => c.name);
-}
-
 function complete(...args: string[]) {
   return generateCompletions(program, args);
+}
+
+function completionNames(...args: string[]): string[] {
+  return complete(...args).completions.map((c) => c.name);
 }
 
 describe("generateCompletions", () => {

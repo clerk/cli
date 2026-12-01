@@ -39,10 +39,31 @@ function telemetryEvents() {
 // The run that first shows the disclosure notice deliberately sends nothing,
 // so tests that expect an event pre-mark it as shown (`markTelemetryNoticeShown`).
 
-test("sends one event for a successful command", async () => {
+/** Telemetry on, past the notice, endpoint mocked: the shape every send test wants. */
+async function readyToSend(): Promise<void> {
   await markTelemetryNoticeShown();
   vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
   http.mock({ "test-telemetry.clerk.com": {} });
+}
+
+/** The one event the run sent, failing the test when it sent any other number of bodies. */
+function onlyEvent(): Record<string, any> {
+  const bodies = telemetryEvents();
+  expect(bodies).toHaveLength(1);
+  return bodies[0]!.events[0]!;
+}
+
+/** Links the project to the development-only app, so `deploy` finds no production instance. */
+async function linkDevOnlyApp(): Promise<void> {
+  await setProfile("github.com/test/project", {
+    workspaceId: "",
+    appId: MOCK_APP_DEV_ONLY.application_id,
+    instances: { development: getInstance(MOCK_APP_DEV_ONLY, "development").instance_id },
+  });
+}
+
+test("sends one event for a successful command", async () => {
+  await readyToSend();
 
   await clerk("webhooks", "token", "--json");
 
@@ -84,9 +105,7 @@ test("`completion` sends nothing — not even the first-run notice", async () =>
 });
 
 test("records failures with error code and reuses the machine uuid", async () => {
-  await markTelemetryNoticeShown();
-  vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
-  http.mock({ "test-telemetry.clerk.com": {} });
+  await readyToSend();
   const first = await clerk("webhooks", "token", "--json");
   expect(first.exitCode).toBe(0);
   const firstUuid = telemetryEvents()[0]!.events[0]!.payload.machine_uuid;
@@ -99,9 +118,7 @@ test("records failures with error code and reuses the machine uuid", async () =>
   const result = await clerk.raw("apps", "list");
   expect(result.exitCode).toBe(1);
 
-  const bodies = telemetryEvents();
-  expect(bodies).toHaveLength(1);
-  const event = bodies[0]!.events[0]!;
+  const event = onlyEvent();
   expect(event.payload.command).toBe("apps list");
   expect(event.payload.outcome).toBe("error");
   expect(event.payload.exit_code).toBe(1);
@@ -120,11 +137,7 @@ it.live("an unfinished `deploy status` is recorded as incomplete, not an error",
     yield* Effect.promise(async () => {
       await markTelemetryNoticeShown();
       vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
-      await setProfile("github.com/test/project", {
-        workspaceId: "",
-        appId: MOCK_APP_DEV_ONLY.application_id,
-        instances: { development: getInstance(MOCK_APP_DEV_ONLY, "development").instance_id },
-      });
+      await linkDevOnlyApp();
       // Development-only: no production instance, so the report is `not_started`
       // and no domain or config call follows.
       http.mock({
@@ -138,9 +151,7 @@ it.live("an unfinished `deploy status` is recorded as incomplete, not an error",
       // would exit with and what the event has to carry.
       expect(process.exitCode).toBe(1);
 
-      const bodies = telemetryEvents();
-      expect(bodies).toHaveLength(1);
-      const event = bodies[0]!.events[0]!;
+      const event = onlyEvent();
       expect(event.payload.command).toBe("deploy status");
       expect(event.payload.outcome).toBe("incomplete");
       expect(event.payload.exit_code).toBe(1);
@@ -173,9 +184,7 @@ it.live("a caught uncoded 404 from `clerk api` is recorded as api_not_found", ()
       // reports 0; the soft exit is on the process.
       expect(process.exitCode).toBe(1);
 
-      const bodies = telemetryEvents();
-      expect(bodies).toHaveLength(1);
-      const event = bodies[0]!.events[0]!;
+      const event = onlyEvent();
       expect(event.payload.command).toBe("api");
       expect(event.payload.outcome).toBe("error");
       expect(event.payload.exit_code).toBe(1);
@@ -191,11 +200,7 @@ it.live("a caught uncoded 404 from `clerk api` is recorded as api_not_found", ()
 test("`clerk deploy` under an agent with no production instance records stage not_started", async () => {
   await markTelemetryNoticeShown();
   vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
-  await setProfile("github.com/test/project", {
-    workspaceId: "",
-    appId: MOCK_APP_DEV_ONLY.application_id,
-    instances: { development: getInstance(MOCK_APP_DEV_ONLY, "development").instance_id },
-  });
+  await linkDevOnlyApp();
   http.mock({
     [`/applications/${MOCK_APP_DEV_ONLY.application_id}`]: MOCK_APP_DEV_ONLY,
     "test-telemetry.clerk.com": {},
@@ -204,9 +209,7 @@ test("`clerk deploy` under an agent with no production instance records stage no
   const result = await clerk("--mode", "agent", "deploy");
 
   expect(JSON.parse(result.stdout).state).toBe("not_started");
-  const bodies = telemetryEvents();
-  expect(bodies).toHaveLength(1);
-  const event = bodies[0]!.events[0]!;
+  const event = onlyEvent();
   expect(event.payload.command).toBe("deploy run");
   expect(event.payload.outcome).toBe("success");
   expect(event.payload.exit_code).toBe(0);
@@ -218,17 +221,13 @@ it.live("maps a soft failure (process.exitCode set without throwing) to outcome 
   Effect.gen(function* () {
     yield* preserveExitCode;
     yield* Effect.promise(async () => {
-      await markTelemetryNoticeShown();
-      vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
-      http.mock({ "test-telemetry.clerk.com": {} });
+      await readyToSend();
 
       // Simulates commands that report failure via process.exitCode instead of throwing.
       process.exitCode = 1;
       await clerk.raw("webhooks", "token", "--json");
 
-      const bodies = telemetryEvents();
-      expect(bodies).toHaveLength(1);
-      const event = bodies[0]!.events[0]!;
+      const event = onlyEvent();
       expect(event.payload.outcome).toBe("error");
       expect(event.payload.exit_code).toBe(1);
     });
@@ -236,16 +235,12 @@ it.live("maps a soft failure (process.exitCode set without throwing) to outcome 
 );
 
 test("an invalid --mode value still produces an error event", async () => {
-  await markTelemetryNoticeShown();
-  vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
-  http.mock({ "test-telemetry.clerk.com": {} });
+  await readyToSend();
 
   const result = await clerk.raw("--mode", "banana", "webhooks", "token", "--json");
   expect(result.exitCode).toBe(2);
 
-  const bodies = telemetryEvents();
-  expect(bodies).toHaveLength(1);
-  const event = bodies[0]!.events[0]!;
+  const event = onlyEvent();
   expect(event.payload.command).toBe("webhooks token");
   expect(event.payload.outcome).toBe("error");
   expect(event.payload.exit_code).toBe(2);
@@ -348,9 +343,7 @@ test("`clerk telemetry disable` itself sends nothing, and the opt-out persists",
 });
 
 test("`clerk telemetry enable` turns events back on", async () => {
-  await markTelemetryNoticeShown();
-  vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
-  http.mock({ "test-telemetry.clerk.com": {} });
+  await readyToSend();
 
   await clerk("telemetry", "disable"); // sends nothing: opt-out visible at finalize
   await clerk("telemetry", "enable"); // sends: the user just opted back in
@@ -401,16 +394,12 @@ test("`clerk telemetry status` explains the dev-build guard", async () => {
 // problem still reports `doctor_failed`. Only a crash may claim the new code,
 // and nothing here crashes.
 test("`doctor` with failing checks still reports doctor_failed", async () => {
-  await markTelemetryNoticeShown();
-  vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
-  http.mock({ "test-telemetry.clerk.com": {} });
+  await readyToSend();
 
   const result = await clerk.raw("doctor");
   expect(result.exitCode).toBe(1);
 
-  const bodies = telemetryEvents();
-  expect(bodies).toHaveLength(1);
-  const event = bodies[0]!.events[0]!;
+  const event = onlyEvent();
   expect(event.payload.command).toBe("doctor");
   expect(event.payload.outcome).toBe("error");
   expect(event.payload.error_code).toBe("doctor_failed");

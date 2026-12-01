@@ -82,6 +82,13 @@ const domainIncomplete = {
   mail: { status: "not_started", required: true },
 };
 
+const domainComplete = {
+  status: "complete",
+  dns: { status: "complete", required: true },
+  ssl: { status: "complete", required: true },
+  mail: { status: "complete", required: true },
+};
+
 /** What the mocked Platform API holds. The handlers may change it. */
 type PlatformApi = {
   /** The application has a production instance. */
@@ -307,13 +314,7 @@ describe("the whole handoff", () => {
       yield* Effect.promise(async () => {
         await linkDevelopmentOnly();
         stubPlatformApi({
-          domainStatus: () =>
-            json({
-              status: "complete",
-              dns: { status: "complete", required: true },
-              ssl: { status: "complete", required: true },
-              mail: { status: "complete", required: true },
-            }),
+          domainStatus: () => json(domainComplete),
         });
 
         const created = await deploy("--domain", "example.com");
@@ -349,7 +350,7 @@ describe("the whole handoff", () => {
         }
         expect(saved.exitCode).toBe(0);
 
-        const status = await clerk.raw("--mode", "agent", "deploy", "status");
+        const status = await deploy("status");
         expect(JSON.parse(status.stdout).state).toBe("complete");
 
         const pulled = await clerk.raw(
@@ -399,13 +400,7 @@ describe("a deploy that is complete on Clerk's side", () => {
     stubPlatformApi({
       production: true,
       domain: "example.com",
-      domainStatus: () =>
-        json({
-          status: "complete",
-          dns: { status: "complete", required: true },
-          ssl: { status: "complete", required: true },
-          mail: { status: "complete", required: true },
-        }),
+      domainStatus: () => json(domainComplete),
       productionConfig: {
         connection_oauth_google: {
           enabled: true,
@@ -551,7 +546,7 @@ describe("clerk deploy status", () => {
       dnsCheck: () => apiError(404, "resource_not_found", "not found"),
     });
 
-    const result = await clerk.raw("--mode", "agent", "deploy", "status");
+    const result = await deploy("status");
 
     expect(result.exitCode).toBe(1);
     expect(agentError(result)).toEqual({

@@ -18,6 +18,11 @@ useIntegrationTestHarness();
 
 const devInstance = getInstance(MOCK_APP, "development");
 
+/** Answers every request with `body` as JSON, status 200. */
+function answerEveryRequestWith(body: unknown): void {
+  http.stub(async () => new Response(JSON.stringify(body), { status: 200 }));
+}
+
 beforeEach(async () => {
   await setProfile("github.com/test/project", {
     workspaceId: "",
@@ -54,9 +59,7 @@ test("doctor --input-json with json:true outputs JSON", async () => {
 
 test("config patch --input-json with dryRun shows preview", async () => {
   // config patch now GETs current config to compute the diff, even on dry runs.
-  http.stub(async () => {
-    return new Response(JSON.stringify({ session: { lifetime: 604800 } }), { status: 200 });
-  });
+  answerEveryRequestWith({ session: { lifetime: 604800 } });
 
   const { stderr } = await clerk(
     "--mode",
@@ -126,9 +129,7 @@ test("@file.json errors on missing file", async () => {
 
 test("camelCase keys are converted to kebab-case flags", async () => {
   // dryRun → --dry-run, which config patch understands
-  http.stub(async () => {
-    return new Response(JSON.stringify({ session: { lifetime: 604800 } }), { status: 200 });
-  });
+  answerEveryRequestWith({ session: { lifetime: 604800 } });
 
   const { stderr } = await clerk(
     "config",
@@ -178,9 +179,7 @@ test("apps list --json via --input-json", async () => {
 test("config pull with array keys via --input-json", async () => {
   // Nested subcommand (config → pull) with variadic --keys option
   // Array expansion should produce --keys auth_email --keys session
-  http.stub(async () => {
-    return new Response(JSON.stringify({ session: { lifetime: 604800 } }), { status: 200 });
-  });
+  answerEveryRequestWith({ session: { lifetime: 604800 } });
 
   const { stdout } = await clerk(
     "config",
@@ -194,9 +193,7 @@ test("config pull with array keys via --input-json", async () => {
 
 test("config schema with array keys via --input-json", async () => {
   // Another nested subcommand (config → schema) exercising array expansion
-  http.stub(async () => {
-    return new Response(JSON.stringify({ type: "object", properties: {} }), { status: 200 });
-  });
+  answerEveryRequestWith({ type: "object", properties: {} });
 
   const { stdout } = await clerk("config", "schema", "--input-json", '{"keys":["session"]}');
   const parsed = JSON.parse(stdout);
