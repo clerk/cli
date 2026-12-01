@@ -39,6 +39,22 @@ export const CORPUS: readonly (readonly string[])[] = [
   ["--mode", "agent", "apps", "zz"],
   ["mcp", "uninstall", "--client", "bogus"],
   ["mcp", "install", "--client=bogus"],
+  // --input-json values are data, even when they look like flags.
+  ["env", "pull", "--input-json", '{"file":"--help"}'],
+  ["env", "pull", "--input-json", '{"file":"-h"}'],
+  ["env", "pull", "--input-json", '{"file":"-v"}'],
+  ["api", "/users", "--input-json", '{"data":"-h"}'],
+  ["config", "pull", "--input-json", '{"keys":["--help"]}'],
+  // Aliases, default subcommands, pass-through, `--` and negative numbers.
+  // Nothing here may sign out or write: the keyring is outside the sandbox.
+  ["imp", "user_123"],
+  ["security", "--app", "app_x"],
+  ["deploy"],
+  ["mcp", "run", "--anything"],
+  ["apps", "create", "--", "-v"],
+  ["apps", "create", "--", "--json"],
+  ["env", "pull", "--file", "-5"],
+  ["api", "/users", "-d", "-5"],
 ];
 
 export interface Answer {

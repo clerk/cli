@@ -143,5 +143,70 @@
     "argv": ["mcp", "install", "--client=bogus"],
     "exit": 2,
     "answer": "mcp_client_not_supported"
+  },
+  {
+    "argv": ["env", "pull", "--input-json", "{\"file\":\"--help\"}"],
+    "exit": 1,
+    "answer": "not_linked"
+  },
+  {
+    "argv": ["env", "pull", "--input-json", "{\"file\":\"-h\"}"],
+    "exit": 1,
+    "answer": "not_linked"
+  },
+  {
+    "argv": ["env", "pull", "--input-json", "{\"file\":\"-v\"}"],
+    "exit": 0,
+    "answer": "version"
+  },
+  {
+    "argv": ["api", "/users", "--input-json", "{\"data\":\"-h\"}"],
+    "exit": 2,
+    "answer": "invalid_json"
+  },
+  {
+    "argv": ["config", "pull", "--input-json", "{\"keys\":[\"--help\"]}"],
+    "exit": 1,
+    "answer": "not_linked"
+  },
+  {
+    "argv": ["imp", "user_123"],
+    "exit": 1,
+    "answer": "auth_required"
+  },
+  {
+    "argv": ["security", "--app", "app_x"],
+    "exit": 1,
+    "answer": "auth_required"
+  },
+  {
+    "argv": ["deploy"],
+    "exit": 1,
+    "answer": "not_linked"
+  },
+  {
+    "argv": ["mcp", "run", "--anything"],
+    "exit": 1,
+    "answer": "mcp_bridge_removed"
+  },
+  {
+    "argv": ["apps", "create", "--", "-v"],
+    "exit": 1,
+    "answer": "auth_required"
+  },
+  {
+    "argv": ["apps", "create", "--", "--json"],
+    "exit": 1,
+    "answer": "auth_required"
+  },
+  {
+    "argv": ["env", "pull", "--file", "-5"],
+    "exit": 1,
+    "answer": "not_linked"
+  },
+  {
+    "argv": ["api", "/users", "-d", "-5"],
+    "exit": 2,
+    "answer": "no_secret_key"
   }
 ]
