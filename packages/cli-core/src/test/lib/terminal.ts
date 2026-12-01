@@ -25,10 +25,6 @@ const typed = (character: string): Terminal.UserInput => ({
 const toInputs = (press: KeyPress): ReadonlyArray<Terminal.UserInput> =>
   typeof press === "string" ? [...press].map(typed) : [press];
 
-// As the live terminal: Esc, Ctrl-C and Ctrl-D end the input.
-const isQuit = ({ key }: Terminal.UserInput) =>
-  key.name === "escape" || (key.ctrl && (key.name === "c" || key.name === "d"));
-
 export interface ScriptedTerminal {
   readonly layer: Layer.Layer<Terminal.Terminal>;
   /** Everything drawn, escapes and all. */
@@ -108,3 +104,4 @@ export const scriptedTerminal = (keys: ReadonlyArray<KeyPress> = []): ScriptedTe
     until: (check) => waitFor(() => check(plain()), "the expected output"),
   };
 };
+import { isQuit } from "../../lib/terminal.ts";

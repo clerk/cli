@@ -17,23 +17,28 @@ import { badArgument } from "effect/PlatformError";
 
 const TTY_PATH = process.platform === "win32" ? "CONIN$" : "/dev/tty";
 
-interface KeyInput {
+export interface KeyInput {
   readonly stream: Readable & { isTTY?: boolean; setRawMode?: (mode: boolean) => unknown };
   readonly close: () => void;
 }
 
+const openTty = (path: string): KeyInput["stream"] => new ReadStream(openSync(path, "r"));
+
 /**
  * stdin when it is a terminal, else the controlling terminal; stdin again
- * when there is none to open.
+ * when there is none to open. The parameters are for tests.
  */
-const openKeyInput = (): KeyInput => {
-  if (process.stdin.isTTY) return { stream: process.stdin, close: () => {} };
+export const openKeyInput = (
+  stdin: KeyInput["stream"] = process.stdin,
+  open: (path: string) => KeyInput["stream"] = openTty,
+): KeyInput => {
+  if (stdin.isTTY) return { stream: stdin, close: () => {} };
   try {
-    const stream = new ReadStream(openSync(TTY_PATH, "r"));
+    const stream = open(TTY_PATH);
     stream.on("error", () => {});
     return { stream, close: () => stream.destroy() };
   } catch {
-    return { stream: process.stdin, close: () => {} };
+    return { stream: stdin, close: () => {} };
   }
 };
 
@@ -41,66 +46,8 @@ const openKeyInput = (): KeyInput => {
  * Esc, Ctrl-C and Ctrl-D end the input, which fails the prompt reading it
  * with `QuitError`.
  */
-const isQuit = ({ key }: Terminal.UserInput) =>
+export const isQuit = ({ key }: Terminal.UserInput) =>
   key.name === "escape" || (key.ctrl && (key.name === "c" || key.name === "d"));
-
-/**
- * The input opened for one reader, in raw mode, with a readline interface
- * parsing its key sequences. Released with the reader's scope.
- */
-const acquireKeys = Effect.acquireRelease(
-  Effect.sync(() => {
-    const input = openKeyInput();
-    const rl = readline.createInterface({ input: input.stream, escapeCodeTimeout: 50 });
-    readline.emitKeypressEvents(input.stream, rl);
-    if (input.stream.isTTY) input.stream.setRawMode?.(true);
-    return { input, rl };
-  }),
-  ({ input, rl }) =>
-    Effect.sync(() => {
-      if (input.stream.isTTY) input.stream.setRawMode?.(false);
-      rl.close();
-      input.close();
-    }),
-);
-
-const readInput = Effect.gen(function* () {
-  const { input } = yield* acquireKeys;
-  const queue = yield* Queue.make<Terminal.UserInput, Cause.Done>();
-  const onKeypress = (s: string | undefined, k: readline.Key | undefined) => {
-    const userInput: Terminal.UserInput = {
-      input: Option.fromUndefinedOr(s),
-      key: { name: k?.name ?? "", ctrl: !!k?.ctrl, meta: !!k?.meta, shift: !!k?.shift },
-    };
-    Queue.offerUnsafe(queue, userInput);
-    if (isQuit(userInput)) Queue.endUnsafe(queue);
-  };
-  const onEnd = () => Queue.endUnsafe(queue);
-  input.stream.on("keypress", onKeypress);
-  input.stream.once("end", onEnd);
-  yield* Effect.addFinalizer(() =>
-    Effect.sync(() => {
-      input.stream.off("keypress", onKeypress);
-      input.stream.off("end", onEnd);
-    }),
-  );
-  return queue as Queue.Dequeue<Terminal.UserInput, Cause.Done>;
-});
-
-const readLine = Effect.scoped(
-  Effect.flatMap(acquireKeys, ({ rl }) =>
-    Effect.callback<string, Terminal.QuitError>((resume) => {
-      const onLine = (line: string) => resume(Effect.succeed(line));
-      const onClose = () => resume(Effect.fail(new Terminal.QuitError({})));
-      rl.once("line", onLine);
-      rl.once("close", onClose);
-      return Effect.sync(() => {
-        rl.off("line", onLine);
-        rl.off("close", onClose);
-      });
-    }),
-  ),
-);
 
 const display = (text: string) =>
   Effect.callback<void, ReturnType<typeof badArgument>>((resume) => {
@@ -120,17 +67,80 @@ const display = (text: string) =>
     );
   }).pipe(Effect.uninterruptible);
 
+/** The live terminal over the key input `openInput` opens for each reader. */
+export const makeTtyTerminal = (openInput: () => KeyInput = openKeyInput): Terminal.Terminal => {
+  /**
+   * The input opened for one reader, in raw mode, with a readline interface
+   * parsing its key sequences. Released with the reader's scope.
+   */
+  const acquireKeys = Effect.acquireRelease(
+    Effect.sync(() => {
+      const input = openInput();
+      const rl = readline.createInterface({ input: input.stream, escapeCodeTimeout: 50 });
+      readline.emitKeypressEvents(input.stream, rl);
+      if (input.stream.isTTY) input.stream.setRawMode?.(true);
+      return { input, rl };
+    }),
+    ({ input, rl }) =>
+      Effect.sync(() => {
+        if (input.stream.isTTY) input.stream.setRawMode?.(false);
+        rl.close();
+        input.close();
+      }),
+  );
+
+  const readInput = Effect.gen(function* () {
+    const { input } = yield* acquireKeys;
+    const queue = yield* Queue.make<Terminal.UserInput, Cause.Done>();
+    const onKeypress = (s: string | undefined, k: readline.Key | undefined) => {
+      const userInput: Terminal.UserInput = {
+        input: Option.fromUndefinedOr(s),
+        key: { name: k?.name ?? "", ctrl: !!k?.ctrl, meta: !!k?.meta, shift: !!k?.shift },
+      };
+      Queue.offerUnsafe(queue, userInput);
+      if (isQuit(userInput)) Queue.endUnsafe(queue);
+    };
+    const onEnd = () => Queue.endUnsafe(queue);
+    input.stream.on("keypress", onKeypress);
+    input.stream.once("end", onEnd);
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        input.stream.off("keypress", onKeypress);
+        input.stream.off("end", onEnd);
+      }),
+    );
+    return queue as Queue.Dequeue<Terminal.UserInput, Cause.Done>;
+  });
+
+  const readLine = Effect.scoped(
+    Effect.flatMap(acquireKeys, ({ rl }) =>
+      Effect.callback<string, Terminal.QuitError>((resume) => {
+        const onLine = (line: string) => resume(Effect.succeed(line));
+        const onClose = () => resume(Effect.fail(new Terminal.QuitError({})));
+        rl.once("line", onLine);
+        rl.once("close", onClose);
+        return Effect.sync(() => {
+          rl.off("line", onLine);
+          rl.off("close", onClose);
+        });
+      }),
+    ),
+  );
+
+  return Terminal.make({
+    columns: Effect.sync(() => process.stdout.columns ?? 0),
+    rows: Effect.sync(() => process.stdout.rows ?? 0),
+    readInput,
+    readLine,
+    display,
+  });
+};
+
 /**
  * The live terminal: keys from stdin or the controlling terminal, frames on
  * stdout.
  */
-export const ttyTerminal: Terminal.Terminal = Terminal.make({
-  columns: Effect.sync(() => process.stdout.columns ?? 0),
-  rows: Effect.sync(() => process.stdout.rows ?? 0),
-  readInput,
-  readLine,
-  display,
-});
+export const ttyTerminal: Terminal.Terminal = makeTtyTerminal();
 
 /**
  * Provides {@link ttyTerminal}.
