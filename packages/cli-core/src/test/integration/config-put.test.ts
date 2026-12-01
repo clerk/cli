@@ -4,7 +4,7 @@
  * distinct from `config patch` which partially updates it.
  */
 
-import { test, expect, beforeEach } from "bun:test";
+import { beforeEach, expect, test } from "vitest";
 import {
   useIntegrationTestHarness,
   http,

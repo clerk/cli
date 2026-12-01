@@ -2,8 +2,8 @@
  * The platform the integration harness runs Effect commands over.
  *
  * The harness drives commands through their promise adapters, which build
- * `MainLayer`; `setupTest` points that at {@link integrationPlatform} with
- * `_setPlatformOverride`, and `teardownTest` points it back at
+ * `MainLayer`; for each test it points that at {@link integrationPlatform}
+ * with `_setPlatformOverride`, and afterwards back at
  * {@link unavailablePlatform}. An Effect command therefore never reaches the
  * real keyring, git, network, or any file outside the test's temp dir, and
  * one that runs outside a harnessed test fails loudly instead.
@@ -35,8 +35,8 @@ export interface IntegrationPlatformState {
     readonly identifier: string | undefined;
     readonly normalizedRemote: string | undefined;
   };
-  /** Whether `globalThis.fetch` is the real one rather than a harness stub. */
-  readonly isRealFetch: () => boolean;
+  /** Answers the commands' HTTP requests (the harness's `http`). */
+  readonly fetch: (url: string, init: RequestInit) => Promise<Response>;
   /** The next queued `mockPrompts.confirm()` answer. */
   readonly confirm: (message: string) => Promise<boolean>;
   /** The next queued `mockPrompts.select()` answer. */
@@ -198,17 +198,13 @@ export function integrationPlatform(
       password: state.password,
       multiselect: state.multiselect,
       editor: state.editor,
-      respond: async (request) => {
-        if (state.isRealFetch()) {
-          throw failure(`unstubbed request: ${request.method} ${request.url}`);
-        }
-        return globalThis.fetch(request.url, {
+      respond: async (request) =>
+        state.fetch(request.url, {
           method: request.method,
           headers: request.headers,
           body: request.body === "" ? undefined : request.body,
           ...(request.redirect ? { redirect: request.redirect } : {}),
-        });
-      },
+        }),
     });
     browser = signingInBrowser(platform.deliver);
     return state.advanceClockOnSleep
@@ -222,5 +218,5 @@ export function integrationPlatform(
  * harnessed tests.
  */
 export const unavailablePlatform: Layer.Layer<PlatformServices> = Layer.effectContext(
-  Effect.die(failure("an Effect command ran outside setupTest/teardownTest")),
+  Effect.die(failure("an Effect command ran outside a harnessed test")),
 );

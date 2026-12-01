@@ -3,7 +3,7 @@
  * Agents get a JSON report on stdout and JSON errors on stderr.
  */
 
-import { test, expect, beforeEach } from "bun:test";
+import { beforeEach, expect, test } from "vitest";
 import { INSECURE_CONFIG, SECURE_CONFIG } from "../../commands/security/fixtures.ts";
 import type { AuditReport } from "../../commands/security/types.ts";
 import { deepMerge } from "../../commands/security/merge.ts";

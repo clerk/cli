@@ -3,7 +3,7 @@
  * Any command can accept options as JSON for agent-friendly invocation.
  */
 
-import { test, expect, beforeEach } from "bun:test";
+import { beforeEach, expect, test, vi } from "vitest";
 import {
   useIntegrationTestHarness,
   http,
@@ -242,7 +242,7 @@ test("--input-json is registered as a global option", async () => {
 
 test("structured JSON error in agent mode for invalid JSON", async () => {
   // `--input-json` expands before `--mode` is parsed, so agent mode comes from the env.
-  process.env.CLERK_MODE = "agent";
+  vi.stubEnv("CLERK_MODE", "agent");
   const result = await clerk.raw("init", "--input-json", "{bad}");
   expect(result.exitCode).not.toBe(0);
   const parsed = JSON.parse(result.stderr);
@@ -250,7 +250,7 @@ test("structured JSON error in agent mode for invalid JSON", async () => {
 });
 
 test("structured JSON error in agent mode for file not found", async () => {
-  process.env.CLERK_MODE = "agent";
+  vi.stubEnv("CLERK_MODE", "agent");
   const result = await clerk.raw("init", "--input-json", "@/tmp/does-not-exist-clerk.json");
   expect(result.exitCode).not.toBe(0);
   const parsed = JSON.parse(result.stderr);
@@ -258,7 +258,7 @@ test("structured JSON error in agent mode for file not found", async () => {
 });
 
 test("structured JSON error in agent mode for nested objects", async () => {
-  process.env.CLERK_MODE = "agent";
+  vi.stubEnv("CLERK_MODE", "agent");
   const result = await clerk.raw("init", "--input-json", '{"nested":{"key":"value"}}');
   expect(result.exitCode).not.toBe(0);
   const parsed = JSON.parse(result.stderr);

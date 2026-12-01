@@ -7,7 +7,7 @@
 
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test, vi } from "vitest";
 import {
   MOCK_APP,
   MOCK_USERS,
@@ -345,7 +345,7 @@ describe("users commands", () => {
 
   test("users open prints a linked-project URL without PLAPI auth when the user id is already known", async () => {
     await linkDevProject();
-    delete process.env.CLERK_PLATFORM_API_KEY;
+    vi.stubEnv("CLERK_PLATFORM_API_KEY", undefined);
     mockState.storedToken = null;
     http.mock({});
 
@@ -366,7 +366,7 @@ describe("users commands", () => {
   });
 
   test("users open accepts --secret-key with --app and prints the dashboard URL without PLAPI auth", async () => {
-    delete process.env.CLERK_PLATFORM_API_KEY;
+    vi.stubEnv("CLERK_PLATFORM_API_KEY", undefined);
     mockState.storedToken = null;
     http.mock({
       "/v1/instance": {
