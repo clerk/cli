@@ -6,9 +6,9 @@ import { fixtures, type FixtureName } from "../fixtures.manifest.ts";
 import type { FixtureConfig } from "./types.ts";
 import { log } from "./logger.ts";
 import { clerk } from "./cli.ts";
+import { toolEnv } from "./tool-env.ts";
 
 const FIXTURES_DIR = join(import.meta.dirname, "..", "fixtures");
-// Path to CLI entry point relative to this file (test/e2e/lib/ -> packages/cli-core/src/cli.ts)
 
 function requireEnv(name: string): string {
   const val = process.env[name];
@@ -222,6 +222,7 @@ export async function setupFixture(name: FixtureName): Promise<Fixture> {
 
     const install = await Bun.$`npm ci --ignore-scripts --legacy-peer-deps`
       .cwd(projectDir)
+      .env(toolEnv())
       .quiet()
       .nothrow();
     assertSuccess("npm ci failed", install);

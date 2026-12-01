@@ -11,6 +11,7 @@ import {
   type TestUser,
 } from "./test-user.ts";
 import { log } from "./logger.ts";
+import { toolEnv } from "./tool-env.ts";
 
 // Bridge CLERK_BACKEND_API_URL -> CLERK_API_URL for @clerk/testing
 if (process.env.CLERK_BACKEND_API_URL && !process.env.CLERK_API_URL) {
@@ -144,7 +145,11 @@ export function runFixtureTests(harness: FixtureHarness): void {
 
     // Build first so type generation artifacts are available for tsc.
     log("build started");
-    const build = await Bun.$`npx ${config.buildCmd}`.cwd(projectDir).quiet().nothrow();
+    const build = await Bun.$`npx ${config.buildCmd}`
+      .cwd(projectDir)
+      .env(toolEnv())
+      .quiet()
+      .nothrow();
     if (build.exitCode !== 0) {
       throw new Error(
         `${config.buildCmd.join(" ")} failed:\n${build.stdout.toString()}\n${build.stderr.toString()}`,
@@ -163,8 +168,8 @@ export function runFixtureTests(harness: FixtureHarness): void {
     const command = useTypecheck ? "npm run typecheck" : "bunx tsc --noEmit";
     log(`typecheck started (${command} in ${projectDir})`);
     const shell = useTypecheck
-      ? await Bun.$`npm run typecheck 2>&1`.cwd(projectDir).quiet().nothrow()
-      : await Bun.$`bunx tsc --noEmit 2>&1`.cwd(projectDir).quiet().nothrow();
+      ? await Bun.$`npm run typecheck 2>&1`.cwd(projectDir).env(toolEnv()).quiet().nothrow()
+      : await Bun.$`bunx tsc --noEmit 2>&1`.cwd(projectDir).env(toolEnv()).quiet().nothrow();
     if (shell.exitCode !== 0) {
       throw new Error(`${command} failed in ${projectDir}:\n${shell.text()}`);
     }
