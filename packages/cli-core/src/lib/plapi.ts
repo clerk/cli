@@ -557,8 +557,6 @@ export class Plapi extends Context.Service<Plapi>()("clerk-cli/lib/Plapi", {
           apiBaseUrl: environment.plapiBaseUrl,
         }),
         onFailure: ({ status, body, url }) => new PlapiRequestError({ status, body, url }),
-        onUnexpected: (url) =>
-          new PlapiResponseError({ url, detail: "The response body could not be read" }),
       });
       const value = yield* Effect.try({
         try: () => JSON.parse(body) as unknown,
