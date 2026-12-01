@@ -1,0 +1,1025 @@
+{
+  "apps list / notFound": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"resource_not_found\",\"message\":\"Failed to list applications (404): not found\",\"errors\":[{\"code\":\"resource_not_found\",\"message\":\"not found\"}]}}",
+    "requests": ["GET /v1/platform/applications"]
+  },
+  "apps list / validation": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"form_param_invalid\",\"message\":\"Failed to list applications (422): is invalid\\n  Parameter: name\",\"errors\":[{\"code\":\"form_param_invalid\",\"message\":\"is invalid\",\"meta\":{\"param_name\":\"name\"}}]}}",
+    "requests": ["GET /v1/platform/applications"]
+  },
+  "apps list / rateLimited": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"too_many_requests\",\"message\":\"Failed to list applications (429): Too many requests\",\"errors\":[{\"code\":\"too_many_requests\",\"message\":\"Too many requests\"}]}}",
+    "requests": ["GET /v1/platform/applications"]
+  },
+  "apps list / serverError 500": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Failed to list applications (500): <html>upstream error</html>\"}}",
+    "requests": ["GET /v1/platform/applications"]
+  },
+  "apps list / serverError 599": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Failed to list applications (599): <html>upstream error</html>\"}}",
+    "requests": ["GET /v1/platform/applications"]
+  },
+  "apps list / nonJson2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"JSON Parse error: Unrecognized token '<'\"}}",
+    "requests": ["GET /v1/platform/applications"]
+  },
+  "apps list / empty 2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to list applications: unexpected response from the Platform API (Expected array)\"}}",
+    "requests": ["GET /v1/platform/applications"]
+  },
+  "apps list / unexpected 2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to list applications: unexpected response from the Platform API (Expected array)\"}}",
+    "requests": ["GET /v1/platform/applications"]
+  },
+  "apps list / paginated, then a failure": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to list applications: unexpected response from the Platform API (Expected array)\"}}",
+    "requests": ["GET /v1/platform/applications"]
+  },
+  "apps create / notFound": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"resource_not_found\",\"message\":\"Failed to create application (404): not found\",\"errors\":[{\"code\":\"resource_not_found\",\"message\":\"not found\"}]}}",
+    "requests": ["POST /v1/platform/applications"]
+  },
+  "apps create / validation": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"form_param_invalid\",\"message\":\"Failed to create application (422): is invalid\\n  Parameter: name\",\"errors\":[{\"code\":\"form_param_invalid\",\"message\":\"is invalid\",\"meta\":{\"param_name\":\"name\"}}]}}",
+    "requests": ["POST /v1/platform/applications"]
+  },
+  "apps create / rateLimited": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"too_many_requests\",\"message\":\"Failed to create application (429): Too many requests\",\"errors\":[{\"code\":\"too_many_requests\",\"message\":\"Too many requests\"}]}}",
+    "requests": ["POST /v1/platform/applications"]
+  },
+  "apps create / serverError 500": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Failed to create application (500): <html>upstream error</html>\"}}",
+    "requests": ["POST /v1/platform/applications"]
+  },
+  "apps create / serverError 599": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Failed to create application (599): <html>upstream error</html>\"}}",
+    "requests": ["POST /v1/platform/applications"]
+  },
+  "apps create / nonJson2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"JSON Parse error: Unrecognized token '<'\"}}",
+    "requests": ["POST /v1/platform/applications"]
+  },
+  "apps create / empty 2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to create application: unexpected response from the Platform API (Expected object)\"}}",
+    "requests": ["POST /v1/platform/applications"]
+  },
+  "apps create / unexpected 2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to create application: unexpected response from the Platform API (Missing key\\n  at [\\\"application_id\\\"])\"}}",
+    "requests": ["POST /v1/platform/applications"]
+  },
+  "apps create / paginated, then a failure": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to create application: unexpected response from the Platform API (Missing key\\n  at [\\\"application_id\\\"])\"}}",
+    "requests": ["POST /v1/platform/applications"]
+  },
+  "config pull / notFound": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"resource_not_found\",\"message\":\"Failed to fetch config (404): not found\",\"errors\":[{\"code\":\"resource_not_found\",\"message\":\"not found\"}]}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/config"
+    ]
+  },
+  "config pull / validation": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"form_param_invalid\",\"message\":\"Failed to fetch config (422): is invalid\\n  Parameter: name\",\"errors\":[{\"code\":\"form_param_invalid\",\"message\":\"is invalid\",\"meta\":{\"param_name\":\"name\"}}]}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/config"
+    ]
+  },
+  "config pull / rateLimited": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"too_many_requests\",\"message\":\"Failed to fetch config (429): Too many requests\",\"errors\":[{\"code\":\"too_many_requests\",\"message\":\"Too many requests\"}]}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/config"
+    ]
+  },
+  "config pull / serverError 500": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Failed to fetch config (500): <html>upstream error</html>\"}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/config"
+    ]
+  },
+  "config pull / serverError 599": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Failed to fetch config (599): <html>upstream error</html>\"}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/config"
+    ]
+  },
+  "config pull / nonJson2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"JSON Parse error: Unrecognized token '<'\"}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/config"
+    ]
+  },
+  "config pull / empty 2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to fetch config: unexpected response from the Platform API (Expected object)\"}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/config"
+    ]
+  },
+  "config pull / unexpected 2xx": {
+    "exit": 0,
+    "stdout": "{}",
+    "stderr": "",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/config"
+    ]
+  },
+  "config pull / paginated, then a failure": {
+    "exit": 0,
+    "stdout": "{\n  \"data\": [\n    {\n      \"id\": \"res_1\"\n    }\n  ],\n  \"total_count\": 2\n}",
+    "stderr": "",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/config"
+    ]
+  },
+  "config patch / notFound": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"resource_not_found\",\"message\":\"Failed to fetch current config (404): not found\",\"errors\":[{\"code\":\"resource_not_found\",\"message\":\"not found\"}]}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/config"
+    ]
+  },
+  "config patch / validation": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"form_param_invalid\",\"message\":\"Failed to fetch current config (422): is invalid\\n  Parameter: name\",\"errors\":[{\"code\":\"form_param_invalid\",\"message\":\"is invalid\",\"meta\":{\"param_name\":\"name\"}}]}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/config"
+    ]
+  },
+  "config patch / rateLimited": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"too_many_requests\",\"message\":\"Failed to fetch current config (429): Too many requests\",\"errors\":[{\"code\":\"too_many_requests\",\"message\":\"Too many requests\"}]}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/config"
+    ]
+  },
+  "config patch / serverError 500": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Failed to fetch current config (500): <html>upstream error</html>\"}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/config"
+    ]
+  },
+  "config patch / serverError 599": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Failed to fetch current config (599): <html>upstream error</html>\"}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/config"
+    ]
+  },
+  "config patch / nonJson2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"JSON Parse error: Unrecognized token '<'\"}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/config"
+    ]
+  },
+  "config patch / empty 2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to fetch current config: unexpected response from the Platform API (Expected object)\"}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/config"
+    ]
+  },
+  "config patch / unexpected 2xx": {
+    "exit": 0,
+    "stdout": "{}",
+    "stderr": "\nUpdating config on app_1 (development):\n\n  session:\n    + {\"lifetime\":1}\nConfig pushed successfully",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/config",
+      "PATCH /v1/platform/applications/app_1/instances/ins_dev/config"
+    ]
+  },
+  "config patch / paginated, then a failure": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "\nUpdating config on app_1 (development):\n\n  session:\n    + {\"lifetime\":1}\n{\"error\":{\"code\":\"api_error\",\"message\":\"Failed to push config (502): <html>upstream error</html>\"}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/config",
+      "PATCH /v1/platform/applications/app_1/instances/ins_dev/config"
+    ]
+  },
+  "deploy status / notFound": {
+    "exit": 0,
+    "stdout": "{\n  \"complete\": false,\n  \"state\": \"not_started\",\n  \"domain\": null,\n  \"productionInstanceId\": null,\n  \"domainStatus\": null,\n  \"pendingDnsRecords\": [],\n  \"oauth\": {\n    \"complete\": false,\n    \"configured\": [],\n    \"pending\": [],\n    \"unsupported\": [],\n    \"setup\": []\n  },\n  \"urls\": null,\n  \"hostSetup\": [],\n  \"nextAction\": \"No production instance yet. Ask the user which domain they own for production (for example example.com; a hosting provider's URL such as *.vercel.app won't work), then run `clerk deploy --domain <domain>` to create it and get the DNS records to add. If `clerk deploy --domain` just succeeded, Clerk may not list the instance yet: rerun it with the same domain instead of asking the user for a new one. Verify with `clerk deploy status`.\"\n}",
+    "stderr": "",
+    "requests": ["GET /v1/platform/applications/app_1", "GET /v1/platform/applications/app_1"]
+  },
+  "deploy status / validation": {
+    "exit": 0,
+    "stdout": "{\n  \"complete\": false,\n  \"state\": \"not_started\",\n  \"domain\": null,\n  \"productionInstanceId\": null,\n  \"domainStatus\": null,\n  \"pendingDnsRecords\": [],\n  \"oauth\": {\n    \"complete\": false,\n    \"configured\": [],\n    \"pending\": [],\n    \"unsupported\": [],\n    \"setup\": []\n  },\n  \"urls\": null,\n  \"hostSetup\": [],\n  \"nextAction\": \"No production instance yet. Ask the user which domain they own for production (for example example.com; a hosting provider's URL such as *.vercel.app won't work), then run `clerk deploy --domain <domain>` to create it and get the DNS records to add. If `clerk deploy --domain` just succeeded, Clerk may not list the instance yet: rerun it with the same domain instead of asking the user for a new one. Verify with `clerk deploy status`.\"\n}",
+    "stderr": "",
+    "requests": ["GET /v1/platform/applications/app_1", "GET /v1/platform/applications/app_1"]
+  },
+  "deploy status / rateLimited": {
+    "exit": 0,
+    "stdout": "{\n  \"complete\": false,\n  \"state\": \"not_started\",\n  \"domain\": null,\n  \"productionInstanceId\": null,\n  \"domainStatus\": null,\n  \"pendingDnsRecords\": [],\n  \"oauth\": {\n    \"complete\": false,\n    \"configured\": [],\n    \"pending\": [],\n    \"unsupported\": [],\n    \"setup\": []\n  },\n  \"urls\": null,\n  \"hostSetup\": [],\n  \"nextAction\": \"No production instance yet. Ask the user which domain they own for production (for example example.com; a hosting provider's URL such as *.vercel.app won't work), then run `clerk deploy --domain <domain>` to create it and get the DNS records to add. If `clerk deploy --domain` just succeeded, Clerk may not list the instance yet: rerun it with the same domain instead of asking the user for a new one. Verify with `clerk deploy status`.\"\n}",
+    "stderr": "",
+    "requests": ["GET /v1/platform/applications/app_1", "GET /v1/platform/applications/app_1"]
+  },
+  "deploy status / serverError 500": {
+    "exit": 0,
+    "stdout": "{\n  \"complete\": false,\n  \"state\": \"not_started\",\n  \"domain\": null,\n  \"productionInstanceId\": null,\n  \"domainStatus\": null,\n  \"pendingDnsRecords\": [],\n  \"oauth\": {\n    \"complete\": false,\n    \"configured\": [],\n    \"pending\": [],\n    \"unsupported\": [],\n    \"setup\": []\n  },\n  \"urls\": null,\n  \"hostSetup\": [],\n  \"nextAction\": \"No production instance yet. Ask the user which domain they own for production (for example example.com; a hosting provider's URL such as *.vercel.app won't work), then run `clerk deploy --domain <domain>` to create it and get the DNS records to add. If `clerk deploy --domain` just succeeded, Clerk may not list the instance yet: rerun it with the same domain instead of asking the user for a new one. Verify with `clerk deploy status`.\"\n}",
+    "stderr": "",
+    "requests": ["GET /v1/platform/applications/app_1", "GET /v1/platform/applications/app_1"]
+  },
+  "deploy status / serverError 599": {
+    "exit": 0,
+    "stdout": "{\n  \"complete\": false,\n  \"state\": \"not_started\",\n  \"domain\": null,\n  \"productionInstanceId\": null,\n  \"domainStatus\": null,\n  \"pendingDnsRecords\": [],\n  \"oauth\": {\n    \"complete\": false,\n    \"configured\": [],\n    \"pending\": [],\n    \"unsupported\": [],\n    \"setup\": []\n  },\n  \"urls\": null,\n  \"hostSetup\": [],\n  \"nextAction\": \"No production instance yet. Ask the user which domain they own for production (for example example.com; a hosting provider's URL such as *.vercel.app won't work), then run `clerk deploy --domain <domain>` to create it and get the DNS records to add. If `clerk deploy --domain` just succeeded, Clerk may not list the instance yet: rerun it with the same domain instead of asking the user for a new one. Verify with `clerk deploy status`.\"\n}",
+    "stderr": "",
+    "requests": ["GET /v1/platform/applications/app_1", "GET /v1/platform/applications/app_1"]
+  },
+  "deploy status / nonJson2xx": {
+    "exit": 0,
+    "stdout": "{\n  \"complete\": false,\n  \"state\": \"not_started\",\n  \"domain\": null,\n  \"productionInstanceId\": null,\n  \"domainStatus\": null,\n  \"pendingDnsRecords\": [],\n  \"oauth\": {\n    \"complete\": false,\n    \"configured\": [],\n    \"pending\": [],\n    \"unsupported\": [],\n    \"setup\": []\n  },\n  \"urls\": null,\n  \"hostSetup\": [],\n  \"nextAction\": \"No production instance yet. Ask the user which domain they own for production (for example example.com; a hosting provider's URL such as *.vercel.app won't work), then run `clerk deploy --domain <domain>` to create it and get the DNS records to add. If `clerk deploy --domain` just succeeded, Clerk may not list the instance yet: rerun it with the same domain instead of asking the user for a new one. Verify with `clerk deploy status`.\"\n}",
+    "stderr": "",
+    "requests": ["GET /v1/platform/applications/app_1", "GET /v1/platform/applications/app_1"]
+  },
+  "deploy status / empty 2xx": {
+    "exit": 0,
+    "stdout": "{\n  \"complete\": false,\n  \"state\": \"not_started\",\n  \"domain\": null,\n  \"productionInstanceId\": null,\n  \"domainStatus\": null,\n  \"pendingDnsRecords\": [],\n  \"oauth\": {\n    \"complete\": false,\n    \"configured\": [],\n    \"pending\": [],\n    \"unsupported\": [],\n    \"setup\": []\n  },\n  \"urls\": null,\n  \"hostSetup\": [],\n  \"nextAction\": \"No production instance yet. Ask the user which domain they own for production (for example example.com; a hosting provider's URL such as *.vercel.app won't work), then run `clerk deploy --domain <domain>` to create it and get the DNS records to add. If `clerk deploy --domain` just succeeded, Clerk may not list the instance yet: rerun it with the same domain instead of asking the user for a new one. Verify with `clerk deploy status`.\"\n}",
+    "stderr": "",
+    "requests": ["GET /v1/platform/applications/app_1", "GET /v1/platform/applications/app_1"]
+  },
+  "deploy status / unexpected 2xx": {
+    "exit": 0,
+    "stdout": "{\n  \"complete\": false,\n  \"state\": \"not_started\",\n  \"domain\": null,\n  \"productionInstanceId\": null,\n  \"domainStatus\": null,\n  \"pendingDnsRecords\": [],\n  \"oauth\": {\n    \"complete\": false,\n    \"configured\": [],\n    \"pending\": [],\n    \"unsupported\": [],\n    \"setup\": []\n  },\n  \"urls\": null,\n  \"hostSetup\": [],\n  \"nextAction\": \"No production instance yet. Ask the user which domain they own for production (for example example.com; a hosting provider's URL such as *.vercel.app won't work), then run `clerk deploy --domain <domain>` to create it and get the DNS records to add. If `clerk deploy --domain` just succeeded, Clerk may not list the instance yet: rerun it with the same domain instead of asking the user for a new one. Verify with `clerk deploy status`.\"\n}",
+    "stderr": "",
+    "requests": ["GET /v1/platform/applications/app_1", "GET /v1/platform/applications/app_1"]
+  },
+  "deploy status / paginated, then a failure": {
+    "exit": 0,
+    "stdout": "{\n  \"complete\": false,\n  \"state\": \"not_started\",\n  \"domain\": null,\n  \"productionInstanceId\": null,\n  \"domainStatus\": null,\n  \"pendingDnsRecords\": [],\n  \"oauth\": {\n    \"complete\": false,\n    \"configured\": [],\n    \"pending\": [],\n    \"unsupported\": [],\n    \"setup\": []\n  },\n  \"urls\": null,\n  \"hostSetup\": [],\n  \"nextAction\": \"No production instance yet. Ask the user which domain they own for production (for example example.com; a hosting provider's URL such as *.vercel.app won't work), then run `clerk deploy --domain <domain>` to create it and get the DNS records to add. If `clerk deploy --domain` just succeeded, Clerk may not list the instance yet: rerun it with the same domain instead of asking the user for a new one. Verify with `clerk deploy status`.\"\n}",
+    "stderr": "",
+    "requests": ["GET /v1/platform/applications/app_1", "GET /v1/platform/applications/app_1"]
+  },
+  "link / notFound": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"resource_not_found\",\"message\":\"Failed to fetch application (404): not found\",\"errors\":[{\"code\":\"resource_not_found\",\"message\":\"not found\"}]}}",
+    "requests": ["GET /v1/platform/applications/app_1"]
+  },
+  "link / validation": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"form_param_invalid\",\"message\":\"Failed to fetch application (422): is invalid\\n  Parameter: name\",\"errors\":[{\"code\":\"form_param_invalid\",\"message\":\"is invalid\",\"meta\":{\"param_name\":\"name\"}}]}}",
+    "requests": ["GET /v1/platform/applications/app_1"]
+  },
+  "link / rateLimited": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"too_many_requests\",\"message\":\"Failed to fetch application (429): Too many requests\",\"errors\":[{\"code\":\"too_many_requests\",\"message\":\"Too many requests\"}]}}",
+    "requests": ["GET /v1/platform/applications/app_1"]
+  },
+  "link / serverError 500": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Failed to fetch application (500): <html>upstream error</html>\"}}",
+    "requests": ["GET /v1/platform/applications/app_1"]
+  },
+  "link / serverError 599": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Failed to fetch application (599): <html>upstream error</html>\"}}",
+    "requests": ["GET /v1/platform/applications/app_1"]
+  },
+  "link / nonJson2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"JSON Parse error: Unrecognized token '<'\"}}",
+    "requests": ["GET /v1/platform/applications/app_1"]
+  },
+  "link / empty 2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to fetch application: unexpected response from the Platform API (Expected object)\"}}",
+    "requests": ["GET /v1/platform/applications/app_1"]
+  },
+  "link / unexpected 2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to fetch application: unexpected response from the Platform API (Missing key\\n  at [\\\"application_id\\\"])\"}}",
+    "requests": ["GET /v1/platform/applications/app_1"]
+  },
+  "link / paginated, then a failure": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to fetch application: unexpected response from the Platform API (Missing key\\n  at [\\\"application_id\\\"])\"}}",
+    "requests": ["GET /v1/platform/applications/app_1"]
+  },
+  "agents mcp check / notFound": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"resource_not_found\",\"message\":\"Failed to fetch OAuth settings (404): not found\",\"errors\":[{\"code\":\"resource_not_found\",\"message\":\"not found\"}]}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"
+    ]
+  },
+  "agents mcp check / validation": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"form_param_invalid\",\"message\":\"Failed to fetch OAuth settings (422): is invalid\\n  Parameter: name\",\"errors\":[{\"code\":\"form_param_invalid\",\"message\":\"is invalid\",\"meta\":{\"param_name\":\"name\"}}]}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"
+    ]
+  },
+  "agents mcp check / rateLimited": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"too_many_requests\",\"message\":\"Failed to fetch OAuth settings (429): Too many requests\",\"errors\":[{\"code\":\"too_many_requests\",\"message\":\"Too many requests\"}]}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"
+    ]
+  },
+  "agents mcp check / serverError 500": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Failed to fetch OAuth settings (500): <html>upstream error</html>\"}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"
+    ]
+  },
+  "agents mcp check / serverError 599": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Failed to fetch OAuth settings (599): <html>upstream error</html>\"}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"
+    ]
+  },
+  "agents mcp check / nonJson2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"JSON Parse error: Unrecognized token '<'\"}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"
+    ]
+  },
+  "agents mcp check / empty 2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to fetch OAuth settings: unexpected response from the Platform API (Expected object)\"}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"
+    ]
+  },
+  "agents mcp check / unexpected 2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to list OAuth resources: unexpected response from the Platform API (Missing key\\n  at [\\\"data\\\"])\"}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"
+    ]
+  },
+  "agents mcp check / paginated, then a failure": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Failed to list OAuth resources (502): <html>upstream error</html>\"}}",
+    "requests": [
+      "GET /v1/platform/applications/app_1",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
+      "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"
+    ]
+  },
+  "init: native settings / notFound": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"resource_not_found\",\"message\":\"Request failed (404): not found\",\"errors\":[{\"code\":\"resource_not_found\",\"message\":\"not found\"}]}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/native_settings"]
+  },
+  "init: native settings / validation": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"form_param_invalid\",\"message\":\"Request failed (422): is invalid\\n  Parameter: name\",\"errors\":[{\"code\":\"form_param_invalid\",\"message\":\"is invalid\",\"meta\":{\"param_name\":\"name\"}}]}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/native_settings"]
+  },
+  "init: native settings / rateLimited": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"too_many_requests\",\"message\":\"Request failed (429): Too many requests\",\"errors\":[{\"code\":\"too_many_requests\",\"message\":\"Too many requests\"}]}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/native_settings"]
+  },
+  "init: native settings / serverError 500": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Request failed (500): <html>upstream error</html>\"}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/native_settings"]
+  },
+  "init: native settings / serverError 599": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Request failed (599): <html>upstream error</html>\"}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/native_settings"]
+  },
+  "init: native settings / nonJson2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"JSON Parse error: Unrecognized token '<'\"}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/native_settings"]
+  },
+  "init: native settings / empty 2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Clerk returned an unexpected Native API settings response.\"}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/native_settings"]
+  },
+  "init: native settings / unexpected 2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Clerk returned an unexpected Native API settings response.\"}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/native_settings"]
+  },
+  "init: native settings / paginated, then a failure": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Clerk returned an unexpected Native API settings response.\"}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/native_settings"]
+  },
+  "init: iOS registrations / notFound": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"resource_not_found\",\"message\":\"Request failed (404): not found\",\"errors\":[{\"code\":\"resource_not_found\",\"message\":\"not found\"}]}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/native_applications/ios"]
+  },
+  "init: iOS registrations / validation": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"form_param_invalid\",\"message\":\"Request failed (422): is invalid\\n  Parameter: name\",\"errors\":[{\"code\":\"form_param_invalid\",\"message\":\"is invalid\",\"meta\":{\"param_name\":\"name\"}}]}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/native_applications/ios"]
+  },
+  "init: iOS registrations / rateLimited": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"too_many_requests\",\"message\":\"Request failed (429): Too many requests\",\"errors\":[{\"code\":\"too_many_requests\",\"message\":\"Too many requests\"}]}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/native_applications/ios"]
+  },
+  "init: iOS registrations / serverError 500": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Request failed (500): <html>upstream error</html>\"}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/native_applications/ios"]
+  },
+  "init: iOS registrations / serverError 599": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Request failed (599): <html>upstream error</html>\"}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/native_applications/ios"]
+  },
+  "init: iOS registrations / nonJson2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"JSON Parse error: Unrecognized token '<'\"}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/native_applications/ios"]
+  },
+  "init: iOS registrations / empty 2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Clerk returned an unexpected iOS registrations response.\"}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/native_applications/ios"]
+  },
+  "init: iOS registrations / unexpected 2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Clerk returned an unexpected iOS registrations response.\"}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/native_applications/ios"]
+  },
+  "init: iOS registrations / paginated, then a failure": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Clerk returned an unexpected iOS registrations response.\"}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/native_applications/ios"]
+  },
+  "users list / notFound": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"resource_not_found\",\"message\":\"Request failed (404): not found\",\"errors\":[{\"code\":\"resource_not_found\",\"message\":\"not found\"}]}}",
+    "requests": ["GET /v1/users"]
+  },
+  "users list / validation": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"form_param_invalid\",\"message\":\"Request failed (422): is invalid\\n  Parameter: name\",\"errors\":[{\"code\":\"form_param_invalid\",\"message\":\"is invalid\",\"meta\":{\"param_name\":\"name\"}}]}}",
+    "requests": ["GET /v1/users"]
+  },
+  "users list / rateLimited": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"too_many_requests\",\"message\":\"Request failed (429): Too many requests\",\"errors\":[{\"code\":\"too_many_requests\",\"message\":\"Too many requests\"}]}}",
+    "requests": ["GET /v1/users"]
+  },
+  "users list / serverError 500": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Request failed (500): <html>upstream error</html>\"}}",
+    "requests": ["GET /v1/users"]
+  },
+  "users list / serverError 599": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Request failed (599): <html>upstream error</html>\"}}",
+    "requests": ["GET /v1/users"]
+  },
+  "users list / nonJson2xx": {
+    "exit": 0,
+    "stdout": "{\n  \"data\": [],\n  \"hasMore\": false\n}",
+    "stderr": "",
+    "requests": ["GET /v1/users"]
+  },
+  "users list / empty 2xx": {
+    "exit": 0,
+    "stdout": "{\n  \"data\": [],\n  \"hasMore\": false\n}",
+    "stderr": "",
+    "requests": ["GET /v1/users"]
+  },
+  "users list / unexpected 2xx": {
+    "exit": 0,
+    "stdout": "{\n  \"data\": [],\n  \"hasMore\": false\n}",
+    "stderr": "",
+    "requests": ["GET /v1/users"]
+  },
+  "users list / paginated, then a failure": {
+    "exit": 0,
+    "stdout": "{\n  \"data\": [],\n  \"hasMore\": false\n}",
+    "stderr": "",
+    "requests": ["GET /v1/users"]
+  },
+  "users create / notFound": {
+    "exit": 1,
+    "stdout": "{\n  \"errors\": [\n    {\n      \"code\": \"resource_not_found\",\n      \"message\": \"not found\"\n    }\n  ],\n  \"clerk_trace_id\": \"trace_1\"\n}",
+    "stderr": "",
+    "requests": ["POST /v1/users"]
+  },
+  "users create / validation": {
+    "exit": 1,
+    "stdout": "{\n  \"errors\": [\n    {\n      \"code\": \"form_param_invalid\",\n      \"message\": \"is invalid\",\n      \"meta\": {\n        \"param_name\": \"name\"\n      }\n    }\n  ],\n  \"clerk_trace_id\": \"trace_1\"\n}",
+    "stderr": "",
+    "requests": ["POST /v1/users"]
+  },
+  "users create / rateLimited": {
+    "exit": 1,
+    "stdout": "{\n  \"errors\": [\n    {\n      \"code\": \"too_many_requests\",\n      \"message\": \"Too many requests\"\n    }\n  ],\n  \"clerk_trace_id\": \"trace_1\"\n}",
+    "stderr": "",
+    "requests": ["POST /v1/users"]
+  },
+  "users create / serverError 500": {
+    "exit": 1,
+    "stdout": "<html>upstream error</html>",
+    "stderr": "",
+    "requests": ["POST /v1/users"]
+  },
+  "users create / serverError 599": {
+    "exit": 1,
+    "stdout": "<html>upstream error</html>",
+    "stderr": "",
+    "requests": ["POST /v1/users"]
+  },
+  "users create / nonJson2xx": {
+    "exit": 0,
+    "stdout": "<html>sign in to the wifi</html>",
+    "stderr": "",
+    "requests": ["POST /v1/users"]
+  },
+  "users create / empty 2xx": {
+    "exit": 0,
+    "stdout": "",
+    "stderr": "",
+    "requests": ["POST /v1/users"]
+  },
+  "users create / unexpected 2xx": {
+    "exit": 0,
+    "stdout": "{}",
+    "stderr": "",
+    "requests": ["POST /v1/users"]
+  },
+  "users create / paginated, then a failure": {
+    "exit": 0,
+    "stdout": "{\n  \"data\": [\n    {\n      \"id\": \"res_1\"\n    }\n  ],\n  \"total_count\": 2\n}",
+    "stderr": "",
+    "requests": ["POST /v1/users"]
+  },
+  "impersonate revoke / notFound": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"resource_not_found\",\"message\":\"Failed to revoke actor token act_1 (404): not found\",\"errors\":[{\"code\":\"resource_not_found\",\"message\":\"not found\"}]}}",
+    "requests": ["GET /oauth/userinfo", "POST /v1/actor_tokens/act_1/revoke"]
+  },
+  "impersonate revoke / validation": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"form_param_invalid\",\"message\":\"Failed to revoke actor token act_1 (422): is invalid\\n  Parameter: name\",\"errors\":[{\"code\":\"form_param_invalid\",\"message\":\"is invalid\",\"meta\":{\"param_name\":\"name\"}}]}}",
+    "requests": ["GET /oauth/userinfo", "POST /v1/actor_tokens/act_1/revoke"]
+  },
+  "impersonate revoke / rateLimited": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"too_many_requests\",\"message\":\"Failed to revoke actor token act_1 (429): Too many requests\",\"errors\":[{\"code\":\"too_many_requests\",\"message\":\"Too many requests\"}]}}",
+    "requests": ["GET /oauth/userinfo", "POST /v1/actor_tokens/act_1/revoke"]
+  },
+  "impersonate revoke / serverError 500": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Failed to revoke actor token act_1 (500): <html>upstream error</html>\"}}",
+    "requests": ["GET /oauth/userinfo", "POST /v1/actor_tokens/act_1/revoke"]
+  },
+  "impersonate revoke / serverError 599": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Failed to revoke actor token act_1 (599): <html>upstream error</html>\"}}",
+    "requests": ["GET /oauth/userinfo", "POST /v1/actor_tokens/act_1/revoke"]
+  },
+  "impersonate revoke / nonJson2xx": {
+    "exit": 0,
+    "stdout": "{\"id\":\"act_1\",\"status\":\"revoked\"}",
+    "stderr": "",
+    "requests": ["GET /oauth/userinfo", "POST /v1/actor_tokens/act_1/revoke"]
+  },
+  "impersonate revoke / empty 2xx": {
+    "exit": 0,
+    "stdout": "{\"id\":\"act_1\",\"status\":\"revoked\"}",
+    "stderr": "",
+    "requests": ["GET /oauth/userinfo", "POST /v1/actor_tokens/act_1/revoke"]
+  },
+  "impersonate revoke / unexpected 2xx": {
+    "exit": 0,
+    "stdout": "{\"id\":\"act_1\",\"status\":\"revoked\"}",
+    "stderr": "",
+    "requests": ["GET /oauth/userinfo", "POST /v1/actor_tokens/act_1/revoke"]
+  },
+  "impersonate revoke / paginated, then a failure": {
+    "exit": 0,
+    "stdout": "{\"id\":\"act_1\",\"status\":\"revoked\"}",
+    "stderr": "",
+    "requests": ["GET /oauth/userinfo", "POST /v1/actor_tokens/act_1/revoke"]
+  },
+  "init: OAuth resources / notFound": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"resource_not_found\",\"message\":\"Request failed (404): not found\",\"errors\":[{\"code\":\"resource_not_found\",\"message\":\"not found\"}]}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"]
+  },
+  "init: OAuth resources / validation": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"form_param_invalid\",\"message\":\"Request failed (422): is invalid\\n  Parameter: name\",\"errors\":[{\"code\":\"form_param_invalid\",\"message\":\"is invalid\",\"meta\":{\"param_name\":\"name\"}}]}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"]
+  },
+  "init: OAuth resources / rateLimited": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"too_many_requests\",\"message\":\"Request failed (429): Too many requests\",\"errors\":[{\"code\":\"too_many_requests\",\"message\":\"Too many requests\"}]}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"]
+  },
+  "init: OAuth resources / serverError 500": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Request failed (500): <html>upstream error</html>\"}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"]
+  },
+  "init: OAuth resources / serverError 599": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Request failed (599): <html>upstream error</html>\"}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"]
+  },
+  "init: OAuth resources / nonJson2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"JSON Parse error: Unrecognized token '<'\"}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"]
+  },
+  "init: OAuth resources / empty 2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Request failed: unexpected response from the Platform API (Expected object)\"}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"]
+  },
+  "init: OAuth resources / unexpected 2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Request failed: unexpected response from the Platform API (Missing key\\n  at [\\\"data\\\"])\"}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"]
+  },
+  "init: OAuth resources / paginated, then a failure": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Request failed: unexpected response from the Platform API (Missing key\\n  at [\\\"data\\\"][0][\\\"uri\\\"])\"}}",
+    "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"]
+  },
+  "whoami / notFound": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"resource_not_found\",\"message\":\"Failed to read the accountless secret key from `.env.local` (404): not found\",\"errors\":[{\"code\":\"resource_not_found\",\"message\":\"not found\"}]}}",
+    "requests": ["GET /v1/instance"]
+  },
+  "whoami / validation": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"form_param_invalid\",\"message\":\"Failed to read the accountless secret key from `.env.local` (422): is invalid\\n  Parameter: name\",\"errors\":[{\"code\":\"form_param_invalid\",\"message\":\"is invalid\",\"meta\":{\"param_name\":\"name\"}}]}}",
+    "requests": ["GET /v1/instance"]
+  },
+  "whoami / rateLimited": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"too_many_requests\",\"message\":\"Failed to read the accountless secret key from `.env.local` (429): Too many requests\",\"errors\":[{\"code\":\"too_many_requests\",\"message\":\"Too many requests\"}]}}",
+    "requests": ["GET /v1/instance"]
+  },
+  "whoami / serverError 500": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Failed to read the accountless secret key from `.env.local` (500): <html>upstream error</html>\"}}",
+    "requests": ["GET /v1/instance"]
+  },
+  "whoami / serverError 599": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Failed to read the accountless secret key from `.env.local` (599): <html>upstream error</html>\"}}",
+    "requests": ["GET /v1/instance"]
+  },
+  "whoami / nonJson2xx": {
+    "exit": 0,
+    "stdout": "{\n  \"email\": null,\n  \"userId\": null,\n  \"accountless\": {\n    \"instanceId\": null,\n    \"environmentType\": null,\n    \"publishableKey\": null,\n    \"publishableKeyMismatch\": false,\n    \"keySource\": \".env.local\"\n  },\n  \"keyless\": {\n    \"instanceId\": null,\n    \"environmentType\": null,\n    \"publishableKey\": null,\n    \"publishableKeyMismatch\": false,\n    \"keySource\": \".env.local\"\n  },\n  \"linked\": null\n}",
+    "stderr": "",
+    "requests": ["GET /v1/instance"]
+  },
+  "whoami / empty 2xx": {
+    "exit": 0,
+    "stdout": "{\n  \"email\": null,\n  \"userId\": null,\n  \"accountless\": {\n    \"instanceId\": null,\n    \"environmentType\": null,\n    \"publishableKey\": null,\n    \"publishableKeyMismatch\": false,\n    \"keySource\": \".env.local\"\n  },\n  \"keyless\": {\n    \"instanceId\": null,\n    \"environmentType\": null,\n    \"publishableKey\": null,\n    \"publishableKeyMismatch\": false,\n    \"keySource\": \".env.local\"\n  },\n  \"linked\": null\n}",
+    "stderr": "",
+    "requests": ["GET /v1/instance"]
+  },
+  "whoami / unexpected 2xx": {
+    "exit": 0,
+    "stdout": "{\n  \"email\": null,\n  \"userId\": null,\n  \"accountless\": {\n    \"instanceId\": null,\n    \"environmentType\": null,\n    \"publishableKey\": null,\n    \"publishableKeyMismatch\": false,\n    \"keySource\": \".env.local\"\n  },\n  \"keyless\": {\n    \"instanceId\": null,\n    \"environmentType\": null,\n    \"publishableKey\": null,\n    \"publishableKeyMismatch\": false,\n    \"keySource\": \".env.local\"\n  },\n  \"linked\": null\n}",
+    "stderr": "",
+    "requests": ["GET /v1/instance"]
+  },
+  "whoami / paginated, then a failure": {
+    "exit": 0,
+    "stdout": "{\n  \"email\": null,\n  \"userId\": null,\n  \"accountless\": {\n    \"instanceId\": null,\n    \"environmentType\": null,\n    \"publishableKey\": null,\n    \"publishableKeyMismatch\": false,\n    \"keySource\": \".env.local\"\n  },\n  \"keyless\": {\n    \"instanceId\": null,\n    \"environmentType\": null,\n    \"publishableKey\": null,\n    \"publishableKeyMismatch\": false,\n    \"keySource\": \".env.local\"\n  },\n  \"linked\": null\n}",
+    "stderr": "",
+    "requests": ["GET /v1/instance"]
+  },
+  "logs schema / notFound": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"log_types_unavailable\",\"message\":\"This Backend API can't list event types yet (GET /v1/logs/types returned 404). Pass an event type to see its fields, like `clerk logs schema sign_in.completed`.\",\"examples\":[{\"command\":\"clerk logs schema sign_in.completed\",\"description\":\"Fields of one event type\"},{\"command\":\"clerk logs schema 'sign_in.*'\",\"description\":\"Fields every sign_in event shares\"}]}}",
+    "requests": ["GET /v1/logs/types"]
+  },
+  "logs schema / validation": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"form_param_invalid\",\"message\":\"Failed to list the log event types (422): is invalid\\n  Parameter: name\",\"errors\":[{\"code\":\"form_param_invalid\",\"message\":\"is invalid\",\"meta\":{\"param_name\":\"name\"}}]}}",
+    "requests": ["GET /v1/logs/types"]
+  },
+  "logs schema / rateLimited": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"too_many_requests\",\"message\":\"Failed to list the log event types (429): Too many requests\",\"errors\":[{\"code\":\"too_many_requests\",\"message\":\"Too many requests\"}]}}",
+    "requests": ["GET /v1/logs/types"]
+  },
+  "logs schema / serverError 500": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Failed to list the log event types (500): <html>upstream error</html>\"}}",
+    "requests": ["GET /v1/logs/types"]
+  },
+  "logs schema / serverError 599": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"api_error\",\"message\":\"Failed to list the log event types (599): <html>upstream error</html>\"}}",
+    "requests": ["GET /v1/logs/types"]
+  },
+  "logs schema / nonJson2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"bapi_unexpected_response\",\"message\":\"The Logs API returned an unexpected response.\"}}",
+    "requests": ["GET /v1/logs/types"]
+  },
+  "logs schema / empty 2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"bapi_unexpected_response\",\"message\":\"The Logs API returned an unexpected response.\"}}",
+    "requests": ["GET /v1/logs/types"]
+  },
+  "logs schema / unexpected 2xx": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "{\"error\":{\"code\":\"bapi_unexpected_response\",\"message\":\"The Logs API returned an unexpected response.\"}}",
+    "requests": ["GET /v1/logs/types"]
+  },
+  "logs schema / paginated, then a failure": {
+    "exit": 0,
+    "stdout": "{\n  \"data\": [\n    {\n      \"id\": \"res_1\"\n    }\n  ],\n  \"total_count\": 2\n}",
+    "stderr": "",
+    "requests": ["GET /v1/logs/types"]
+  },
+  "migrate export / notFound": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "Source: Clerk, development instance key_969b73e7d5529376\nKey from: --secret-key\n{\"error\":{\"code\":\"resource_not_found\",\"message\":\"Request failed (404): not found\",\"errors\":[{\"code\":\"resource_not_found\",\"message\":\"not found\"}]}}",
+    "requests": ["GET /v1/instance", "GET /v1/users"]
+  },
+  "migrate export / validation": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "Source: Clerk, development instance key_969b73e7d5529376\nKey from: --secret-key\n{\"error\":{\"code\":\"form_param_invalid\",\"message\":\"Request failed (422): is invalid\\n  Parameter: name\",\"errors\":[{\"code\":\"form_param_invalid\",\"message\":\"is invalid\",\"meta\":{\"param_name\":\"name\"}}]}}",
+    "requests": ["GET /v1/instance", "GET /v1/users"]
+  },
+  "migrate export / rateLimited": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "Source: Clerk, development instance key_969b73e7d5529376\nKey from: --secret-key\n{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Rate limit exceeded after 5 retries\"}}",
+    "requests": [
+      "GET /v1/instance",
+      "GET /v1/instance",
+      "GET /v1/instance",
+      "GET /v1/instance",
+      "GET /v1/instance",
+      "GET /v1/instance",
+      "GET /v1/users",
+      "GET /v1/users",
+      "GET /v1/users",
+      "GET /v1/users",
+      "GET /v1/users",
+      "GET /v1/users"
+    ]
+  },
+  "migrate export / serverError 500": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "Source: Clerk, development instance key_969b73e7d5529376\nKey from: --secret-key\n{\"error\":{\"code\":\"api_error\",\"message\":\"Request failed (500): <html>upstream error</html>\"}}",
+    "requests": ["GET /v1/instance", "GET /v1/users"]
+  },
+  "migrate export / serverError 599": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "Source: Clerk, development instance key_969b73e7d5529376\nKey from: --secret-key\n{\"error\":{\"code\":\"api_error\",\"message\":\"Request failed (599): <html>upstream error</html>\"}}",
+    "requests": ["GET /v1/instance", "GET /v1/users"]
+  },
+  "migrate export / nonJson2xx": {
+    "exit": 0,
+    "stdout": "",
+    "stderr": "Source: Clerk, development instance key_969b73e7d5529376\nKey from: --secret-key\n\nNo users found to export. Wrote an empty file to /out/users.json.\nRun <run>",
+    "requests": ["GET /v1/instance", "GET /v1/users"]
+  },
+  "migrate export / empty 2xx": {
+    "exit": 0,
+    "stdout": "",
+    "stderr": "Source: Clerk, development instance key_969b73e7d5529376\nKey from: --secret-key\n\nNo users found to export. Wrote an empty file to /out/users.json.\nRun <run>",
+    "requests": ["GET /v1/instance", "GET /v1/users"]
+  },
+  "migrate export / unexpected 2xx": {
+    "exit": 0,
+    "stdout": "",
+    "stderr": "Source: Clerk, development instance key_969b73e7d5529376\nKey from: --secret-key\n\nNo users found to export. Wrote an empty file to /out/users.json.\nRun <run>",
+    "requests": ["GET /v1/instance", "GET /v1/users"]
+  },
+  "migrate export / paginated, then a failure": {
+    "exit": 1,
+    "stdout": "",
+    "stderr": "Source: Clerk, development instance key_969b73e7d5529376\nKey from: --secret-key\n{\"error\":{\"code\":\"api_error\",\"message\":\"Request failed (502): <html>upstream error</html>\"}}",
+    "requests": ["GET /v1/instance", "GET /v1/users"]
+  },
+  "doctor / notFound": {
+    "exit": 1,
+    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"not found\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
+    "stderr": "{\"error\":{\"code\":\"doctor_failed\",\"message\":\"Doctor found issues with your Clerk integration\"}}",
+    "requests": ["GET /clerk", "GET /v1/platform/applications"]
+  },
+  "doctor / validation": {
+    "exit": 1,
+    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"is invalid\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
+    "stderr": "{\"error\":{\"code\":\"doctor_failed\",\"message\":\"Doctor found issues with your Clerk integration\"}}",
+    "requests": ["GET /clerk", "GET /v1/platform/applications"]
+  },
+  "doctor / rateLimited": {
+    "exit": 1,
+    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"Too many requests\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
+    "stderr": "{\"error\":{\"code\":\"doctor_failed\",\"message\":\"Doctor found issues with your Clerk integration\"}}",
+    "requests": ["GET /clerk", "GET /v1/platform/applications"]
+  },
+  "doctor / serverError 500": {
+    "exit": 1,
+    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"<html>upstream error</html>\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
+    "stderr": "{\"error\":{\"code\":\"doctor_failed\",\"message\":\"Doctor found issues with your Clerk integration\"}}",
+    "requests": ["GET /clerk", "GET /v1/platform/applications"]
+  },
+  "doctor / serverError 599": {
+    "exit": 1,
+    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"<html>upstream error</html>\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
+    "stderr": "{\"error\":{\"code\":\"doctor_failed\",\"message\":\"Doctor found issues with your Clerk integration\"}}",
+    "requests": ["GET /clerk", "GET /v1/platform/applications"]
+  },
+  "doctor / nonJson2xx": {
+    "exit": 1,
+    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"JSON Parse error: Unrecognized token '<'\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
+    "stderr": "{\"error\":{\"code\":\"doctor_failed\",\"message\":\"Doctor found issues with your Clerk integration\"}}",
+    "requests": ["GET /clerk", "GET /v1/platform/applications"]
+  },
+  "doctor / empty 2xx": {
+    "exit": 1,
+    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"Request failed: unexpected response from the Platform API (Expected array)\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
+    "stderr": "{\"error\":{\"code\":\"doctor_failed\",\"message\":\"Doctor found issues with your Clerk integration\"}}",
+    "requests": ["GET /clerk", "GET /v1/platform/applications"]
+  },
+  "doctor / unexpected 2xx": {
+    "exit": 1,
+    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"Request failed: unexpected response from the Platform API (Expected array)\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
+    "stderr": "{\"error\":{\"code\":\"doctor_failed\",\"message\":\"Doctor found issues with your Clerk integration\"}}",
+    "requests": ["GET /clerk", "GET /v1/platform/applications"]
+  },
+  "doctor / paginated, then a failure": {
+    "exit": 1,
+    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"<html>upstream error</html>\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
+    "stderr": "{\"error\":{\"code\":\"doctor_failed\",\"message\":\"Doctor found issues with your Clerk integration\"}}",
+    "requests": ["GET /clerk", "GET /v1/platform/applications"]
+  }
+}
