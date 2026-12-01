@@ -1,0 +1,196 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { useCaptureLog } from "../../test/lib/stubs.ts";
+import { detectSkillsHost, findExistingSkills } from "./skills-detect.ts";
+
+const SKILLS = ["clerk-cli", "clerk-setup", "clerk-nextjs-patterns"];
+const CLAUDE = { CLAUDECODE: "1" };
+const PLUGIN = "clerk@clerk-skills";
+
+describe("detectSkillsHost", () => {
+  test.each([
+    [{ CLAUDECODE: "1" }, "claude-code"],
+    [{ CODEX_THREAD_ID: "t" }, "codex"],
+    [{ CURSOR_AGENT: "1" }, "cursor"],
+    [{ GEMINI_CLI: "1" }, "gemini-cli"],
+    [{ OPENCODE: "1" }, "opencode"],
+    [{ CLINE_ACTIVE: "true" }, "cline"],
+  ])("recognizes %o as %s", (env, id) => {
+    expect(detectSkillsHost(env)?.id).toBe(id);
+  });
+
+  test.each([[{}], [{ OPENCLAW_SHELL: "tui-local" }]])(
+    "returns undefined for %o, which init doesn't know the skill folders of",
+    (env) => {
+      expect(detectSkillsHost(env)).toBeUndefined();
+    },
+  );
+});
+
+describe("findExistingSkills", () => {
+  useCaptureLog();
+  let root: string;
+  let home: string;
+  let cwd: string;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "clerk-skills-detect-"));
+    home = join(root, "home");
+    cwd = join(root, "project");
+    await mkdir(cwd, { recursive: true });
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  async function writeSkill(dir: string, name: string): Promise<void> {
+    await Bun.write(join(dir, name, "SKILL.md"), `---\nname: ${name}\n---\n`);
+  }
+
+  async function installPlugin(
+    skills: readonly string[],
+    {
+      configDir = join(home, ".claude"),
+      enabled = true as boolean | undefined,
+      install = {} as Record<string, unknown>,
+    } = {},
+  ): Promise<string> {
+    const installPath = join(configDir, "plugins", "cache", "clerk-skills", "clerk", "1.0.0");
+    for (const skill of skills) await writeSkill(join(installPath, "skills"), skill);
+    await Bun.write(
+      join(configDir, "plugins", "installed_plugins.json"),
+      JSON.stringify({
+        version: 2,
+        plugins: { [PLUGIN]: [{ scope: "user", installPath, version: "1.0.0", ...install }] },
+      }),
+    );
+    if (enabled !== undefined) {
+      await Bun.write(
+        join(configDir, "settings.json"),
+        JSON.stringify({ enabledPlugins: { [PLUGIN]: enabled } }),
+      );
+    }
+    return installPath;
+  }
+
+  const find = (env: Record<string, string> = CLAUDE) =>
+    findExistingSkills(SKILLS, { cwd, env, home });
+
+  test("returns undefined when the agent running init isn't recognized", async () => {
+    await writeSkill(join(home, ".claude", "skills"), "clerk-setup");
+    expect(await find({})).toBeUndefined();
+  });
+
+  test("reports every skill missing when the agent has none", async () => {
+    const result = await find();
+    expect(result?.host.id).toBe("claude-code");
+    expect(result?.present).toEqual([]);
+    expect(result?.missing).toEqual(SKILLS);
+  });
+
+  test("finds skills from an enabled Claude Code plugin", async () => {
+    await installPlugin(SKILLS);
+    const result = await find();
+    expect(result?.missing).toEqual([]);
+    expect(result?.present.map((p) => p.source)).toEqual(
+      SKILLS.map(() => ({ kind: "plugin", plugin: PLUGIN })),
+    );
+  });
+
+  test("installs what an older plugin version doesn't ship", async () => {
+    await installPlugin(["clerk-cli", "clerk-setup"]);
+    expect((await find())?.missing).toEqual(["clerk-nextjs-patterns"]);
+  });
+
+  test("ignores a plugin that's disabled or whose enabled state isn't recorded", async () => {
+    await installPlugin(SKILLS, { enabled: false });
+    expect((await find())?.missing).toEqual(SKILLS);
+
+    await installPlugin(SKILLS, { enabled: undefined });
+    await rm(join(home, ".claude", "settings.json"));
+    expect((await find())?.missing).toEqual(SKILLS);
+  });
+
+  test("lets project settings override the user's enabled plugins", async () => {
+    await installPlugin(SKILLS);
+    await Bun.write(
+      join(cwd, ".claude", "settings.json"),
+      JSON.stringify({ enabledPlugins: { [PLUGIN]: false } }),
+    );
+    expect((await find())?.missing).toEqual(SKILLS);
+
+    await Bun.write(
+      join(cwd, ".claude", "settings.local.json"),
+      JSON.stringify({ enabledPlugins: { [PLUGIN]: true } }),
+    );
+    expect((await find())?.missing).toEqual([]);
+  });
+
+  test("counts a project-scoped plugin only inside its project", async () => {
+    await installPlugin(SKILLS, { install: { scope: "project", projectPath: root } });
+    expect((await find())?.missing).toEqual([]);
+
+    await installPlugin(SKILLS, {
+      install: { scope: "project", projectPath: join(root, "other") },
+    });
+    expect((await find())?.missing).toEqual(SKILLS);
+
+    await installPlugin(SKILLS, { install: { scope: "local" } });
+    expect((await find())?.missing).toEqual(SKILLS);
+  });
+
+  test("reads the plugin registry from CLAUDE_CONFIG_DIR", async () => {
+    const configDir = join(root, "claude-config");
+    await installPlugin(SKILLS, { configDir });
+    expect((await find({ ...CLAUDE, CLAUDE_CONFIG_DIR: configDir }))?.missing).toEqual([]);
+    // Claude Code with the default config dir doesn't load it.
+    expect((await find())?.missing).toEqual(SKILLS);
+  });
+
+  test("ignores a registry it can't read", async () => {
+    await Bun.write(join(home, ".claude", "plugins", "installed_plugins.json"), "{not json");
+    expect((await find())?.missing).toEqual(SKILLS);
+  });
+
+  test("finds skills an earlier install linked into the global skills folder", async () => {
+    // `skills add -g` keeps the files in ~/.agents/skills and links them into ~/.claude/skills.
+    await writeSkill(join(home, ".agents", "skills"), "clerk-cli");
+    await mkdir(join(home, ".claude", "skills"), { recursive: true });
+    await symlink(
+      join(home, ".agents", "skills", "clerk-cli"),
+      join(home, ".claude", "skills", "clerk-cli"),
+    );
+
+    const result = await find();
+    expect(result?.present).toEqual([
+      { skill: "clerk-cli", source: { kind: "folder", path: "~/.claude/skills" } },
+    ]);
+    expect(result?.missing).toEqual(["clerk-setup", "clerk-nextjs-patterns"]);
+  });
+
+  test("finds skills in the project's skills folder", async () => {
+    for (const skill of SKILLS) await writeSkill(join(cwd, ".claude", "skills"), skill);
+    const result = await find();
+    expect(result?.missing).toEqual([]);
+    expect(result?.present[0]?.source).toEqual({ kind: "folder", path: ".claude/skills" });
+  });
+
+  test("needs a SKILL.md, not only the folder", async () => {
+    await mkdir(join(home, ".claude", "skills", "clerk-cli"), { recursive: true });
+    expect((await find())?.missing).toEqual(SKILLS);
+  });
+
+  test("checks the folders of the agent that's running, not Claude Code's", async () => {
+    await installPlugin(SKILLS);
+    await writeSkill(join(home, ".claude", "skills"), "clerk-cli");
+    await writeSkill(join(home, ".agents", "skills"), "clerk-setup");
+
+    const result = await find({ CODEX_THREAD_ID: "t" });
+    expect(result?.host.id).toBe("codex");
+    expect(result?.present.map((p) => p.skill)).toEqual(["clerk-setup"]);
+    expect(result?.missing).toEqual(["clerk-cli", "clerk-nextjs-patterns"]);
+  });
+});
