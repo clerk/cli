@@ -1,9 +1,8 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Option } from "effect";
-import { _resetMode } from "../../startup/mode.ts";
-import { runCommandEffect } from "../../test/lib/command.ts";
+import { test } from "vitest";
+import { captureLog, runCommand } from "../../test/lib/effect.ts";
 import { fakePlatform, type SpawnedCommand } from "../../test/lib/platform.ts";
-import { useCaptureLog } from "../../test/lib/stubs.ts";
 import {
   formatExistingSkillsMessage,
   formatSkillsPromptMessage,
@@ -118,11 +117,8 @@ describe("formatExistingSkillsMessage", () => {
 });
 
 describe("installSkills", () => {
-  useCaptureLog();
   const HOME = "/home/dev";
   const NPX = "/usr/bin/npx";
-
-  afterEach(() => _resetMode());
 
   const claudeSkills = (skills: readonly string[]) =>
     Object.fromEntries(
@@ -136,10 +132,11 @@ describe("installSkills", () => {
    * Run `installSkills` for a Next.js project in agent mode, with `npx` on PATH, the given
    * skills in Claude Code's global folder, and `skills add` exiting `exitCode`.
    */
-  async function install(
+  const install = Effect.fn("install")(function* (
     skills: readonly string[],
     { env = { CLAUDECODE: "1" } as Record<string, string>, exitCode = 0 } = {},
   ) {
+    yield* captureLog;
     const platform = fakePlatform({
       env: { ...env, PATH: "/usr/bin" },
       files: { ...claudeSkills(skills), [NPX]: "" },
@@ -147,7 +144,7 @@ describe("installSkills", () => {
       spawn: (command: SpawnedCommand) =>
         command.args.includes("skills") ? { exitCode } : undefined,
     });
-    const exit = await runCommandEffect(
+    const exit = yield* runCommand(
       installSkills("/project", "next", "npm", true, {
         home: HOME,
         claudeSessionFolder: () => Effect.succeed("/project"),
@@ -158,35 +155,43 @@ describe("installSkills", () => {
     if (!Exit.isSuccess(exit)) throw new Error(`expected success, got ${String(exit.cause)}`);
     const adds = platform.spawned.filter((command) => command.args.includes("skills"));
     return { result: exit.value, adds };
-  }
-
-  test("skips the install when the agent already has every skill", async () => {
-    const { result, adds } = await install([...DEFAULTS, "clerk-nextjs-patterns"]);
-    expect(result.outcome).toBe("already-present");
-    expect(result.agent).toBe("claude-code");
-    expect(result.alreadyPresent).toHaveLength(8);
-    expect(adds).toEqual([]);
   });
 
-  test("installs only the missing skills", async () => {
-    const { result, adds } = await install(DEFAULTS);
-    expect(result).toMatchObject({ outcome: "installed", installed: ["clerk-nextjs-patterns"] });
-    expect(adds).toHaveLength(1);
-    expect(adds[0]?.args.filter((arg) => arg.startsWith("clerk-"))).toEqual([
-      "clerk-nextjs-patterns",
-    ]);
-  });
+  it.effect("skips the install when the agent already has every skill", () =>
+    Effect.gen(function* () {
+      const { result, adds } = yield* install([...DEFAULTS, "clerk-nextjs-patterns"]);
+      expect(result.outcome).toBe("already-present");
+      expect(result.agent).toBe("claude-code");
+      expect(result.alreadyPresent).toHaveLength(8);
+      expect(adds).toEqual([]);
+    }),
+  );
 
-  test("installs everything when the agent isn't recognized", async () => {
-    const { result } = await install(DEFAULTS, { env: {} });
-    expect(result.agent).toBeUndefined();
-    expect(result.installed).toEqual([...DEFAULTS, "clerk-nextjs-patterns"]);
-  });
+  it.effect("installs only the missing skills", () =>
+    Effect.gen(function* () {
+      const { result, adds } = yield* install(DEFAULTS);
+      expect(result).toMatchObject({ outcome: "installed", installed: ["clerk-nextjs-patterns"] });
+      expect(adds).toHaveLength(1);
+      expect(adds[0]?.args.filter((arg) => arg.startsWith("clerk-"))).toEqual([
+        "clerk-nextjs-patterns",
+      ]);
+    }),
+  );
 
-  test("reports a failed install", async () => {
-    const { result } = await install([], { exitCode: 1 });
-    expect(result.outcome).toBe("failed");
-  });
+  it.effect("installs everything when the agent isn't recognized", () =>
+    Effect.gen(function* () {
+      const { result } = yield* install(DEFAULTS, { env: {} });
+      expect(result.agent).toBeUndefined();
+      expect(result.installed).toEqual([...DEFAULTS, "clerk-nextjs-patterns"]);
+    }),
+  );
+
+  it.effect("reports a failed install", () =>
+    Effect.gen(function* () {
+      const { result } = yield* install([], { exitCode: 1 });
+      expect(result.outcome).toBe("failed");
+    }),
+  );
 });
 
 function existing(
