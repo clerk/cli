@@ -68,13 +68,13 @@ bun run test:e2e     # Run E2E tests with env vars already set (CI / non-1Passwo
 
 ### Writing tests
 
-When changing functionality or adding new code, add or update tests to verify the new behavior. Tests use Bun's built-in test runner. Run the unit suite with:
+When changing functionality or adding new code, add or update tests to verify the new behavior. Tests use [vitest](https://vitest.dev) on the Bun runtime, with [`@effect/vitest`](https://github.com/Effect-TS/effect/tree/main/packages/vitest) for Effect code. Run the unit suite with:
 
 ```sh
 bun run test
 ```
 
-Prefer `bun run test` over a bare `bun test`: the script passes `--parallel` (per-file isolation), scopes the run to the unit suite, and preflights the required Bun version first. Check for existing `*.test.ts` files near the code you're modifying.
+To run a subset, use `bun --bun vitest run --project unit <paths>`. Keep `--bun`: without it vitest runs on Node, where the `Bun.*` APIs the CLI uses are missing. Check for existing `*.test.ts` files near the code you're modifying.
 
 ### E2E tests
 
@@ -92,11 +92,10 @@ E2E_HAR_DIR=test/e2e/.har bun run test:e2e:op  # Capture HAR files for network d
 bun run e2e:refresh-fixtures                   # Re-scaffold fixture projects from upstream CLIs
 ```
 
-Args after `--` are forwarded to `bun test`, not to a custom runner — see `bun test --help`. The suite runs from `test/e2e`, so a forwarded test path is relative to it and narrows the run: `bun run test:e2e:op -- ./react.test.ts` runs one fixture. To run one directly with the env vars exported, use `bun --cwd=test/e2e test`, so Bun reads E2E's own `bunfig.toml`: the root one preloads the unit test setup, which clears the credentials E2E needs.
+Args after `--` are forwarded to `vitest run --project e2e`. A positional filter narrows the run to matching test files, so this runs one fixture:
 
 ```sh
-# Required env vars: CLERK_PLATFORM_API_KEY and CLERK_CLI_TEST_APP_ID
-bun --cwd=test/e2e test ./react.test.ts --parallel --retry 1
+bun run test:e2e:op -- test/e2e/react.test.ts
 ```
 
 E2E test files live in `test/e2e/`, with fixture projects in `test/e2e/fixtures/`. Fixture config lives in `test/e2e/fixtures.manifest.ts`, keyed by fixture name; each test file calls `createFixtureHarness("<name>")` and passes the returned harness to `runFixtureTests()` and `runBrowserTests()` from `test/e2e/lib/`. See `.claude/rules/e2e.md` for full details on adding fixtures and required env vars.

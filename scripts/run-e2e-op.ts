@@ -7,11 +7,11 @@
  *
  * Usage:
  *   bun run scripts/run-e2e-op.ts                          # run the full suite
- *   bun run scripts/run-e2e-op.ts -- -t "project builds"  # forward flags to `bun test`
+ *   bun run scripts/run-e2e-op.ts -- -t "project builds"  # forward flags to vitest
+ *   bun run scripts/run-e2e-op.ts -- test/e2e/react.test.ts  # run one fixture
  *
- * Args after `--` are forwarded to `bun test`, not a custom runner. The suite
- * runs from `test/e2e` (so Bun reads its own bunfig.toml), so a forwarded test
- * path is relative to it and narrows the run: `-- ./react.test.ts`.
+ * Args after `--` are forwarded to `vitest run --project e2e`. A positional
+ * filter narrows the run to matching test files.
  */
 
 import { ensureOpInstalled, runWithOpSecrets } from "./lib/op.ts";
