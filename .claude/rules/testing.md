@@ -41,13 +41,13 @@ bun --bun vitest run --project unit <paths>    # a subset
 
 ## Test isolation
 
-`src/test/setup.ts` runs in every unit test file's worker before the file loads. It gives the file its own temp dir as `TMPDIR` (removed afterwards), sets `GIT_CEILING_DIRECTORIES` to that dir's parent, points `CLERK_CONFIG_DIR`, `CLERK_CACHE_DIR` and the XDG data, cache and state homes into it, and clears every other `CLERK_*` var (except `CLERK_TELEMETRY_DISABLED`), `NO_COLOR`, `FORCE_COLOR`, the repository-selecting `GIT_*` vars and the MCP client config vars. `CLERK_MIGRATE_DIR` stays unset so migrate resolves its project-relative default inside the temp dir. Product modules load only after that, through a dynamic import, because `startup/constants.ts` reads `CLERK_CONFIG_DIR` at module scope.
+`src/test/setup.ts` runs in every unit test file's worker before the file loads. It gives the file its own temp dir as `TMPDIR` (removed afterwards), sets `GIT_CEILING_DIRECTORIES` to that dir's parent, points `CLERK_CONFIG_DIR`, `CLERK_CACHE_DIR` and the XDG data, cache and state homes into it, and clears every other `CLERK_*` var (except `CLERK_TELEMETRY_DISABLED` and `CLERK_RECORD_FAILURE_REPORT`, the re-record switch), `NO_COLOR`, `FORCE_COLOR`, the repository-selecting `GIT_*` vars and the MCP client config vars. `CLERK_MIGRATE_DIR` stays unset so migrate resolves its project-relative default inside the temp dir. Product modules load only after that, through a dynamic import, because `startup/constants.ts` reads `CLERK_CONFIG_DIR` at module scope.
 
 `Bun.spawn`/`spawnSync` without an `env` option pass on the env the worker started with, not the sandboxed one: a test that spawns a process passes `env: process.env` (or a copy). Effect's process spawner, which runs `git`, does the same, so `vitest.config.mts` also sets the git ceiling before the workers fork.
 
 ## Effect tests
 
-Command and service tests are `it.effect` programs. `it.effect` provides `TestClock` (time starts at 0 and advances only with `TestClock.adjust`) and a `Scope`; use `it.live` only where the code needs the real clock or real processes (real `git`, a real server). Don't call `Effect.runPromise` or `runSync` inside a test.
+Command and service tests are `it.effect` programs. `it.effect` provides `TestClock` (time starts at 0 and advances only with `TestClock.adjust`) and a `Scope`; use `it.live` only where the code needs the real clock or real processes (real `git`, a real server). Don't call `Effect.runPromise` or `runPromiseExit` inside a test. `Effect.runSync` and `runSyncExit` are fine for one thing: calling a pure, synchronous parser or validator that does no I/O, reads no clock and needs no service beyond `Log.layer` (`parseHeaderFlag` in `commands/webhooks/forward.test.ts`).
 
 The CLI's process-wide state lives in the Effect-free startup modules, which can't take a Layer. `src/test/lib/effect.ts` wraps each piece as a scoped fixture that the test yields and that restores itself when the test ends, replacing `beforeEach`/`afterEach` reset pairs:
 
@@ -58,15 +58,17 @@ The CLI's process-wide state lives in the Effect-free startup modules, which can
 | `forceMode(mode)`               | The human/agent mode                                               |
 | `withLogLevel(level)`           | The log level (`"debug"` for `--verbose` output)                   |
 | `runCommand(program, platform)` | Runs a command program over `testMainLayer` and returns its `Exit` |
+| `testMainLayer(platform, mode)` | Every service a command program needs, over a fake platform        |
+| `captureTelemetry(command)`     | The telemetry event the command's run posts                        |
 
-Fake the outside world through the platform layer, never by patching globals: `fakePlatform({ env, files, … }).layer`, `mcpPlatform()`, `apiPlatform()`, the integration harness's `integrationPlatform`. The config dir is `CLERK_CONFIG_DIR` in the fake platform's `env`. When a function under test reads a process global (an env var, `fetch`, `console`, the clock), add an optional parameter that defaults to the global and pass a value in the test, with a test that pins the default.
+Fake the outside world through the platform layer, never by patching globals (the one exception: the integration harness sets `process.stdin.isTTY`, which no Layer reaches): `fakePlatform({ env, files, … }).layer`, `mcpPlatform()`, `apiPlatform()`, the integration harness's `integrationPlatform`. The config dir is `CLERK_CONFIG_DIR` in the fake platform's `env`. When a function under test reads a process global (an env var, `fetch`, `console`, the clock), add an optional parameter that defaults to the global and pass a value in the test, with a test that pins the default.
 
 ## Mocks and stubs
 
 What's left for code no Layer reaches, in order of preference:
 
 - `vi.stubEnv` and `vi.stubGlobal` for startup code that reads `process.env` or the global `fetch` directly. Vitest undoes both after each test (`unstubEnvs`/`unstubGlobals` in the config), so there is no restore to write.
-- A hoisted, file-scoped `vi.mock(mod, async (importOriginal) => ({ ...(await importOriginal()), fn: vi.fn(…) }))` for a module dependency of Effect-free startup code (`@clack/prompts` in `startup/spinner.test.ts`). `vi.spyOn` can't patch an ESM namespace export; read the mock back with `vi.mocked(fn)`.
+- A hoisted, file-scoped `vi.mock(mod, async (importOriginal) => ({ ...(await importOriginal()), fn: vi.fn(…) }))` for a module dependency of Effect-free startup code (the `./config.ts` mock in `startup/telemetry.test.ts`). `vi.spyOn` can't patch an ESM namespace export; read the mock back with `vi.mocked(fn)`.
 
 Bun's `mock.module`, `spyOn`, `mock()` and `setSystemTime` don't exist here, nor do the Bun-only matchers `toStartWith`, `toEndWith` and `toBeString` (use `toMatch(/^…/)` or `startsWith(…)`). `expect(…).toThrow(new SomeError(…))` compares differently from Bun; pass the message string.
 
