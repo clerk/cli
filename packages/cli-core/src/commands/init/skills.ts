@@ -117,7 +117,7 @@ export function formatExistingSkillsMessage(
   if (missing.length === 0) {
     return `Skipping agent skills: ${host.displayName} already has all ${present.length} Clerk skills (${from}).`;
   }
-  return `${host.displayName} already has ${present.length} of ${present.length + missing.length} Clerk skills (${from}). Installing the rest: ${missing.join(", ")}.`;
+  return `${host.displayName} already has ${present.length} of ${present.length + missing.length} Clerk skills (${from}). Missing: ${missing.join(", ")}.`;
 }
 
 export async function installSkills(

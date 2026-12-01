@@ -235,6 +235,13 @@ describe("findExistingSkills", () => {
     expect((await find())?.missing).toEqual(SKILLS);
   });
 
+  test("doesn't count a plugin when a more specific settings file was deleted after this session started", async () => {
+    await installPlugin(SKILLS);
+    // The project's settings file is gone, and its folder changed after the session started.
+    await mkdir(join(cwd, ".claude"), { recursive: true });
+    expect((await find())?.missing).toEqual(SKILLS);
+  });
+
   test("doesn't count a plugin when the session start or install time is unknown", async () => {
     await installPlugin(SKILLS);
     const unknownStart = await findExistingSkills(SKILLS, {

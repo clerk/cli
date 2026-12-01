@@ -26,7 +26,7 @@
 
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { detectAiAgent, type EnvLike } from "../../lib/env-signals.ts";
 import { log } from "../../lib/log.ts";
 
@@ -247,14 +247,21 @@ function appliesTo(install: PluginInstall, cwd: string): boolean {
   return false;
 }
 
-/** Whether `path` exists and changed after `sessionStart`, or the start is unknown. */
+/**
+ * Whether `path` changed after `sessionStart`, or the start is unknown. A
+ * missing file counts as changed when its folder did, since deleting it then
+ * may have dropped an override Claude Code read at session start.
+ */
 function changedSince(path: string, sessionStart: number | undefined): boolean {
   if (sessionStart === undefined) return true;
-  try {
-    return statSync(path).mtimeMs > sessionStart;
-  } catch {
-    return false;
+  for (const candidate of [path, dirname(path)]) {
+    try {
+      return statSync(candidate).mtimeMs > sessionStart;
+    } catch {
+      // Missing: fall back to its folder, then to unchanged.
+    }
   }
+  return false;
 }
 
 /** Whether a session that started at `sessionStart` loaded this install. */
@@ -273,10 +280,12 @@ export function claudeSessionStartFromPid(env: EnvLike): number | undefined {
   const pid = env.CLAUDE_PID?.trim();
   if (!pid || !/^\d+$/.test(pid)) return undefined;
   try {
+    // Read the clock first, so the estimate errs earlier, never later.
+    const sampledAt = Date.now();
     const proc = Bun.spawnSync(["ps", "-o", "etime=", "-p", pid], { stderr: "ignore" });
     if (proc.exitCode !== 0) return undefined;
     const elapsed = parseElapsed(proc.stdout.toString().trim());
-    return elapsed === undefined ? undefined : Date.now() - elapsed;
+    return elapsed === undefined ? undefined : sampledAt - elapsed;
   } catch {
     return undefined;
   }

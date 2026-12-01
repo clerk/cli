@@ -101,13 +101,13 @@ describe("formatExistingSkillsMessage", () => {
     );
   });
 
-  test("lists what's left to install when the agent has some", () => {
+  test("lists what's missing when the agent has some", () => {
     const partial = existing(["clerk-cli"], ["clerk-setup"], {
       kind: "folder",
       path: ".claude/skills",
     });
     expect(formatExistingSkillsMessage(partial)).toBe(
-      "Claude Code already has 1 of 2 Clerk skills (from `.claude/skills`). Installing the rest: clerk-setup.",
+      "Claude Code already has 1 of 2 Clerk skills (from `.claude/skills`). Missing: clerk-setup.",
     );
   });
 });
