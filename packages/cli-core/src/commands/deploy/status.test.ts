@@ -3,6 +3,7 @@ import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PlapiError } from "../../lib/errors.ts";
+import { bareShell } from "../../test/lib/shell.ts";
 import { captureTelemetryPayload } from "../../test/lib/stubs.ts";
 import type { LiveDeploySnapshot } from "./status.ts";
 
@@ -1076,15 +1077,16 @@ describe("buildDeployStatusReport", () => {
       const wrapper = /`(\( rc=0; [^`]+\))`/.exec(report.nextAction)?.[1];
       const command = report.oauth.setup[0]!.command.replace("<file>", () => file);
       try {
-        expect(Bun.which("clerk", { PATH: "/usr/bin:/bin" })).toBeNull();
+        const bash = bareShell("bash");
+        expect(Bun.which("clerk", { PATH: bash.PATH })).toBeNull();
         const proc = Bun.spawn(
           [
-            "bash",
+            bash.command,
             "-c",
             wrapper!.replace("<command>", () => command).replace("<path>", () => file),
           ],
           {
-            env: { PATH: "/usr/bin:/bin", ARGS: join(dir, "args") },
+            env: { PATH: bash.PATH, ARGS: join(dir, "args") },
             stdout: "pipe",
             stderr: "pipe",
           },
@@ -1376,6 +1378,7 @@ describe("buildDeployStatusReport", () => {
     // Skipped only off CI: the CI workflow installs zsh, so a missing shell
     // there fails these tests instead of silently skipping them.
     const installed = Bun.which(shell) !== null || Boolean(process.env.CI);
+    const bare = bareShell(shell);
     const clerkStub = `
 clerk() {
   case "$SCENARIO" in
@@ -1497,11 +1500,13 @@ vercel() {
         // `-e` and `-x`: the caller's shell may have `set -e` or `set -x` on,
         // which the command inherits.
         const flags = [...(options.errexit ? ["-e"] : []), ...(options.xtrace ? ["-x"] : [])];
-        const args = shell === "zsh" ? ["zsh", "-f", ...flags, "-c"] : ["bash", ...flags, "-c"];
+        // With no `clerk`, the shell runs on the bare PATH, so it is spawned by path.
+        const command = options.withoutClerk ? bare.command : shell;
+        const args = shell === "zsh" ? [command, "-f", ...flags, "-c"] : [command, ...flags, "-c"];
         const stubs = options.withoutClerk ? vercelStub : clerkStub + vercelStub;
         const proc = Bun.spawn([...args, `${stubs}\n${options.command ?? keyCopyCommand()}`], {
           env: {
-            PATH: options.withoutClerk ? "/usr/bin:/bin" : (process.env.PATH ?? ""),
+            PATH: options.withoutClerk ? bare.PATH : (process.env.PATH ?? ""),
             SCENARIO: scenario,
             RECEIVED: received,
             ...options.env,
@@ -1553,7 +1558,7 @@ vercel() {
         );
         await chmod(stub, 0o755);
         try {
-          expect(Bun.which("clerk", { PATH: "/usr/bin:/bin" })).toBeNull();
+          expect(Bun.which("clerk", { PATH: bare.PATH })).toBeNull();
           const result = await run("none", {
             command: keyCopyCommand(quoted(stub)),
             withoutClerk: true,
