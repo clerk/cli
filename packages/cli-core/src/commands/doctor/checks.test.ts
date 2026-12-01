@@ -5,7 +5,7 @@ import { TestClock } from "effect/testing";
 import type { Profile } from "../../startup/config.ts";
 import { UPDATE_CACHE_FILE } from "../../startup/constants.ts";
 import type { HostStateProbeResult } from "../../startup/host-execution.ts";
-import { captureLog, runCommand } from "../../test/lib/effect.ts";
+import { captureLog, runCommand, yieldToMacrotasks } from "../../test/lib/effect.ts";
 import {
   fakePlatform,
   jsonResponse,
@@ -111,14 +111,11 @@ interface Setup {
   readonly driveClock?: boolean;
 }
 
-/** Real time for the fake HTTP client's promises to settle between clock ticks. */
-const settle = Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 0)));
-
 const drivingClock = <A, E, R>(program: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const fiber = yield* Effect.forkChild(program);
     while (fiber.pollUnsafe() === undefined) {
-      yield* settle;
+      yield* yieldToMacrotasks;
       yield* TestClock.adjust(100);
     }
     return yield* Fiber.join(fiber);

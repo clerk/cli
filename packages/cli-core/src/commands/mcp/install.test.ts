@@ -8,6 +8,7 @@ import {
   captureTelemetry,
   forceMode,
   runCommand,
+  preserveExitCode,
 } from "../../test/lib/effect.ts";
 import {
   binPath,
@@ -237,23 +238,19 @@ describe("mcp install", () => {
     () =>
       Effect.gen(function* () {
         const captured = yield* captureLog;
-        const originalExitCode = process.exitCode;
-        try {
-          const { exit } = yield* runInstall(
-            { client: ["cursor"], json: true },
-            { files: { [CURSOR_CONFIG]: "{ not json" } },
-          );
+        yield* preserveExitCode;
+        const { exit } = yield* runInstall(
+          { client: ["cursor"], json: true },
+          { files: { [CURSOR_CONFIG]: "{ not json" } },
+        );
 
-          // The envelope (with `failures`) still lands on stdout — exactly the
-          // case a machine consumer needs it — and the exit code carries the failure.
-          expect(exit).toStrictEqual(Exit.succeed(undefined));
-          const result = payload<{ results: unknown[]; failures: unknown[] }>(captured);
-          expect(result.results).toEqual([]);
-          expect(result.failures).toEqual([expect.objectContaining({ client: "cursor" })]);
-          expect(process.exitCode).toBe(1);
-        } finally {
-          process.exitCode = originalExitCode;
-        }
+        // The envelope (with `failures`) still lands on stdout — exactly the
+        // case a machine consumer needs it — and the exit code carries the failure.
+        expect(exit).toStrictEqual(Exit.succeed(undefined));
+        const result = payload<{ results: unknown[]; failures: unknown[] }>(captured);
+        expect(result.results).toEqual([]);
+        expect(result.failures).toEqual([expect.objectContaining({ client: "cursor" })]);
+        expect(process.exitCode).toBe(1);
       }),
   );
 

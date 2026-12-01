@@ -1,6 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
-import { captureLog, captureTelemetry, runCommand, withLogLevel } from "../test/lib/effect.ts";
+import {
+  captureLog,
+  captureTelemetry,
+  runCommand,
+  withLogLevel,
+  preserveExitCode,
+} from "../test/lib/effect.ts";
 import { fakePlatform } from "../test/lib/platform.ts";
 import { fakeTelemetryCommand } from "../test/lib/stubs.ts";
 import { CURRENT_VERSION } from "../startup/version.ts";
@@ -27,15 +33,6 @@ function runStatus(env: Record<string, string>, config?: string) {
   });
   return runCommand(status, platform.layer);
 }
-
-/** Puts `process.exitCode` back when the scope closes. */
-const restoreExitCode = Effect.acquireRelease(
-  Effect.sync(() => process.exitCode),
-  (original) =>
-    Effect.sync(() => {
-      process.exitCode = original;
-    }),
-);
 
 describe("Telemetry.status", () => {
   it.effect("is enabled with nothing opting out", () =>
@@ -74,7 +71,7 @@ describe("Telemetry.status", () => {
 describe("Telemetry.softFail", () => {
   it.effect("records the error's code and exits non-zero without failing the program", () =>
     Effect.gen(function* () {
-      yield* restoreExitCode;
+      yield* preserveExitCode;
       startCommandTelemetry(fakeTelemetryCommand("mcp install"));
       const error = new McpError({
         message: "broken config",

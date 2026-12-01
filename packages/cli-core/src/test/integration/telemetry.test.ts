@@ -4,7 +4,10 @@
  * fetch, so events are captured from http.requests.
  */
 
+import { it } from "@effect/vitest";
+import { Effect } from "effect";
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { preserveExitCode } from "../lib/effect.ts";
 import {
   clerk,
   getInstance,
@@ -111,74 +114,75 @@ test("records failures with error code and reuses the machine uuid", async () =>
 // Driven through the real program so the whole seam is covered — the
 // declaration, the soft-exit branch reading it back, and the emitted event —
 // which no unit test of the classifier can do on its own.
-test("an unfinished `deploy status` is recorded as incomplete, not an error", async () => {
-  await markTelemetryNoticeShown();
-  vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
-  await setProfile("github.com/test/project", {
-    workspaceId: "",
-    appId: MOCK_APP_DEV_ONLY.application_id,
-    instances: { development: getInstance(MOCK_APP_DEV_ONLY, "development").instance_id },
-  });
-  // Development-only: no production instance, so the report is `not_started`
-  // and no domain or config call follows.
-  http.mock({
-    [`/applications/${MOCK_APP_DEV_ONLY.application_id}`]: MOCK_APP_DEV_ONLY,
-    "test-telemetry.clerk.com": {},
-  });
+it.live("an unfinished `deploy status` is recorded as incomplete, not an error", () =>
+  Effect.gen(function* () {
+    yield* preserveExitCode;
+    yield* Effect.promise(async () => {
+      await markTelemetryNoticeShown();
+      vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+      await setProfile("github.com/test/project", {
+        workspaceId: "",
+        appId: MOCK_APP_DEV_ONLY.application_id,
+        instances: { development: getInstance(MOCK_APP_DEV_ONLY, "development").instance_id },
+      });
+      // Development-only: no production instance, so the report is `not_started`
+      // and no domain or config call follows.
+      http.mock({
+        [`/applications/${MOCK_APP_DEV_ONLY.application_id}`]: MOCK_APP_DEV_ONLY,
+        "test-telemetry.clerk.com": {},
+      });
 
-  try {
-    await clerk.raw("deploy", "status");
-    // Set by the command rather than thrown, so the harness's own result
-    // reports 0 — the soft exit is on the process, which is what the run
-    // would exit with and what the event has to carry.
-    expect(process.exitCode).toBe(1);
+      await clerk.raw("deploy", "status");
+      // Set by the command rather than thrown, so the harness's own result
+      // reports 0 — the soft exit is on the process, which is what the run
+      // would exit with and what the event has to carry.
+      expect(process.exitCode).toBe(1);
 
-    const bodies = telemetryEvents();
-    expect(bodies).toHaveLength(1);
-    const event = bodies[0]!.events[0]!;
-    expect(event.payload.command).toBe("deploy status");
-    expect(event.payload.outcome).toBe("incomplete");
-    expect(event.payload.exit_code).toBe(1);
-    expect(event.payload.stage).toBe("not_started");
-    // Nothing was thrown, so there is no code to carry — the two fields are
-    // unrelated, and `incomplete` is the whole answer.
-    expect(event.payload.error_code).toBeNull();
-  } finally {
-    // Bun ignores `process.exitCode = undefined`; only a number resets it.
-    process.exitCode = 0;
-  }
-});
+      const bodies = telemetryEvents();
+      expect(bodies).toHaveLength(1);
+      const event = bodies[0]!.events[0]!;
+      expect(event.payload.command).toBe("deploy status");
+      expect(event.payload.outcome).toBe("incomplete");
+      expect(event.payload.exit_code).toBe(1);
+      expect(event.payload.stage).toBe("not_started");
+      // Nothing was thrown, so there is no code to carry — the two fields are
+      // unrelated, and `incomplete` is the whole answer.
+      expect(event.payload.error_code).toBeNull();
+    });
+  }),
+);
 
 // `clerk api` catches the API error to print its body, so the code reaches
 // the event only through the soft-exit declaration. The `incomplete` test above proves a
 // declared outcome survives the real program; this proves a declared *code*
 // does, and covers the status split end to end — the unit tests model the
 // final step, this runs it.
-test("a caught uncoded 404 from `clerk api` is recorded as api_not_found", async () => {
-  await markTelemetryNoticeShown();
-  vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
-  http.stub(async (url) => {
-    if (url.startsWith(TELEMETRY_URL)) return new Response("{}");
-    return new Response("404 page not found", { status: 404 });
-  });
+it.live("a caught uncoded 404 from `clerk api` is recorded as api_not_found", () =>
+  Effect.gen(function* () {
+    yield* preserveExitCode;
+    yield* Effect.promise(async () => {
+      await markTelemetryNoticeShown();
+      vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+      http.stub(async (url) => {
+        if (url.startsWith(TELEMETRY_URL)) return new Response("{}");
+        return new Response("404 page not found", { status: 404 });
+      });
 
-  try {
-    await clerk.raw("api", "/organization_role", "--secret-key", "sk_test_123");
-    // Set by the command rather than thrown, so the harness's own result
-    // reports 0; the soft exit is on the process.
-    expect(process.exitCode).toBe(1);
+      await clerk.raw("api", "/organization_role", "--secret-key", "sk_test_123");
+      // Set by the command rather than thrown, so the harness's own result
+      // reports 0; the soft exit is on the process.
+      expect(process.exitCode).toBe(1);
 
-    const bodies = telemetryEvents();
-    expect(bodies).toHaveLength(1);
-    const event = bodies[0]!.events[0]!;
-    expect(event.payload.command).toBe("api");
-    expect(event.payload.outcome).toBe("error");
-    expect(event.payload.exit_code).toBe(1);
-    expect(event.payload.error_code).toBe("api_not_found");
-  } finally {
-    process.exitCode = 0;
-  }
-});
+      const bodies = telemetryEvents();
+      expect(bodies).toHaveLength(1);
+      const event = bodies[0]!.events[0]!;
+      expect(event.payload.command).toBe("api");
+      expect(event.payload.outcome).toBe("error");
+      expect(event.payload.exit_code).toBe(1);
+      expect(event.payload.error_code).toBe("api_not_found");
+    });
+  }),
+);
 
 // Drives the real program rather than the unit tests' capture helper, so it
 // pins two things only `runProgram` can: the command name Commander gives the
@@ -210,26 +214,26 @@ test("`clerk deploy` under an agent with no production instance records stage no
   expect(event.payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: null });
 });
 
-test("maps a soft failure (process.exitCode set without throwing) to outcome error", async () => {
-  await markTelemetryNoticeShown();
-  vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
-  http.mock({ "test-telemetry.clerk.com": {} });
+it.live("maps a soft failure (process.exitCode set without throwing) to outcome error", () =>
+  Effect.gen(function* () {
+    yield* preserveExitCode;
+    yield* Effect.promise(async () => {
+      await markTelemetryNoticeShown();
+      vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+      http.mock({ "test-telemetry.clerk.com": {} });
 
-  try {
-    // Simulates commands that report failure via process.exitCode instead of throwing.
-    process.exitCode = 1;
-    await clerk.raw("webhooks", "token", "--json");
+      // Simulates commands that report failure via process.exitCode instead of throwing.
+      process.exitCode = 1;
+      await clerk.raw("webhooks", "token", "--json");
 
-    const bodies = telemetryEvents();
-    expect(bodies).toHaveLength(1);
-    const event = bodies[0]!.events[0]!;
-    expect(event.payload.outcome).toBe("error");
-    expect(event.payload.exit_code).toBe(1);
-  } finally {
-    // Bun ignores `process.exitCode = undefined`; only a number resets it.
-    process.exitCode = 0;
-  }
-});
+      const bodies = telemetryEvents();
+      expect(bodies).toHaveLength(1);
+      const event = bodies[0]!.events[0]!;
+      expect(event.payload.outcome).toBe("error");
+      expect(event.payload.exit_code).toBe(1);
+    });
+  }),
+);
 
 test("an invalid --mode value still produces an error event", async () => {
   await markTelemetryNoticeShown();

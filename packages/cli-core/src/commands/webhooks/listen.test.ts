@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { captureLog, testMainLayer } from "../../test/lib/effect.ts";
+import { captureLog, testMainLayer, yieldToMacrotasks } from "../../test/lib/effect.ts";
 import { Effect, Exit, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { RelayUnreachableError, UsageError } from "../../lib/errors.ts";
@@ -41,15 +41,12 @@ interface Scenario extends Pick<FakePlatformOptions, "respond" | "webSocketOpens
   readonly drive?: (drive: Drive) => Effect.Effect<void, unknown, MainServices>;
 }
 
-/** Let the program's fibers and any pending fake I/O run. */
-const tick = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
-
 /** Tick until `condition` holds, failing the test after a bounded wait. */
 const until = (condition: () => boolean) =>
   Effect.gen(function* () {
     for (let i = 0; i < 100; i++) {
       if (condition()) return;
-      yield* tick;
+      yield* yieldToMacrotasks;
     }
     return yield* Effect.die(new Error("condition never held"));
   });
@@ -93,7 +90,7 @@ const listen = Effect.fn("listen")(function* (scenario: Scenario = {}) {
 
   const exit = yield* Effect.gen(function* () {
     const fiber = yield* Effect.forkChild(webhooksListenProgram({ forwardTo: FWD, ...options }));
-    yield* tick;
+    yield* yieldToMacrotasks;
     const socket = () => {
       const last = platform.webSockets.at(-1);
       if (!last) throw new Error("no relay socket was opened");
@@ -120,7 +117,7 @@ const settle = ({ fiber }: Drive) => Fiber.await(fiber).pipe(Effect.asVoid);
 
 /** Wait for the relay socket to open and the ready output to print. */
 const ready = ({ platform }: Drive) =>
-  until(() => platform.webSockets.length > 0).pipe(Effect.andThen(tick));
+  until(() => platform.webSockets.length > 0).pipe(Effect.andThen(yieldToMacrotasks));
 
 describe("webhooks listen (Effect)", () => {
   describe("validation", () => {
@@ -349,7 +346,7 @@ describe("webhooks listen (Effect)", () => {
               captured.clear();
               drive.socket().receive(eventFrame('{"type":"user.updated"}'));
               yield* until(() => drive.socket().sent.length > 1);
-              yield* tick;
+              yield* yieldToMacrotasks;
             }),
         });
 
@@ -369,7 +366,7 @@ describe("webhooks listen (Effect)", () => {
               yield* ready(drive);
               drive.socket().receive('{"type":"ping"}');
               drive.socket().receive("not json");
-              yield* tick;
+              yield* yieldToMacrotasks;
             }),
         });
 
@@ -408,7 +405,7 @@ describe("webhooks listen (Effect)", () => {
               yield* ready(drive);
               yield* TestClock.adjust("20 seconds");
               drive.socket().receive('{"type":"keepalive"}');
-              yield* tick;
+              yield* yieldToMacrotasks;
               yield* TestClock.adjust("25 seconds");
               pings.push(drive.socket().pings);
               yield* TestClock.adjust("15 seconds");
@@ -452,7 +449,7 @@ describe("webhooks listen (Effect)", () => {
             Effect.gen(function* () {
               yield* ready(drive);
               drive.socket().close(1006);
-              yield* tick;
+              yield* yieldToMacrotasks;
               counts.push(drive.platform.webSockets.length);
               yield* TestClock.adjust("1 second");
               yield* until(() => drive.platform.webSockets.length === 2);
@@ -475,7 +472,7 @@ describe("webhooks listen (Effect)", () => {
               yield* ready(drive);
               captured.clear();
               drive.socket().close(1001);
-              yield* tick;
+              yield* yieldToMacrotasks;
             }),
         });
 
@@ -533,7 +530,7 @@ describe("webhooks listen (Effect)", () => {
                 yield* until(() => drive.platform.webSockets.length === 1);
                 // Still dialling, short of the 30s unreachable timeout.
                 yield* TestClock.adjust("29 seconds");
-                yield* tick;
+                yield* yieldToMacrotasks;
               }),
           });
 
@@ -558,7 +555,7 @@ describe("webhooks listen (Effect)", () => {
               drive.socket().receive(eventFrame('{"type":"user.created"}'));
               yield* until(() => drive.platform.requests.length === 1);
               const stopping = yield* Effect.forkChild(Fiber.interrupt(drive.fiber));
-              yield* tick;
+              yield* yieldToMacrotasks;
               expect(drive.socket().closedByClient).toBe(1000);
               answer(new Response("late", { status: 200 }));
               yield* Fiber.join(stopping);
@@ -581,7 +578,7 @@ describe("webhooks listen (Effect)", () => {
               yield* until(() => drive.platform.requests.length === 1);
               const stopping = yield* Effect.forkChild(Fiber.interrupt(drive.fiber));
               yield* until(() => drive.socket().isClosed);
-              yield* tick;
+              yield* yieldToMacrotasks;
               expect(stopping.pollUnsafe()).toBeUndefined();
               yield* TestClock.adjust("2 seconds");
               yield* Fiber.join(stopping);

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
-import { captureLog, captureTelemetry, captureUi, runCommand } from "../../test/lib/effect.ts";
+import {
+  captureLog,
+  captureTelemetry,
+  captureUi,
+  runCommand,
+  preserveExitCode,
+} from "../../test/lib/effect.ts";
 import { Exit, Effect } from "effect";
 import { failureOf, jsonResponse } from "../../test/lib/platform.ts";
 import {
@@ -44,13 +50,6 @@ function setup(platformOptions: UsersPlatformOptions = {}) {
 const settings = (attributes: Record<string, { enabled: boolean; required: boolean }>) => ({
   attributes,
 });
-
-/** A failed run sets `process.exitCode`; puts it back when the test ends. */
-const resetsExitCode = Effect.addFinalizer(() =>
-  Effect.sync(() => {
-    process.exitCode = 0;
-  }),
-);
 
 describe("users create", () => {
   it.effect("creates the user with curated flags overriding the raw payload", () =>
@@ -241,7 +240,7 @@ describe("users create", () => {
 
     it.effect("is reported on stderr in human mode and exits 1", () =>
       Effect.gen(function* () {
-        yield* resetsExitCode;
+        yield* preserveExitCode;
         const ui = yield* captureUi;
         const captured = yield* captureLog;
         const { run } = setup({ created: rejected });
@@ -258,7 +257,7 @@ describe("users create", () => {
 
     it.effect("prints the raw body to stdout in agent mode", () =>
       Effect.gen(function* () {
-        yield* resetsExitCode;
+        yield* preserveExitCode;
         const captured = yield* output;
         const { run } = setup({ created: rejected });
 
