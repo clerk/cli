@@ -1,11 +1,15 @@
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 
-const INSTALL_SCRIPT = join(import.meta.dirname, "..", "install.sh");
+const INSTALL_SCRIPT = join(import.meta.dirname, "install.sh");
 
 async function runInstall(...args: string[]) {
+  // Under the file's own temp dir (see `src/test/setup.ts`), so a case that gets
+  // past argument parsing installs there, not into /usr/local/bin or ~/.local/bin.
+  const sandbox = tmpdir();
   const proc = Bun.spawn(["bash", INSTALL_SCRIPT, ...args], {
-    env: process.env,
+    env: { ...process.env, HOME: join(sandbox, "home"), CLERK_INSTALL_DIR: join(sandbox, "bin") },
     stdout: "pipe",
     stderr: "pipe",
   });

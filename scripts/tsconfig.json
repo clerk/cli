@@ -1,4 +1,4 @@
 {
   "extends": "../tsconfig.json",
-  "include": ["**/*.ts", "../packages/cli-core/src/globals.d.ts"]
+  "include": ["**/*.ts", "../install.test.ts", "../packages/cli-core/src/globals.d.ts"]
 }
