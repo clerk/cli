@@ -80,6 +80,17 @@ describe("parseAndRun", () => {
     expect(calls[0]?.options).toMatchObject({ sso });
   });
 
+  test.each([
+    [["users", "--verbose", "true"], { verbose: true, user: "true" }],
+    [["users", "--verbose", "false"], { verbose: true, user: "false" }],
+  ])("a switch never takes the next word as its value: %j", async (argv, expected) => {
+    const { calls } = await run(argv);
+    expect(calls[0]).toMatchObject({
+      args: { user: expected.user },
+      context: { options: { verbose: expected.verbose } },
+    });
+  });
+
   test("positionals reach the action by name", async () => {
     const { calls } = await run(["api", "/users", "-X", "POST"]);
     expect(calls[0]).toMatchObject({

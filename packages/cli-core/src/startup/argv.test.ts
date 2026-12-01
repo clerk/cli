@@ -21,7 +21,7 @@ test.each([
   ],
   [
     ["auth", "sign-in", "-y"],
-    ["auth", "login", "--yes=true"],
+    ["auth", "login", "-y"],
   ],
   [
     ["api", "-XPOST", "/users"],
@@ -41,19 +41,19 @@ test.each([
   ],
   [
     ["auth", "login", "-y", "yes"],
-    ["auth", "login", "--yes=true", "yes"],
+    ["auth", "login", "-y", "yes"],
   ],
   [
     ["auth", "login", "--no-browser", "false"],
-    ["auth", "login", "--browser=false", "false"],
+    ["auth", "login", "--no-browser", "false"],
   ],
   [
     ["auth", "login", "--sso", "--no-sso"],
-    ["auth", "login", "--sso=false"],
+    ["auth", "login", "--no-sso"],
   ],
   [
     ["logs", "list", "--json", "true"],
-    ["logs", "list", "--json=true", "true"],
+    ["logs", "list", "--json", "true"],
   ],
   [
     ["mcp", "run", "--url", "x"],
@@ -97,13 +97,13 @@ const exportAuth0 = ["migrate", "export", "auth0"];
 test.each([
   [
     ["-y", "-o./out"],
-    ["--yes=true", "--output=./out"],
+    ["-y", "--output=./out"],
   ],
   [
     ["-yo", "out"],
-    ["--yes=true", "-o=out"],
+    ["-y", "-o=out"],
   ],
-  [["-yofile"], ["--yes=true", "--output=file"]],
+  [["-yofile"], ["-y", "--output=file"]],
 ])("splits the cluster %j as %j", (argv, expected) => {
   expect(prepareArgv(cli, [...exportAuth0, ...argv]).argv).toEqual([...exportAuth0, ...expected]);
 });

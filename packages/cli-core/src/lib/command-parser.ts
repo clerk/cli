@@ -68,7 +68,9 @@ export function toFlag(spec: OptionSpec): AnyFlag {
   const name = spec.negate ? spec.long.slice(5) : spec.long.slice(2);
   let flag: AnyFlag;
   if (spec.value === "none") {
-    const base = Flag.Boolean(name);
+    // A switch never takes the next word as its value (`--json true` is a
+    // switch and an argument).
+    const base = Flag.Boolean(name).pipe(Flag.withOptionalValue("true"));
     flag = spec.negate
       ? base.pipe(Flag.withDefault(true))
       : spec.defaultValue !== undefined

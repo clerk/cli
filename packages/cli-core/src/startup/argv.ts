@@ -9,7 +9,6 @@
  *   (`--issue "-v is ignored"`) reaches its option instead of printing the version
  * - a short cluster is split as Commander split it: `-XPOST` is `--method=POST`,
  *   `-yo out` is `-y -o out`
- * - a switch gets its value inline (`--json=true`), so it never takes the next word
  */
 
 import { type CommandSpec, findOption, findSubcommand, type OptionSpec } from "./command-spec.ts";
@@ -202,7 +201,7 @@ export function prepareArgv(root: CommandSpec, argv: readonly string[]): Prepare
       flags.add(flagName(spec));
       if (spec.value === "none") {
         if (attached !== undefined) error ??= `Unrecognized flag: ${word}`;
-        else pushValue(spec, `${switchName(spec)}=${!spec.negate}`);
+        else pushValue(spec, flag);
         continue;
       }
       const next = words[i + 1];
