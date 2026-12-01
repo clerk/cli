@@ -15,6 +15,7 @@
  */
 
 import { Clock, Duration, Effect, Option } from "effect";
+import type { Completions } from "effect/cli";
 import { HttpClientError } from "effect/http";
 import { type ConfigError, UsageError, UserAbortError } from "../../lib/errors.ts";
 import { Log } from "../../lib/log.ts";
@@ -22,7 +23,6 @@ import { Mode } from "../../lib/mode.ts";
 import { answeredByYes, Prompts } from "../../lib/prompts.ts";
 import { redactAndCap } from "../../lib/redact.ts";
 import { MainLayer, runCliEffect } from "../../lib/runtime.ts";
-import { BARE_COMMANDS, type CommandSpec, findSubcommand } from "../../startup/command-spec.ts";
 import { Telemetry } from "../../lib/telemetry.ts";
 import {
   FEEDBACK_DAILY_LIMIT,
@@ -102,8 +102,11 @@ export interface FeedbackOptions {
   yes?: boolean;
 }
 
-/** The command tree that `--command` is validated against: the CLI's root spec. */
-export type CommandTree = CommandSpec;
+/**
+ * The command tree that `--command` is validated against:
+ * `Completions.fromCommand(rootCommand)`.
+ */
+export type CommandTree = Completions.CommandDescriptor;
 
 type SendFailureReason = "telemetry_disabled" | "dev_build" | "rate_limited" | "send_failed";
 
@@ -155,17 +158,53 @@ type CommandResolution =
   | { path: null; reason: "unknown" }
   | { path: null; reason: "bare_group"; group: string; subcommands: string[] };
 
+/** A command's name, or its alias's: an alias is listed as a copy of the command under that name. */
+function canonical(parent: CommandTree, node: CommandTree): CommandTree {
+  return (
+    parent.subcommands.find((c) => c.flags === node.flags && c.arguments === node.arguments) ?? node
+  );
+}
+
 function findChild(node: CommandTree, word: string): CommandTree | undefined {
-  return findSubcommand(node, word);
+  const child = node.subcommands.find((c) => c.name === word);
+  return child && canonical(node, child);
 }
 
 function hasOwnArguments(node: CommandTree): boolean {
-  return Object.keys(node.arguments).length > 0;
+  return node.arguments.length > 0;
 }
 
+const flagNames = (node: CommandTree): string =>
+  node.flags
+    .map((f) => f.name)
+    .toSorted()
+    .join(" ");
+const argumentNames = (node: CommandTree): string => node.arguments.map((a) => a.name).join(" ");
+
+/**
+ * The child a group runs when named bare. `effect/cli` has no default
+ * subcommand: such a group is given its default child's flags and
+ * arguments, and its handler, which records the child's path. So the
+ * default child is the one whose flags and arguments are exactly the
+ * group's (a group with none of its own has no default).
+ */
 function defaultChild(node: CommandTree): CommandTree | undefined {
-  const name = node.defaultSubcommand;
-  return name ? node.subcommands.find((c) => c.name === name) : undefined;
+  if (node.flags.length === 0 && node.arguments.length === 0) return undefined;
+  return node.subcommands.find(
+    (c) =>
+      canonical(node, c) === c &&
+      flagNames(c) === flagNames(node) &&
+      argumentNames(c) === argumentNames(node),
+  );
+}
+
+/**
+ * Whether a group runs a handler of its own when named bare. The tree does
+ * not record handlers, so a group that declares no flags or arguments of its
+ * own (`auth`, `apps`) is taken to print its help instead.
+ */
+function runsItself(node: CommandTree): boolean {
+  return node.flags.length > 0 || node.arguments.length > 0;
 }
 
 /**
@@ -177,11 +216,13 @@ function defaultChild(node: CommandTree): CommandTree | undefined {
  * `deploy --verbose status` runs `deploy status`, `open --print` runs
  * `open dashboard`.
  *
- * Walk rules, as the parser dispatches: a word that names a
- * child is that child. Otherwise a group with a default child hands the word
- * to that child, which must take an argument (`open users` → `open
- * dashboard`; `deploy run` takes none, so `deploy statsu` is an error);
- * otherwise the word is the group's own argument if it takes one
+ * `tree` is the CLI's command tree as `Completions.fromCommand(rootCommand)`
+ * describes it, so unlisted commands (`mcp run`, the bare `login`) are not
+ * found. Walk rules, as the parser dispatches: a word that names a
+ * child (or a child's alias) is that child. Otherwise a group with a default child
+ * hands the word to that child, which must take an argument (`open users` →
+ * `open dashboard`; `deploy run` takes none, so `deploy statsu` is an
+ * error); otherwise the word is the group's own argument if it takes one
  * (`impersonate user_123` → `impersonate`), and an error if not (`users
  * lst`). A group with a default child is recorded as that child (`deploy` →
  * `deploy run`). A bare group that runs nothing itself (`auth`) never appears
@@ -212,20 +253,21 @@ export function resolveCommand(tree: CommandTree, input: string): CommandResolut
     if (hasOwnArguments(node)) break;
     return { path: null, reason: "unknown" };
   }
-  // `clerk help` only prints, so no usage event ever records it.
-  if (parts.length === 0 || BARE_COMMANDS.has(parts[0]!)) return { path: null, reason: "unknown" };
+  if (parts.length === 0) return { path: null, reason: "unknown" };
   const fallback = defaultChild(node);
   if (fallback) {
     parts.push(fallback.name);
     node = fallback;
   }
-  if (node.subcommands.length > 0 && !node.action) {
+  if (node.subcommands.length > 0 && !runsItself(node)) {
+    const seen = new Set<CommandTree>();
     return {
       path: null,
       reason: "bare_group",
       group: parts.join(" "),
       subcommands: node.subcommands
-        .filter((c) => !c.hidden)
+        .map((c) => canonical(node, c))
+        .filter((c) => !seen.has(c) && seen.add(c))
         .map((c) => `${parts.join(" ")} ${c.name}`),
     };
   }

@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { beforeEach, vi } from "vitest";
-import { createProgram, runProgram } from "../../../cli-program.ts";
+import { runProgram } from "../../../cli-program.ts";
 import { _setPlatformOverride, type PlatformServices } from "../../../lib/runtime.ts";
 import { _resetInterruptState } from "../../../startup/signals.ts";
 import { _resetMode } from "../../../startup/mode.ts";
@@ -316,7 +316,7 @@ async function execCLI(...args: string[]): Promise<CLIResult> {
 
   let exitCode = 0;
   try {
-    await runProgram(createProgram(), args, { exit: exitWith });
+    await runProgram(args, { exit: exitWith });
   } catch (error: unknown) {
     if (!(error instanceof ProcessExit)) throw error;
     exitCode = error.code;

@@ -1,17 +1,17 @@
 #!/usr/bin/env bun
-import { createProgram, runProgram } from "./cli-program.ts";
 import { CLI_SIGINT_HANDLER } from "./startup/signals.ts";
+import { log } from "./startup/log.ts";
+import { CURRENT_VERSION } from "./startup/version.ts";
 // Named handler (not an inline arrow) so `webhooks listen` can removeListener it
 // to install its own graceful-drain SIGINT handling.
 process.on("SIGINT", CLI_SIGINT_HANDLER);
 
-// Fast path for shell completion — intercept before the parser runs
-// to avoid validation errors on partial input from Tab presses.
+// `clerk --version` answers before the command tree (and Effect) loads.
 const args = process.argv.slice(2);
-if (args[0] === "__complete") {
-  const { completeHandler } = await import("./commands/completion/__complete.ts");
-  completeHandler(createProgram(), args.slice(1));
+if (args.length > 0 && args.every((arg) => arg === "--version" || arg === "-v")) {
+  log.data(CURRENT_VERSION);
   process.exit(0);
 }
 
-await runProgram(createProgram());
+const { runProgram } = await import("./cli-program.ts");
+await runProgram();

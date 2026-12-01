@@ -138,6 +138,34 @@ describe("expandInputJson", () => {
     expect(result).toEqual(["clerk", "init", "--yes", "--framework=next"]);
   });
 
+  test.each([
+    {
+      where: "after",
+      argv: [
+        "clerk",
+        "init",
+        "--input-json",
+        '{"framework":"react","yes":true}',
+        "--framework",
+        "next",
+      ],
+      expected: ["clerk", "init", "--yes", "--framework", "next"],
+    },
+    {
+      where: "before",
+      argv: ["clerk", "init", "--framework=next", "--input-json", '{"framework":"react"}'],
+      expected: ["clerk", "init", "--framework=next"],
+    },
+  ])("an explicit flag $where --input-json replaces the JSON key", async ({ argv, expected }) => {
+    // The parser rejects a flag given twice, so the JSON's copy is dropped.
+    expect(await expandInputJson(argv)).toEqual(expected);
+  });
+
+  test("a flag after -- does not replace a JSON key", async () => {
+    const argv = ["clerk", "api", "--input-json", '{"data":"{}"}', "--", "--data"];
+    expect(await expandInputJson(argv)).toEqual(["clerk", "api", "--data={}", "--", "--data"]);
+  });
+
   test("errors on missing value after --input-json", async () => {
     const argv = ["clerk", "init", "--input-json"];
     await expect(expandInputJson(argv)).rejects.toThrow("requires a JSON string");

@@ -1,42 +1,60 @@
-import { argument, command, option } from "../../startup/command-spec.ts";
+import { Argument, Command, Flag } from "effect/cli";
+import { action, optional, optionalArgument, stringFlag, switchFlag } from "../../lib/command.ts";
 
-export const apiCommand = command("api", {
-  summary: "Call any Clerk API endpoint (200+; `clerk api ls` to browse)",
-  description:
-    "Call any endpoint in the Clerk API directly.\n\n" +
-    "The other commands cover common operations. This one reaches everything " +
-    "else — invitations and waitlist entries, billing subscriptions and credits, " +
-    "organization roles and permissions, enterprise SSO connections.",
-  arguments: {
-    endpoint: argument(
-      "[endpoint]",
-      "API endpoint path, 'ls' to list endpoints, or omit for interactive mode",
+export const apiCommand = Command.make(
+  "api",
+  {
+    endpoint: optionalArgument(
+      Argument.String("endpoint").pipe(
+        Argument.withDescription(
+          "API endpoint path, 'ls' to list endpoints, or omit for interactive mode",
+        ),
+      ),
     ),
-    filter: argument(
-      "[filter]",
-      "Filter keyword, or an endpoint path to also show its request body fields (used with 'ls')",
+    filter: optionalArgument(
+      Argument.String("filter").pipe(
+        Argument.withDescription(
+          "Filter keyword, or an endpoint path to also show its request body fields (used with 'ls')",
+        ),
+      ),
     ),
-  },
-  options: {
-    method: option("-X, --method <method>", "HTTP method (default: GET, or POST if body provided)"),
-    data: option("-d, --data <json>", "JSON request body"),
-    file: option("--file <path>", "Read request body from a file"),
-    include: option("--include", "Show response headers"),
-    app: option("--app <id>", "Application ID to target when resolving keys"),
-    secretKey: option("--secret-key <key>", "Override the secret key"),
-    instance: option("--instance <id>", "Instance to target (dev, prod, or instance ID)"),
-    platform: option(
-      "--platform",
+    method: optional(
+      Flag.String("method").pipe(
+        Flag.withAlias("X"),
+        Flag.withDescription("HTTP method (default: GET, or POST if body provided)"),
+      ),
+    ),
+    data: optional(
+      Flag.String("data").pipe(Flag.withAlias("d"), Flag.withDescription("JSON request body")),
+    ),
+    file: stringFlag("file", "Read request body from a file"),
+    include: switchFlag("include", "Show response headers"),
+    app: stringFlag("app", "Application ID to target when resolving keys"),
+    secretKey: stringFlag("secret-key", "Override the secret key"),
+    instance: stringFlag("instance", "Instance to target (dev, prod, or instance ID)"),
+    platform: switchFlag(
+      "platform",
       "Use the Platform API (applications and instances) instead of the Backend API; has its own endpoint list",
     ),
-    fapi: option(
-      "--fapi",
+    fapi: switchFlag(
+      "fapi",
       "Use the instance's public Frontend API (unauthenticated endpoints only; host derived from the publishable key)",
     ),
-    dryRun: option("--dry-run", "Show the request without executing it"),
-    yes: option("--yes", "Skip confirmation for mutating requests"),
+    dryRun: switchFlag("dry-run", "Show the request without executing it"),
+    yes: switchFlag("yes", "Skip confirmation for mutating requests"),
   },
-  examples: [
+  action("api", async ({ endpoint, filter, ...options }) =>
+    (await import("./api.ts")).api(endpoint, filter, options),
+  ),
+).pipe(
+  Command.withShortDescription("Call any Clerk API endpoint (200+; `clerk api ls` to browse)"),
+  Command.withDescription(
+    "Call any endpoint in the Clerk API directly.\n\n" +
+      "The other commands cover common operations. This one reaches everything " +
+      "else — invitations and waitlist entries, billing subscriptions and credits, " +
+      "organization roles and permissions, enterprise SSO connections.",
+  ),
+  Command.withExamples([
     { command: "clerk api ls", description: "List Backend API endpoints" },
     { command: "clerk api ls users", description: 'List Backend API endpoints matching "users"' },
     {
@@ -61,10 +79,5 @@ export const apiCommand = command("api", {
       command: "clerk api --fapi /environment --app <id> --instance dev",
       description: "GET the public FAPI environment payload",
     },
-  ],
-  action: async ({ endpoint, filter }, options) => {
-    // Loaded on demand so other commands don't pay Effect's startup cost.
-    const { api } = await import("./api.ts");
-    await api(endpoint, filter, options);
-  },
-});
+  ]),
+);

@@ -246,8 +246,8 @@ export function startCommandTelemetry(command: string, flags: readonly string[])
     finalized = false;
     // `completion` runs without a user asking for it: every new shell with
     // `eval "$(clerk completion zsh)"` in its rc file re-runs it, so a handful
-    // of machines drowned out the real command mix. (`__complete`, fired on
-    // each Tab press, exits in cli.ts before the parser runs this hook.)
+    // of machines drowned out the real command mix. (Tab itself never runs
+    // the CLI: the completion script is static.)
     if (command === "completion") {
       context = null;
       return;

@@ -210,7 +210,7 @@ test("`clerk deploy` under an agent with no production instance records stage no
 
   expect(JSON.parse(result.stdout).state).toBe("not_started");
   const event = onlyEvent();
-  expect(event.payload.command).toBe("deploy run");
+  expect(event.payload.command).toBe("deploy");
   expect(event.payload.outcome).toBe("success");
   expect(event.payload.exit_code).toBe(0);
   expect(event.payload.stage).toBe("not_started");
@@ -234,19 +234,12 @@ it.live("maps a soft failure (process.exitCode set without throwing) to outcome 
   }),
 );
 
-test("an invalid --mode value still produces an error event", async () => {
-  await readyToSend();
-
+test("an invalid --mode value is a parse error, which sends no event", async () => {
+  // `--mode` is parsed with the rest of the line, so a bad value stops the run
+  // before any command starts, like every other usage error.
   const result = await clerk.raw("--mode", "banana", "webhooks", "token", "--json");
   expect(result.exitCode).toBe(2);
-
-  const event = onlyEvent();
-  expect(event.payload.command).toBe("webhooks token");
-  expect(event.payload.outcome).toBe("error");
-  expect(event.payload.exit_code).toBe(2);
-  // Option values must never reach any event field — fails if the command
-  // path or flags ever start carrying argv values into a sent event.
-  expect(JSON.stringify(event)).not.toContain("banana");
+  expect(telemetryEvents()).toHaveLength(0);
 });
 
 // payload.command comes from the resolved command specs' names,

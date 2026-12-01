@@ -9,7 +9,7 @@ clerk migrate import [file|export-run-id] [--source <source>] [--dry-run] [--all
 clerk migrate runs [run-id] [--json]
 clerk migrate undo <run-id> [--dry-run] [--yes] [--include-signed-in] [--json]
 clerk migrate sources [source] [--json]
-clerk help migrate
+clerk migrate --help
 ```
 
 A migration is usually three steps:
@@ -1226,17 +1226,16 @@ unknown key exits 2 and lists the valid ones. There is no intro/outro gutter.
 nothing. With a path, it loads and runs that file, as `--source` does, to check
 it and show what it maps.
 
-### `clerk help migrate`
+### `clerk migrate --help`
 
 `clerk migrate --help` and `clerk migrate <command> --help` print the help for the
-group or one command, with examples. `clerk help migrate [command]` does the
-same.
+group or one command, with examples.
 
 ## Sources
 
 A source maps one platform's export onto Clerk's user schema, and says what it
 brings across. Adding a platform is one file in `sources/` plus one line in
-`sources/registry.ts`; `--source`'s tab-completion reads from that array.
+`sources/registry.ts`, the array `--source` checks a key against.
 
 | Key          | Reads                         | Passwords | MFA     | Metadata |
 | ------------ | ----------------------------- | --------- | ------- | -------- |

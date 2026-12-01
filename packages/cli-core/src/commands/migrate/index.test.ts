@@ -1,30 +1,49 @@
 import { it } from "@effect/vitest";
 import { Effect } from "effect";
+import { Completions } from "effect/cli";
 import { beforeAll, describe, expect, test } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { getMode } from "../../startup/mode.ts";
-import { createProgram, runProgram } from "../../cli-program.ts";
-import { prepareArgv } from "../../startup/argv.ts";
-import { resolvePath, type CommandSpec } from "../../startup/command-spec.ts";
-import { parseAndRun } from "../../lib/command-parser.ts";
+import { rootCommand, runProgram } from "../../cli-program.ts";
 import { exportPlatformKeys } from "./export/registry.ts";
 import { isAssumeYes, setAssumeYes } from "./lib/assume-yes.ts";
 import { tempDir } from "./test-helpers.ts";
 import { captureLog, captureTelemetry, forceMode } from "../../test/lib/effect.ts";
 
-function findCommand(names: string[]): CommandSpec | undefined {
-  return resolvePath(createProgram(), names)?.at(-1);
+type Descriptor = Completions.CommandDescriptor;
+
+const TREE = Completions.fromCommand(rootCommand);
+
+function findCommand(names: string[]): Descriptor | undefined {
+  let command: Descriptor | undefined = TREE;
+  for (const name of names) command = command?.subcommands.find((c) => c.name === name);
+  return command;
 }
 
-const longs = (spec: CommandSpec | undefined) =>
-  Object.values(spec?.options ?? {}).map((option) => option.long);
+const longs = (command: Descriptor | undefined) =>
+  (command?.flags ?? []).map((flag) => `--${flag.name}`);
 
-const findLong = (spec: CommandSpec | undefined, long: string) =>
-  Object.values(spec?.options ?? {}).find((option) => option.long === long);
+const findLong = (command: Descriptor | undefined, long: string) =>
+  command?.flags.find((flag) => `--${flag.name}` === long);
 
-const firstArgument = (spec: CommandSpec | undefined) => Object.values(spec?.arguments ?? {})[0];
+const firstArgument = (command: Descriptor | undefined) => command?.arguments[0];
+
+/**
+ * A full run, with an `exit` that records the code instead of ending the
+ * worker. The action is allowed to fail: only what ran before it is under test.
+ */
+const runLine = (argv: string[]) =>
+  Effect.gen(function* () {
+    const captured = yield* captureLog;
+    let exitCode: number | undefined;
+    const exit = ((code: number) => {
+      exitCode = code;
+    }) as (code: number) => never;
+    yield* Effect.promise(() => runProgram(argv, { exit }));
+    return { exitCode, err: captured.err };
+  });
 
 describe("registerMigrate", () => {
   test("registers migrate as a top-level command group", () => {
@@ -43,9 +62,13 @@ describe("registerMigrate", () => {
     ]);
   });
 
-  test("leaves migrate with no default subcommand", () => {
-    expect(findCommand(["migrate"])?.defaultSubcommand).toBeUndefined();
-  });
+  // Neither direction is implied by the bare group name, so it prints help.
+  it.effect("bare migrate prints its help and exits 1", () =>
+    Effect.gen(function* () {
+      const { exitCode } = yield* runLine(["migrate"]);
+      expect(exitCode).toBe(1);
+    }),
+  );
 
   test("migrate import takes exactly its flags", () => {
     expect(longs(findCommand(["migrate", "import"]))).toEqual([
@@ -76,12 +99,6 @@ describe("registerMigrate", () => {
         ?.subcommands.map((cmd) => cmd.name)
         .sort(),
     ).toEqual(exportPlatformKeys().sort());
-  });
-
-  // Bare `migrate export` runs the picker rather than defaulting to a
-  // platform, so nobody exports from the wrong place by pressing enter.
-  test("leaves export with no default subcommand", () => {
-    expect(findCommand(["migrate", "export"])?.defaultSubcommand).toBeUndefined();
   });
 
   test("migrate export takes exactly its flags", () => {
@@ -141,7 +158,6 @@ describe("registerMigrate", () => {
     expect(longs(findCommand(["migrate", "export", "workos"]))).toEqual([
       "--api-key",
       "--with-identities",
-      "--no-with-identities",
       "--output",
       "--yes",
       "--runs-dir",
@@ -183,11 +199,10 @@ describe("registerMigrate", () => {
     ]);
   });
 
-  // It also takes a path, so it cannot use `choices`: completion offers the
-  // built-in keys through `KNOWN_OPTION_VALUES` instead.
+  // It also takes a path, so it cannot be a fixed set of choices.
   test("--source accepts any value, so a path to a source you wrote gets through", () => {
     const option = findLong(findCommand(["migrate", "import"]), "--source");
-    expect(option?.choices).toBeUndefined();
+    expect(option?.type).toEqual({ _tag: "String" });
   });
 
   test("takes the file, or the export run that wrote it, as an optional argument", () => {
@@ -198,7 +213,7 @@ describe("registerMigrate", () => {
 
   test("exposes -y as the short form of --yes", () => {
     const option = findLong(findCommand(["migrate", "import"]), "--yes");
-    expect(option?.short).toBe("-y");
+    expect(option?.aliases).toEqual(["y"]);
   });
 });
 
@@ -218,20 +233,7 @@ describe("the migrate group's -y hook", () => {
     missingDb = path.join(dir, "none.sqlite");
   });
 
-  // A full run, with an `exit` that records the code instead of ending the
-  // worker. The action is allowed to fail — only the hook's effect is under test.
-  const run = (argv: string[]) =>
-    Effect.gen(function* () {
-      const captured = yield* captureLog;
-      let exitCode: number | undefined;
-      const exit = ((code: number) => {
-        exitCode = code;
-      }) as (code: number) => never;
-      yield* Effect.promise(() => runProgram(createProgram(), argv, { exit }));
-      return { exitCode, err: captured.err };
-    });
-
-  const parse = (argv: string[]) => run(argv).pipe(Effect.map(() => isAssumeYes()));
+  const parse = (argv: string[]) => runLine(argv).pipe(Effect.map(() => isAssumeYes()));
 
   it.effect("records -y on import", () =>
     Effect.gen(function* () {
@@ -259,8 +261,7 @@ describe("the migrate group's -y hook", () => {
     }),
   );
 
-  // The export group declares --json too, and takes the flag; the hook has to
-  // read the group's options as well as the subcommand's.
+  // The export group declares --json too; the subcommand's own is the one read.
   it.effect("--json on an export subcommand runs it in agent mode", () =>
     Effect.gen(function* () {
       yield* forceMode("human");
@@ -280,7 +281,7 @@ describe("the migrate group's -y hook", () => {
 
   it.effect("export refuses an --output that is not .json, before reading anything", () =>
     Effect.gen(function* () {
-      const { exitCode, err } = yield* run([
+      const { exitCode, err } = yield* runLine([
         "migrate",
         "export",
         "supabase",
@@ -312,24 +313,13 @@ describe("what the migrate hooks record for telemetry", () => {
     missingDb = path.join(dir, "none.sqlite");
   });
 
-  // Parses and runs without `runProgram`'s own telemetry around the action, so
-  // `captureTelemetry` owns the event. The action is allowed to fail: only what
-  // the hooks record is under test.
+  // A full run: `runProgram` posts the event, and `payload` reads it back.
+  // The action is allowed to fail: only what the setup records is under test.
   const payloadOf = (argv: string[]) =>
     Effect.gen(function* () {
-      yield* captureLog;
-      const program = createProgram();
       const telemetry = yield* captureTelemetry("migrate");
-      const noop = async () => {};
-      yield* Effect.promise(() =>
-        parseAndRun(
-          program,
-          prepareArgv(program, argv).argv,
-          { before: noop, after: noop },
-          "0.0.0",
-        ),
-      );
-      return yield* telemetry.payload({ result: { outcome: "error", exitCode: 1 } });
+      yield* runLine(argv);
+      return yield* telemetry.payload();
     });
 
   it.effect("--app and --instance IDs are recorded before anything resolves", () =>

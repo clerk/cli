@@ -1,4 +1,5 @@
-import { command, option } from "../../startup/command-spec.ts";
+import { Command } from "effect/cli";
+import { action, stringFlag, switchFlag } from "../../lib/command.ts";
 
 const ENV_PULL_EXAMPLES = [
   { command: "clerk env pull", description: "Pull dev keys to .env.local" },
@@ -11,27 +12,22 @@ const ENV_PULL_EXAMPLES = [
   },
 ];
 
-export const envCommand = command("env", {
-  description: "Manage environment variables",
-  examples: ENV_PULL_EXAMPLES,
-  subcommands: [
-    command("pull", {
-      description: "Pull environment variables from Clerk into your local env file",
-      options: {
-        app: option("--app <id>", "Application ID to target (works from any directory)"),
-        instance: option(
-          "--instance <id>",
-          "Instance to target (dev, prod, or a full instance ID)",
-        ),
-        file: option("--file <path>", "Target env file (default: auto-detect)"),
-        print: option("--print", "Print KEY=value lines to stdout instead of writing an env file"),
-      },
-      examples: ENV_PULL_EXAMPLES,
-      action: async (_args, options) => {
-        // Loaded on demand so other commands don't pay Effect's startup cost.
-        const { pull } = await import("./pull.ts");
-        await pull(options);
-      },
-    }),
-  ],
-});
+const pull = Command.make(
+  "pull",
+  {
+    app: stringFlag("app", "Application ID to target (works from any directory)"),
+    instance: stringFlag("instance", "Instance to target (dev, prod, or a full instance ID)"),
+    file: stringFlag("file", "Target env file (default: auto-detect)"),
+    print: switchFlag("print", "Print KEY=value lines to stdout instead of writing an env file"),
+  },
+  action("env pull", async (input) => (await import("./pull.ts")).pull(input)),
+).pipe(
+  Command.withDescription("Pull environment variables from Clerk into your local env file"),
+  Command.withExamples(ENV_PULL_EXAMPLES),
+);
+
+export const envCommand = Command.make("env").pipe(
+  Command.withDescription("Manage environment variables"),
+  Command.withExamples(ENV_PULL_EXAMPLES),
+  Command.withSubcommands([pull]),
+);

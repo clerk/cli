@@ -234,7 +234,8 @@ only so a client still launching it gets an actionable error. It fails with
 `mcp_bridge_removed`, and if the first stdin line is a JSON-RPC request (the
 client's `initialize`), it first answers it with a JSON-RPC error (`-32000`)
 carrying the same "re-run `clerk mcp install`" message, since many clients
-surface protocol errors but not stderr.
+surface protocol errors but not stderr. Stray arguments are ignored; a flag
+(3.x's bridge took none) is a usage error.
 
 > **Reachability:** there is no `mcp doctor` subcommand. Server health is part
 > of `clerk doctor`, which probes each distinct configured MCP URL via the

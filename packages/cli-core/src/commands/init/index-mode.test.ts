@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { vi } from "vitest";
-import { createProgram, runProgram } from "../../cli-program.ts";
+import { runProgram } from "../../cli-program.ts";
 import { getMode } from "../../startup/mode.ts";
 import { captureLog, forceMode } from "../../test/lib/effect.ts";
 
@@ -16,10 +16,8 @@ describe("clerk init --starter --json", () => {
       yield* forceMode("human");
       yield* captureLog;
       // --accountless makes the action stop right after the hook (an iOS starter rejects it), so
-      // a human-mode run never reaches a prompt; only the hook's effect is under test.
-      yield* Effect.promise(() =>
-        runProgram(createProgram(), [...argv, "--accountless"], { exit }),
-      );
+      // a human-mode run never reaches a prompt; only the mode the action sets is under test.
+      yield* Effect.promise(() => runProgram([...argv, "--accountless"], { exit }));
       return getMode();
     });
 

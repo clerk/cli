@@ -8,16 +8,12 @@
  * gate a command and how to remove the gate when it ships.
  *
  * @example
- * // In the command group's index.ts, in place of the full spec:
+ * // In the command group's index.ts, in place of the full command:
  * export const myCommand = isExperimentEnabled("my-command", env)
- *   ? command("my-command", { … })
- *   : command("my-command", {
- *       description: "",
- *       hidden: true,
- *       passThrough: true,
- *       arguments: { args: argument("[args...]", "") },
- *       action: () => requireExperiment("my-command", env),
- *     });
+ *   ? Command.make("my-command", { … }, …)
+ *   : Command.make("my-command", { args: restArguments("args", "") },
+ *       action("my-command", () => requireExperiment("my-command", env)),
+ *     ).pipe(Command.unlisted);
  */
 import { CliError, ERROR_CODE, EXIT_CODE } from "./errors.ts";
 
@@ -40,7 +36,7 @@ function enabledExperiments(env: NodeJS.ProcessEnv): Set<string> {
 /**
  * Whether `CLERK_EXPERIMENTAL` turns on an experiment.
  *
- * Use it to decide what to register, for example a hidden stub in place of
+ * Use it to decide what to register, for example an unlisted stub in place of
  * the real command tree, so a gated command stays out of `clerk --help` and
  * shell completion.
  *
@@ -61,9 +57,8 @@ export function isExperimentEnabled(name: string, env: NodeJS.ProcessEnv = proce
 /**
  * Stop the command unless `CLERK_EXPERIMENTAL` turns on its experiment.
  *
- * Call it from the gated command's action; `clerk help <name>` runs that
- * action too, so the user learns how to turn the command on instead of seeing
- * "unknown command".
+ * Call it from the gated command's handler, so the user learns how to turn
+ * the command on instead of seeing "unknown command".
  *
  * @param name - The experiment's name. The error message names it as
  *   `clerk <name>` and as the value to set.
