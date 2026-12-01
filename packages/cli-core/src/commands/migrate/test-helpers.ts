@@ -6,20 +6,18 @@
 
 import fs from "node:fs";
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
-import { Cause, Effect, Exit, Fiber, FileSystem, Layer, type Scope } from "effect";
+import { Effect, Exit, Fiber, FileSystem, Layer, type Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { toFailure } from "../../lib/errors.ts";
 import type { MainServices, PlatformServices } from "../../lib/runtime.ts";
 import { Telemetry } from "../../lib/telemetry.ts";
 import { CommandFailure } from "../../startup/failure.ts";
 import type { SoftExitOutcome, TelemetryStage } from "../../startup/telemetry.ts";
-import { runCommandEffect } from "../../test/lib/command.ts";
 import { runCommand } from "../../test/lib/effect.ts";
-import { failureOf, fakePlatform } from "../../test/lib/platform.ts";
+import { failureOf } from "../../test/lib/platform.ts";
 import { captureTelemetryPayload } from "../../test/lib/stubs.ts";
 import { setAssumeYes } from "./lib/assume-yes.ts";
 import { terminal } from "./lib/terminal.ts";
-import { loadUsersFromFile } from "./lib/transform.ts";
 import { __resetCustomSourcesForTesting } from "./sources/registry.ts";
 
 export interface DriveOptions {
@@ -61,40 +59,6 @@ export const drive = <A, E>(
   options: DriveOptions = {},
 ) => runCommand(stepClock(program, options), platform, options.mode);
 
-/**
- * Promise form of {@link drive}, for tests not yet on `@effect/vitest`.
- * Run `program` against `makeMainLayer(platform)`, advancing the clock a step
- * at a time (yielding between steps, so requests the fake platform answers
- * from promises resolve) until it exits.
- */
-export async function driveEffect<A, E>(
-  program: Effect.Effect<A, E, MainServices>,
-  platform: Layer.Layer<PlatformServices>,
-  { mode = "human", ...options }: DriveOptions = {},
-) {
-  return runCommandEffect(stepClock(program, options), platform, mode);
-}
-
-/**
- * Runs `f` with the OS temp directory pointed at `dir`.
- *
- * An import's lock lives in `os.tmpdir()`, keyed by the file and the instance.
- * On the real disk, another process running the same test (a second checkout's
- * suite, run at the same time) holds the very same lock, and the import is
- * refused as "Another process is importing this file". A temp dir of the
- * test's own keeps its locks to itself.
- */
-export async function inTmpdir<T>(dir: string, f: () => Promise<T>): Promise<T> {
-  const saved = process.env.TMPDIR;
-  process.env.TMPDIR = dir;
-  try {
-    return await f();
-  } finally {
-    if (saved === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = saved;
-  }
-}
-
 /** The real disk, as the platform `FileSystem`, for tests that work in a temp dir. */
 export const realFileSystem = (): FileSystem.FileSystem =>
   Effect.runSync(
@@ -102,23 +66,6 @@ export const realFileSystem = (): FileSystem.FileSystem =>
       return yield* FileSystem.FileSystem;
     }).pipe(Effect.provide(BunFileSystem.layer)),
   );
-
-/**
- * Loads `file` (relative to the process's cwd) from the real disk, failing
- * with what the global handler would print.
- */
-export async function loadFromDisk(
-  file: string,
-  key: string,
-  options: Omit<Parameters<typeof loadUsersFromFile>[2], "cwd"> = {},
-) {
-  const exit = await driveEffect(
-    loadUsersFromFile(file, key, { ...options, cwd: process.cwd() }),
-    fakePlatform({ fileSystem: realFileSystem() }).layer,
-  );
-  if (Exit.isFailure(exit)) throw new CommandFailure(toFailure(Cause.squash(exit.cause)));
-  return exit.value;
-}
 
 /** A new directory on the real disk (its real path), removed when the scope closes. */
 export const tempDir = (prefix?: string): Effect.Effect<string, never, Scope.Scope> =>
