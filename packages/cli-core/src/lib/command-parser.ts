@@ -11,7 +11,6 @@
 
 import {
   Cause,
-  Console,
   Effect,
   Exit,
   FileSystem,
@@ -22,7 +21,7 @@ import {
   Stdio,
   Terminal,
 } from "effect";
-import { Argument, CliConfig, CliError, Command, Flag, GlobalFlag } from "effect/cli";
+import { Argument, CliConfig, CliError, CliOutput, Command, Flag, GlobalFlag } from "effect/cli";
 import type * as Param from "effect/cli/Param";
 import { ChildProcessSpawner } from "effect/process";
 import {
@@ -269,18 +268,19 @@ function pick(all: Readonly<Record<string, unknown>>, specs: Readonly<Record<str
   return out;
 }
 
-/** Records which built-in action flag (`--help`, `--version`) ended the parse. */
-function actionFlags(onAction: (outcome: ParseOutcome) => void) {
-  const help = GlobalFlag.Action({
-    flag: Flag.Boolean("help").pipe(Flag.withAlias("h"), Flag.withDefault(false)),
-    run: (_, { commandPath }) =>
-      Effect.sync(() => onAction({ _tag: "Help", path: commandPath.slice(1) })),
-  });
-  const version = GlobalFlag.Action({
-    flag: Flag.Boolean("version").pipe(Flag.withAlias("v"), Flag.withDefault(false)),
-    run: () => Effect.sync(() => onAction({ _tag: "Version" })),
-  });
-  return [help, version] as const;
+/**
+ * Records which built-in action flag (`--help`, `--version`) ended the parse,
+ * and prints nothing: the CLI renders its own help, version and errors.
+ */
+function recordingPresenter(onAction: (outcome: ParseOutcome) => void): CliOutput.Presenter {
+  return {
+    present: (event) =>
+      Effect.sync(() => {
+        if (event._tag === "Version") onAction({ _tag: "Version" });
+        else if (event._tag === "Help" && event.reason === "Requested")
+          onAction({ _tag: "Help", path: event.commandPath.slice(1) });
+      }),
+  };
 }
 
 /**
@@ -313,15 +313,6 @@ const ParserPlatform = Layer.mergeAll(
   ),
 );
 
-/** `effect/cli` prints its own help on a parse error; the CLI renders its own instead. */
-const silentConsole: Console.Console = {
-  ...globalThis.console,
-  log: () => {},
-  error: () => {},
-  info: () => {},
-  warn: () => {},
-} as unknown as Console.Console;
-
 /** Builds the `effect/cli` command for `root`; throws if the tree is malformed. */
 export function buildCommand(
   root: CommandSpec,
@@ -340,7 +331,7 @@ export function buildCommand(
     tree.command as never,
     globals.map((g) => g.setting) as never,
   );
-  return { command: command as Command.Command.Any, builtIns: actionFlags(onAction) };
+  return { command: command as Command.Command.Any, presenter: recordingPresenter(onAction) };
 }
 
 /**
@@ -354,7 +345,7 @@ export async function parseAndRun(
   version: string,
 ): Promise<ParseOutcome> {
   let requested: ParseOutcome | undefined;
-  const { command, builtIns } = buildCommand(root, hooks, (outcome) => {
+  const { command, presenter } = buildCommand(root, hooks, (outcome) => {
     requested = outcome;
   });
   const program = (
@@ -362,11 +353,9 @@ export async function parseAndRun(
       input: ReadonlyArray<string>,
     ) => Effect.Effect<void, unknown, never>
   )(argv).pipe(
-    Effect.provide(
-      CliConfig.layer({ builtIns: builtIns as unknown as CliConfig.CliConfig.Service["builtIns"] }),
-    ),
+    Effect.provide(CliConfig.layer({ builtIns: [GlobalFlag.Help, GlobalFlag.Version] })),
+    Effect.provide(CliOutput.layerPresenter(presenter)),
     Effect.provide(ParserPlatform),
-    Effect.provideService(Console.Console, silentConsole),
   );
   const exit = await Effect.runPromiseExit(program);
   if (Exit.isSuccess(exit)) return requested ?? { _tag: "Ran" };
