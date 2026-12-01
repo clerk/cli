@@ -1,0 +1,116 @@
+import { describe, expect, test } from "vitest";
+import { parseAndRun } from "./command-parser.ts";
+import { prepareArgv } from "../startup/argv.ts";
+import { type ActionCall, sampleCommands } from "../test/lib/sample-commands.ts";
+
+async function run(argv: string[]) {
+  const calls: ActionCall[] = [];
+  const hooked: string[] = [];
+  const root = sampleCommands(calls);
+  const outcome = await parseAndRun(
+    root,
+    prepareArgv(root, argv).argv,
+    {
+      before: async (c) => void hooked.push(`before ${c.path}`),
+      after: async (c) => void hooked.push(`after ${c.path}`),
+    },
+    "1.2.3",
+  );
+  return { outcome, calls, hooked };
+}
+
+describe("parseAndRun", () => {
+  test("runs the action with its own options and every option on its path", async () => {
+    const { outcome, calls, hooked } = await run([
+      "--verbose",
+      "logs",
+      "--app",
+      "a",
+      "--type",
+      "x",
+      "--type",
+      "y",
+    ]);
+    expect(outcome).toEqual({ _tag: "Ran" });
+    expect(hooked).toEqual(["before logs list", "after logs list"]);
+    expect(calls).toEqual([
+      {
+        name: "logs list",
+        args: {},
+        options: { since: undefined, json: undefined, type: ["x", "y"], match: "all" },
+        context: {
+          path: "logs list",
+          options: {
+            inputJson: undefined,
+            mode: undefined,
+            verbose: true,
+            app: "a",
+            json: undefined,
+            since: undefined,
+            type: ["x", "y"],
+            match: "all",
+          },
+        },
+      },
+    ]);
+  });
+
+  test("a group's flag after a subcommand reaches the subcommand's own option of that name", async () => {
+    const { calls } = await run(["logs", "list", "--json"]);
+    expect(calls[0]?.options).toMatchObject({ json: true });
+  });
+
+  test("a negated switch defaults on and turns off", async () => {
+    expect((await run(["auth", "login"])).calls[0]?.options).toEqual({
+      yes: undefined,
+      browser: true,
+    });
+    expect((await run(["auth", "login", "--no-browser"])).calls[0]?.options).toEqual({
+      yes: undefined,
+      browser: false,
+    });
+  });
+
+  test("positionals reach the action by name", async () => {
+    const { calls } = await run(["api", "/users", "-X", "POST"]);
+    expect(calls[0]).toMatchObject({
+      args: { endpoint: "/users", filter: undefined },
+      options: { method: "POST" },
+    });
+  });
+
+  test("a pass-through command accepts what it does not declare", async () => {
+    const { outcome, calls } = await run(["mcp", "run", "--url", "x", "extra"]);
+    expect(outcome).toEqual({ _tag: "Ran" });
+    expect(calls[0]?.name).toBe("mcp run");
+  });
+
+  test.each([
+    [["--help"], { _tag: "Help", path: [] }],
+    [["logs", "get", "-h"], { _tag: "Help", path: ["logs", "get"] }],
+    [["-v"], { _tag: "Version" }],
+    [["auth"], { _tag: "MissingSubcommand", path: ["auth"] }],
+  ])("%j ends as %j without running an action", async (argv, expected) => {
+    const { outcome, calls } = await run(argv);
+    expect(outcome).toEqual(expected);
+    expect(calls).toEqual([]);
+  });
+
+  test.each([
+    [["api", "--zz"], "Unrecognized flag: --zz"],
+    [["auth", "nope"], 'Unknown subcommand "nope"'],
+    [["logs", "list", "--match", "some"], "--match"],
+    [["logs", "get", "a", "b"], 'Unexpected positional argument: "b"'],
+  ])("%j is a usage error", async (argv, message) => {
+    const { outcome, calls } = await run(argv);
+    expect(outcome).toMatchObject({ _tag: "UsageError" });
+    expect(outcome._tag === "UsageError" && outcome.message).toContain(message);
+    expect(calls).toEqual([]);
+  });
+
+  test("a throwing action ends with its error", async () => {
+    const { outcome } = await run(["fail"]);
+    expect(outcome).toMatchObject({ _tag: "ActionFailed" });
+    expect(outcome._tag === "ActionFailed" && (outcome.error as Error).message).toBe("boom");
+  });
+});
