@@ -118,7 +118,7 @@ const chooseName = Effect.fnUntraced(function* (
   options: AppleStarterOptions<unknown, unknown>,
 ) {
   // A `--name` that is taken is left to the caller, which keeps its `project_dir_exists` code.
-  if (options.name) return yield* askName(options.name);
+  if (options.name !== undefined) return yield* askName(options.name);
   const suggested = yield* availableName(cwd);
   if (options.requireName)
     return yield* starterInputRequired("--name is required for a new app with --json.", "name", {
@@ -157,7 +157,7 @@ const chooseBundleIdentifier = Effect.fnUntraced(function* (
   options: AppleStarterOptions<unknown, unknown>,
   defaults: XcodeDefaults,
 ) {
-  const flag = options.bundleId || undefined;
+  const flag = options.bundleId;
   // A Bundle ID allows letters, digits, hyphens, and periods; like Xcode, turn a name's underscores into hyphens.
   const component = name.replace(/_/g, "-");
   const prefixed = defaults.bundleIdentifierPrefix
@@ -222,7 +222,7 @@ const chooseTeam = Effect.fnUntraced(function* (
   teams: AppleTeam[],
   platform: ApplePlatform,
 ) {
-  const flag = options.teamId || undefined;
+  const flag = options.teamId;
   const answeredBy: FlagAnswer<string, NativeStarterInputError> = {
     flag: "--team-id",
     value: Option.fromNullishOr(flag),

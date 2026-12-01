@@ -280,6 +280,23 @@ describe("promptAndBootstrap", () => {
       expect(platform.spawned).toEqual([]);
     });
 
+    test.each(["", "  "])("is a usage error from a blank --name %p", async (name) => {
+      const platform = fakePlatform({ files: { ...files } });
+      const exit = await runCommandEffect(
+        promptAndBootstrap(cwd, lookupFramework("next")!, {
+          skipConfirm: true,
+          pmOverride: "npm",
+          nameOverride: name,
+        }),
+        platform.layer,
+        "agent",
+      );
+      _resetMode();
+
+      expect(failureOf(exit)).toMatchObject({ _tag: "UsageError" });
+      expect(platform.spawned).toEqual([]);
+    });
+
     test.each(["taken", "."])("is project_dir_exists from --name %p", async (name) => {
       const platform = fakePlatform({ files: { ...files } });
       const exit = await runCommandEffect(

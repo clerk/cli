@@ -211,7 +211,8 @@ const askProjectName = Effect.fn("init.bootstrap.askProjectName")(function* (
   // rather than the usage error the prompt's validation would give it. The
   // path itself is checked, so `.` and a name that differs only in case on a
   // case-insensitive disk count as taken.
-  if (nameOverride !== undefined && (yield* dirExists(join(cwd, nameOverride)))) {
+  // A blank name is left to the validation below: joined to `cwd` it is `cwd`.
+  if (nameOverride?.trim() && (yield* dirExists(join(cwd, nameOverride)))) {
     return yield* projectDirExists(nameOverride);
   }
   const defaultName =
@@ -407,7 +408,7 @@ export const promptAndBootstrap = Effect.fn("init.bootstrap")(function* (
   // A Swift app name follows different rules, so a name for a starter that hasn't been
   // chosen yet is checked once the framework is known.
   const validateName = Effect.suspend(() => {
-    if (!nameOverride) return Effect.void;
+    if (nameOverride === undefined) return Effect.void;
     const valid = validateProjectName(nameOverride);
     return valid === true
       ? Effect.void

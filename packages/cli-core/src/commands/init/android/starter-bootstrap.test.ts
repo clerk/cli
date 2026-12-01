@@ -220,6 +220,24 @@ describe("the starter's flags answer its prompts", () => {
       },
     },
     {
+      flag: "--name",
+      options: { name: "" },
+      input: {
+        field: "name",
+        question: "What would you like to name your app?",
+        issue: expect.stringContaining('Invalid --name ""'),
+      },
+    },
+    {
+      flag: "--android-package",
+      options: { name: "MyApp", applicationId: "" },
+      input: {
+        field: "androidPackage",
+        question: "What applicationId (package name) should your Android app use?",
+        issue: expect.stringContaining('Invalid --android-package ""'),
+      },
+    },
+    {
       flag: "--android-package",
       options: { name: "MyApp", applicationId: " com.example.myapp" },
       input: {

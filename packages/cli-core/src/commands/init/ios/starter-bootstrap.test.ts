@@ -640,6 +640,30 @@ describe("the starter's flags answer its prompts", () => {
           'Invalid --name " MyApp": App name must start with a letter and use only letters, numbers, and underscores, like MyApp.',
       },
     },
+    ...[
+      ["--name", "name", "What would you like to name your app?", { name: "" }],
+      [
+        "--bundle-id",
+        "bundleId",
+        "What Bundle ID should your app use?",
+        { name: "MyApp", bundleId: "" },
+      ],
+      [
+        "--team-id",
+        "teamId",
+        "Which Apple Developer team should sign your app?",
+        { name: "MyApp", bundleId: "com.example.MyApp", teamId: "" },
+      ],
+    ].map(([flag, field, question, options]) => ({
+      flag: flag as string,
+      options: options as { name: string },
+      input: {
+        field,
+        question,
+        issue: expect.stringContaining(`Invalid ${flag as string} ""`),
+        ...(field === "teamId" && { choices: [PAID, PERSONAL] }),
+      },
+    })),
     {
       flag: "--bundle-id",
       options: { name: "MyApp", bundleId: "myapp" },
