@@ -44,6 +44,7 @@ export default defineConfig({
             "packages/cli-core/src/**/*.test.ts",
             "packages/extras/src/**/*.test.ts",
             "scripts/**/*.test.ts",
+            "install.test.ts",
           ],
           setupFiles: ["./packages/cli-core/src/test/setup.ts"],
         },
