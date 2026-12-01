@@ -25,26 +25,22 @@ describe("isTransientTimestampError", () => {
 
 describe("requireEnvOrFlag", () => {
   test("returns flag value when provided", () => {
-    expect(requireEnvOrFlag("flag-value", "__TEST_SIGN_VAR", "test-flag", {})).toBe("flag-value");
+    expect(requireEnvOrFlag("flag-value", "__TEST_SIGN_VAR", "test-flag")).toBe("flag-value");
   });
 
   test("falls back to env var when flag is undefined", () => {
-    const env = { __TEST_SIGN_VAR: "env-value" };
-    expect(requireEnvOrFlag(undefined, "__TEST_SIGN_VAR", "test-flag", env)).toBe("env-value");
-  });
-
-  test("reads process.env when no env is passed", () => {
-    vi.stubEnv("__TEST_SIGN_VAR", "process-env-value");
-    expect(requireEnvOrFlag(undefined, "__TEST_SIGN_VAR", "test-flag")).toBe("process-env-value");
+    vi.stubEnv("__TEST_SIGN_VAR", "env-value");
+    expect(requireEnvOrFlag(undefined, "__TEST_SIGN_VAR", "test-flag")).toBe("env-value");
   });
 
   test("prefers flag value over env var", () => {
-    const env = { __TEST_SIGN_VAR: "env-value" };
-    expect(requireEnvOrFlag("flag-value", "__TEST_SIGN_VAR", "test-flag", env)).toBe("flag-value");
+    vi.stubEnv("__TEST_SIGN_VAR", "env-value");
+    expect(requireEnvOrFlag("flag-value", "__TEST_SIGN_VAR", "test-flag")).toBe("flag-value");
   });
 
   test("throws when neither flag nor env var is provided", () => {
-    expect(() => requireEnvOrFlag(undefined, "__TEST_SIGN_VAR", "test-flag", {})).toThrow(
+    vi.stubEnv("__TEST_SIGN_VAR", undefined);
+    expect(() => requireEnvOrFlag(undefined, "__TEST_SIGN_VAR", "test-flag")).toThrow(
       "Missing test-flag: pass --test-flag or set __TEST_SIGN_VAR",
     );
   });
