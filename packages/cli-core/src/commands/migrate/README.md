@@ -492,7 +492,10 @@ rejected by an instance that requires an email, and on one that doesn't,
 Clerk won't link their social sign-in to the unverified address and creates a
 second user. The export counts these users and warns. If every provider the
 app uses verifies addresses, `--trust-oauth-emails` marks them verified, with
-the export time as the verification date. It is opt-in because Auth.js itself
+the export time as the verification date. Importing with
+`--reserve-unverified` also lets their social sign-in link, as Clerk links a
+provider-verified sign-in to a [reserved](#verified-vs-unverified-identifiers)
+email. It is opt-in because Auth.js itself
 won't link accounts by email unless the app sets
 `allowDangerousEmailAccountLinking`: a provider that never verified an address
 lets whoever holds it claim the account. Without an account table, the export
