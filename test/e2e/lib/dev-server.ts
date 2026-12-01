@@ -1,6 +1,7 @@
 import { createServer, Socket } from "node:net";
 import type { Subprocess } from "bun";
 import { log } from "./logger.ts";
+import { toolEnv } from "./tool-env.ts";
 
 /**
  * Match the assorted ways framework dev servers report a port-in-use error.
@@ -107,7 +108,7 @@ async function tryStart(opts: {
     cwd: projectDir,
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...process.env, NODE_ENV: "development" },
+    env: toolEnv({ NODE_ENV: "development" }),
   });
 
   // Drain stderr in the background so we can scan it for port-conflict signals
