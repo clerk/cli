@@ -17,10 +17,9 @@ import {
   useIntegrationTestHarness,
 } from "./lib/harness.ts";
 import { markTelemetryNoticeShown } from "../../startup/config.ts";
+import { pastNotice, readyToSend, TELEMETRY_URL } from "./lib/telemetry.ts";
 
 const h = useIntegrationTestHarness();
-
-const TELEMETRY_URL = "https://test-telemetry.clerk.com/v1/event";
 
 // Isolate from ambient env, which vitest restores after each test: a pre-set
 // CLERK_TELEMETRY_URL/CLERK_TELEMETRY_DISABLED/DO_NOT_TRACK in the shell can't
@@ -38,18 +37,6 @@ function telemetryEvents() {
 
 // The run that first shows the disclosure notice deliberately sends nothing,
 // so tests that expect an event pre-mark it as shown (`markTelemetryNoticeShown`).
-
-/** Telemetry on and past the notice; the endpoint is left for the test to mock. */
-async function pastNotice(): Promise<void> {
-  await markTelemetryNoticeShown();
-  vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
-}
-
-/** Telemetry on, past the notice, endpoint mocked: the shape every send test wants. */
-async function readyToSend(): Promise<void> {
-  await pastNotice();
-  http.mock({ "test-telemetry.clerk.com": {} });
-}
 
 /** The one event the run sent, failing the test when it sent any other number of bodies. */
 function onlyEvent(): Record<string, any> {

@@ -6,12 +6,11 @@
 
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { join } from "node:path";
-import { markTelemetryNoticeShown } from "../../startup/config.ts";
 import { clerk, http, mockPrompts, useIntegrationTestHarness } from "./lib/harness.ts";
+import { pastNotice, readyToSend, TELEMETRY_URL } from "./lib/telemetry.ts";
 
 const h = useIntegrationTestHarness();
 
-const TELEMETRY_URL = "https://test-telemetry.clerk.com/v1/event";
 const ISSUES_URL = "https://github.com/clerk/cli/issues";
 
 const COMPLETE = [
@@ -43,18 +42,6 @@ function events(): { event: string; payload: Record<string, any> }[] {
 
 function parseJsonError(stderr: string): { code: string; message: string; examples?: unknown[] } {
   return JSON.parse(stderr).error;
-}
-
-/** Telemetry on and past the notice; the endpoint is left for the test to mock. */
-async function pastNotice() {
-  await markTelemetryNoticeShown();
-  vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
-}
-
-/** Telemetry on, past the notice, endpoint mocked: the shape every send test wants. */
-async function readyToSend() {
-  await pastNotice();
-  http.mock({ "test-telemetry.clerk.com": {} });
 }
 
 /** `clerk feedback --help` on one line: the help is word-wrapped at 80 columns. */
