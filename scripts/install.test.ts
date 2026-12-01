@@ -1,9 +1,11 @@
-import { test, expect, describe } from "bun:test";
+import { join } from "node:path";
+import { describe, expect, test } from "vitest";
 
-const INSTALL_SCRIPT = "./install.sh";
+const INSTALL_SCRIPT = join(import.meta.dirname, "..", "install.sh");
 
 async function runInstall(...args: string[]) {
   const proc = Bun.spawn(["bash", INSTALL_SCRIPT, ...args], {
+    env: process.env,
     stdout: "pipe",
     stderr: "pipe",
   });
