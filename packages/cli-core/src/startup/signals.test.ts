@@ -150,8 +150,12 @@ describe("exitInterrupted", () => {
 });
 
 describe("runInterruptSequence", () => {
-  /** `finalizeAndSendTelemetry`'s shape, so `.mock.calls` stays typed. */
-  const flushSpy = () => vi.fn(async (_result: { outcome: string; exitCode: number }) => {});
+  /** Scripts the telemetry flush with a spy of `finalizeAndSendTelemetry`'s shape, so `.mock.calls` stays typed. */
+  function scriptFlush() {
+    const flush = vi.fn(async (_result: { outcome: string; exitCode: number }) => {});
+    vi.mocked(finalizeAndSendTelemetry).mockImplementation(flush);
+    return flush;
+  }
 
   function fakeTty(): () => void {
     const original = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
@@ -163,8 +167,7 @@ describe("runInterruptSequence", () => {
   }
 
   test("aborts in-flight work, restores the cursor, and flushes telemetry", async () => {
-    const flush = flushSpy();
-    vi.mocked(finalizeAndSendTelemetry).mockImplementation(flush);
+    const flush = scriptFlush();
     const restoreTty = fakeTty();
     const writes: string[] = [];
     const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string) => {
@@ -210,8 +213,7 @@ describe("runInterruptSequence", () => {
   });
 
   test("a hold that never settles is abandoned once the budget runs out", async () => {
-    const flush = flushSpy();
-    vi.mocked(finalizeAndSendTelemetry).mockImplementation(flush);
+    const flush = scriptFlush();
     void holdExitUntilSettled(new Promise(() => {}));
 
     await expect(runInterruptSequence(20)).rejects.toThrow("process.exit");
@@ -222,8 +224,7 @@ describe("runInterruptSequence", () => {
 
   test("a stalled hold gives the shell back within 250ms", async () => {
     expect(INTERRUPT_HOLD_MS).toBe(250);
-    const flush = flushSpy();
-    vi.mocked(finalizeAndSendTelemetry).mockImplementation(flush);
+    scriptFlush();
     void holdExitUntilSettled(new Promise(() => {}));
 
     const started = performance.now();
@@ -234,8 +235,7 @@ describe("runInterruptSequence", () => {
   });
 
   test("a hold with its own budget is waited on past the default cap", async () => {
-    const flush = flushSpy();
-    vi.mocked(finalizeAndSendTelemetry).mockImplementation(flush);
+    const flush = scriptFlush();
     const order: string[] = [];
     flush.mockImplementation(async () => {
       order.push("flush");
@@ -251,8 +251,7 @@ describe("runInterruptSequence", () => {
   });
 
   test("a hold that never settles is abandoned at its own budget", async () => {
-    const flush = flushSpy();
-    vi.mocked(finalizeAndSendTelemetry).mockImplementation(flush);
+    scriptFlush();
     void holdExitUntilSettled(new Promise(() => {}), 30);
 
     const started = performance.now();
@@ -263,8 +262,7 @@ describe("runInterruptSequence", () => {
   });
 
   test("a rejected hold still lets the interrupt report and exit", async () => {
-    const flush = flushSpy();
-    vi.mocked(finalizeAndSendTelemetry).mockImplementation(flush);
+    const flush = scriptFlush();
     holdExitUntilSettled(Promise.reject(new Error("interrupted"))).catch(() => {});
 
     await expect(runInterruptSequence()).rejects.toThrow("process.exit");
@@ -273,8 +271,7 @@ describe("runInterruptSequence", () => {
   });
 
   test("a second Ctrl-C exits immediately without re-flushing", async () => {
-    const flush = flushSpy();
-    vi.mocked(finalizeAndSendTelemetry).mockImplementation(flush);
+    const flush = scriptFlush();
 
     beginInterrupt(); // stand in for the first press having already landed
     await expect(runInterruptSequence()).rejects.toThrow("process.exit");

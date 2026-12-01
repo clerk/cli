@@ -211,6 +211,25 @@ describe("select", () => {
 });
 
 describe("search", () => {
+  /** The prompt state clack's autocomplete binds as `this` when it asks for options. */
+  interface AutocompletePrompt {
+    userInput: string;
+    filteredOptions: Array<Record<string, unknown>>;
+    selectedValues: unknown[];
+    focusedValue: unknown;
+    render: ReturnType<typeof vi.fn<() => void>>;
+  }
+
+  function autocompletePrompt(userInput: string): AutocompletePrompt {
+    return {
+      userInput,
+      filteredOptions: [],
+      selectedValues: [],
+      focusedValue: undefined,
+      render: vi.fn(),
+    };
+  }
+
   test("invokes source once, forwards options to clack, and returns the result", async () => {
     autocompleteResult = "a";
     let sourceCalls = 0;
@@ -276,26 +295,10 @@ describe("search", () => {
       ],
     });
 
-    const options = lastAutocompleteCall?.config.options as (this: {
-      userInput: string;
-      filteredOptions: Array<Record<string, unknown>>;
-      selectedValues: unknown[];
-      focusedValue: unknown;
-      render: () => void;
-    }) => Array<Record<string, unknown>>;
-    const prompt: {
-      userInput: string;
-      filteredOptions: Array<Record<string, unknown>>;
-      selectedValues: unknown[];
-      focusedValue: unknown;
-      render: ReturnType<typeof vi.fn<() => void>>;
-    } = {
-      userInput: "remote",
-      filteredOptions: [],
-      selectedValues: [],
-      focusedValue: undefined,
-      render: vi.fn(),
-    };
+    const options = lastAutocompleteCall?.config.options as (
+      this: AutocompletePrompt,
+    ) => Array<Record<string, unknown>>;
+    const prompt = autocompletePrompt("remote");
     const loading = options.call(prompt);
     expect(loading[0]).toMatchObject({ label: "Loading results...", disabled: true });
 
@@ -331,26 +334,10 @@ describe("search", () => {
       },
     });
 
-    const options = lastAutocompleteCall?.config.options as (this: {
-      userInput: string;
-      filteredOptions: Array<Record<string, unknown>>;
-      selectedValues: unknown[];
-      focusedValue: unknown;
-      render: () => void;
-    }) => Array<Record<string, unknown>>;
-    const prompt: {
-      userInput: string;
-      filteredOptions: Array<Record<string, unknown>>;
-      selectedValues: unknown[];
-      focusedValue: unknown;
-      render: ReturnType<typeof vi.fn<() => void>>;
-    } = {
-      userInput: "remote",
-      filteredOptions: [],
-      selectedValues: [],
-      focusedValue: undefined,
-      render: vi.fn(),
-    };
+    const options = lastAutocompleteCall?.config.options as (
+      this: AutocompletePrompt,
+    ) => Array<Record<string, unknown>>;
+    const prompt = autocompletePrompt("remote");
 
     options.call(prompt);
     await new Promise((resolve) => queueMicrotask(resolve));

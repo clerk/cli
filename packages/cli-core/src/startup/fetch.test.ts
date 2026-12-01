@@ -53,8 +53,7 @@ describe("AIAgent and migrate segments honor the telemetry opt-out", () => {
   async function sentUserAgent(tag = "bapi"): Promise<string> {
     const sent = stubFetch();
     await loggedFetch("https://example.test/x", { tag });
-    const init = sent();
-    return init.headers.get("User-Agent")!;
+    return sent().headers.get("User-Agent")!;
   }
 
   beforeEach(async () => {
@@ -149,8 +148,7 @@ describe("loggedFetch interrupt signal", () => {
   async function signalPassedTo(options: Parameters<typeof loggedFetch>[1]): Promise<AbortSignal> {
     const sent = stubFetch();
     await loggedFetch("https://example.test/x", options);
-    const init = sent();
-    return init.signal as AbortSignal;
+    return sent().signal as AbortSignal;
   }
 
   test("requests carry the interrupt signal itself, not just some signal", async () => {

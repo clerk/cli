@@ -85,7 +85,6 @@ describe("config", () => {
 
   test("writeConfig leaves no temporary file behind", async () => {
     await writeConfig({ profiles: {} });
-    const { readdir } = await import("node:fs/promises");
     expect(await readdir(tempDir)).toEqual(["config.json"]);
   });
 
