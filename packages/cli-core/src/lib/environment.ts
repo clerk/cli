@@ -19,8 +19,8 @@ import {
 
 /**
  * The `ConfigProvider` for Effect `Config` reads on the CLI path: the process
- * environment, or `env` when given. A variable set to `""` is kept rather
- * than read as unset, the way `process.env` reports it.
+ * environment, or `env` when given. A variable set to `""` reaches the provider
+ * as set; {@link optionalEnv} is what reads a blank one as unset.
  */
 export const envConfigProvider = (env?: Record<string, string>): Layer.Layer<never> =>
   ConfigProvider.layer(
@@ -28,13 +28,15 @@ export const envConfigProvider = (env?: Record<string, string>): Layer.Layer<nev
   );
 
 /**
- * An environment variable, `None` only when it is unset.
+ * An environment variable, `None` when it is unset or blank. A set value is
+ * returned as it is, untrimmed.
  */
 export const optionalEnv = (name: string): Effect.Effect<Option.Option<string>> =>
   // A plain string can only be missing, which `option` already absorbs.
-  Config.option(Config.String(name)).pipe(Effect.orDie);
-
-const isNonEmpty = (value: string) => value !== "";
+  Config.option(Config.String(name)).pipe(
+    Effect.map(Option.filter((value) => value.trim() !== "")),
+    Effect.orDie,
+  );
 
 /**
  * The OAuth client the CLI signs in as, and its instance's endpoints.
@@ -81,14 +83,14 @@ const makeFor = (envName: string) =>
       plapiBaseUrl: Option.getOrElse(plapiBaseUrl, () => profile.platformApiUrl),
       bapiBaseUrl: Option.getOrElse(bapiBaseUrl, () => profile.backendApiUrl),
       /**
-       * `CLERK_PLATFORM_API_KEY`, `None` when unset or empty. Its format is
+       * `CLERK_PLATFORM_API_KEY`, `None` when unset or blank. Its format is
        * checked where it's used, so a bad key fails only PLAPI requests.
        */
-      platformApiKey: Option.filter(platformApiKey, isNonEmpty),
+      platformApiKey,
       /**
-       * `CLERK_CONFIG_DIR`, `None` when unset or empty.
+       * `CLERK_CONFIG_DIR`, `None` when unset or blank.
        */
-      configDir: Option.filter(configDir, isNonEmpty),
+      configDir,
       oauth,
       /**
        * The dashboard host: `CLERK_DASHBOARD_URL`, else the profile's, else

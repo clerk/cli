@@ -367,8 +367,8 @@ export class Prompts extends Context.Service<
         const editorCommand = Effect.gen(function* () {
           const [visual, editorEnv] = [yield* optionalEnv("VISUAL"), yield* optionalEnv("EDITOR")];
           return splitEditorCommand(
-            Option.getOrUndefined(Option.filter(visual, Boolean)) ??
-              Option.getOrUndefined(Option.filter(editorEnv, Boolean)) ??
+            Option.getOrUndefined(visual) ??
+              Option.getOrUndefined(editorEnv) ??
               (process.platform === "win32" ? "notepad" : "vim"),
           );
         });

@@ -97,8 +97,9 @@ describe("Environment", () => {
       "CLERK_OAUTH_CLIENT_ID",
       (environment: ReturnType<typeof resolve>) => environment.oauth.clientId,
     ],
-  ])("an empty %s is kept rather than falling back to the profile", (variable, read) => {
-    expect(read(resolve({ [variable]: "" }))).toBe("");
+  ])("a blank %s falls back to the profile", (variable, read) => {
+    expect(read(resolve({ [variable]: "" }))).toBe(read(resolve({})));
+    expect(read(resolve({ [variable]: "  " }))).toBe(read(resolve({})));
   });
 
   test("CLERK_MCP_URL overrides the MCP server URL, trimmed", () => {
