@@ -30,7 +30,8 @@ function rejectNested(key: string): never {
 }
 
 /**
- * Convert a single JSON entry into argv-style flag tokens.
+ * Convert a single JSON entry into argv-style flag tokens. A value stays
+ * attached to its flag (`--file=--help`), so data is never read as a flag.
  *
  * Returns an empty array for entries that should be absent from argv
  * (boolean `false`, `null`, `undefined`, empty arrays).
@@ -40,10 +41,10 @@ function entryToFlags(key: string, value: unknown): string[] {
 
   if (value === true) return [flag];
   if (value === false || value === null || value === undefined) return [];
-  if (Array.isArray(value)) return value.flatMap((item) => [flag, String(item)]);
+  if (Array.isArray(value)) return value.map((item) => `${flag}=${String(item)}`);
   if (typeof value === "object") rejectNested(key);
 
-  return [flag, String(value)];
+  return [`${flag}=${String(value)}`];
 }
 
 function expandJsonToFlags(json: JsonObject): string[] {

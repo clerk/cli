@@ -67,7 +67,7 @@ describe("expandInputJson", () => {
   test("expands string values to flags", async () => {
     const argv = ["clerk", "init", "--input-json", '{"framework":"next"}'];
     const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "init", "--framework", "next"]);
+    expect(result).toEqual(["clerk", "init", "--framework=next"]);
   });
 
   test("expands boolean true to flag", async () => {
@@ -97,13 +97,13 @@ describe("expandInputJson", () => {
   test("expands array values to repeated flags", async () => {
     const argv = ["clerk", "config", "pull", "--input-json", '{"keys":["a","b"]}'];
     const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "config", "pull", "--keys", "a", "--keys", "b"]);
+    expect(result).toEqual(["clerk", "config", "pull", "--keys=a", "--keys=b"]);
   });
 
   test("expands numeric values as strings", async () => {
     const argv = ["clerk", "test", "--input-json", '{"timeout":30}'];
     const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "test", "--timeout", "30"]);
+    expect(result).toEqual(["clerk", "test", "--timeout=30"]);
   });
 
   test("skips null and undefined values", async () => {
@@ -121,8 +121,7 @@ describe("expandInputJson", () => {
   test("expands multiple keys", async () => {
     const argv = ["clerk", "init", "--input-json", '{"framework":"next","yes":true}'];
     const result = await expandInputJson(argv);
-    expect(result).toContain("--framework");
-    expect(result).toContain("next");
+    expect(result).toContain("--framework=next");
     expect(result).toContain("--yes");
   });
 
@@ -130,13 +129,13 @@ describe("expandInputJson", () => {
     const argv = ["clerk", "init", "--input-json", '{"framework":"react"}', "--yes"];
     const result = await expandInputJson(argv);
     // Expanded flags come first, explicit --yes comes after
-    expect(result).toEqual(["clerk", "init", "--framework", "react", "--yes"]);
+    expect(result).toEqual(["clerk", "init", "--framework=react", "--yes"]);
   });
 
   test("preserves explicit CLI flags before --input-json", async () => {
     const argv = ["clerk", "init", "--yes", "--input-json", '{"framework":"next"}'];
     const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "init", "--yes", "--framework", "next"]);
+    expect(result).toEqual(["clerk", "init", "--yes", "--framework=next"]);
   });
 
   test("errors on missing value after --input-json", async () => {
@@ -177,19 +176,19 @@ describe("expandInputJson", () => {
   test("expands empty string value", async () => {
     const argv = ["clerk", "init", "--input-json", '{"framework":""}'];
     const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "init", "--framework", ""]);
+    expect(result).toEqual(["clerk", "init", "--framework="]);
   });
 
   test("expands zero numeric value", async () => {
     const argv = ["clerk", "test", "--input-json", '{"count":0}'];
     const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "test", "--count", "0"]);
+    expect(result).toEqual(["clerk", "test", "--count=0"]);
   });
 
   test("expands negative numeric value", async () => {
     const argv = ["clerk", "test", "--input-json", '{"offset":-10}'];
     const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "test", "--offset", "-10"]);
+    expect(result).toEqual(["clerk", "test", "--offset=-10"]);
   });
 
   test("skips empty arrays", async () => {
@@ -201,20 +200,29 @@ describe("expandInputJson", () => {
   test("stringifies mixed-type array items", async () => {
     const argv = ["clerk", "test", "--input-json", '{"tags":["a",1,true]}'];
     const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "test", "--tags", "a", "--tags", "1", "--tags", "true"]);
+    expect(result).toEqual(["clerk", "test", "--tags=a", "--tags=1", "--tags=true"]);
   });
 
   test("expands snake_case keys to kebab-case flags", async () => {
     const argv = ["clerk", "api", "--input-json", '{"secret_key":"sk_123"}'];
     const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "api", "--secret-key", "sk_123"]);
+    expect(result).toEqual(["clerk", "api", "--secret-key=sk_123"]);
   });
 
   test("preserves positional args alongside JSON expansion", async () => {
     const argv = ["clerk", "api", "/users", "--input-json", '{"method":"POST"}'];
     const result = await expandInputJson(argv);
-    expect(result).toEqual(["clerk", "api", "/users", "--method", "POST"]);
+    expect(result).toEqual(["clerk", "api", "/users", "--method=POST"]);
   });
+
+  test.each(["-h", "--help", "-v", "--mode"])(
+    "keeps a value of %s attached to its flag",
+    async (value) => {
+      const json = JSON.stringify({ file: value, keys: [value] });
+      const result = await expandInputJson(["clerk", "env", "pull", "--input-json", json]);
+      expect(result).toEqual(["clerk", "env", "pull", `--file=${value}`, `--keys=${value}`]);
+    },
+  );
 
   test("does not mutate the original argv reference when called standalone", async () => {
     const original = ["clerk", "init", "--input-json", '{"yes":true}'];
@@ -238,8 +246,7 @@ describe("expandInputJson", () => {
 
       const argv = ["clerk", "init", "--input-json", `@${filePath}`];
       const result = await expandInputJson(argv);
-      expect(result).toContain("--framework");
-      expect(result).toContain("next");
+      expect(result).toContain("--framework=next");
       expect(result).toContain("--yes");
     });
 
@@ -320,8 +327,7 @@ describe("expandInputJson", () => {
         ["clerk", "init", "--input-json", "-"],
         '{"framework":"next","yes":true}',
       );
-      expect(result.result).toContain("--framework");
-      expect(result.result).toContain("next");
+      expect(result.result).toContain("--framework=next");
       expect(result.result).toContain("--yes");
     });
 
