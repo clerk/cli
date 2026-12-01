@@ -33,7 +33,7 @@ describe("searchUsers", () => {
     [{ query: "ali" }, "query=ali&limit=6"],
     [{ query: "" }, "limit=6"],
     [{ email: "a@b.co" }, "email_address=a%40b.co&limit=6"],
-  ])("filters %p as %s", ([filter, search]) =>
+  ])("filters %j as %s", ([filter, search]) =>
     Effect.gen(function* () {
       yield* captureLog;
       const platform = setup(() => jsonResponse(users(1)));

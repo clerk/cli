@@ -43,7 +43,7 @@ describe("readRetryAfter", () => {
     ["0", undefined],
     ["-1", undefined],
     ["soon", undefined],
-  ])("Retry-After: %s -> %p", (header, expected) => {
+  ])("Retry-After: %s -> %j", (header, expected) => {
     expect(readRetryAfter(rateLimited({ "retry-after": header }))).toBe(
       expected as number | undefined,
     );

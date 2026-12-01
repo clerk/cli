@@ -547,7 +547,7 @@ describe("toFailure", () => {
   test.each([
     [false, ERROR_CODE.DOCTOR_FAILED],
     [true, ERROR_CODE.DOCTOR_CHECK_CRASHED],
-  ])("DoctorFailedError (crashed: %p) is a failure with code %s", (crashed, code) => {
+  ])("DoctorFailedError (crashed: %j) is a failure with code %s", (crashed, code) => {
     const error = toFailure(new DoctorFailedError({ message: "Doctor found issues", crashed }));
 
     expect(error).toMatchObject({ kind: "cli" });

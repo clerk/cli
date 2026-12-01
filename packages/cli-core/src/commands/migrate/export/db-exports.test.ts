@@ -167,7 +167,7 @@ describe("looksLikeConnectionString", () => {
     ["   ", false],
     ["just some words", false],
     ["postgres://", false],
-  ])("%p -> %p", (input, expected) => {
+  ])("%j -> %j", (input, expected) => {
     expect(looksLikeConnectionString(input)).toBe(expected);
   });
 });
@@ -1033,7 +1033,7 @@ describe("a date that holds no real date", () => {
   // SQLite TEXT can hold these. The import reads them as unverified, so the
   // export neither writes them nor counts them as verified.
   it.each([["0"], ["not-a-date"], ["1970-01-01T00:00:00.000Z"]])(
-    "treats an Auth.js %p as unverified",
+    "treats an Auth.js %j as unverified",
     (value) => {
       const { users, coverage } = buildAuthJsExport([
         { id: "aj1", email: "a@x.dev", email_verified: value },

@@ -449,7 +449,7 @@ describe("describeDbError", () => {
   it.each([
     ['password authentication failed for user "postgres"'],
     ["Access denied for user 'root'@'localhost' (using password: YES)"],
-  ])("recognizes the rejected credentials in %p", (message) => {
+  ])("recognizes the rejected credentials in %j", (message) => {
     expect(describeDbError(new Error(message))).toMatch(/rejected those credentials/);
   });
 
@@ -459,7 +459,7 @@ describe("describeDbError", () => {
     ["permission denied for table users"],
     ["Table 'app.users' doesn't exist"],
     ["Unknown table 'users'"],
-  ])("recognizes the missing table in %p", (message) => {
+  ])("recognizes the missing table in %j", (message) => {
     expect(describeDbError(new Error(message))).toMatch(/table was not found|cannot read it/);
   });
 

@@ -37,7 +37,7 @@ describe("Mode.layerFrom", () => {
   it.effect.each([
     [true, "human"],
     [false, "agent"],
-  ] as const)("TTY=%p resolves to %s", ([isTTY, expected]) =>
+  ] as const)("TTY=%j resolves to %s", ([isTTY, expected]) =>
     Effect.gen(function* () {
       expect(yield* resolve({ forced: undefined, env: {}, isTTY })).toBe(expected);
     }),

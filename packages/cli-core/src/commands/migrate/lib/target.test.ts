@@ -133,7 +133,7 @@ describe("fetchInstanceIdentity", () => {
     [undefined, {}],
     ["100", {}],
     [-1, {}],
-  ] as const)("reads max_allowed_users %p", ([maxAllowedUsers, expected]) =>
+  ] as const)("reads max_allowed_users %j", ([maxAllowedUsers, expected]) =>
     Effect.gen(function* () {
       yield* captureLog;
       const { exit } = yield* identityOf("sk_test_x", () =>

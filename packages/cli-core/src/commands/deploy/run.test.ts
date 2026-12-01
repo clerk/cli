@@ -1592,7 +1592,7 @@ describe("agent mode", () => {
 
   // A resume still compares, ignoring only case and a trailing dot.
   it.effect.each(["example.com.", "Example.COM."])(
-    "--domain resumes an existing instance whose domain Clerk spells %p",
+    "--domain resumes an existing instance whose domain Clerk spells %j",
     (spelling) =>
       Effect.gen(function* () {
         const captured = yield* output;
@@ -1716,7 +1716,7 @@ describe("agent mode", () => {
   );
 
   it.effect.each(["https://example.com", "my-app.vercel.app", "", ...HOSTING_DOMAINS])(
-    "rejects --domain %p before reading anything",
+    "rejects --domain %j before reading anything",
     (domain) =>
       Effect.gen(function* () {
         yield* output;
@@ -1890,7 +1890,7 @@ describe("a fresh deploy", () => {
     }),
   );
 
-  it.effect.each(HOSTING_DOMAINS)("the domain prompt refuses %p", (domain) =>
+  it.effect.each(HOSTING_DOMAINS)("the domain prompt refuses %j", (domain) =>
     Effect.gen(function* () {
       yield* output;
       const { asked } = yield* runDeploy(deployServer(), DNS_HANDOFF);

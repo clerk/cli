@@ -18,7 +18,7 @@ describe("userSchema identifiers", () => {
   ] as const;
 
   test.each([...IDENTIFIER_CASES])(
-    "accepts a user identified by %s: %p -> %o",
+    "accepts a user identified by %s: %j -> %o",
     (_label, fields, ok) => {
       expect(userSchema.safeParse({ userId: "user_1", ...fields }).success).toBe(ok);
     },

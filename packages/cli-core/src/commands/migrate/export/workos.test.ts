@@ -337,7 +337,7 @@ describe("fetchAllWorkOsUsers", () => {
   it.effect.each<["human" | "agent", boolean]>([
     ["agent", true],
     ["human", false],
-  ])("in %s mode, prints a progress line every ten pages: %p", ([mode, prints]) =>
+  ])("in %s mode, prints a progress line every ten pages: %j", ([mode, prints]) =>
     Effect.gen(function* () {
       const captured = yield* captureLog;
       const { drive } = setup({

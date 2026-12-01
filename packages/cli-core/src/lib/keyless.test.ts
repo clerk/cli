@@ -90,7 +90,7 @@ describe("Keyless", () => {
     );
 
     it.effect.each([".clerk/", "/.clerk/", ".clerk", "/.clerk", ".clerk/*", ".clerk/**"])(
-      "does not duplicate an equivalent %p entry already listed",
+      "does not duplicate an equivalent %j entry already listed",
       (existing) =>
         Effect.gen(function* () {
           const before = `node_modules\n${existing}\n`;

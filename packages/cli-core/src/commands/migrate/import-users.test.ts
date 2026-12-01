@@ -147,7 +147,7 @@ describe("buildCreateUserBody", () => {
   it.each([
     [true, true],
     [false, false],
-  ])("skipPasswordRequirement=%p on a passwordless user -> flag present: %p", (skip, present) => {
+  ])("skipPasswordRequirement=%j on a passwordless user -> flag present: %j", (skip, present) => {
     const body = buildCreateUserBody(user(), splitIdentifiers(user()), skip);
     expect("skip_password_requirement" in body).toBe(present);
   });

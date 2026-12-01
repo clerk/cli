@@ -292,7 +292,7 @@ describe("rejects", () => {
     ],
     [false, {}],
   ] as const)(
-    "with reserveUnverified %p, unverified emails that clash are duplicates",
+    "with reserveUnverified %j, unverified emails that clash are duplicates",
     ([reserveUnverified, expected]) =>
       Effect.gen(function* () {
         const existing = [{ id: "user_1", email_addresses: [{ email_address: "taken@x.dev" }] }];
@@ -973,7 +973,7 @@ describe("rejects", () => {
       ["not-an-email", "no @"],
       ["a b@x.dev", "a space"],
       ["ada@corp.internal", "a private TLD"],
-    ] as const)("drops %p (%s) and keeps the user on its other email", ([bad]) =>
+    ] as const)("drops %j (%s) and keeps the user on its other email", ([bad]) =>
       Effect.gen(function* () {
         const checks = yield* checkImport(
           input({ users: [user("a", { email: "a@x.dev", emailAddresses: [bad] })] }),
@@ -1031,7 +1031,7 @@ describe("rejects", () => {
       ["   "],
       ["\u200b"],
       ["é".repeat(129)],
-    ] as const)("%p is dropped, and the user still imports", ([firstName]) =>
+    ] as const)("%j is dropped, and the user still imports", ([firstName]) =>
       Effect.gen(function* () {
         const checks = yield* checkImport(
           input({ users: [user("a", { firstName, lastName: "L" })] }),
@@ -1055,7 +1055,7 @@ describe("rejects", () => {
       ["ada@x.dev/x"],
       // 256 bytes exactly.
       ["é".repeat(128)],
-    ] as const)("%p is kept", ([firstName]) =>
+    ] as const)("%j is kept", ([firstName]) =>
       Effect.gen(function* () {
         const checks = yield* checkImport(input({ users: [user("a", { firstName })] }));
         expect(checks.importable).toEqual([user("a", { firstName })]);
@@ -1080,7 +1080,7 @@ describe("rejects", () => {
     it.effect.each([
       ["ada_l-1", {}],
       ["ada.l", { allow_extended_special_characters: true }],
-    ] as const)("%p is accepted", ([username, rules]) =>
+    ] as const)("%j is accepted", ([username, rules]) =>
       Effect.gen(function* () {
         expect(yield* reasonFor(username, rules)).toBeUndefined();
       }),
@@ -1096,7 +1096,7 @@ describe("rejects", () => {
       ["ada", "4–64 characters"],
       ["12345", "no letters"],
       ["ada@x", "characters Clerk does not allow"],
-    ] as const)("%p is rejected: %s", ([username, reason]) =>
+    ] as const)("%j is rejected: %s", ([username, reason]) =>
       Effect.gen(function* () {
         expect(yield* reasonFor(username)).toContain(reason);
       }),
@@ -1647,7 +1647,7 @@ describe("fixes", () => {
       "allow_extended_special_characters",
       "Allow extended special characters in usernames",
     ],
-  ] as const)("offer the username option %p needs", ([username, rule, label]) =>
+  ] as const)("offer the username option %j needs", ([username, rule, label]) =>
     Effect.gen(function* () {
       const checks = yield* checkImport(
         input({
@@ -1723,7 +1723,7 @@ describe("passwordIsOnlySignIn", () => {
       false,
     ],
     ["email links without passwords", { email_address: ["email_link"] }, {}, false],
-  ])("%s -> %p", (_label, factors, social, expected) => {
+  ])("%s -> %j", (_label, factors, social, expected) => {
     expect(passwordIsOnlySignIn(withFactors(factors, social))).toBe(expected);
   });
 });

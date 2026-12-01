@@ -8,7 +8,7 @@ describe("formatRemaining", () => {
     [900_000, "~15m"],
     [500_000, "~8m 20s"],
     [7_500_000, "~2h 5m"],
-  ])("%p ms -> %o", (ms, expected) => {
+  ])("%j ms -> %o", (ms, expected) => {
     expect(formatRemaining(ms)).toBe(expected);
   });
 });
