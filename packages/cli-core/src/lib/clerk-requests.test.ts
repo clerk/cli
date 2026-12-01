@@ -69,12 +69,12 @@ function expectShape(
     (sent) => sent.method === sends.method && new URL(sent.url).pathname === `/v1${sends.path}`,
   );
   expect(matches, requests.map((sent) => `${sent.method} ${sent.url}`).join("\n")).toHaveLength(1);
-  const [request] = matches;
-  const url = new URL(request!.url);
+  const request = matches[0]!;
+  const url = new URL(request.url);
   expect(url.origin).toBe(base);
   expect(set([...url.searchParams])).toEqual(set(sends.query ?? []));
   // Every header, so one the client adds or drops fails here.
-  expect(request!.headers).toEqual({
+  expect(request.headers).toEqual({
     authorization: `Bearer ${token}`,
     accept: "application/json",
     "user-agent": expect.stringMatching(/^Clerk-CLI/),
@@ -83,13 +83,25 @@ function expectShape(
       : { "content-type": "application/json", "content-length": expect.any(String) }),
     ...sends.headers,
   });
-  expect(request!.body === "" ? undefined : JSON.parse(request!.body)).toEqual(sends.body);
-  expect(request!.body).toBe(
+  expect(request.body === "" ? undefined : JSON.parse(request.body)).toEqual(sends.body);
+  expect(request.body).toBe(
     sends.body === undefined ? "" : JSON.stringify(sends.reordered ?? sends.body),
   );
   // `fetch` follows redirects, its default.
-  expect(request!.redirect ?? "follow").toBe("follow");
+  expect(request.redirect ?? "follow").toBe("follow");
 }
+
+/** Runs a table row against a fake Clerk and checks what it sent to `base` with `token`. */
+const sendsRow =
+  (base: string, token: string) =>
+  ({ call, sends, answer }: Row) =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const platform = fakeClerk(answer ?? scenarios.ok({}));
+      // Only what was sent matters here, not what the answer decodes to.
+      yield* drive(call, platform.layer, { mode: "agent" });
+      expectShape(platform.requests, base, token, sends);
+    });
 
 const plapi = <A, E, R>(use: (api: Plapi["Service"]) => Effect.Effect<A, E, R>) =>
   Effect.flatMap(Plapi, use);
@@ -463,15 +475,7 @@ const backendRows: ReadonlyArray<Row> = [
 ];
 
 describe("Platform API requests", () => {
-  it.effect.each(platformRows)("$name", ({ call, sends, answer }) =>
-    Effect.gen(function* () {
-      yield* captureLog;
-      const platform = fakeClerk(answer ?? scenarios.ok({}));
-      // Only what was sent matters here, not what the answer decodes to.
-      yield* drive(call, platform.layer, { mode: "agent" });
-      expectShape(platform.requests, PLAPI_URL, PLATFORM_KEY, sends);
-    }),
-  );
+  it.effect.each(platformRows)("$name", sendsRow(PLAPI_URL, PLATFORM_KEY));
 });
 
 describe("a Platform API URL with a path", () => {
@@ -495,14 +499,7 @@ describe("a Platform API URL with a path", () => {
 });
 
 describe("Backend API requests", () => {
-  it.effect.each(backendRows)("$name", ({ call, sends, answer }) =>
-    Effect.gen(function* () {
-      yield* captureLog;
-      const platform = fakeClerk(answer ?? scenarios.ok({}));
-      yield* drive(call, platform.layer, { mode: "agent" });
-      expectShape(platform.requests, BAPI_URL, SECRET_KEY, sends);
-    }),
-  );
+  it.effect.each(backendRows)("$name", sendsRow(BAPI_URL, SECRET_KEY));
 });
 
 describe("Backend API requests from migrate runs", () => {
