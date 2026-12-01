@@ -90,7 +90,7 @@ log there instead. `void` will not do it for you.
 Never register an `async` function as an event listener. `process.on` and
 friends discard the return value, so a rejection lands as an unhandled rejection
 with no context. Wrap it in a synchronous listener that catches — see
-[interrupts.md](./interrupts.md) for the `CLI_SIGINT_HANDLER` shape.
+[interrupts.md](./interrupts.md) for the `CLI_SIGNAL_HANDLER` shape.
 
 ## Where the rules are off, and why
 

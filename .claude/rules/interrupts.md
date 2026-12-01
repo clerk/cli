@@ -37,6 +37,16 @@ Two things are deliberately _not_ human waits, and both have cost a bug:
   successful command has a roughly two-second window where Ctrl-C halts a
   wrapping script even though the command itself finished.
 
+## SIGTERM and SIGHUP
+
+Both run the Ctrl-C sequence, so finalizers run and spawned children are killed,
+and the CLI dies from the signal it got (143, 129). The wait/work split does not
+apply: they are never the user cancelling a prompt. A second Ctrl-C quits at
+once, but a repeated SIGTERM or SIGHUP is ignored, since a closing terminal or a
+supervisor can deliver several together. Register with
+`registerSignalHandlers`, never one signal at a time: children are spawned in
+their own process group, so a signal nobody handles leaves them running.
+
 ## Reach: clack owns Ctrl-C while it is on screen
 
 `@clack/core` puts stdin in raw mode for both prompts and spinners, so Ctrl-C
@@ -186,11 +196,11 @@ discards a listener's return value, so a rejection anywhere in the sequence
 becomes an unhandled rejection _during shutdown_, where the user gets a stack
 trace instead of their shell back.
 
-`CLI_SIGINT_HANDLER` is the registration-safe wrapper and the identity that
+`CLI_SIGNAL_HANDLER` is the registration-safe wrapper and the identity that
 gets registered:
 
 ```ts
-process.on("SIGINT", CLI_SIGINT_HANDLER);
+registerSignalHandlers(); // process.on(signal, CLI_SIGNAL_HANDLER) for each
 ```
 
 It returns `void` and routes a failed sequence to `exitInterrupted` anyway — a

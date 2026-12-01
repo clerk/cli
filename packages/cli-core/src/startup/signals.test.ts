@@ -3,7 +3,7 @@ import { EXIT_CODE } from "./errors.ts";
 import {
   _resetInterruptState,
   beginInterrupt,
-  CLI_SIGINT_HANDLER,
+  CLI_SIGNAL_HANDLER,
   exitInterrupted,
   holdExitUntilSettled,
   INTERRUPT_HOLD_MS,
@@ -282,7 +282,25 @@ describe("runInterruptSequence", () => {
   });
 });
 
-describe("CLI_SIGINT_HANDLER", () => {
+describe.each(["SIGTERM", "SIGHUP"] as ("SIGTERM" | "SIGHUP")[])("%s", (signal) => {
+  const code = signal === "SIGTERM" ? EXIT_CODE.SIGTERM : EXIT_CODE.SIGHUP;
+
+  test("settles on its own code, even during a human wait", async () => {
+    await whileAwaitingUser(Promise.resolve().then(() => beginInterrupt(signal)));
+
+    expect(interruptedExitCode()).toBe(code);
+  });
+
+  test("a repeat leaves the first one's cleanup to finish", async () => {
+    beginInterrupt(signal);
+
+    await runInterruptSequence(INTERRUPT_HOLD_MS, signal);
+
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("CLI_SIGNAL_HANDLER", () => {
   /**
    * The shared stub throws to make `exitInterrupted` observable, but this
    * handler's whole job is to survive a failing sequence — a throwing exit
@@ -306,7 +324,7 @@ describe("CLI_SIGINT_HANDLER", () => {
     const exited = stubExitQuietly();
     mock.module("./telemetry.ts", () => ({ finalizeAndSendTelemetry: mock(async () => {}) }));
 
-    expect(CLI_SIGINT_HANDLER()).toBeUndefined();
+    expect(CLI_SIGNAL_HANDLER()).toBeUndefined();
 
     expect(await exited).toBe(EXIT_CODE.SIGINT);
   });
@@ -317,7 +335,7 @@ describe("CLI_SIGINT_HANDLER", () => {
       finalizeAndSendTelemetry: mock(() => Promise.reject(new Error("flush exploded"))),
     }));
 
-    CLI_SIGINT_HANDLER();
+    CLI_SIGNAL_HANDLER();
 
     expect(await exited).toBe(EXIT_CODE.SIGINT);
   });
@@ -343,7 +361,7 @@ describe("CLI_SIGINT_HANDLER", () => {
 
     try {
       delete process.env[NO_RERAISE];
-      CLI_SIGINT_HANDLER();
+      CLI_SIGNAL_HANDLER();
 
       expect(await exited).toBe(EXIT_CODE.SIGINT);
       expect(killSpy).toHaveBeenCalled(); // the re-raise was attempted, not skipped

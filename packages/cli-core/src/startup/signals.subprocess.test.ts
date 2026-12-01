@@ -9,15 +9,19 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const SIGNALS_MODULE = `${import.meta.dir}/signals.ts`;
+const RUNTIME_MODULE = `${import.meta.dir}/../lib/runtime.ts`;
 
 type Outcome = { exitCode: number | null; signalCode: string | null };
 
 async function runInterrupted(mode: "work" | "wait"): Promise<Outcome> {
   const source = `
-    const { CLI_SIGINT_HANDLER, whileAwaitingUser } = await import(${JSON.stringify(SIGNALS_MODULE)});
-    process.on("SIGINT", CLI_SIGINT_HANDLER);
+    const { CLI_SIGNAL_HANDLER, whileAwaitingUser } = await import(${JSON.stringify(SIGNALS_MODULE)});
+    process.on("SIGINT", CLI_SIGNAL_HANDLER);
     if (${JSON.stringify(mode)} === "wait") {
       // Deliberately not awaited: opening the wait is what the handler reads.
       whileAwaitingUser(new Promise((resolve) => setTimeout(resolve, 30_000)));
@@ -40,6 +44,85 @@ async function runInterrupted(mode: "work" | "wait"): Promise<Outcome> {
   const exitCode = await proc.exited;
   return { exitCode, signalCode: proc.signalCode };
 }
+
+/**
+ * Run a command program that spawns a long-lived child, as a package install or
+ * `$EDITOR` is spawned, under the signal handlers `cli.ts` registers; then
+ * signal the CLI and report how it died and whether the child outlived it.
+ */
+async function signalWithChild(signal: "SIGTERM" | "SIGHUP" | "SIGINT") {
+  const dir = mkdtempSync(join(tmpdir(), "clerk-signals-"));
+  const pidFile = join(dir, "child.pid");
+  const source = `
+    const { registerSignalHandlers } = await import(${JSON.stringify(SIGNALS_MODULE)});
+    const { runCliEffect } = await import(${JSON.stringify(RUNTIME_MODULE)});
+    const { Effect } = await import("effect");
+    const { ChildProcess, ChildProcessSpawner } = await import("effect/process");
+    const BunServices = await import("@effect/platform-bun/BunServices");
+    registerSignalHandlers();
+    const program = Effect.scoped(Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const child = yield* spawner.spawn(ChildProcess.make("sh", ["-c", ${JSON.stringify(
+        `echo $$ > '${pidFile}'; exec sleep 30`,
+      )}]));
+      yield* child.exitCode;
+    }));
+    setTimeout(() => process.exit(99), 10_000); // guard against a hang
+    await runCliEffect(program, BunServices.layer).catch(() => {});
+  `;
+  const { CLERK_CLI_NO_SIGNAL_RERAISE: _suppressed, ...cleanEnv } = process.env;
+  const proc = Bun.spawn(["bun", "-e", source], {
+    cwd: import.meta.dir,
+    stdout: "ignore",
+    stderr: "ignore",
+    env: { ...cleanEnv, CLERK_TELEMETRY_DISABLED: "1" },
+  });
+  let childPid = 0;
+  try {
+    childPid = await until(() => Number(readIfPresent(pidFile).trim()) || undefined);
+    proc.kill(signal);
+    const exitCode = await proc.exited;
+    const childDied = await until(() => !isAlive(childPid) || undefined).catch(() => false);
+    return { exitCode, signalCode: proc.signalCode, childDied };
+  } finally {
+    proc.kill("SIGKILL");
+    if (childPid && isAlive(childPid)) process.kill(childPid, "SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const readIfPresent = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
+
+const isAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+async function until<T>(read: () => T | undefined, timeoutMs = 5_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = read();
+    if (value !== undefined) return value;
+    if (Date.now() > deadline) throw new Error("timed out");
+    await Bun.sleep(20);
+  }
+}
+
+describe.skipIf(process.platform === "win32")("a signal with a child process running", () => {
+  test.each(["SIGINT", "SIGTERM", "SIGHUP"] as ("SIGINT" | "SIGTERM" | "SIGHUP")[])(
+    "%s kills the child and dies from that signal",
+    async (signal) => {
+      const { signalCode, childDied } = await signalWithChild(signal);
+      expect(signalCode).toBe(signal);
+      expect(childDied).toBe(true);
+    },
+    20_000,
+  );
+});
 
 describe("Ctrl-C as the shell sees it", () => {
   test("an interrupted operation dies from SIGINT rather than exiting 130", async () => {

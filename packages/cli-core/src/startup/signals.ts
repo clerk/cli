@@ -1,5 +1,10 @@
 /**
- * Ctrl-C handling.
+ * Signal handling: Ctrl-C (SIGINT), SIGTERM, and SIGHUP.
+ *
+ * All three run the same sequence, so an interrupted program's scope finalizers
+ * run (and kill the children it spawned, which have their own process group and
+ * would otherwise outlive the CLI) before the CLI dies from the signal it got:
+ * 130, 143, or 129. The rest of this comment is about Ctrl-C alone.
  *
  * The exit code depends on what the CLI was doing when the interrupt arrived:
  * only *waiting on a human* is a clean exit (0), because nothing was in
@@ -19,6 +24,17 @@ import { setMaxListeners } from "node:events";
 import { EXIT_CODE } from "./errors.ts";
 import { failureOfThrown } from "./failure.ts";
 import { log } from "./log.ts";
+
+/** The signals the CLI cleans up after, and the exit code a shell shows for each. */
+const SIGNAL_EXIT_CODES = {
+  SIGINT: EXIT_CODE.SIGINT,
+  SIGTERM: EXIT_CODE.SIGTERM,
+  SIGHUP: EXIT_CODE.SIGHUP,
+} as const;
+
+export type InterruptSignalName = keyof typeof SIGNAL_EXIT_CODES;
+
+const SIGNAL_NAMES = Object.keys(SIGNAL_EXIT_CODES) as InterruptSignalName[];
 
 /** Telemetry budget on Ctrl-C — the user wants their shell back. */
 const INTERRUPT_FLUSH_MS = 250;
@@ -70,7 +86,7 @@ const holds = new Map<Promise<unknown>, number | undefined>();
 
 /**
  * Threaded into every abortable primitive (`loggedFetch`, `runCliEffect`) and aborted
- * only by {@link CLI_SIGINT_HANDLER}, so in-flight work stops when the user
+ * only by {@link CLI_SIGNAL_HANDLER}, so in-flight work stops when the user
  * interrupts rather than when the process finally dies.
  *
  * A function, not a value: `_resetInterruptState` swaps the controller between
@@ -152,16 +168,18 @@ export function isCancelled(error: unknown): boolean {
 }
 
 /**
- * Record that a Ctrl-C arrived and latch the code it settled on.
+ * Record that a signal arrived and latch the code it settled on. Only a Ctrl-C
+ * during a human wait is a cancel: SIGTERM and SIGHUP are never the user
+ * declining the thing on screen.
  */
-export function beginInterrupt(): number {
-  interrupted ??= waits > 0 ? EXIT_CODE.SUCCESS : EXIT_CODE.SIGINT;
+export function beginInterrupt(signal: InterruptSignalName = "SIGINT"): number {
+  interrupted ??= signal === "SIGINT" && waits > 0 ? EXIT_CODE.SUCCESS : SIGNAL_EXIT_CODES[signal];
   return interrupted;
 }
 
 /**
- * Exit with `code`. For 130 that means *dying from SIGINT* rather than exiting
- * 130: only a real signal death sets `WIFSIGNALED`, which is what a wrapping
+ * Exit with `code`. For a signal's code (130, 143, 129) that means *dying from
+ * that signal* rather than exiting with the number: only a real signal death sets `WIFSIGNALED`, which is what a wrapping
  * shell script inspects to decide whether to stop. `process.exit(130)` sets
  * `WIFEXITED` instead and the script keeps going.
  *
@@ -172,20 +190,21 @@ export function beginInterrupt(): number {
  * convention, and clerk.exe is a release target, so it plain-exits there.
  */
 export function exitInterrupted(code: number): never {
+  const signal = SIGNAL_NAMES.find((name) => SIGNAL_EXIT_CODES[name] === code);
   // `return` rather than a bare call: tests stub `process.exit` with a no-op,
   // and falling through to `process.kill` below would take the runner down for
   // real. Nothing after this line may run unless we mean to die by signal.
   if (
-    code !== EXIT_CODE.SIGINT ||
+    signal === undefined ||
     interrupted === null ||
     process.platform === "win32" ||
     process.env[NO_RERAISE_ENV]
   ) {
     return process.exit(code);
   }
-  process.removeAllListeners("SIGINT"); // restore the default disposition
-  process.kill(process.pid, "SIGINT");
-  return process.exit(EXIT_CODE.SIGINT); // unreachable in practice; keeps the `never`
+  process.removeAllListeners(signal); // restore the default disposition
+  process.kill(process.pid, signal);
+  return process.exit(code); // unreachable in practice; keeps the `never`
 }
 
 /**
@@ -217,21 +236,44 @@ export async function reportAndExitInterrupted(code: number): Promise<never> {
  * synchronous handler never could. A second Ctrl-C during that window quits
  * immediately.
  *
- * Exported for testing; the process registers {@link CLI_SIGINT_HANDLER}.
+ * Exported for testing; the process registers {@link CLI_SIGNAL_HANDLER}.
  * `holdMs` caps the wait on a {@link holdExitUntilSettled} that brought no
  * budget of its own; tests shorten it.
+ *
+ * A second Ctrl-C quits at once. A repeated SIGTERM or SIGHUP does not: a
+ * closing terminal and a supervisor can each deliver several together, and
+ * quitting on the second would skip the cleanup the first one started.
  */
-export const runInterruptSequence = async (holdMs = INTERRUPT_HOLD_MS): Promise<void> => {
-  if (interrupted !== null) return exitInterrupted(interrupted);
-  const code = beginInterrupt();
+export const runInterruptSequence = async (
+  holdMs = INTERRUPT_HOLD_MS,
+  signal: InterruptSignalName = "SIGINT",
+): Promise<void> => {
+  if (interrupted !== null) {
+    return signal === "SIGINT" ? exitInterrupted(interrupted) : undefined;
+  }
+  const code = beginInterrupt(signal);
   abortInFlight();
-  if (process.stdin.isTTY) process.stdin.setRawMode(false);
-  // clack's block() hid the cursor and its cleanup will not run. Only worth
-  // emitting to a terminal; in a pipe or CI log it is just noise.
-  if (process.stderr.isTTY) log.ui("\x1b[?25h");
+  restoreTerminal(signal);
   await settleHolds(holdMs);
   await reportAndExitInterrupted(code);
 };
+
+function restoreTerminal(signal: InterruptSignalName): void {
+  // A hung-up terminal fails every write to it, and an unhandled stream error
+  // would end the process before the finalizers run.
+  if (signal === "SIGHUP") {
+    process.stdout.on("error", noop);
+    process.stderr.on("error", noop);
+  }
+  try {
+    if (process.stdin.isTTY) process.stdin.setRawMode(false);
+  } catch (error) {
+    log.debug(`signals: could not leave raw mode — ${String(error)}`);
+  }
+  // clack's block() hid the cursor and its cleanup will not run. Only worth
+  // emitting to a terminal; in a pipe or CI log it is just noise.
+  if (process.stderr.isTTY) log.ui("\x1b[?25h");
+}
 
 /** Wait for every hold to settle, or for its budget (`defaultMs` if it has none) to pass. */
 async function settleHolds(defaultMs: number): Promise<void> {
@@ -256,8 +298,8 @@ async function settleHold(work: Promise<unknown>, ms: number): Promise<void> {
 const noop = (): void => {};
 
 /**
- * The CLI's SIGINT listener. Named (not an inline arrow) so it can be added and
- * removed by identity.
+ * The CLI's listener for every signal it cleans up after. Named (not an inline
+ * arrow) so it can be added and removed by identity.
  *
  * Synchronous because `process.on` discards a listener's return value: handing
  * it {@link runInterruptSequence} directly would leave a rejection — a failed
@@ -265,21 +307,26 @@ const noop = (): void => {};
  * shutdown*, where the user sees a stack trace instead of their shell back. The
  * fallback still exits by the route the interrupt calls for.
  */
-export const CLI_SIGINT_HANDLER = (): void => {
-  runInterruptSequence().catch((error: unknown) => {
+export const CLI_SIGNAL_HANDLER = (signal: InterruptSignalName = "SIGINT"): void => {
+  runInterruptSequence(INTERRUPT_HOLD_MS, signal).catch((error: unknown) => {
     log.debug(`signals: interrupt sequence failed — ${String(error)}`);
     try {
-      exitInterrupted(interrupted ?? EXIT_CODE.SIGINT);
+      exitInterrupted(interrupted ?? SIGNAL_EXIT_CODES[signal]);
     } catch {
       // The fallback is the one thing here that may not fail: `exitInterrupted`
       // re-raises through `process.kill`, which can throw (EPERM, ESRCH), and a
       // throw from this handler rejects the `.catch` chain — landing as exactly
       // the unhandled-rejection-during-shutdown this wrapper exists to prevent.
       // Plain-exit instead: the code is still right, only `WIFSIGNALED` is lost.
-      process.exit(EXIT_CODE.SIGINT);
+      process.exit(interrupted ?? SIGNAL_EXIT_CODES[signal]);
     }
   });
 };
+
+/** Route every signal the CLI cleans up after to {@link CLI_SIGNAL_HANDLER}. */
+export function registerSignalHandlers(): void {
+  for (const signal of SIGNAL_NAMES) process.on(signal, CLI_SIGNAL_HANDLER);
+}
 
 /** Test-only: clear every latch, including the controller the signal comes from. */
 export function _resetInterruptState(): void {

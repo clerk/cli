@@ -11,6 +11,10 @@ export const EXIT_CODE = {
   USAGE: 2,
   /** Interrupted by Ctrl+C (128 + SIGINT signal 2). */
   SIGINT: 130,
+  /** The terminal closed (128 + SIGHUP signal 1). */
+  SIGHUP: 129,
+  /** Asked to stop (128 + SIGTERM signal 15). */
+  SIGTERM: 143,
 } as const;
 
 type ExitCode = (typeof EXIT_CODE)[keyof typeof EXIT_CODE];
