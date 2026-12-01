@@ -1,3 +1,5 @@
+import { it } from "@effect/vitest";
+import { Effect } from "effect";
 import { beforeAll, describe, expect, test } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
@@ -6,7 +8,7 @@ import { getMode, setMode } from "../../startup/mode.ts";
 import { createProgram } from "../../cli-program.ts";
 import { exportPlatformKeys } from "./export/registry.ts";
 import { isAssumeYes, setAssumeYes } from "./lib/assume-yes.ts";
-import { captureTelemetryPayload } from "../../test/lib/stubs.ts";
+import { captureTelemetry } from "../../test/lib/effect.ts";
 
 function findCommand(names: string[]) {
   let current = createProgram().commands.find((cmd) => cmd.name() === names[0]);
@@ -304,63 +306,70 @@ describe("what the migrate hooks record for telemetry", () => {
   });
 
   // The action is allowed to fail: only what the hooks record is under test.
-  async function payloadOf(argv: string[]) {
-    const program = createProgram();
-    program.exitOverride();
-    const { payload } = await captureTelemetryPayload(
-      "migrate",
-      () =>
+  const payloadOf = (argv: string[]) =>
+    Effect.gen(function* () {
+      const program = createProgram();
+      program.exitOverride();
+      const telemetry = yield* captureTelemetry("migrate");
+      yield* Effect.promise(() =>
         program.parseAsync(["node", "clerk", ...argv]).then(
           () => undefined,
           () => undefined,
         ),
-      { result: { outcome: "error", exitCode: 1 } },
-    );
-    return payload;
-  }
+      );
+      return yield* telemetry.payload({ result: { outcome: "error", exitCode: 1 } });
+    });
 
-  test("--app and --instance IDs are recorded before anything resolves", async () => {
-    const payload = await payloadOf([
-      "migrate",
-      "import",
-      missing,
-      "--app",
-      "app_x",
-      "--instance",
-      "ins_y",
-    ]);
-    expect(payload).toMatchObject({ app_id: "app_x", instance_id: "ins_y" });
-  });
+  it.effect("--app and --instance IDs are recorded before anything resolves", () =>
+    Effect.gen(function* () {
+      const payload = yield* payloadOf([
+        "migrate",
+        "import",
+        missing,
+        "--app",
+        "app_x",
+        "--instance",
+        "ins_y",
+      ]);
+      expect(payload).toMatchObject({ app_id: "app_x", instance_id: "ins_y" });
+    }),
+  );
 
-  test("an --instance alias is not an ID, and is dropped", async () => {
-    const payload = await payloadOf([
-      "migrate",
-      "import",
-      missing,
-      "--app",
-      "app_x",
-      "--instance",
-      "dev",
-    ]);
-    expect(payload).toMatchObject({ app_id: "app_x", instance_id: null });
-  });
+  it.effect("an --instance alias is not an ID, and is dropped", () =>
+    Effect.gen(function* () {
+      const payload = yield* payloadOf([
+        "migrate",
+        "import",
+        missing,
+        "--app",
+        "app_x",
+        "--instance",
+        "dev",
+      ]);
+      expect(payload).toMatchObject({ app_id: "app_x", instance_id: null });
+    }),
+  );
 
-  test("an export subcommand records its platform as the source", async () => {
-    const payload = await payloadOf(["migrate", "export", "supabase", "--db-url", missingDb]);
-    expect(payload.migrate_source).toBe("supabase");
-    expect(payload.stage).toBe("migrate_export_read");
-  });
+  it.effect("an export subcommand records its platform as the source", () =>
+    Effect.gen(function* () {
+      const payload = yield* payloadOf(["migrate", "export", "supabase", "--db-url", missingDb]);
+      expect(payload.migrate_source).toBe("supabase");
+      expect(payload.stage).toBe("migrate_export_read");
+    }),
+  );
 
-  test("an export with a bad --output records no source or stage", async () => {
-    const payload = await payloadOf([
-      "migrate",
-      "export",
-      "supabase",
-      "--db-url",
-      missingDb,
-      "--output",
-      "users.csv",
-    ]);
-    expect(payload).toMatchObject({ migrate_source: null, stage: null });
-  });
+  it.effect("an export with a bad --output records no source or stage", () =>
+    Effect.gen(function* () {
+      const payload = yield* payloadOf([
+        "migrate",
+        "export",
+        "supabase",
+        "--db-url",
+        missingDb,
+        "--output",
+        "users.csv",
+      ]);
+      expect(payload).toMatchObject({ migrate_source: null, stage: null });
+    }),
+  );
 });

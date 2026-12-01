@@ -11,11 +11,9 @@ import { TestClock } from "effect/testing";
 import { toFailure } from "../../lib/errors.ts";
 import type { MainServices, PlatformServices } from "../../lib/runtime.ts";
 import { Telemetry } from "../../lib/telemetry.ts";
-import { CommandFailure } from "../../startup/failure.ts";
 import type { SoftExitOutcome, TelemetryStage } from "../../startup/telemetry.ts";
-import { runCommand } from "../../test/lib/effect.ts";
+import { captureTelemetry, runCommand } from "../../test/lib/effect.ts";
 import { failureOf } from "../../test/lib/platform.ts";
-import { captureTelemetryPayload } from "../../test/lib/stubs.ts";
 import { setAssumeYes } from "./lib/assume-yes.ts";
 import { terminal } from "./lib/terminal.ts";
 import { __resetCustomSourcesForTesting } from "./sources/registry.ts";
@@ -101,10 +99,10 @@ export const customSources: Effect.Effect<void, never, Scope.Scope> = Effect.add
 );
 
 /**
- * Runs `run` inside the telemetry context `captureTelemetryPayload` opens for
- * `command`, and returns the payload sent. A failed exit reaches the context as
- * the global handler's `CommandFailure`; with `softExit`, a run that succeeded
- * with an exit code sets it, as the command's adapter does.
+ * Runs `run` inside the telemetry context `captureTelemetry` opens for
+ * `command`, and returns the payload sent. A failed exit is classified as the
+ * global handler's failure; with `softExit`, a run that succeeded with an exit
+ * code sets it, as the command's adapter does.
  */
 export const telemetryOf = <A, E, R>(
   command: string,
@@ -112,37 +110,16 @@ export const telemetryOf = <A, E, R>(
   { softExit = false }: { readonly softExit?: boolean } = {},
 ) =>
   Effect.gen(function* () {
-    const started = Promise.withResolvers<void>();
-    const finished = Promise.withResolvers<Exit.Exit<A, E>>();
-    const capture = captureTelemetryPayload(
-      command,
-      async () => {
-        started.resolve();
-        const exit = await finished.promise;
-        const failure = failureOf(exit);
-        if (failure) throw new CommandFailure(toFailure(failure));
-        const code = Exit.isSuccess(exit)
-          ? (exit.value as { exitCode?: number } | undefined)?.exitCode
-          : undefined;
-        if (softExit && code) process.exitCode = code;
-      },
-      { captureError: true },
-    );
-    // Surfaces a failure of the capture itself instead of waiting forever.
-    yield* Effect.promise(async () =>
-      Promise.race([started.promise, capture.then(() => undefined)]),
-    );
-    yield* run.pipe(
-      Effect.onExit((outcome) =>
-        Effect.sync(() =>
-          Exit.isSuccess(outcome)
-            ? finished.resolve(outcome.value)
-            : finished.reject(new Error("the import did not finish")),
-        ),
-      ),
-    );
-    const { payload } = yield* Effect.promise(async () => capture);
-    return payload;
+    const telemetry = yield* captureTelemetry(command);
+    const exit = yield* run;
+    const failure = failureOf(exit);
+    const code = Exit.isSuccess(exit)
+      ? (exit.value as { exitCode?: number } | undefined)?.exitCode
+      : undefined;
+    if (softExit && code) process.exitCode = code;
+    return yield* telemetry.payload({
+      failure: failure === undefined ? undefined : toFailure(failure),
+    });
   });
 
 /** Records `-y` as `value` until the scope closes, as the `migrate` group's hook does. */
@@ -153,25 +130,16 @@ export const assumeYes = (value = true): Effect.Effect<void, never, Scope.Scope>
   );
 
 /**
- * Runs `effect` inside the telemetry context `captureTelemetryPayload` opens for
+ * Runs `effect` inside the telemetry context `captureTelemetry` opens for
  * `command`, and returns that payload with `effect`'s value. The context is
  * opened before `effect` starts and finalized after it ends, as `runProgram`
  * does around a command.
  */
 export const underTelemetry = <A, E, R>(command: string, effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
-    const started = Promise.withResolvers<void>();
-    const finished = Promise.withResolvers<void>();
-    const capture = captureTelemetryPayload(command, async () => {
-      started.resolve();
-      await finished.promise;
-    });
-    // Surfaces a failure of the capture itself instead of waiting forever.
-    yield* Effect.promise(async () => {
-      await Promise.race([started.promise, capture]);
-    });
-    const value = yield* effect.pipe(Effect.ensuring(Effect.sync(() => finished.resolve())));
-    const { payload } = yield* Effect.promise(async () => capture);
+    const telemetry = yield* captureTelemetry(command);
+    const value = yield* effect;
+    const payload = yield* telemetry.payload();
     return { payload, value };
   });
 

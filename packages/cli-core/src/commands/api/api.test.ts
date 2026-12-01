@@ -2,7 +2,6 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import { ERROR_CODE } from "../../startup/errors.ts";
 import { toFailure } from "../../lib/errors.ts";
-import { CommandFailure } from "../../startup/failure.ts";
 import {
   API_CWD,
   apiPlatform,
@@ -14,7 +13,7 @@ import {
   LINKED_PROFILE,
   PLAPI_URL,
 } from "../../test/lib/api.ts";
-import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
+import { captureLog, captureTelemetry, captureUi, runCommand } from "../../test/lib/effect.ts";
 import {
   asCliFailure,
   failureOf,
@@ -23,7 +22,6 @@ import {
   SESSION_KEYCHAIN_KEY,
   storedSession,
 } from "../../test/lib/platform.ts";
-import { captureTelemetryPayload } from "../../test/lib/stubs.ts";
 import { apiProgram, type ApiOptions } from "./api.ts";
 
 const MOCK_USERS = { data: [{ id: "user_1", email: "test@example.com" }] };
@@ -58,6 +56,23 @@ function setup({ reply, env, ...options }: Setup = {}) {
 const cliFailureOf = <A, E>(exit: Exit.Exit<A, E>) => asCliFailure(toFailure(failureOf(exit)));
 
 const NO_SECRET_KEY = { CLERK_SECRET_KEY: "" };
+
+/**
+ * Reports `platform` as `process.platform` until the scope closes. The JSON body
+ * check reads the running platform to pick which shells its suggestions assume.
+ */
+const onPlatform = (platform: NodeJS.Platform) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const original = process.platform;
+      Object.defineProperty(process, "platform", { value: platform, writable: true });
+      return original;
+    }),
+    (original) =>
+      Effect.sync(() => {
+        Object.defineProperty(process, "platform", { value: original, writable: true });
+      }),
+  );
 
 /**
  * A failed request sets `process.exitCode` (`Telemetry.softFail`), the soft
@@ -769,6 +784,9 @@ describe("api command", () => {
   it.effect("the suggested --file command repeats the caller's targeting flags", () =>
     Effect.gen(function* () {
       yield* output;
+      // On Windows the `--file` form is the first suggestion (`json-body.test.ts`
+      // pins each platform's order).
+      yield* onPlatform("win32");
       const { run } = setup();
 
       const exit = yield* run("/environment", {
@@ -779,12 +797,10 @@ describe("api command", () => {
         data: "{a:b}",
       });
 
-      // Every platform's shells get the `--file` form; which examples come
-      // before it depends on the platform (`json-body.test.ts` pins each).
       const error = cliFailureOf(exit);
       const commands = error.examples?.map((example) => example.command);
       expect(error.code).toBe(ERROR_CODE.INVALID_JSON_SHELL_QUOTING);
-      expect(commands).toContain(
+      expect(commands?.[0]).toBe(
         "clerk api --fapi /environment -X POST --app app_1 --instance dev --file body.json",
       );
       expect(commands?.join("\n")).not.toContain("sk_");
@@ -799,24 +815,17 @@ describe("api command", () => {
     // the per-file `CLERK_CONFIG_DIR` that `test/setup.ts` creates.
     const clerkBody = (code: string) => JSON.stringify({ errors: [{ code, message: "" }] });
 
-    // `captureTelemetryPayload` is Effect-free startup code that takes the run
-    // as a promise, so the program runs on its own runtime inside it.
     const recordedFor = (
       endpoint: string,
       reply: (request: RecordedRequest) => Response,
       options: ApiOptions = {},
       env: Record<string, string> = {},
     ) =>
-      Effect.promise(() =>
-        captureTelemetryPayload(
-          "api",
-          async () => {
-            const exit = await Effect.runPromise(setup({ reply, env }).run(endpoint, options));
-            if (Exit.isFailure(exit)) throw new CommandFailure(toFailure(failureOf(exit)));
-          },
-          { captureError: true },
-        ),
-      );
+      Effect.gen(function* () {
+        const telemetry = yield* captureTelemetry("api");
+        const exit = yield* setup({ reply, env }).run(endpoint, options);
+        return { payload: yield* telemetry.payload(exit), exit };
+      });
 
     it.effect("a Clerk error code in the response body", () =>
       Effect.gen(function* () {
@@ -868,10 +877,10 @@ describe("api command", () => {
     it.effect("a rejected request is still a thrown unexpected_error", () =>
       Effect.gen(function* () {
         yield* output;
-        const { payload, error } = yield* recordedFor("/users", () => {
+        const { payload, exit } = yield* recordedFor("/users", () => {
           throw new Error("socket hang up");
         });
-        expect(error).toBeInstanceOf(Error);
+        expect(Exit.isFailure(exit)).toBe(true);
         expect(payload.outcome).toBe("error");
         expect(payload.error_code).toBe("unexpected_error");
       }),

@@ -21,8 +21,7 @@ import {
   requestLines,
   runInit,
 } from "../../test/lib/init-platform.ts";
-import { captureTelemetryPayload } from "../../test/lib/stubs.ts";
-import { captureLog } from "../../test/lib/effect.ts";
+import { captureLog, captureTelemetry } from "../../test/lib/effect.ts";
 import type { InitOptions } from "./init.ts";
 
 const pkg = (deps: Record<string, string>) =>
@@ -103,17 +102,9 @@ const legacyConfigDir = Effect.promise(() => mkdtemp(join(tmpdir(), "clerk-init-
 const recordTelemetry = (run: Effect.Effect<InitResult>) =>
   Effect.gen(function* () {
     yield* legacyConfigDir;
-    const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
-    return yield* Effect.promise(() =>
-      captureTelemetryPayload(
-        "init",
-        async () => {
-          const { error } = await runPromise(run);
-          if (error) throw new CommandFailure(error);
-        },
-        { captureError: true },
-      ),
-    );
+    const telemetry = yield* captureTelemetry("init");
+    const { error } = yield* run;
+    return { payload: yield* telemetry.payload({ failure: error }) };
   });
 
 const succeeded = (result: InitResult) =>

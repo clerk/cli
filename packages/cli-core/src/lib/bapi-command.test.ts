@@ -286,13 +286,13 @@ describe("resolveBapiSecretKey", () => {
   it.effect("with nothing to go on it fails with a usage NoSecretKeyError", () =>
     Effect.gen(function* () {
       const { run } = setup();
+      // The docs URL gains `.md` in agent mode; the handler reads the mode the run used.
+      yield* forceMode("human");
 
       const exit = yield* run({});
 
       const error = failureOf(exit);
       expect(error).toBeInstanceOf(NoSecretKeyError);
-      // The docs URL gains `.md` in agent mode, the default once the run has ended.
-      yield* forceMode("human");
       const legacy = asCliFailure(toFailure(error));
       expect(legacy.message).toContain("No secret key found. Provide one via:");
       expect(legacy.code).toBe(ERROR_CODE.NO_SECRET_KEY);

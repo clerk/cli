@@ -1,8 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
-import { captureLog, runCommand, withLogLevel } from "../test/lib/effect.ts";
+import { captureLog, captureTelemetry, runCommand, withLogLevel } from "../test/lib/effect.ts";
 import { fakePlatform } from "../test/lib/platform.ts";
-import { captureTelemetryPayload, fakeTelemetryCommand } from "../test/lib/stubs.ts";
+import { fakeTelemetryCommand } from "../test/lib/stubs.ts";
 import { CURRENT_VERSION } from "../startup/version.ts";
 import { ERROR_CODE, EXIT_CODE } from "../startup/errors.ts";
 import { McpError } from "./errors.ts";
@@ -98,19 +98,12 @@ describe("Telemetry.softFail", () => {
 describe("Telemetry.setPauseStep", () => {
   it.effect("records the step the run stopped on in the event", () =>
     Effect.gen(function* () {
-      // `captureTelemetryPayload` is the Effect-free send path's helper: it
-      // takes a callback, so the program runs on this test's services from it.
-      const runOnTest = Effect.runPromiseWith(yield* Effect.context<never>());
-      const { payload } = yield* Effect.promise(() =>
-        captureTelemetryPayload("deploy", async () => {
-          await runOnTest(
-            runCommand(
-              Telemetry.use((telemetry) => telemetry.setPauseStep("dns")),
-              fakePlatform({ env: { CLERK_CONFIG_DIR: CONFIG_DIR } }).layer,
-            ),
-          );
-        }),
+      const telemetry = yield* captureTelemetry("deploy");
+      yield* runCommand(
+        Telemetry.use((telemetry) => telemetry.setPauseStep("dns")),
+        fakePlatform({ env: { CLERK_CONFIG_DIR: CONFIG_DIR } }).layer,
       );
+      const payload = yield* telemetry.payload();
 
       expect(payload.pause_step).toBe("dns");
     }),

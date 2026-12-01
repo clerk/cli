@@ -34,8 +34,8 @@ import {
 import { CliError, ERROR_CODE, EXIT_CODE, UserAbortError } from "./errors.ts";
 import { apiFailure, CommandFailure, failureOfThrown } from "./failure.ts";
 import { abortInFlight, beginInterrupt, _resetInterruptState } from "./signals.ts";
-import { captureLog, forceMode, withLogLevel } from "../test/lib/effect.ts";
-import { captureTelemetryPayload, fakeTelemetryCommand } from "../test/lib/stubs.ts";
+import { captureLog, captureTelemetry, forceMode, withLogLevel } from "../test/lib/effect.ts";
+import { fakeTelemetryCommand } from "../test/lib/stubs.ts";
 
 // Counts the config reads two tests pin, passing every call through to the
 // real module: `vi.spyOn` cannot patch an ESM namespace export.
@@ -47,11 +47,6 @@ vi.mock(import("./config.ts"), async (importOriginal) => {
     getTelemetryNoticeShown: vi.fn(actual.getTelemetryNoticeShown),
   };
 });
-
-/** What `clerk telemetry disable` persists. */
-async function setTelemetryDisabled(disabled: boolean): Promise<void> {
-  await writeConfig({ ...(await readConfig()), telemetryDisabled: disabled });
-}
 
 // A fresh config dir per test (machine uuid, notice flag), inside the file's
 // sandbox temp dir. The config undoes every `vi.stubEnv` and `vi.stubGlobal`
@@ -217,12 +212,17 @@ describe("finalizeAndSendTelemetry", () => {
   }
 
   /** Captures the payload of the single event a finalize call sends. */
-  async function sendAndCapturePayload(
-    run: () => void | Promise<void>,
+  const sendAndCapturePayload = (
+    run: () => void,
     result: TelemetryResult | (() => TelemetryResult),
-  ): Promise<Record<string, unknown>> {
-    return (await captureTelemetryPayload("list", run, { result })).payload;
-  }
+  ) =>
+    Effect.gen(function* () {
+      const telemetry = yield* captureTelemetry("list");
+      run();
+      return yield* telemetry.payload({
+        result: typeof result === "function" ? result() : result,
+      });
+    });
 
   test("no-op when telemetry is disabled (no fetch, no throw)", async () => {
     let called = 0;
@@ -514,45 +514,53 @@ describe("finalizeAndSendTelemetry", () => {
   });
 
   describe("stage", () => {
-    test("reports the furthest stage reached on success", async () => {
-      const payload = await sendAndCapturePayload(
-        () => {
-          setTelemetryStage("detect");
-          setTelemetryStage("scaffold");
-          setTelemetryStage("done");
-        },
-        { outcome: "success", exitCode: 0 },
-      );
-      expect(payload.stage).toBe("done");
-    });
+    it.effect("reports the furthest stage reached on success", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => {
+            setTelemetryStage("detect");
+            setTelemetryStage("scaffold");
+            setTelemetryStage("done");
+          },
+          { outcome: "success", exitCode: 0 },
+        );
+        expect(payload.stage).toBe("done");
+      }),
+    );
 
-    test("reports where an error stopped the command", async () => {
-      const payload = await sendAndCapturePayload(
-        () => {
-          setTelemetryStage("detect");
-          setTelemetryStage("bootstrap");
-        },
-        telemetryResultForError(new CliError("boom", { code: ERROR_CODE.GENERATOR_FAILED })),
-      );
-      expect(payload.stage).toBe("bootstrap");
-      expect(payload.error_code).toBe("generator_failed");
-    });
+    it.effect("reports where an error stopped the command", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => {
+            setTelemetryStage("detect");
+            setTelemetryStage("bootstrap");
+          },
+          telemetryResultForError(new CliError("boom", { code: ERROR_CODE.GENERATOR_FAILED })),
+        );
+        expect(payload.stage).toBe("bootstrap");
+        expect(payload.error_code).toBe("generator_failed");
+      }),
+    );
 
     // The whole point of stage: an abort is a drop-off, and drop-offs are only
     // legible if you can see which step the user backed out of.
-    test("reports the stage on abort", async () => {
-      const payload = await sendAndCapturePayload(
-        () => setTelemetryStage("scaffold"),
-        telemetryResultForError(new UserAbortError()),
-      );
-      expect(payload.outcome).toBe("abort");
-      expect(payload.stage).toBe("scaffold");
-    });
+    it.effect("reports the stage on abort", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => setTelemetryStage("scaffold"),
+          telemetryResultForError(new UserAbortError()),
+        );
+        expect(payload.outcome).toBe("abort");
+        expect(payload.stage).toBe("scaffold");
+      }),
+    );
 
-    test("stage is null when the command never sets one", async () => {
-      const payload = await sendAndCapturePayload(() => {}, { outcome: "success", exitCode: 0 });
-      expect(payload.stage).toBeNull();
-    });
+    it.effect("stage is null when the command never sets one", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(() => {}, { outcome: "success", exitCode: 0 });
+        expect(payload.stage).toBeNull();
+      }),
+    );
 
     test("setting a stage with no active context is a no-op", () => {
       expect(() => setTelemetryStage("flags")).not.toThrow();
@@ -565,42 +573,55 @@ describe("finalizeAndSendTelemetry", () => {
   describe("components", () => {
     const success = { outcome: "success" as const, exitCode: 0 };
 
-    test("null until observed", async () => {
-      const payload = await sendAndCapturePayload(() => {}, success);
-      expect(payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: null });
-    });
+    it.effect("null until observed", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(() => {}, success);
+        expect(payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: null });
+      }),
+    );
 
-    test("the domain setter leaves oauth alone", async () => {
-      const payload = await sendAndCapturePayload(
-        () => setTelemetryDomainComponents({ dns: true, ssl: false, mail: true }),
-        success,
-      );
-      expect(payload.components).toEqual({ dns: true, ssl: false, mail: true, oauth: null });
-    });
+    it.effect("the domain setter leaves oauth alone", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => setTelemetryDomainComponents({ dns: true, ssl: false, mail: true }),
+          success,
+        );
+        expect(payload.components).toEqual({ dns: true, ssl: false, mail: true, oauth: null });
+      }),
+    );
 
-    test("the oauth setter leaves the domain group alone", async () => {
-      const payload = await sendAndCapturePayload(() => setTelemetryOAuthComplete(false), success);
-      expect(payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: false });
-    });
+    it.effect("the oauth setter leaves the domain group alone", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => setTelemetryOAuthComplete(false),
+          success,
+        );
+        expect(payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: false });
+      }),
+    );
 
-    test("within a group the last write wins, across groups each keeps its own", async () => {
-      const payload = await sendAndCapturePayload(() => {
-        setTelemetryOAuthComplete(true);
-        setTelemetryDomainComponents({ dns: false, ssl: false, mail: false });
-        setTelemetryDomainComponents({ dns: true, ssl: false, mail: true });
-      }, success);
-      expect(payload.components).toEqual({ dns: true, ssl: false, mail: true, oauth: true });
-    });
+    it.effect("within a group the last write wins, across groups each keeps its own", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(() => {
+          setTelemetryOAuthComplete(true);
+          setTelemetryDomainComponents({ dns: false, ssl: false, mail: false });
+          setTelemetryDomainComponents({ dns: true, ssl: false, mail: true });
+        }, success);
+        expect(payload.components).toEqual({ dns: true, ssl: false, mail: true, oauth: true });
+      }),
+    );
 
-    test("does not leak into the next run", async () => {
-      await sendAndCapturePayload(() => {
-        setTelemetryOAuthComplete(true);
-        setTelemetryDomainComponents({ dns: true, ssl: true, mail: true });
-      }, success);
+    it.effect("does not leak into the next run", () =>
+      Effect.gen(function* () {
+        yield* sendAndCapturePayload(() => {
+          setTelemetryOAuthComplete(true);
+          setTelemetryDomainComponents({ dns: true, ssl: true, mail: true });
+        }, success);
 
-      const payload = await sendAndCapturePayload(() => {}, success);
-      expect(payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: null });
-    });
+        const payload = yield* sendAndCapturePayload(() => {}, success);
+        expect(payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: null });
+      }),
+    );
 
     test("setting with no active context is a no-op", () => {
       expect(() =>
@@ -636,34 +657,40 @@ describe("finalizeAndSendTelemetry", () => {
   // `telemetryResultForError`, so without a declaration the only thing the
   // soft-exit branch can say is "nonzero, therefore error".
   describe("soft-exit declarations", () => {
-    test("a declared outcome is recorded when the exit code is nonzero", async () => {
-      const payload = await sendAndCapturePayload(
-        () => declareSoftExitOutcome("incomplete"),
-        () => telemetryResultForSoftExit(EXIT_CODE.GENERAL),
-      );
-      expect(payload.outcome).toBe("incomplete");
-      expect(payload.exit_code).toBe(EXIT_CODE.GENERAL);
-      expect(payload.error_code).toBeNull();
-    });
+    it.effect("a declared outcome is recorded when the exit code is nonzero", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => declareSoftExitOutcome("incomplete"),
+          () => telemetryResultForSoftExit(EXIT_CODE.GENERAL),
+        );
+        expect(payload.outcome).toBe("incomplete");
+        expect(payload.exit_code).toBe(EXIT_CODE.GENERAL);
+        expect(payload.error_code).toBeNull();
+      }),
+    );
 
     // The declaration says what a *failure* meant. A run that ended at 0 did
     // not fail, and honoring a stale declaration would invent one.
-    test("a declared outcome is ignored when the run exits 0", async () => {
-      const payload = await sendAndCapturePayload(
-        () => declareSoftExitOutcome("incomplete"),
-        () => telemetryResultForSoftExit(EXIT_CODE.SUCCESS),
-      );
-      expect(payload.outcome).toBe("success");
-    });
+    it.effect("a declared outcome is ignored when the run exits 0", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => declareSoftExitOutcome("incomplete"),
+          () => telemetryResultForSoftExit(EXIT_CODE.SUCCESS),
+        );
+        expect(payload.outcome).toBe("success");
+      }),
+    );
 
-    test("an undeclared nonzero soft exit is still an error", async () => {
-      const payload = await sendAndCapturePayload(
-        () => {},
-        () => telemetryResultForSoftExit(EXIT_CODE.GENERAL),
-      );
-      expect(payload.outcome).toBe("error");
-      expect(payload.error_code).toBeNull();
-    });
+    it.effect("an undeclared nonzero soft exit is still an error", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => {},
+          () => telemetryResultForSoftExit(EXIT_CODE.GENERAL),
+        );
+        expect(payload.outcome).toBe("error");
+        expect(payload.error_code).toBeNull();
+      }),
+    );
 
     // The shape the status-based split below extends: `clerk api` holds a code
     // its own catch swallowed.
@@ -682,14 +709,16 @@ describe("finalizeAndSendTelemetry", () => {
     // sites read alike, and so this keeps holding if `telemetryResultForError`
     // ever starts reading context — it is pure today, so the ordering itself
     // makes no difference.
-    test("a thrown error keeps its own code regardless of a declaration", async () => {
-      const payload = await sendAndCapturePayload(
-        () => declareSoftExitOutcome("incomplete"),
-        () => telemetryResultForError(new CliError("boom", { code: ERROR_CODE.NOT_LINKED })),
-      );
-      expect(payload.outcome).toBe("error");
-      expect(payload.error_code).toBe("not_linked");
-    });
+    it.effect("a thrown error keeps its own code regardless of a declaration", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => declareSoftExitOutcome("incomplete"),
+          () => telemetryResultForError(new CliError("boom", { code: ERROR_CODE.NOT_LINKED })),
+        );
+        expect(payload.outcome).toBe("error");
+        expect(payload.error_code).toBe("not_linked");
+      }),
+    );
 
     // Tests share the module, and so would two runs in one process: a stale
     // declaration would relabel the next command's failure.
@@ -777,74 +806,92 @@ describe("finalizeAndSendTelemetry", () => {
         expect(codeFor("just a string")).toBe("unexpected_error");
       });
 
-      test("the outcome is error, and only on a nonzero exit", async () => {
-        const failed = await sendAndCapturePayload(
-          () => declareSoftExitError(apiFailure(404, ""), { userSuppliedPath: false }),
-          () => telemetryResultForSoftExit(EXIT_CODE.GENERAL),
-        );
-        expect(failed.outcome).toBe("error");
-        expect(failed.error_code).toBe("cli_endpoint_not_found");
+      it.effect("the outcome is error, and only on a nonzero exit", () =>
+        Effect.gen(function* () {
+          const failed = yield* sendAndCapturePayload(
+            () => declareSoftExitError(apiFailure(404, ""), { userSuppliedPath: false }),
+            () => telemetryResultForSoftExit(EXIT_CODE.GENERAL),
+          );
+          expect(failed.outcome).toBe("error");
+          expect(failed.error_code).toBe("cli_endpoint_not_found");
 
-        const recovered = await sendAndCapturePayload(
-          () => declareSoftExitError(apiFailure(404, ""), { userSuppliedPath: false }),
-          () => telemetryResultForSoftExit(EXIT_CODE.SUCCESS),
-        );
-        expect(recovered.outcome).toBe("success");
-        expect(recovered.error_code).toBeNull();
-      });
+          const recovered = yield* sendAndCapturePayload(
+            () => declareSoftExitError(apiFailure(404, ""), { userSuppliedPath: false }),
+            () => telemetryResultForSoftExit(EXIT_CODE.SUCCESS),
+          );
+          expect(recovered.outcome).toBe("success");
+          expect(recovered.error_code).toBeNull();
+        }),
+      );
     });
   });
 
   // The warehouse parses this payload by key. A rename splits a column in two
   // without failing anything here, so the key set itself is the contract.
   describe("payload shape", () => {
-    test("carries exactly the agreed keys", async () => {
-      const payload = await sendAndCapturePayload(() => {}, { outcome: "success", exitCode: 0 });
-      expect(payload.command).toBe("list");
-      expect(Object.keys(payload).sort()).toEqual(
-        [
-          "ai_agent",
-          "app_id",
-          "arch",
-          "ci",
-          "command",
-          "components",
-          "duration_ms",
-          "env",
-          "error_code",
-          "exit_code",
-          "flags",
-          "in_screen",
-          "in_tmux",
-          "install_method",
-          "instance_id",
-          "machine_uuid",
-          "migrate_source",
-          "mode",
-          "os",
-          "outcome",
-          "pause_step",
-          "stage",
-          "terminal_program",
-          "workspace_id",
-        ].sort(),
-      );
-    });
+    it.effect("carries exactly the agreed keys", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(() => {}, { outcome: "success", exitCode: 0 });
+        expect(payload.command).toBe("list");
+        expect(Object.keys(payload).sort()).toEqual(
+          [
+            "ai_agent",
+            "app_id",
+            "arch",
+            "ci",
+            "command",
+            "components",
+            "duration_ms",
+            "env",
+            "error_code",
+            "exit_code",
+            "flags",
+            "in_screen",
+            "in_tmux",
+            "install_method",
+            "instance_id",
+            "machine_uuid",
+            "migrate_source",
+            "mode",
+            "os",
+            "outcome",
+            "pause_step",
+            "stage",
+            "terminal_program",
+            "workspace_id",
+          ].sort(),
+        );
+      }),
+    );
 
     // The deploy fields are on every event; a command that never observes them
     // sends null. Null means never observed, and the warehouse reads it that
     // way — it must not arrive as `false` or as an absent key.
-    test("pause_step and components are present and null on a command that never sets them", async () => {
-      const payload = await sendAndCapturePayload(() => {}, { outcome: "success", exitCode: 0 });
-      expect(payload.pause_step).toBeNull();
-      expect(payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: null });
-    });
+    it.effect(
+      "pause_step and components are present and null on a command that never sets them",
+      () =>
+        Effect.gen(function* () {
+          const payload = yield* sendAndCapturePayload(() => {}, {
+            outcome: "success",
+            exitCode: 0,
+          });
+          expect(payload.pause_step).toBeNull();
+          expect(payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: null });
+        }),
+    );
 
-    test("instance_id and migrate_source are present and null on a command that never sets them", async () => {
-      const payload = await sendAndCapturePayload(() => {}, { outcome: "success", exitCode: 0 });
-      expect(payload.instance_id).toBeNull();
-      expect(payload.migrate_source).toBeNull();
-    });
+    it.effect(
+      "instance_id and migrate_source are present and null on a command that never sets them",
+      () =>
+        Effect.gen(function* () {
+          const payload = yield* sendAndCapturePayload(() => {}, {
+            outcome: "success",
+            exitCode: 0,
+          });
+          expect(payload.instance_id).toBeNull();
+          expect(payload.migrate_source).toBeNull();
+        }),
+    );
   });
 
   describe("target and migrate source", () => {
@@ -855,119 +902,143 @@ describe("finalizeAndSendTelemetry", () => {
     };
     const ok = { outcome: "success", exitCode: 0 } as const;
 
-    test("a command that sets no target reports the linked profile, as before", async () => {
-      await setProfile(process.cwd(), linked);
-      const payload = await sendAndCapturePayload(() => {}, ok);
-      expect(payload.app_id).toBe("app_linked");
-      expect(payload.workspace_id).toBe("ws_linked");
-      expect(payload.instance_id).toBeNull();
-    });
+    it.effect("a command that sets no target reports the linked profile, as before", () =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => setProfile(process.cwd(), linked));
+        const payload = yield* sendAndCapturePayload(() => {}, ok);
+        expect(payload.app_id).toBe("app_linked");
+        expect(payload.workspace_id).toBe("ws_linked");
+        expect(payload.instance_id).toBeNull();
+      }),
+    );
 
-    test("the target's app overrides the linked profile, and drops its workspace", async () => {
-      await setProfile(process.cwd(), linked);
-      const payload = await sendAndCapturePayload(
-        () => setTelemetryTarget({ appId: "app_other", instanceId: "ins_other" }),
-        ok,
-      );
-      expect(payload.app_id).toBe("app_other");
-      expect(payload.instance_id).toBe("ins_other");
-      expect(payload.workspace_id).toBeNull();
-    });
+    it.effect("the target's app overrides the linked profile, and drops its workspace", () =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => setProfile(process.cwd(), linked));
+        const payload = yield* sendAndCapturePayload(
+          () => setTelemetryTarget({ appId: "app_other", instanceId: "ins_other" }),
+          ok,
+        );
+        expect(payload.app_id).toBe("app_other");
+        expect(payload.instance_id).toBe("ins_other");
+        expect(payload.workspace_id).toBeNull();
+      }),
+    );
 
-    test("a key-only target borrows the profile's app when the profile owns the instance", async () => {
-      await setProfile(process.cwd(), linked);
-      const payload = await sendAndCapturePayload(
-        () => setTelemetryTarget({ instanceId: "ins_linked_prod" }),
-        ok,
-      );
-      expect(payload.app_id).toBe("app_linked");
-      expect(payload.workspace_id).toBe("ws_linked");
-      expect(payload.instance_id).toBe("ins_linked_prod");
-    });
+    it.effect(
+      "a key-only target borrows the profile's app when the profile owns the instance",
+      () =>
+        Effect.gen(function* () {
+          yield* Effect.promise(() => setProfile(process.cwd(), linked));
+          const payload = yield* sendAndCapturePayload(
+            () => setTelemetryTarget({ instanceId: "ins_linked_prod" }),
+            ok,
+          );
+          expect(payload.app_id).toBe("app_linked");
+          expect(payload.workspace_id).toBe("ws_linked");
+          expect(payload.instance_id).toBe("ins_linked_prod");
+        }),
+    );
 
-    test("a key-only target for another instance names no app", async () => {
-      await setProfile(process.cwd(), linked);
-      const payload = await sendAndCapturePayload(
-        () => setTelemetryTarget({ instanceId: "ins_elsewhere" }),
-        ok,
-      );
-      expect(payload.app_id).toBeNull();
-      expect(payload.workspace_id).toBeNull();
-      expect(payload.instance_id).toBe("ins_elsewhere");
-    });
+    it.effect("a key-only target for another instance names no app", () =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => setProfile(process.cwd(), linked));
+        const payload = yield* sendAndCapturePayload(
+          () => setTelemetryTarget({ instanceId: "ins_elsewhere" }),
+          ok,
+        );
+        expect(payload.app_id).toBeNull();
+        expect(payload.workspace_id).toBeNull();
+        expect(payload.instance_id).toBe("ins_elsewhere");
+      }),
+    );
 
     // A `key_` stand-in is a hash of the secret key; an alias or label is not an ID.
-    test("drops anything that is not an app_ or ins_ ID", async () => {
-      const payload = await sendAndCapturePayload(
-        () => setTelemetryTarget({ appId: "My App", instanceId: "key_0123456789abcdef" }),
-        ok,
-      );
-      expect(payload.app_id).toBeNull();
-      expect(payload.instance_id).toBeNull();
-      expect(JSON.stringify(payload)).not.toContain("key_0123456789abcdef");
-    });
+    it.effect("drops anything that is not an app_ or ins_ ID", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => setTelemetryTarget({ appId: "My App", instanceId: "key_0123456789abcdef" }),
+          ok,
+        );
+        expect(payload.app_id).toBeNull();
+        expect(payload.instance_id).toBeNull();
+        expect(JSON.stringify(payload)).not.toContain("key_0123456789abcdef");
+      }),
+    );
 
     // A key whose instance Clerk didn't confirm may be any app's, not the linked one.
-    test("a key_ stand-in counts as a target, not the linked profile", async () => {
-      await setProfile(process.cwd(), linked);
-      const payload = await sendAndCapturePayload(
-        () => setTelemetryTarget({ instanceId: "key_0123456789abcdef" }),
-        ok,
-      );
-      expect(payload.app_id).toBeNull();
-      expect(payload.workspace_id).toBeNull();
-      expect(payload.instance_id).toBeNull();
-    });
+    it.effect("a key_ stand-in counts as a target, not the linked profile", () =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => setProfile(process.cwd(), linked));
+        const payload = yield* sendAndCapturePayload(
+          () => setTelemetryTarget({ instanceId: "key_0123456789abcdef" }),
+          ok,
+        );
+        expect(payload.app_id).toBeNull();
+        expect(payload.workspace_id).toBeNull();
+        expect(payload.instance_id).toBeNull();
+      }),
+    );
 
-    test("an alias-only hint counts as no target", async () => {
-      await setProfile(process.cwd(), linked);
-      const payload = await sendAndCapturePayload(
-        () => setTelemetryTarget({ instanceId: "dev" }),
-        ok,
-      );
-      expect(payload.app_id).toBe("app_linked");
-      expect(payload.instance_id).toBeNull();
-    });
+    it.effect("an alias-only hint counts as no target", () =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => setProfile(process.cwd(), linked));
+        const payload = yield* sendAndCapturePayload(
+          () => setTelemetryTarget({ instanceId: "dev" }),
+          ok,
+        );
+        expect(payload.app_id).toBe("app_linked");
+        expect(payload.instance_id).toBeNull();
+      }),
+    );
 
-    test("a later target replaces an earlier one whole", async () => {
-      const payload = await sendAndCapturePayload(() => {
-        setTelemetryTarget({ appId: "app_hint", instanceId: "ins_hint" });
-        setTelemetryTarget({ instanceId: "ins_resolved" });
-      }, ok);
-      expect(payload.app_id).toBeNull();
-      expect(payload.instance_id).toBe("ins_resolved");
-    });
+    it.effect("a later target replaces an earlier one whole", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(() => {
+          setTelemetryTarget({ appId: "app_hint", instanceId: "ins_hint" });
+          setTelemetryTarget({ instanceId: "ins_resolved" });
+        }, ok);
+        expect(payload.app_id).toBeNull();
+        expect(payload.instance_id).toBe("ins_resolved");
+      }),
+    );
 
-    test("the last migrate source set is the one sent", async () => {
-      const payload = await sendAndCapturePayload(() => {
-        setTelemetryMigrateSource("auth0");
-        setTelemetryMigrateSource("custom");
-      }, ok);
-      expect(payload.migrate_source).toBe("custom");
-    });
+    it.effect("the last migrate source set is the one sent", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(() => {
+          setTelemetryMigrateSource("auth0");
+          setTelemetryMigrateSource("custom");
+        }, ok);
+        expect(payload.migrate_source).toBe("custom");
+      }),
+    );
   });
 
   describe("pause step", () => {
-    test("the step a run stopped on reaches the payload", async () => {
-      const payload = await sendAndCapturePayload(() => setTelemetryPauseStep("oauth"), {
-        outcome: "error",
-        exitCode: EXIT_CODE.GENERAL,
-      });
-      expect(payload.pause_step).toBe("oauth");
-    });
+    it.effect("the step a run stopped on reaches the payload", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(() => setTelemetryPauseStep("oauth"), {
+          outcome: "error",
+          exitCode: EXIT_CODE.GENERAL,
+        });
+        expect(payload.pause_step).toBe("oauth");
+      }),
+    );
 
     // A resume enters OAuth setup after the DNS handoff, so both steps can be
     // reached in one run; the one the run actually stopped on is the last set.
-    test("the last step set is the one sent", async () => {
-      const payload = await sendAndCapturePayload(
-        () => {
-          setTelemetryPauseStep("dns");
-          setTelemetryPauseStep("oauth");
-        },
-        { outcome: "error", exitCode: EXIT_CODE.GENERAL },
-      );
-      expect(payload.pause_step).toBe("oauth");
-    });
+    it.effect("the last step set is the one sent", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => {
+            setTelemetryPauseStep("dns");
+            setTelemetryPauseStep("oauth");
+          },
+          { outcome: "error", exitCode: EXIT_CODE.GENERAL },
+        );
+        expect(payload.pause_step).toBe("oauth");
+      }),
+    );
   });
 });
 

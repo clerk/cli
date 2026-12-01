@@ -1,8 +1,13 @@
 import { describe, expect, it, test, vi } from "@effect/vitest";
 import { Effect, Exit, Fiber } from "effect";
 import { TestClock } from "effect/testing";
-import { captureLog, captureUi, forceMode, testMainLayer } from "../../test/lib/effect.ts";
-import { captureTelemetryPayload } from "../../test/lib/stubs.ts";
+import {
+  captureLog,
+  captureTelemetry,
+  captureUi,
+  forceMode,
+  testMainLayer,
+} from "../../test/lib/effect.ts";
 import {
   failureOf,
   fakePlatform,
@@ -265,33 +270,18 @@ const runStatus = Effect.fn("runStatus")(function* (scenario: Scenario = {}) {
 });
 
 /**
- * End a run as its Commander action would: a report sets the exit code, and a
- * failure is thrown as the error the global handler receives.
- */
-function endAsAction({ exit }: { exit: Exit.Exit<DeployStatusReport, unknown> }) {
-  if (Exit.isSuccess(exit)) {
-    process.exitCode = deployStatusExitCode(exit.value);
-    return;
-  }
-  const error = failureOf(exit);
-  if (error) throw new CommandFailure(toFailure(error));
-  throw new Error("interrupted");
-}
-
-/**
- * The telemetry event a run as the Commander action sends. The capture is
- * promise-based startup code, so the run goes back into this test's services
- * (and its test clock) from inside it.
+ * The telemetry event a run as the Commander action sends, and the failure the
+ * global handler receives, if any. A report sets the exit code, as the action
+ * does.
  */
 const statusTelemetry = Effect.fn("statusTelemetry")(function* (scenario: Scenario = {}) {
-  const run = Effect.runPromiseWith(yield* Effect.context<never>());
-  return yield* Effect.promise(() =>
-    captureTelemetryPayload(
-      "deploy status",
-      async () => endAsAction(await run(runStatus(scenario))),
-      { captureError: true },
-    ),
-  );
+  const telemetry = yield* captureTelemetry("deploy status");
+  const { exit } = yield* runStatus(scenario);
+  if (Exit.isSuccess(exit)) process.exitCode = deployStatusExitCode(exit.value);
+  return {
+    payload: yield* telemetry.payload(exit),
+    error: Exit.isFailure(exit) ? toFailure(failureOf(exit)) : undefined,
+  };
 });
 
 const reportOf = (exit: Exit.Exit<DeployStatusReport, unknown>) => {
@@ -1206,7 +1196,7 @@ describe("deploy status (Effect)", () => {
 
         const { payload, error } = yield* statusTelemetry({ statuses: [serverError()] });
 
-        expect(error).toMatchObject({ failure: { kind: "api" } });
+        expect(error).toMatchObject({ kind: "api" });
         expect(payload.outcome).toBe("error");
         expect(payload.stage).toBeNull();
       }),
@@ -1246,7 +1236,7 @@ describe("deploy status (Effect)", () => {
 
         const { payload, error } = yield* statusTelemetry({ prodConfig: serverError() });
 
-        expect(error).toMatchObject({ failure: { kind: "api" } });
+        expect(error).toMatchObject({ kind: "api" });
         expect(payload.stage).toBeNull();
         expect(payload.components).toEqual({ dns: true, ssl: true, mail: true, oauth: null });
       }),
@@ -1310,7 +1300,7 @@ describe("deploy status (Effect)", () => {
           statuses: [pendingDnsStatus(), serverError()],
         });
 
-        expect(error).toMatchObject({ failure: { kind: "api" } });
+        expect(error).toMatchObject({ kind: "api" });
         expect(payload.stage).toBe("domain_pending");
         expect(payload.components).toEqual({ dns: false, ssl: true, mail: true, oauth: true });
       }),

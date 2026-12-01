@@ -76,9 +76,9 @@ const resolve = Effect.fn("resolve")(function* (
         : undefined,
     ...rest,
   });
-  const exit = yield* runCommand(resolveInstanceTarget({ ...options, cwd: CWD }), platform.layer);
   // `toFailure` reads the mode as the handler would after a human run.
   yield* forceMode("human");
+  const exit = yield* runCommand(resolveInstanceTarget({ ...options, cwd: CWD }), platform.layer);
   return { exit, requests: platform.requests, captured };
 });
 

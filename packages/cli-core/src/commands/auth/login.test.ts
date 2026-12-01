@@ -997,16 +997,7 @@ describe("auth login (Effect)", () => {
       yield* forceMode("human");
       intro("Linking");
       yield* login({ options: { showNextSteps: false } }).pipe(
-        // The login's own service graph resets the forced mode when it closes,
-        // so the outer frame closes in human mode again, as the caller's would.
-        Effect.ensuring(
-          Effect.scoped(
-            Effect.andThen(
-              forceMode("human"),
-              Effect.promise(() => outro()),
-            ),
-          ),
-        ),
+        Effect.ensuring(Effect.promise(() => outro())),
       );
 
       const out = Bun.stripANSI(ui.out);
