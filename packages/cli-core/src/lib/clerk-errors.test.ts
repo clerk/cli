@@ -204,10 +204,10 @@ const BEFORE: Record<string, Before> = {
   "agents mcp configure: settings": oauthState([]),
   "migrate import: create identifier": (_, route) =>
     answer(route, "POST /v1/users", { id: "user_1" }),
-  "migrate import: check identifier": (_, route) =>
+  "migrate import: check identifier": (request, route) =>
     answer(route, "POST /v1/users", { id: "user_1" }) ??
     (route === "POST /v1/email_addresses"
-      ? scenarios.validation([{ code: "form_identifier_exists", message: "taken" }])(_)
+      ? scenarios.validation([{ code: "form_identifier_exists", message: "taken" }])(request)
       : undefined),
   "migrate undo": (request, route) =>
     instance(request, route) ??
@@ -217,15 +217,13 @@ const BEFORE: Record<string, Before> = {
 // `impersonate` needs a login email before it calls the Backend API.
 const SIGNED_IN = (command: string) => command.startsWith("impersonate");
 
-const LINKS_CWD = new Set(["deploy status"]);
-
 const SCENARIOS: Record<string, () => Scenario> = {
-  notFound: () => scenarios.notFound(),
-  validation: () => scenarios.validation(),
+  notFound: scenarios.notFound,
+  validation: scenarios.validation,
   rateLimited: () => scenarios.rateLimited(1),
   "serverError 500": () => scenarios.serverError(500),
   "serverError 599": () => scenarios.serverError(599),
-  nonJson2xx: () => scenarios.nonJson2xx(),
+  nonJson2xx: scenarios.nonJson2xx,
   "empty 2xx": () => () => new Response("", { status: 200 }),
   "unexpected 2xx": () => scenarios.ok({}),
   "paginated, then a failure": () => {
@@ -239,6 +237,8 @@ const SCENARIOS: Record<string, () => Scenario> = {
 const stable = (text: string) =>
   text.replace(/\d{8}-\d{6}-[0-9a-f]{4}/g, "<run>").replaceAll(runsDir, "<dir>");
 
+const freshRunsDir = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "clerk-errors-")));
+
 const report = (command: string, scenario: string) =>
   Effect.gen(function* () {
     yield* preserveExitCode;
@@ -246,6 +246,7 @@ const report = (command: string, scenario: string) =>
     const captured = yield* captureLogOnly;
     // Applications resolve, so the scenario answers the command's own calls.
     const cwd = process.cwd();
+    const projectKey = { [`${cwd}/.env.local`]: `CLERK_SECRET_KEY=${SECRET_KEY}\n` };
     const answerWith = SCENARIOS[scenario]!();
     const signedIn = SIGNED_IN(command);
     const scripted: Scenario = (request) => {
@@ -267,18 +268,13 @@ const report = (command: string, scenario: string) =>
     const options: Parameters<typeof fakeClerk>[1] = {
       ...(signedIn ? { keychain: { [SESSION_KEYCHAIN_KEY]: storedSession() } } : {}),
       apps: command === "link" ? {} : { app_1: [DEV_INSTANCE] },
-      profiles: LINKS_CWD.has(command) ? { [cwd]: LINKED_PROFILE } : {},
+      profiles: command === "deploy status" ? { [cwd]: LINKED_PROFILE } : {},
       // `whoami` reads the project's own key when nobody is signed in.
-      ...(command === "whoami"
-        ? {
-            env: { CLERK_PLATFORM_API_KEY: "" },
-            files: { [`${cwd}/.env.local`]: `CLERK_SECRET_KEY=${SECRET_KEY}\n` },
-          }
-        : {}),
+      ...(command === "whoami" ? { env: { CLERK_PLATFORM_API_KEY: "" }, files: projectKey } : {}),
       ...(command === "open dashboard"
         ? {
             files: {
-              [`${cwd}/.env.local`]: `CLERK_SECRET_KEY=${SECRET_KEY}\n`,
+              ...projectKey,
               [`${cwd}/.clerk/.tmp/keyless.json`]: JSON.stringify({
                 claimUrl: "https://dashboard.test/claim",
               }),
@@ -307,12 +303,16 @@ const report = (command: string, scenario: string) =>
   });
 
 const cases = Object.keys(COMMANDS).flatMap((command) =>
-  Object.keys(SCENARIOS).map((scenario) => ({ command, scenario })),
+  Object.keys(SCENARIOS).map((scenario) => ({
+    command,
+    scenario,
+    name: `${command} / ${scenario}`,
+  })),
 );
 
 describe("a Clerk API answer a command can't use", () => {
   beforeEach(() => {
-    runsDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "clerk-errors-")));
+    runsDir = freshRunsDir();
   });
 
   if (process.env.CLERK_RECORD_CLERK_ERRORS === "1") {
@@ -321,9 +321,9 @@ describe("a Clerk API answer a command can't use", () => {
       () =>
         Effect.gen(function* () {
           const recorded: Record<string, unknown> = {};
-          for (const { command, scenario } of cases) {
-            runsDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "clerk-errors-")));
-            recorded[`${command} / ${scenario}`] = yield* Effect.scoped(report(command, scenario));
+          for (const { command, scenario, name } of cases) {
+            runsDir = freshRunsDir();
+            recorded[name] = yield* Effect.scoped(report(command, scenario));
           }
           yield* Effect.promise(async () =>
             Bun.write(
@@ -338,15 +338,13 @@ describe("a Clerk API answer a command can't use", () => {
   }
 
   it("has a recording for every case", () => {
-    expect(Object.keys(expected).toSorted()).toEqual(
-      cases.map(({ command, scenario }) => `${command} / ${scenario}`).toSorted(),
-    );
+    expect(Object.keys(expected).toSorted()).toEqual(cases.map(({ name }) => name).toSorted());
   });
 
-  it.effect.each(cases)("$command / $scenario", ({ command, scenario }) =>
+  it.effect.each(cases)("$name", ({ command, scenario, name }) =>
     Effect.gen(function* () {
       const actual = yield* report(command, scenario);
-      expect(actual).toEqual(expected[`${command} / ${scenario}` as keyof typeof expected]);
+      expect(actual).toEqual(expected[name as keyof typeof expected]);
     }),
   );
 });

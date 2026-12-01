@@ -23,6 +23,9 @@ const errors = (status: number, list: ReadonlyArray<ClerkApiError>, headers = {}
     headers: { "content-type": "application/json", ...headers },
   });
 
+const html = (status: number, body: string) =>
+  new Response(body, { status, headers: { "content-type": "text/html" } });
+
 export const scenarios = {
   ok:
     (body: unknown): Scenario =>
@@ -48,15 +51,8 @@ export const scenarios = {
   serverError:
     (status: number): Scenario =>
     () =>
-      new Response("<html>upstream error</html>", {
-        status,
-        headers: { "content-type": "text/html" },
-      }),
-  nonJson2xx: (): Scenario => () =>
-    new Response("<html>sign in to the wifi</html>", {
-      status: 200,
-      headers: { "content-type": "text/html" },
-    }),
+      html(status, "<html>upstream error</html>"),
+  nonJson2xx: (): Scenario => () => html(200, "<html>sign in to the wifi</html>"),
   /** The next page on each request to a path; the last page repeats. */
   paginated: (pages: ReadonlyArray<unknown>): Scenario => {
     const served = new Map<string, number>();
