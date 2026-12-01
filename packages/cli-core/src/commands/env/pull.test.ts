@@ -134,6 +134,22 @@ describe("env pull (Effect)", () => {
     _resetMode();
   });
 
+  test.each([false, true])("warns about a missing publishable key (print: %p)", async (print) => {
+    const application = {
+      ...mockApplication,
+      instances: [{ ...mockApplication.instances[0]!, publishable_key: undefined }],
+    };
+
+    const { exit } = await runPull(
+      { print },
+      { profiles: { [CWD]: devProfile }, respond: respondWith(application) },
+    );
+
+    expect(Exit.isSuccess(exit)).toBe(true);
+    expect(captured.err).toContain("Clerk returned no publishable key");
+    expect(captured.out).not.toContain("PUBLISHABLE_KEY");
+  });
+
   describe("context resolution", () => {
     test("errors when no profile is linked", async () => {
       const { exit } = await runPull();

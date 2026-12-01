@@ -153,6 +153,13 @@ const pullInFrame = Effect.fn("env.pull.run")(
           options.print ||
           isNpmFramework(Option.getOrElse(yield* files.detectFramework(cwd), () => ({})));
 
+        if (!matched.publishable_key) {
+          yield* (yield* Log).warn(
+            `Clerk returned no publishable key for the ${ctx.instanceLabel} instance, so ${publishableKeyName} was left out. ` +
+              "Copy it from the API keys page in the Clerk Dashboard.",
+          );
+        }
+
         const pulled: Record<string, string> = {
           ...(matched.publishable_key && { [publishableKeyName]: matched.publishable_key }),
           ...(matched.secret_key && includeSecretKey && { [secretKeyName]: matched.secret_key }),
