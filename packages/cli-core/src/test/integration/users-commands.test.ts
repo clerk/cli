@@ -32,9 +32,13 @@ const PLAPI_APP_ROUTE = "/v1/platform/applications/app_1?include_secret_keys=tru
 const BAPI_USERS_ROUTE = "https://test-bapi.clerk.dev/v1/users";
 
 function findBapiCreateRequest() {
-  return http.requests.find(
-    (request) => request.method === "POST" && request.url.includes(BAPI_USERS_ROUTE),
-  );
+  const route = new URL(BAPI_USERS_ROUTE);
+  return http.requests.find((request) => {
+    const url = new URL(request.url);
+    return (
+      request.method === "POST" && url.origin === route.origin && url.pathname === route.pathname
+    );
+  });
 }
 
 /** The JSON body of the BAPI create request, failing the test when none was sent. */
