@@ -7,7 +7,7 @@
  * To add a platform: create `sources/<platform>.ts` exporting a `SourceEntry`,
  * then add it to the array below.
  *
- * Kept free of Effect: shell completion and the `migrate` registrant read this
+ * Kept free of Effect: shell completion and the `migrate` spec read this
  * registry at startup. Resolving a `--source` path, which loads the user's
  * file, is `resolveSource` in `resolve.ts`.
  */

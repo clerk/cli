@@ -61,9 +61,9 @@ export function isExperimentEnabled(name: string, env: NodeJS.ProcessEnv = proce
 /**
  * Stop the command unless `CLERK_EXPERIMENTAL` turns on its experiment.
  *
- * Call it from the gated command's action, and from its `helpInformation`
- * so `clerk help <name>` refuses too, so the user learns how to turn the
- * command on instead of seeing "unknown command".
+ * Call it from the gated command's action; `clerk help <name>` runs that
+ * action too, so the user learns how to turn the command on instead of seeing
+ * "unknown command".
  *
  * @param name - The experiment's name. The error message names it as
  *   `clerk <name>` and as the value to set.

@@ -271,7 +271,7 @@ const runStatus = Effect.fn("runStatus")(function* (scenario: Scenario = {}) {
 });
 
 /**
- * The telemetry event a run as the Commander action sends, and the failure the
+ * The telemetry event a run as the command action sends, and the failure the
  * global handler receives, if any. A report sets the exit code, as the action
  * does.
  */

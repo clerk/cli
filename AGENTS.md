@@ -19,7 +19,7 @@ Inside `packages/cli-core/src/`, commands run on Effect, and the code that runs 
 - `commands/<name>/index.ts` — each command group's spec (`startup/command-spec.ts`); its actions load their handlers with a dynamic `import()`. `effect/cli` parses the command line against the specs once a command runs
 - `cli.ts`, `cli-program.ts` — the entry points
 
-`startup-boundary.test.ts` fails if a `startup/` module or registration file statically imports anything outside that set, or `effect`; `cli-program.subprocess.test.ts` fails if registering commands loads it. See [.claude/rules/command-registration.md](.claude/rules/command-registration.md).
+`startup-boundary.test.ts` fails if a `startup/` module or registration file statically imports anything outside that set, or `effect`; `cli-program.subprocess.test.ts` fails if registering commands, `__complete`, `--version` or `--help` loads it. See [.claude/rules/command-registration.md](.claude/rules/command-registration.md).
 
 See [docs/releasing.md](docs/releasing.md) for the full release flow, channels, and safeguards.
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, pre-release install methods, and PR guidelines.

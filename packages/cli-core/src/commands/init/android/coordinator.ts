@@ -124,7 +124,7 @@ export const printSetupResult = Effect.fn("android.printSetupResult")(function* 
   for (const step of setupNextSteps(result, starter)) yield* log.info(`  • ${step}`);
 });
 
-/** The Android-specific `clerk init` options, as Commander names them. */
+/** The Android-specific `clerk init` options, by the names the command spec gives them. */
 export interface AndroidInitOptions {
   root: string;
   agent: boolean;

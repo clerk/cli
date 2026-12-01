@@ -80,7 +80,7 @@ The code that runs before an action is the startup boundary, declared in `src/te
 Two tests hold it closed:
 
 - `startup-boundary.test.ts` scans the static imports of every module inside the boundary and fails on one that resolves outside it, or that names `effect` or an `@effect/*` package. A dynamic `import()` and an `import type` are allowed.
-- `cli-program.subprocess.test.ts` runs `createProgram()` and the `__complete` path in a child process and fails if any module outside the boundary, or any `effect` / `@effect/*` module, has loaded.
+- `cli-program.subprocess.test.ts` runs `createProgram()`, the `__complete` path, `--version` and `--help` in child processes and fails if any module outside the boundary, or any `effect` / `@effect/*` module, has loaded.
 
 Because `commands/<name>/index.ts` is inside the boundary by name, never use `index.ts` for a command's handler module: name it after the command (`orgs/orgs.ts`, not `orgs/index.ts`). When a spec genuinely needs another Effect-free file, add it to `REGISTRATION_HELPERS`; anything a handler shares with startup belongs in `startup/`. Effect services live in `lib/`, and several share a base name with a `startup/` module (`lib/log.ts` is the `Log` service, `startup/log.ts` the plain `log`), so a spec importing `../../lib/log.ts` fails the boundary check. See [errors.md](./errors.md) for how a tagged failure reaches the handler as plain data.
 
@@ -88,7 +88,7 @@ Because `commands/<name>/index.ts` is inside the boundary by name, never use `in
 
 `src/test/surface/surface.json` records the CLI's surface (commands, flags, completions, parse-error exits) as it was under Commander. `surface.test.ts`, `surface.subprocess.test.ts` and `spec-surface.test.ts` diff the live surface against it; every difference must be listed, with the reason, in `breaking-changes.json`. Never re-record `surface.json`; `record.ts <out.json>` writes the live surface elsewhere for comparison.
 
-The tree diff doesn't see how a line is parsed. `argv-corpus.subprocess.test.ts` runs the command lines in `argv-corpus.ts` and diffs exit code and error code against `argv-corpus.json`, recorded from the Commander build; list an intended difference in the test's `CHANGED` table.
+The tree diff doesn't see how a line is parsed. `argv-corpus.subprocess.test.ts` runs the command lines in `argv-corpus.ts` and diffs exit code and error code against `argv-corpus.json`, recorded from the Commander build; list an intended difference, with its reason, in the test's `CHANGED` table. After adding a line to the corpus, re-record with `record-argv-corpus.ts <commander-binary>`, which only accepts a binary built from commit `d22a4ce0`.
 
 ## Groups with shared options and subcommands
 

@@ -172,7 +172,7 @@ export function applicationRequired(
   return nativeApplicationRequired(command, "Xcode project", starter);
 }
 
-/** The Apple-specific `clerk init` options, as Commander names them. */
+/** The Apple-specific `clerk init` options, by the names the command spec gives them. */
 export interface AppleInitOptions {
   root: string;
   agent: boolean;

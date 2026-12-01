@@ -1,7 +1,7 @@
 /**
- * `clerk migrate export [platform]` — the registrant for the export group.
+ * `clerk migrate export [platform]` — the command spec for the export group.
  *
- * Kept free of Effect, like every registrant: each platform's handler loads
+ * Kept free of Effect, like every command spec: each platform's handler loads
  * through a dynamic import in its action. The bare `export` picker lives in
  * `picker.ts`.
  */
