@@ -26,6 +26,12 @@ const CLI_PATH = join(import.meta.dirname, "../../packages/cli-core/src/cli.ts")
 let APP_ID: string;
 let configDir: string | undefined;
 
+function securityJson(args: string[]) {
+  return Bun.$`bun ${CLI_PATH} security ${args} --json --app ${APP_ID}`
+    .env({ ...process.env, CLERK_CONFIG_DIR: configDir, CLERK_TELEMETRY_DISABLED: "1" })
+    .quiet();
+}
+
 beforeAll(() => {
   const appId = process.env.CLERK_CLI_TEST_APP_ID;
   const platformKey = process.env.CLERK_PLATFORM_API_KEY;
@@ -44,9 +50,7 @@ afterAll(() => {
 }, 60_000);
 
 test("security audit --json returns a graded report over the live config document", async () => {
-  const result = await Bun.$`bun ${CLI_PATH} security audit --json --app ${APP_ID}`
-    .env({ ...process.env, CLERK_CONFIG_DIR: configDir, CLERK_TELEMETRY_DISABLED: "1" })
-    .quiet();
+  const result = await securityJson(["audit"]);
 
   const report = JSON.parse(result.stdout.toString()) as AuditReport;
   expect(report.instance.appId).toBe(APP_ID);
@@ -69,9 +73,7 @@ test("security audit --json returns a graded report over the live config documen
 }, 60_000);
 
 test("security fix --all --dry-run validates every fixable patch server-side", async () => {
-  const result = await Bun.$`bun ${CLI_PATH} security fix --all --dry-run --json --app ${APP_ID}`
-    .env({ ...process.env, CLERK_CONFIG_DIR: configDir, CLERK_TELEMETRY_DISABLED: "1" })
-    .quiet();
+  const result = await securityJson(["fix", "--all", "--dry-run"]);
 
   const summary = JSON.parse(result.stdout.toString()) as FixSummary;
   expect(summary.dryRun).toBe(true);

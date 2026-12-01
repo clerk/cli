@@ -25,6 +25,10 @@ const PLATFORMS = [
   },
 ] as const;
 
+function compareAsStrings(left: unknown, right: unknown): number {
+  return String(left).localeCompare(String(right));
+}
+
 function startIOSPlatformStub(applicationId: string) {
   const developmentInstanceId = "ins_ios_e2e";
   const publishableKey = `pk_test_${btoa("clerk.example.test$")}`;
@@ -211,7 +215,7 @@ test.each(PLATFORMS.filter(() => process.platform === "darwin"))(
         expect(Array.isArray(dependencyIds)).toBe(true);
         const products = (dependencyIds as string[])
           .map((id) => archive.objects[id]?.productName)
-          .sort((left, right) => String(left).localeCompare(String(right)));
+          .sort(compareAsStrings);
         expect(products).toEqual(["ClerkKit", "ClerkKitUI"]);
 
         const frameworkPhaseId = (target?.buildPhases as string[] | undefined)?.find(
@@ -221,7 +225,7 @@ test.each(PLATFORMS.filter(() => process.platform === "darwin"))(
         const linkedProducts = buildFileIds
           .map((id) => archive.objects[id]?.productRef)
           .map((id) => archive.objects[id as string]?.productName)
-          .sort((left, right) => String(left).localeCompare(String(right)));
+          .sort(compareAsStrings);
         expect(linkedProducts).toEqual(["ClerkKit", "ClerkKitUI"]);
 
         const sourcePhaseId = (target?.buildPhases as string[] | undefined)?.find(
@@ -231,7 +235,7 @@ test.each(PLATFORMS.filter(() => process.platform === "darwin"))(
         const sourceMembers = sourceBuildFileIds
           .map((id) => archive.objects[id]?.fileRef)
           .map((id) => archive.objects[id as string]?.path)
-          .sort((left, right) => String(left).localeCompare(String(right)));
+          .sort(compareAsStrings);
         expect(sourceMembers).toEqual(["ContentView.swift", "MyAppApp.swift"]);
 
         const source = await Bun.file(join(projectDir, "MyApp", "MyAppApp.swift")).text();

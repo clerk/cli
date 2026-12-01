@@ -50,17 +50,13 @@ type GroupedOutput = {
   };
 };
 
-function cliEnv() {
-  return {
-    ...process.env,
-    CLERK_CONFIG_DIR: configDir,
-    CLERK_TELEMETRY_DISABLED: "1",
-  };
-}
-
 function logsListGrouped(args: string[]) {
   return Bun.$`bun ${CLI_PATH} logs list --grouped --json --app ${APP_ID} ${args}`
-    .env(cliEnv())
+    .env({
+      ...process.env,
+      CLERK_CONFIG_DIR: configDir,
+      CLERK_TELEMETRY_DISABLED: "1",
+    })
     .nothrow()
     .quiet();
 }

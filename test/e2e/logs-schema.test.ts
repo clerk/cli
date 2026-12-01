@@ -38,14 +38,15 @@ function logsSchema(eventType?: string) {
     .quiet();
 }
 
-async function readSchema(eventType: string): Promise<SchemaOutput> {
+async function readSchema<T = SchemaOutput>(eventType?: string): Promise<T> {
   const result = await logsSchema(eventType);
   if (result.exitCode !== 0) {
+    const command = eventType === undefined ? "logs schema" : `logs schema ${eventType}`;
     throw new Error(
-      `\`logs schema ${eventType}\` exited ${result.exitCode}: ${result.stderr.toString().trim().slice(0, 500)}`,
+      `\`${command}\` exited ${result.exitCode}: ${result.stderr.toString().trim().slice(0, 500)}`,
     );
   }
-  return JSON.parse(result.stdout.toString()) as SchemaOutput;
+  return JSON.parse(result.stdout.toString()) as T;
 }
 
 function expectWellFormedFields(fields: SchemaOutput["fields"]): void {
@@ -105,17 +106,11 @@ test("logs schema user.created --json returns the fields of one event type", asy
 }, 60_000);
 
 test("logs schema --json lists every event type with its fields", async () => {
-  const result = await logsSchema();
-  if (result.exitCode !== 0) {
-    throw new Error(
-      `\`logs schema\` exited ${result.exitCode}: ${result.stderr.toString().trim().slice(0, 500)}`,
-    );
-  }
-  const output = JSON.parse(result.stdout.toString()) as {
+  const output = await readSchema<{
     object: unknown;
     data: SchemaOutput[];
     total_count: unknown;
-  };
+  }>();
 
   expect(output.object).toBe("list");
   expect(Array.isArray(output.data)).toBe(true);
