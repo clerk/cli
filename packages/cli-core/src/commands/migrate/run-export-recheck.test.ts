@@ -11,15 +11,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, it } from "@effect/vitest";
 import { Effect, Exit, type FileSystem } from "effect";
-import { toFailure } from "../../lib/errors.ts";
 import { liveSafeFiles } from "../../lib/safe-files.ts";
 import { captureLog } from "../../test/lib/effect.ts";
 import {
-  failureOf,
   fakePlatform,
   jsonResponse,
   notARepo,
   type RecordedRequest,
+  reportedFailureOf,
 } from "../../test/lib/platform.ts";
 import { sha256File, startRun } from "./lib/run-store.ts";
 import { migrateImportProgram, type MigrateRunOptions } from "./run.ts";
@@ -97,7 +96,7 @@ const setup = Effect.gen(function* () {
 
 const messageOf = <A, E>(exit: Exit.Exit<A, E>) => {
   expect(Exit.isFailure(exit)).toBe(true);
-  return toFailure(failureOf(exit)).message;
+  return reportedFailureOf(exit).message;
 };
 
 it.effect("refuses an export overwritten between the user load and the provider read", () =>

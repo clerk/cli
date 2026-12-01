@@ -4,10 +4,9 @@ import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
-import { toFailure } from "../../../lib/errors.ts";
 import { EXIT_CODE } from "../../../startup/errors.ts";
 import { captureLog, type CapturedOutput } from "../../../test/lib/effect.ts";
-import { failureOf, fakePlatform } from "../../../test/lib/platform.ts";
+import { fakePlatform, reportedFailureOf } from "../../../test/lib/platform.ts";
 import { drive, realFileSystem } from "../test-helpers.ts";
 import { sourcesProgram, wrapText, type SourcesOptions } from "./list.ts";
 import { __resetCustomSourcesForTesting, ACCOUNT_LINKING_URL, sources } from "./registry.ts";
@@ -49,7 +48,7 @@ const list = Effect.fn("list")(function* (
     { mode },
   );
   __resetCustomSourcesForTesting();
-  if (Exit.isFailure(exit)) return yield* Effect.fail(toFailure(failureOf(exit)));
+  if (Exit.isFailure(exit)) return yield* Effect.fail(reportedFailureOf(exit));
 });
 
 describe("sources", () => {

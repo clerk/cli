@@ -3,10 +3,9 @@ import { Effect, Exit } from "effect";
 import { TestClock } from "effect/testing";
 import { OPENAPI_SPEC_URLS } from "../../startup/constants.ts";
 import { ERROR_CODE } from "../../startup/errors.ts";
-import { toFailure } from "../../lib/errors.ts";
 import { apiPlatform, cachedCatalog, catalogCachePath } from "../../test/lib/api.ts";
 import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
-import { asCliFailure, failureOf } from "../../test/lib/platform.ts";
+import { asCliFailure, reportedFailureOf } from "../../test/lib/platform.ts";
 import {
   parseSpec,
   loadCatalog,
@@ -319,7 +318,7 @@ describe("loadCatalog", () => {
 
       const exit = yield* run();
 
-      const error = asCliFailure(toFailure(failureOf(exit)));
+      const error = asCliFailure(reportedFailureOf(exit));
       expect(error.code).toBe(ERROR_CODE.CATALOG_ERROR);
       expect(error.message).toBe(
         "Unable to fetch API catalog. Check your network connection.\n" +

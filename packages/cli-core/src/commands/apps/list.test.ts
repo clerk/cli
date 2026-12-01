@@ -1,11 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
 import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
 import { Exit, Effect } from "effect";
-import { toFailure } from "../../lib/errors.ts";
 import {
-  failureOf,
   fakePlatform,
   jsonResponse,
+  reportedFailureOf,
   SESSION_KEYCHAIN_KEY,
   storedSession,
 } from "../../test/lib/platform.ts";
@@ -271,7 +270,7 @@ describe("apps list (Effect)", () => {
         ]);
         const { exit } = yield* runList({ json: true }, { apps });
 
-        expect(toFailure(failureOf(exit))).toMatchObject({
+        expect(reportedFailureOf(exit)).toMatchObject({
           kind: "unexpected",
           message:
             'Failed to list applications: unexpected response from the Platform API (Expected string\n  at [0]["instances"][0]["instance_id"])',

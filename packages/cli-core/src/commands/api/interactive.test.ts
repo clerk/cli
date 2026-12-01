@@ -1,6 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
-import { toFailure } from "../../lib/errors.ts";
 import {
   apiPlatform,
   type ApiPlatformOptions,
@@ -18,7 +17,7 @@ import {
   runCommand,
   preserveExitCode,
 } from "../../test/lib/effect.ts";
-import { failureOf, jsonResponse, type RecordedRequest } from "../../test/lib/platform.ts";
+import { reportedFailureOf, jsonResponse, type RecordedRequest } from "../../test/lib/platform.ts";
 import type { EndpointInfo } from "./catalog.ts";
 import { apiProgram } from "./api.ts";
 
@@ -199,7 +198,7 @@ describe("api interactive builder", () => {
 
       const exit = yield* run(["Users", LIST_USERS]);
 
-      expect(toFailure(failureOf(exit))).toMatchObject({ kind: "abort" });
+      expect(reportedFailureOf(exit)).toMatchObject({ kind: "abort" });
       expect(sent()).toHaveLength(0);
     }),
   );

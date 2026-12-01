@@ -1,15 +1,14 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import { EXIT_CODE } from "../../startup/errors.ts";
-import { toFailure } from "../../lib/errors.ts";
 import type { Failure } from "../../startup/failure.ts";
 import {
-  failureOf,
   fakePlatform,
   jsonResponse,
   notARepo,
   type FakePlatformOptions,
   type RecordedRequest,
+  reportedFailureOf,
 } from "../../test/lib/platform.ts";
 import { captureLog } from "../../test/lib/effect.ts";
 import { startRun, type RunRecord, type UserLine } from "./lib/run-store.ts";
@@ -214,7 +213,7 @@ type ReportedFailure = Failure & {
 };
 
 /** What a failed run reports to the global handler. */
-const errorOf = <A, E>(exit: Exit.Exit<A, E>) => toFailure(failureOf(exit)) as ReportedFailure;
+const errorOf = <A, E>(exit: Exit.Exit<A, E>) => reportedFailureOf(exit) as ReportedFailure;
 
 /** The export with one user whose email the checks reject. */
 const withBadEmail = [...export2, { id: "u3", primary_email_address: "not-an-email" }];

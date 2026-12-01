@@ -1,7 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import { ERROR_CODE } from "../../startup/errors.ts";
-import { toFailure } from "../../lib/errors.ts";
 import {
   API_CWD,
   apiPlatform,
@@ -22,7 +21,7 @@ import {
 } from "../../test/lib/effect.ts";
 import {
   asCliFailure,
-  failureOf,
+  reportedFailureOf,
   jsonResponse,
   type RecordedRequest,
   SESSION_KEYCHAIN_KEY,
@@ -59,7 +58,7 @@ function setup({ reply, env, ...options }: Setup = {}) {
 }
 
 /** The known failure a failed run reports to the global handler. */
-const cliFailureOf = <A, E>(exit: Exit.Exit<A, E>) => asCliFailure(toFailure(failureOf(exit)));
+const cliFailureOf = <A, E>(exit: Exit.Exit<A, E>) => asCliFailure(reportedFailureOf(exit));
 
 const NO_SECRET_KEY = { CLERK_SECRET_KEY: "" };
 
@@ -681,7 +680,7 @@ describe("api command", () => {
 
       const exit = yield* run("/users", { method: "POST", data: "{}" }, "human");
 
-      expect(toFailure(failureOf(exit))).toMatchObject({ kind: "abort" });
+      expect(reportedFailureOf(exit)).toMatchObject({ kind: "abort" });
       expect(sent()).toHaveLength(0);
       expect(ui.out).toContain("Paused");
       expect(ui.out).toContain("Run this command again to continue.");

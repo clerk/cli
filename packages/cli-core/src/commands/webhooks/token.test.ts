@@ -9,10 +9,7 @@ const TOKEN_RE = /^c_[0-9A-Za-z]{10}$/;
 function runToken(options: WebhooksTokenOptions, mode: "human" | "agent" = "human") {
   const platform = fakePlatform();
   return runCommand(webhooksTokenProgram(options), platform.layer, mode).pipe(
-    Effect.map((exit) => ({
-      exit,
-      platform,
-    })),
+    Effect.map((exit) => ({ exit, platform })),
   );
 }
 

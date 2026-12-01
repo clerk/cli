@@ -1,15 +1,14 @@
 import { describe, expect, it } from "@effect/vitest";
 import { createHash } from "node:crypto";
 import { Effect, Exit } from "effect";
-import { toFailure } from "../../lib/errors.ts";
 import type { Failure } from "../../startup/failure.ts";
 import {
-  failureOf,
   fakePlatform,
   jsonResponse,
   notARepo,
   type FakePlatformOptions,
   type RecordedRequest,
+  reportedFailureOf,
 } from "../../test/lib/platform.ts";
 import { captureLog } from "../../test/lib/effect.ts";
 import { newRunId, type RunRecord, type UserLine } from "./lib/run-store.ts";
@@ -183,7 +182,7 @@ type ReportedFailure = Failure & {
 };
 
 /** What a failed run reports to the global handler. */
-const errorOf = <A, E>(exit: Exit.Exit<A, E>) => toFailure(failureOf(exit)) as ReportedFailure;
+const errorOf = <A, E>(exit: Exit.Exit<A, E>) => reportedFailureOf(exit) as ReportedFailure;
 
 /** The exit code a run that succeeded leaves the process with. */
 const exitCodeOf = <A, E>(exit: Exit.Exit<A, E>) => {

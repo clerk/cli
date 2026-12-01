@@ -4,14 +4,13 @@
 import fs from "node:fs";
 import { expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
-import { toFailure } from "../../lib/errors.ts";
 import { captureLog } from "../../test/lib/effect.ts";
 import {
-  failureOf,
   fakePlatform,
   jsonResponse,
   notARepo,
   type RecordedRequest,
+  reportedFailureOf,
 } from "../../test/lib/platform.ts";
 import { startRun } from "./lib/run-store.ts";
 import { drive, realFileSystem } from "./test-helpers.ts";
@@ -102,7 +101,7 @@ it.effect(
       );
 
       expect(Exit.isFailure(exit)).toBe(true);
-      expect(toFailure(failureOf(exit)).message).toMatch(
+      expect(reportedFailureOf(exit).message).toMatch(
         /1 more user the import created signed in after the preview/,
       );
       expect(deletes).toEqual([]);
