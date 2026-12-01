@@ -1,4 +1,5 @@
 import type { Program } from "../../cli-program.ts";
+import { command } from "../../startup/command-spec.ts";
 
 async function statusAction(): Promise<void> {
   // Loaded on demand so other commands don't pay Effect's startup cost.
@@ -17,6 +18,31 @@ async function enableAction(): Promise<void> {
   const { telemetryEnable } = await import("./enable.ts");
   await telemetryEnable();
 }
+
+export const telemetryCommand = command("telemetry", {
+  description: "Control CLI usage telemetry (status, disable, enable)",
+  subcommands: [
+    command("status", {
+      description: "Show whether telemetry is enabled and why",
+      examples: [
+        { command: "clerk telemetry status", description: "Show the current telemetry state" },
+      ],
+      action: statusAction,
+    }),
+    command("disable", {
+      description: "Disable telemetry for this machine (persisted)",
+      examples: [{ command: "clerk telemetry disable", description: "Opt out of usage telemetry" }],
+      action: disableAction,
+    }),
+    command("enable", {
+      description: "Re-enable telemetry for this machine",
+      examples: [
+        { command: "clerk telemetry enable", description: "Opt back in to usage telemetry" },
+      ],
+      action: enableAction,
+    }),
+  ],
+});
 
 export function registerTelemetry(program: Program): void {
   const telemetry = program
