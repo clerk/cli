@@ -7,6 +7,7 @@ import { describe, expect, test } from "vitest";
 import { useIntegrationTestHarness } from "./lib/harness.ts";
 import { generateCompletions } from "../../commands/completion/__complete.ts";
 import { createProgram } from "../../cli-program.ts";
+import { command, option } from "../../startup/command-spec.ts";
 
 useIntegrationTestHarness();
 
@@ -199,6 +200,28 @@ describe("generateCompletions", () => {
   });
 
   describe("option value completion", () => {
+    test.each([
+      ["a value attached to a short flag", ["api", "-XPOST"]],
+      ["a value attached to a long flag", ["api", "--method=POST"]],
+    ])("counts %s as that option used", (_label, words) => {
+      const names = completionNames(...words, "");
+      expect(names).not.toContain("--method");
+      expect(names).toContain("--data");
+    });
+
+    test("completes the value of the option that ends a short cluster", () => {
+      const root = command("clerk", {
+        description: "",
+        options: {
+          yes: option("-y, --yes", ""),
+          format: option("-f, --format <format>", "", { choices: ["json"] }),
+        },
+      });
+      expect(generateCompletions(root, ["-yf", ""]).completions.map((c) => c.name)).toEqual([
+        "json",
+      ]);
+    });
+
     test("completes --mode values", () => {
       const names = completionNames("--mode", "");
       expect(names).toContain("human");

@@ -41,7 +41,7 @@ function splitAttached(word: string): [flag: string, value: string | undefined] 
 }
 
 /** A short flag with something attached: `-XPOST`, `-yq`, `-o=file`. */
-const isCluster = (word: string) => isFlag(word) && word.length > 2 && word[1] !== "-";
+export const isCluster = (word: string) => isFlag(word) && word.length > 2 && word[1] !== "-";
 
 /**
  * Splits a cluster into one word per flag. The first flag that takes a value
@@ -49,7 +49,7 @@ const isCluster = (word: string) => isFlag(word) && word.length > 2 && word[1] !
  * only counts first, where it ends the line as `--version` does. `unknown`
  * is what is left from the first letter that names no flag.
  */
-function splitCluster(
+export function splitCluster(
   word: string,
   lookup: (short: string) => OptionSpec | undefined,
 ): { readonly words: string[]; readonly unknown?: string } {
@@ -184,6 +184,7 @@ export function prepareArgv(root: CommandSpec, argv: readonly string[]): Prepare
       if (isCluster(word)) {
         const { words: split, unknown } = splitCluster(word, lookup);
         if (unknown) error ??= `Unrecognized flag: ${unknown}`;
+        // Re-read the cluster as separate flags.
         words.splice(i--, 1, ...split);
         continue;
       }

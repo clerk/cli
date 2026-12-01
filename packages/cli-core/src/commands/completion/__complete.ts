@@ -5,6 +5,7 @@ import {
   option,
   type OptionSpec,
 } from "../../startup/command-spec.ts";
+import { isCluster, splitCluster } from "../../startup/argv.ts";
 import { FEEDBACK_OUTCOME_CHOICES } from "../feedback/options.ts";
 import { sources } from "../migrate/sources/registry.ts";
 import { CHECKS, findCheck } from "../security/catalog.ts";
@@ -137,8 +138,8 @@ export function completeHandler(program: CommandSpec, args: string[]): void {
 export function generateCompletions(root: CommandSpec, args: string[]): CompletionResult {
   const partial = args.at(-1) ?? "";
   const preceding = args.slice(0, -1);
-  const { chain, usedOptions, positionalCount } = walkCommandTree(root, preceding);
-  const pendingValue = findPendingOptionValue(chain, preceding);
+  const { chain, words, usedOptions, positionalCount } = walkCommandTree(root, preceding);
+  const pendingValue = findPendingOptionValue(chain, words);
 
   if (pendingValue) {
     return completeOptionValue(pendingValue.option, pendingValue.flag, partial);
@@ -163,10 +164,12 @@ export function generateCompletions(root: CommandSpec, args: string[]): Completi
 
 // ── Tree walking ─────────────────────────────────────────────────────────────
 
+/** `words` comes back with each short cluster split into its flags. */
 function walkCommandTree(
   root: CommandSpec,
-  words: string[],
-): { chain: CommandSpec[]; usedOptions: Set<string>; positionalCount: number } {
+  preceding: string[],
+): { chain: CommandSpec[]; words: string[]; usedOptions: Set<string>; positionalCount: number } {
+  const words = [...preceding];
   const chain = [root];
   const usedOptions = new Set<string>();
   let positionalCount = 0;
@@ -183,10 +186,19 @@ function walkCommandTree(
       continue;
     }
 
-    const opt = findOption(chain, word)?.spec;
+    if (isCluster(word)) {
+      const split = splitCluster(word, (flag) => findOption(chain, flag)?.spec);
+      if (split.unknown === undefined) {
+        words.splice(i, 1, ...split.words);
+        continue;
+      }
+    }
+
+    const [flag, attached] = word.startsWith("--") ? word.split("=", 2) : [word];
+    const opt = findOption(chain, flag!)?.spec;
     if (opt) {
       markOptionUsed(usedOptions, opt);
-      i += opt.value === "required" ? 2 : 1;
+      i += opt.value === "required" && attached === undefined ? 2 : 1;
       continue;
     }
 
@@ -195,7 +207,7 @@ function walkCommandTree(
     i += 1;
   }
 
-  return { chain, usedOptions, positionalCount };
+  return { chain, words, usedOptions, positionalCount };
 }
 
 /** The root's `-v, --version`, which the parser adds rather than the spec declaring it. */
