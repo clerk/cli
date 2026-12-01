@@ -737,21 +737,23 @@ folder, as Better Auth's do.
 
 The `workos` source then names the hasher per user from the hash prefix:
 
-| WorkOS prefix                                    | `passwordHasher`                                                |
-| ------------------------------------------------ | --------------------------------------------------------------- |
-| `$2a$`, `$2b$`, `$2y$` (cost 4 to 15)            | `bcrypt`                                                        |
-| `$argon2id$`, `$argon2i$` (`v=19`)               | `argon2id`, `argon2i`                                           |
-| `$bcrypt-pbkdf2-sha1$`, `$bcrypt-pbkdf2-sha256$` | `bcrypt_pbkdf2_sha1`, `bcrypt_pbkdf2_sha256`                    |
-| `$bcrypt-ssha$`, `$bcrypt-ssha256$`              | `bcrypt_ssha`, `bcrypt_ssha256`                                 |
-| `$scrypt$`                                       | `scrypt`                                                        |
-| `$pbkdf2$` (`d=sha256`, `sha512`, `sha1`)        | `pbkdf2_sha256`, `pbkdf2_sha512_hex`, `pbkdf2_sha1`, re-encoded |
+| WorkOS prefix                             | `passwordHasher`                                                |
+| ----------------------------------------- | --------------------------------------------------------------- |
+| `$2a$`, `$2b$`, `$2y$` (cost 4 to 15)     | `bcrypt`                                                        |
+| `$argon2id$`, `$argon2i$` (`v=19`)        | `argon2id`, `argon2i`                                           |
+| `$pbkdf2$` (`d=sha256`, `sha512`, `sha1`) | `pbkdf2_sha256`, `pbkdf2_sha512_hex`, `pbkdf2_sha1`, re-encoded |
 
-All but `$pbkdf2$` go to Clerk unchanged. `$pbkdf2$` is rewritten into the
-matching Clerk layout: padded base64 for `pbkdf2_sha256`, hex for the others.
+Passwords set in WorkOS, at signup or reset, are bcrypt at cost 10, so the
+first row covers most users. bcrypt and argon2 go to Clerk unchanged.
+`$pbkdf2$` is rewritten into the matching Clerk layout: padded base64 for
+`pbkdf2_sha256`, hex for the others.
 
 Anything else is dropped, and that user is imported without a password and
 resets it. The checks count these users, the same as Better Auth's.
 
+- `$bcrypt-pbkdf2-sha1$`, `$bcrypt-pbkdf2-sha256$`, `$bcrypt-ssha$`,
+  `$bcrypt-ssha256$`, and `$scrypt$`: WorkOS's own layouts, which no Clerk
+  hasher reads yet.
 - `$argon2d$`: Go's argon2 package has no argon2d.
 - `$firebase-scrypt$`: not converted yet.
 - `$pbkdf2$` sha256 whose key isn't 32 bytes, the only length `pbkdf2_sha256`
@@ -1599,13 +1601,11 @@ reject the user as invalid. Each accepts a single value or an array.
 Clerk verifies the digest as-is, so `passwordHasher` must name the algorithm the
 source actually used:
 
-`argon2i`, `argon2id`, `awscognito`, `bcrypt`, `bcrypt_pbkdf2_sha1`,
-`bcrypt_pbkdf2_sha256`, `bcrypt_peppered`, `bcrypt_sha256_django`,
-`bcrypt_ssha`, `bcrypt_ssha256`, `hmac_sha256_utf16_b64`, `ldap_ssha`, `md5`,
+`argon2i`, `argon2id`, `awscognito`, `bcrypt`, `bcrypt_peppered`,
+`bcrypt_sha256_django`, `hmac_sha256_utf16_b64`, `ldap_ssha`, `md5`,
 `md5_phpass`, `md5_salted`, `phpass`, `pbkdf2_sha1`, `pbkdf2_sha256`,
-`pbkdf2_sha256_django`, `pbkdf2_sha512`, `pbkdf2_sha512_hex`, `scrypt`,
-`scrypt_firebase`, `scrypt_werkzeug`, `sha256`, `sha256_salted`,
-`sha512_symfony`
+`pbkdf2_sha256_django`, `pbkdf2_sha512`, `pbkdf2_sha512_hex`, `scrypt_firebase`,
+`scrypt_werkzeug`, `sha256`, `sha256_salted`, `sha512_symfony`
 
 A user with an unrecognized hasher is rejected by the checks, naming the
 hasher, like any other invalid user.

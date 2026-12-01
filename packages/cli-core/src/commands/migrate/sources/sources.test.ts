@@ -352,19 +352,6 @@ describe("detectWorkOsHash", () => {
     ["bcrypt", BCRYPT, "bcrypt"],
     ["argon2id", ARGON2ID, "argon2id"],
     ["argon2i", ARGON2ID.replace("argon2id", "argon2i"), "argon2i"],
-    [
-      "bcrypt-pbkdf2-sha1",
-      `$bcrypt-pbkdf2-sha1$v=1$i=1000,kl=20$${b64(salt)}$${wrapped}`,
-      "bcrypt_pbkdf2_sha1",
-    ],
-    [
-      "bcrypt-pbkdf2-sha256",
-      `$bcrypt-pbkdf2-sha256$v=1$i=1000,kl=32$${b64(salt)}$${wrapped}`,
-      "bcrypt_pbkdf2_sha256",
-    ],
-    ["bcrypt-ssha", `$bcrypt-ssha$v=1$${b64(salt)}$${wrapped}`, "bcrypt_ssha"],
-    ["bcrypt-ssha256", `$bcrypt-ssha256$v=1$sp=prefix$${b64(salt)}$${wrapped}`, "bcrypt_ssha256"],
-    ["scrypt", `$scrypt$v=1$n=16384,r=8,p=1,kl=64$${b64(salt)}$${b64(key(64))}`, "scrypt"],
   ])("sends %s unchanged", (_, hash, hasher) => {
     expect<unknown>(detectWorkOsHash(hash)).toEqual({ password: hash, passwordHasher: hasher });
   });
@@ -401,6 +388,12 @@ describe("detectWorkOsHash", () => {
   test.each([
     ["argon2d", ARGON2ID.replace("argon2id", "argon2d")],
     ["firebase-scrypt", `$firebase-scrypt$v=1$r=8,m=14,ss=Bw,sk=c2lnbmVy$${b64(salt)}$abc`],
+    // Until clerk_go's `_workos` hashers ship (DOCS-12473, DOCS-12484).
+    ["bcrypt-pbkdf2-sha1", `$bcrypt-pbkdf2-sha1$v=1$i=1000,kl=20$${b64(salt)}$${wrapped}`],
+    ["bcrypt-pbkdf2-sha256", `$bcrypt-pbkdf2-sha256$v=1$i=1000,kl=32$${b64(salt)}$${wrapped}`],
+    ["bcrypt-ssha", `$bcrypt-ssha$v=1$${b64(salt)}$${wrapped}`],
+    ["bcrypt-ssha256", `$bcrypt-ssha256$v=1$sp=prefix$${b64(salt)}$${wrapped}`],
+    ["scrypt", `$scrypt$v=1$n=16384,r=8,p=1,kl=64$${b64(salt)}$${b64(key(64))}`],
     ["pbkdf2 sha256 with a 36-byte key", `$pbkdf2$i=600000,d=sha256$${b64(salt)}$${b64(key(36))}`],
     [
       "pbkdf2 sha512 over 420,000 iterations",
@@ -409,7 +402,6 @@ describe("detectWorkOsHash", () => {
     ["pbkdf2 without iterations", `$pbkdf2$d=sha256$${b64(salt)}$${b64(key(32))}`],
     ["pbkdf2 with an unknown digest", `$pbkdf2$i=1000,d=md5$${b64(salt)}$${b64(key(16))}`],
     ["bcrypt over Clerk's cost cap", BCRYPT.replace("$10$", "$31$")],
-    ["a wrapped format without v=1", `$bcrypt-ssha$${b64(salt)}$${wrapped}`],
     ["plain SSHA", "{SSHA}c29tZWhhc2hzb21lc2FsdA=="],
   ])("drops %s", (_, hash) => {
     expect(detectWorkOsHash(hash)).toBeUndefined();

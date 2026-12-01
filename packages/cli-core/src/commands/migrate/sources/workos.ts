@@ -22,10 +22,6 @@ import { detectStandardHasher, routeByVerification } from "./shared.ts";
 
 type PasswordHasher = (typeof PASSWORD_HASHERS)[number];
 
-/** WorkOS formats Clerk verifies unchanged, named with underscores. */
-const AS_IS =
-  /^\$(bcrypt-pbkdf2-sha1|bcrypt-pbkdf2-sha256|bcrypt-ssha|bcrypt-ssha256|scrypt)\$v=1\$/;
-
 // clerk_go's limits (pkg/hash): pbkdf2_sha256 derives exactly 32 bytes, and
 // pbkdf2_sha512_hex takes at most 420,000 iterations and at least a 16-byte key.
 const PBKDF2_SHA256_KEY_BYTES = 32;
@@ -41,18 +37,15 @@ const PBKDF2_SHA512_MIN_KEY_BYTES = 16;
  * base64 with the padding trimmed.
  *
  * @returns `undefined` for a hash Clerk can't verify: argon2d,
- *   firebase-scrypt, and pbkdf2 outside clerk_go's limits.
+ *   firebase-scrypt, pbkdf2 outside clerk_go's limits, and the formats that
+ *   wait on clerk_go's `_workos` hashers (`$bcrypt-pbkdf2-*$`,
+ *   `$bcrypt-ssha*$`, `$scrypt$`).
  */
 export function detectWorkOsHash(
   hash: string,
 ): { password: string; passwordHasher: PasswordHasher } | undefined {
   const standard = detectStandardHasher(hash);
   if (standard) return { password: hash, passwordHasher: standard };
-
-  const asIs = AS_IS.exec(hash)?.[1];
-  if (asIs) {
-    return { password: hash, passwordHasher: asIs.replaceAll("-", "_") as PasswordHasher };
-  }
 
   // $pbkdf2$i=600000,d=sha256$<salt>$<key>, with the params in any order.
   const pbkdf2 = /^\$pbkdf2\$([^$]+)\$([A-Za-z0-9+/]+)\$([A-Za-z0-9+/]+)$/.exec(hash);
@@ -98,7 +91,7 @@ const workosSource = {
   carries: {
     passwords: {
       level: "partial",
-      note: "Only from the CSV WorkOS support sends, merged in by `export workos --password-hashes`. Clerk can't verify argon2d, firebase-scrypt, or some pbkdf2 hashes, so those users reset their password.",
+      note: "Only from the CSV WorkOS support sends, merged in by `export workos --password-hashes`. bcrypt, argon2, and most pbkdf2 hashes carry over. Users with any other format reset their password.",
     },
     mfa: { level: "no", note: "WorkOS returns TOTP secrets at enrolment only." },
     metadata: {
