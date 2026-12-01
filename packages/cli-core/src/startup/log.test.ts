@@ -178,6 +178,9 @@ describe("raw", () => {
 });
 
 describe("agent mode", () => {
+  /** What `styledCalls` writes with no escape codes. */
+  const PLAIN_STYLED_CALLS = ["x", "use `clerk`", "w", "[api] tagged", "│  in gutter", "│"];
+
   function styledCalls() {
     log.info(dim("x"));
     log.info("use `clerk`");
@@ -194,14 +197,7 @@ describe("agent mode", () => {
       const captured = yield* captureLog;
       yield* forceMode("agent");
       styledCalls();
-      expect(captured.stderr).toEqual([
-        "x",
-        "use `clerk`",
-        "w",
-        "[api] tagged",
-        "│  in gutter",
-        "│",
-      ]);
+      expect(captured.stderr).toEqual(PLAIN_STYLED_CALLS);
     }),
   );
 
@@ -220,14 +216,7 @@ describe("agent mode", () => {
       yield* forceMode("human");
       vi.stubEnv("NO_COLOR", "1");
       styledCalls();
-      expect(captured.stderr).toEqual([
-        "x",
-        "use `clerk`",
-        "w",
-        "[api] tagged",
-        "│  in gutter",
-        "│",
-      ]);
+      expect(captured.stderr).toEqual(PLAIN_STYLED_CALLS);
     }),
   );
 

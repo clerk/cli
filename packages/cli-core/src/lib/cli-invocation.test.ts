@@ -1,7 +1,7 @@
 import { chmod, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test } from "vitest";
 import { bareShell } from "../test/lib/shell.ts";
 import { cliPrefixFor, lookupCliPrefix, shellQuote, type LaunchFacts } from "./cli-invocation.ts";
 
@@ -140,6 +140,7 @@ describe.each(["bash", "zsh"])("shellQuote in %s", (shell) => {
 describe("lookupCliPrefix", () => {
   async function checkoutWithLink(binDir: string) {
     const dir = await mkdtemp(join(tmpdir(), "clerk-lookup-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
     const script = join(dir, "cli.ts");
     // Executable, like the checkout's `src/cli.ts`: PATH lookup skips other files.
     await Bun.write(script, "");
@@ -151,31 +152,23 @@ describe("lookupCliPrefix", () => {
 
   test("ignores a node_modules/.bin clerk that links to the running script", async () => {
     const { dir, script } = await checkoutWithLink(join("node_modules", ".bin"));
-    try {
-      const prefix = lookupCliPrefix({
-        PATH: `${join(dir, "node_modules", ".bin")}:/usr/bin:/bin`,
-        execPath: process.execPath,
-        script,
-      });
+    const prefix = lookupCliPrefix({
+      PATH: `${join(dir, "node_modules", ".bin")}:/usr/bin:/bin`,
+      execPath: process.execPath,
+      script,
+    });
 
-      expect(prefix).toBe(`${shellQuote(process.execPath)} ${shellQuote(script)}`);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
+    expect(prefix).toBe(`${shellQuote(process.execPath)} ${shellQuote(script)}`);
   });
 
   test("uses clerk when another PATH folder links to the running script", async () => {
     const { dir, script } = await checkoutWithLink("bin");
-    try {
-      expect(
-        lookupCliPrefix({
-          PATH: `${join(dir, "bin")}:/usr/bin:/bin`,
-          execPath: process.execPath,
-          script,
-        }),
-      ).toBe("clerk");
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
+    expect(
+      lookupCliPrefix({
+        PATH: `${join(dir, "bin")}:/usr/bin:/bin`,
+        execPath: process.execPath,
+        script,
+      }),
+    ).toBe("clerk");
   });
 });

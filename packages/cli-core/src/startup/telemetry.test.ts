@@ -28,7 +28,6 @@ import {
   telemetryEnabled,
   telemetryResultForError,
   telemetryResultForSoftExit,
-  type TelemetryCommand,
   type TelemetryResult,
 } from "./telemetry.ts";
 import { CliError, ERROR_CODE, EXIT_CODE, UserAbortError } from "./errors.ts";
@@ -207,8 +206,14 @@ describe("telemetryResultForError", () => {
 describe("finalizeAndSendTelemetry", () => {
   beforeEach(clearTelemetryEnv);
 
-  function fakeCommand(): TelemetryCommand {
-    return fakeTelemetryCommand("list");
+  /** Stubs `fetch` with a 200 and counts the events it is sent. */
+  function countingFetch(): { calls: number } {
+    const fetches = { calls: 0 };
+    vi.stubGlobal("fetch", async () => {
+      fetches.calls += 1;
+      return new Response("{}");
+    });
+    return fetches;
   }
 
   /** Captures the payload of the single event a finalize call sends. */
@@ -225,15 +230,11 @@ describe("finalizeAndSendTelemetry", () => {
     });
 
   test("no-op when telemetry is disabled (no fetch, no throw)", async () => {
-    let called = 0;
-    vi.stubGlobal("fetch", async () => {
-      called += 1;
-      return new Response("{}");
-    });
+    const fetches = countingFetch();
     // dev version + no CLERK_TELEMETRY_URL → disabled
-    startCommandTelemetry(fakeCommand());
+    startCommandTelemetry(fakeTelemetryCommand("list"));
     await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-    expect(called).toBe(0);
+    expect(fetches.calls).toBe(0);
   });
 
   test("swallows network failures", async () => {
@@ -242,7 +243,7 @@ describe("finalizeAndSendTelemetry", () => {
     vi.stubGlobal("fetch", async () => {
       throw new Error("network down");
     });
-    startCommandTelemetry(fakeCommand());
+    startCommandTelemetry(fakeTelemetryCommand("list"));
     // Must resolve, not reject.
     await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
   });
@@ -251,23 +252,19 @@ describe("finalizeAndSendTelemetry", () => {
     await markTelemetryNoticeShown();
     vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
     vi.stubGlobal("fetch", () => new Promise(() => {})); // hangs forever
-    startCommandTelemetry(fakeCommand());
+    startCommandTelemetry(fakeTelemetryCommand("list"));
     const started = Date.now();
     await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 }, 100);
     expect(Date.now() - started).toBeLessThan(500);
   });
 
   test("no send when telemetry is disabled via persisted config", async () => {
-    let called = 0;
-    vi.stubGlobal("fetch", async () => {
-      called += 1;
-      return new Response("{}");
-    });
+    const fetches = countingFetch();
     vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
     await writeConfig({ ...(await readConfig()), telemetryDisabled: true });
-    startCommandTelemetry(fakeCommand());
+    startCommandTelemetry(fakeTelemetryCommand("list"));
     await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-    expect(called).toBe(0);
+    expect(fetches.calls).toBe(0);
   });
 
   // A run gets one event across both flushes: the normal end-of-command one and
@@ -300,7 +297,7 @@ describe("finalizeAndSendTelemetry", () => {
       vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
       const landed: string[] = [];
       vi.stubGlobal("fetch", fetchThatOnlyLandsAborts(landed));
-      startCommandTelemetry(fakeCommand());
+      startCommandTelemetry(fakeTelemetryCommand("list"));
 
       beginInterrupt();
       abortInFlight();
@@ -318,7 +315,7 @@ describe("finalizeAndSendTelemetry", () => {
       vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
       const landed: string[] = [];
       vi.stubGlobal("fetch", fetchThatOnlyLandsAborts(landed));
-      startCommandTelemetry(fakeCommand());
+      startCommandTelemetry(fakeTelemetryCommand("list"));
 
       const normal = finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 }, 1000);
       beginInterrupt();
@@ -344,7 +341,7 @@ describe("finalizeAndSendTelemetry", () => {
         // does around its POST: slow, and blind to the interrupt signal.
         return new Promise<Response>(() => {});
       });
-      startCommandTelemetry(fakeCommand());
+      startCommandTelemetry(fakeTelemetryCommand("list"));
 
       const normal = finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 }, 300);
       beginInterrupt();
@@ -365,7 +362,7 @@ describe("finalizeAndSendTelemetry", () => {
         bodies.push(String(init?.body ?? ""));
         return new Response("{}");
       });
-      startCommandTelemetry(fakeCommand());
+      startCommandTelemetry(fakeTelemetryCommand("list"));
 
       await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
       await finalizeAndSendTelemetry({ outcome: "abort", exitCode: EXIT_CODE.SIGINT }, 250, true);
@@ -387,7 +384,7 @@ describe("finalizeAndSendTelemetry", () => {
           vi.stubGlobal("fetch", async () => {
             throw new Error("EPERM: operation not permitted");
           });
-          startCommandTelemetry(fakeCommand());
+          startCommandTelemetry(fakeTelemetryCommand("list"));
           await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
           expect(captured.err).not.toContain("Host-only");
         });
@@ -404,7 +401,7 @@ describe("finalizeAndSendTelemetry", () => {
           await markTelemetryNoticeShown();
           vi.stubGlobal("fetch", async () => new Response("{}"));
           vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
-          startCommandTelemetry(fakeCommand());
+          startCommandTelemetry(fakeTelemetryCommand("list"));
           await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
           expect(captured.err).toContain("telemetry: event {");
           expect(captured.err).toContain('"machine_uuid"');
@@ -424,20 +421,16 @@ describe("finalizeAndSendTelemetry", () => {
         const captured = yield* captureLog;
         yield* forceMode("agent");
         yield* Effect.promise(async () => {
-          let called = 0;
-          vi.stubGlobal("fetch", async () => {
-            called += 1;
-            return new Response("{}");
-          });
+          const fetches = countingFetch();
 
-          startCommandTelemetry(fakeCommand());
+          startCommandTelemetry(fakeTelemetryCommand("list"));
           await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-          expect(called).toBe(0);
+          expect(fetches.calls).toBe(0);
           expect(captured.err).toContain("Nothing has been sent during this run");
 
-          startCommandTelemetry(fakeCommand());
+          startCommandTelemetry(fakeTelemetryCommand("list"));
           await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-          expect(called).toBe(1);
+          expect(fetches.calls).toBe(1);
         });
       }),
     );
@@ -448,15 +441,11 @@ describe("finalizeAndSendTelemetry", () => {
         yield* forceMode("agent");
         yield* Effect.promise(async () => {
           vi.stubEnv("CI", "true");
-          let called = 0;
-          vi.stubGlobal("fetch", async () => {
-            called += 1;
-            return new Response("{}");
-          });
+          const fetches = countingFetch();
 
-          startCommandTelemetry(fakeCommand());
+          startCommandTelemetry(fakeTelemetryCommand("list"));
           await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-          expect(called).toBe(1);
+          expect(fetches.calls).toBe(1);
           expect(captured.err).not.toContain("usage telemetry");
         });
       }),
@@ -474,20 +463,16 @@ describe("finalizeAndSendTelemetry", () => {
         const captured = yield* captureLog;
         yield* forceMode("human");
         yield* Effect.promise(async () => {
-          let called = 0;
-          vi.stubGlobal("fetch", async () => {
-            called += 1;
-            return new Response("{}");
-          });
+          const fetches = countingFetch();
 
-          startCommandTelemetry(fakeCommand());
+          startCommandTelemetry(fakeTelemetryCommand("list"));
           await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-          expect(called).toBe(0);
+          expect(fetches.calls).toBe(0);
           expect(captured.err).toContain("Nothing has been sent during this run");
 
-          startCommandTelemetry(fakeCommand());
+          startCommandTelemetry(fakeTelemetryCommand("list"));
           await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-          expect(called).toBe(1);
+          expect(fetches.calls).toBe(1);
         });
       }),
     );
@@ -498,15 +483,11 @@ describe("finalizeAndSendTelemetry", () => {
         yield* forceMode("human");
         yield* Effect.promise(async () => {
           await markTelemetryNoticeShown();
-          let called = 0;
-          vi.stubGlobal("fetch", async () => {
-            called += 1;
-            return new Response("{}");
-          });
+          const fetches = countingFetch();
 
-          startCommandTelemetry(fakeCommand());
+          startCommandTelemetry(fakeTelemetryCommand("list"));
           await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-          expect(called).toBe(1);
+          expect(fetches.calls).toBe(1);
           expect(captured.err).not.toContain("usage telemetry");
         });
       }),
@@ -642,7 +623,7 @@ describe("finalizeAndSendTelemetry", () => {
       posted.push(init?.body ?? "");
       return new Response("{}");
     });
-    startCommandTelemetry(fakeCommand());
+    startCommandTelemetry(fakeTelemetryCommand("list"));
 
     const sending = finalizeAndSendTelemetry({ outcome: "error", exitCode: 1 });
     setTelemetryDomainComponents({ dns: true, ssl: true, mail: true });
@@ -695,7 +676,7 @@ describe("finalizeAndSendTelemetry", () => {
     // The shape the status-based split below extends: `clerk api` holds a code
     // its own catch swallowed.
     test("a declaration can carry an error code", () => {
-      startCommandTelemetry(fakeCommand());
+      startCommandTelemetry(fakeTelemetryCommand("list"));
       declareSoftExitOutcome("error", "api_not_found");
       expect(telemetryResultForSoftExit(EXIT_CODE.GENERAL)).toEqual({
         outcome: "error",
@@ -723,9 +704,9 @@ describe("finalizeAndSendTelemetry", () => {
     // Tests share the module, and so would two runs in one process: a stale
     // declaration would relabel the next command's failure.
     test("a declaration does not leak into the next run", () => {
-      startCommandTelemetry(fakeCommand());
+      startCommandTelemetry(fakeTelemetryCommand("list"));
       declareSoftExitOutcome("incomplete");
-      startCommandTelemetry(fakeCommand());
+      startCommandTelemetry(fakeTelemetryCommand("list"));
       expect(telemetryResultForSoftExit(EXIT_CODE.GENERAL)).toEqual({
         outcome: "error",
         exitCode: EXIT_CODE.GENERAL,
@@ -741,7 +722,7 @@ describe("finalizeAndSendTelemetry", () => {
     // would, so `--json` and human mode of the same command record one code.
     describe("a caught error carries the code a throw would", () => {
       function codeFor(error: unknown): string | undefined {
-        startCommandTelemetry(fakeCommand());
+        startCommandTelemetry(fakeTelemetryCommand("list"));
         declareSoftExitError(failureOfThrown(error), { userSuppliedPath: false });
         return telemetryResultForSoftExit(EXIT_CODE.GENERAL).errorCode;
       }
@@ -783,11 +764,11 @@ describe("finalizeAndSendTelemetry", () => {
 
       // Only a path the person typed can be the person's mistake.
       test("an uncoded 404 on a path the person supplied is api_not_found", () => {
-        startCommandTelemetry(fakeCommand());
+        startCommandTelemetry(fakeTelemetryCommand("list"));
         declareSoftExitError(apiFailure(404, "404 page not found"), { userSuppliedPath: true });
         expect(telemetryResultForSoftExit(EXIT_CODE.GENERAL).errorCode).toBe("api_not_found");
 
-        startCommandTelemetry(fakeCommand());
+        startCommandTelemetry(fakeTelemetryCommand("list"));
         declareSoftExitError(apiFailure(404, clerkBody("resource_not_found")), {
           userSuppliedPath: true,
         });

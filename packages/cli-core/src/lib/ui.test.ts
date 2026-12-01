@@ -1,19 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Fiber, Layer } from "effect";
 import { captureLog, captureUi, forceMode } from "../test/lib/effect.ts";
+import { frameClose } from "../test/lib/stubs.ts";
 import { isInsideGutter } from "../startup/log.ts";
 import { Mode } from "./mode.ts";
 import { UserAbortError } from "./errors.ts";
 import { Log } from "./log.ts";
 import { Output, type ProgressStream } from "./ui.ts";
-
-/**
- * What closed the last frame in captured UI output: the text after its `└`
- * ("Done", "Next steps", "Paused"), or `undefined` when the frame was left
- * open.
- */
-const frameClose = (out: string): string | undefined =>
-  Array.from(Bun.stripANSI(out).matchAll(/^└ {2}(.*)$/gm)).at(-1)?.[1];
 
 /**
  * Runs `program` over Output in `mode`, drawing progress displays on

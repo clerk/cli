@@ -51,7 +51,7 @@ describe("PKCE", () => {
     }
   });
 
-  test("generateCodeChallenge produces valid base64url S256 hash", async () => {
+  test("generateCodeChallenge produces valid base64url S256 hash", () => {
     const verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
     const challenge = generateCodeChallenge(verifier);
     // base64url: no +, /, or = padding
@@ -59,14 +59,14 @@ describe("PKCE", () => {
     expect(challenge.length).toBeGreaterThan(0);
   });
 
-  test("generateCodeChallenge is deterministic for same input", async () => {
+  test("generateCodeChallenge is deterministic for same input", () => {
     const verifier = "test-verifier-value";
     const a = generateCodeChallenge(verifier);
     const b = generateCodeChallenge(verifier);
     expect(a).toBe(b);
   });
 
-  test("generateCodeChallenge differs for different inputs", async () => {
+  test("generateCodeChallenge differs for different inputs", () => {
     const a = generateCodeChallenge("verifier-a");
     const b = generateCodeChallenge("verifier-b");
     expect(a).not.toBe(b);
