@@ -43,7 +43,7 @@ bun --bun vitest run --project unit <paths>    # a subset
 
 `src/test/setup.ts` runs in every unit test file's worker before the file loads. It gives the file its own temp dir as `TMPDIR` (removed afterwards), sets `GIT_CEILING_DIRECTORIES` to that dir's parent, points `CLERK_CONFIG_DIR`, `CLERK_CACHE_DIR` and the XDG data, cache and state homes into it, and clears every other `CLERK_*` var (except `CLERK_TELEMETRY_DISABLED`), `NO_COLOR`, `FORCE_COLOR`, the repository-selecting `GIT_*` vars and the MCP client config vars. `CLERK_MIGRATE_DIR` stays unset so migrate resolves its project-relative default inside the temp dir. Product modules load only after that, through a dynamic import, because `startup/constants.ts` reads `CLERK_CONFIG_DIR` at module scope.
 
-`Bun.spawn`/`spawnSync` without an `env` option pass on the env the worker started with, not the sandboxed one: a test that spawns a process passes `env: process.env` (or a copy).
+`Bun.spawn`/`spawnSync` without an `env` option pass on the env the worker started with, not the sandboxed one: a test that spawns a process passes `env: process.env` (or a copy). Effect's process spawner, which runs `git`, does the same, so `vitest.config.mts` also sets the git ceiling before the workers fork.
 
 ## Effect tests
 
