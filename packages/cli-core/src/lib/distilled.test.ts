@@ -12,9 +12,8 @@ const BASE = "https://api.clerk.test";
 function setup(answering: (() => Response) | HttpClient.HttpClient) {
   const seen: { method: string; url: string; accept: string | undefined }[] = [];
   const client =
-    typeof answering !== "function"
-      ? answering
-      : HttpClient.make((request, url) =>
+    typeof answering === "function"
+      ? HttpClient.make((request, url) =>
           Effect.sync(() => {
             seen.push({
               method: request.method,
@@ -23,7 +22,8 @@ function setup(answering: (() => Response) | HttpClient.HttpClient) {
             });
             return HttpClientResponse.fromWeb(request, answering());
           }),
-        );
+        )
+      : answering;
   const run = (operation: PlapiOperation) =>
     runOperation(operation, {
       client,
