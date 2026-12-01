@@ -4,9 +4,7 @@
  * and the table helpers.
  */
 
-import * as Clerk from "@distilled.cloud/clerk";
-import type { Effect } from "effect";
-import { Bapi } from "../../lib/bapi.ts";
+import { Bapi, type BapiOperation } from "../../lib/bapi.ts";
 import { BapiResponseError } from "../../lib/errors.ts";
 import { cyan, dim } from "../../startup/color.ts";
 
@@ -80,7 +78,11 @@ export type LogListItem = Log | LogGroup;
 
 export type LogListPage<T extends LogListItem = Log> = { data: T[]; cursor?: LogListCursor };
 
-/** `GET path` on the Backend API at the pinned {@link LOGS_API_VERSION}, answering the parsed body. */
+/**
+ * `GET path` on the Backend API at the pinned {@link LOGS_API_VERSION}, answering the parsed body.
+ * For `logs list`, `follow`, and `get`, whose paths the SDK can't build (it
+ * writes `payload_filter` entries as `payload_filter.<key>`, not `payload_filter[<key>]`).
+ */
 export const logsRequest = (path: string, secretKey: string) =>
   Bapi.use((bapi) => bapi.get(path, secretKey, { apiVersion: LOGS_API_VERSION }));
 
@@ -88,10 +90,8 @@ export const logsRequest = (path: string, secretKey: string) =>
  * A `@distilled.cloud/clerk` Logs API operation at the pinned
  * {@link LOGS_API_VERSION}, answering the parsed body.
  */
-export const logsOperation = (
-  operation: Effect.Effect<unknown, unknown, Clerk.ClerkOpContext>,
-  secretKey: string,
-) => Bapi.use((bapi) => bapi.run(operation, secretKey, { apiVersion: LOGS_API_VERSION }));
+export const logsOperation = (operation: BapiOperation, secretKey: string) =>
+  Bapi.use((bapi) => bapi.run(operation, secretKey, { apiVersion: LOGS_API_VERSION }));
 
 /** A response body that doesn't have the shape the CLI reads. */
 export const unexpectedResponse = () =>

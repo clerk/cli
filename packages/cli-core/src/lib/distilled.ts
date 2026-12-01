@@ -11,11 +11,25 @@
  * `Redacted`, while the CLI prints responses as the API sent them. A non-ok
  * response keeps the status, URL, raw body, and headers the CLI's request
  * errors carry.
+ *
+ * The request on the wire is the one the CLI's hand-built clients sent, so
+ * what the SDK adds on its own is undone: it sets a trace header on the
+ * request itself (past `ClerkHttpClient`'s propagation switch), and follows
+ * redirects itself, dropping headers on the way, unless the caller picks a
+ * redirect mode.
  */
 
 import * as ClerkRetry from "@distilled.cloud/clerk/Retry";
 import { Effect, Layer, Option, Ref } from "effect";
-import { HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientError,
+  HttpClientRequest,
+  type HttpClientResponse,
+} from "effect/http";
+import { UsageError } from "./errors.ts";
+import { isOkStatus } from "./fetch.ts";
 
 /**
  * A response as the API sent it.
@@ -25,9 +39,22 @@ export interface RecordedResponse {
   readonly url: string;
   readonly body: string;
   readonly headers: Readonly<Record<string, string>>;
+  /** The response itself, for a caller that decodes it. */
+  readonly response: HttpClientResponse.HttpClientResponse;
 }
 
-const isOk = (status: number) => status >= 200 && status < 300;
+// The CLI sends no trace headers.
+const TRACE_HEADERS = ["traceparent", "tracestate", "baggage", "b3"];
+
+const asOldClients = (request: HttpClientRequest.HttpClientRequest) =>
+  TRACE_HEADERS.reduce(
+    (next, name) => HttpClientRequest.removeHeader(next, name),
+    HttpClientRequest.acceptJson(request),
+  );
+
+// The SDK refuses a path parameter it cannot put in the URL before sending.
+const isInvalidInput = (error: unknown): error is { readonly message: string } =>
+  typeof error === "object" && error !== null && "_tag" in error && error._tag === "InvalidInput";
 
 // Callers that retry (the migrate commands' 429 handling) do it themselves.
 const noRetries = Layer.succeed(ClerkRetry.Retry, { while: () => false });
@@ -35,8 +62,9 @@ const noRetries = Layer.succeed(ClerkRetry.Retry, { while: () => false });
 /**
  * Run `operation` on `client` with `credentials`, answering the response
  * it read, whether or not the SDK could decode it. A non-ok response fails
- * with `onFailure`'s error and a transport failure with its
- * `HttpClientError`; an operation that sent no request dies.
+ * with `onFailure`'s error, a transport failure with its
+ * `HttpClientError`, and an ID that cannot go in a path (`""`, `.`, `..`)
+ * with a `UsageError`; anything else that sent no request dies.
  */
 export const runOperation = <A, E, C, F>(
   operation: Effect.Effect<A, E, C | HttpClient.HttpClient>,
@@ -45,11 +73,11 @@ export const runOperation = <A, E, C, F>(
     readonly credentials: Layer.Layer<C>;
     readonly onFailure: (response: RecordedResponse) => F;
   },
-): Effect.Effect<RecordedResponse, F | HttpClientError.HttpClientError> =>
+): Effect.Effect<RecordedResponse, F | HttpClientError.HttpClientError | UsageError> =>
   Effect.gen(function* () {
     const recorded = yield* Ref.make(Option.none<RecordedResponse>());
     const client = options.client.pipe(
-      HttpClient.mapRequest(HttpClientRequest.acceptJson),
+      HttpClient.mapRequest(asOldClients),
       HttpClient.tap((response) =>
         Effect.flatMap(response.text, (body) =>
           Ref.set(
@@ -59,12 +87,16 @@ export const runOperation = <A, E, C, F>(
               url: response.request.url,
               body,
               headers: { ...response.headers },
+              response,
             }),
           ),
         ),
       ),
     );
+    const init = Option.getOrUndefined(yield* Effect.serviceOption(FetchHttpClient.RequestInit));
     const outcome = yield* operation.pipe(
+      // `fetch` follows redirects, as for every other CLI request.
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "follow", ...init }),
       Effect.provide(
         Layer.mergeAll(
           Layer.succeed(HttpClient.HttpClient, client),
@@ -76,11 +108,14 @@ export const runOperation = <A, E, C, F>(
     );
     const response = yield* Ref.get(recorded);
     if (Option.isSome(response)) {
-      if (isOk(response.value.status)) return response.value;
+      if (isOkStatus(response.value)) return response.value;
       return yield* Effect.fail(options.onFailure(response.value));
     }
     if (outcome._tag === "Failure" && HttpClientError.isHttpClientError(outcome.failure)) {
       return yield* Effect.fail(outcome.failure);
+    }
+    if (outcome._tag === "Failure" && isInvalidInput(outcome.failure)) {
+      return yield* new UsageError({ message: outcome.failure.message });
     }
     return yield* Effect.die(
       outcome._tag === "Failure" ? outcome.failure : new Error("The operation sent no request"),

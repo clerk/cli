@@ -1,9 +1,11 @@
 import { platformFromApiKey } from "@distilled.cloud/clerk/Credentials";
 import * as Platform from "@distilled.cloud/clerk/unstable/platform";
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Redacted } from "effect";
-import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
+import { Effect, Option, Redacted } from "effect";
+import { FetchHttpClient, HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import { runOperation } from "./distilled.ts";
+import { UsageError } from "./errors.ts";
+import type { PlapiOperation } from "./plapi.ts";
 
 const BASE = "https://api.clerk.test";
 
@@ -15,7 +17,7 @@ function setup(respond: () => Response) {
       return HttpClientResponse.fromWeb(request, respond());
     }),
   );
-  const run = (operation: Effect.Effect<unknown, unknown, Platform.ClerkPlatformOpContext>) =>
+  const run = (operation: PlapiOperation) =>
     runOperation(operation, {
       client,
       credentials: platformFromApiKey({ apiKey: Redacted.make("ak_test"), apiBaseUrl: BASE }),
@@ -25,6 +27,70 @@ function setup(respond: () => Response) {
 }
 
 describe("runOperation", () => {
+  it.effect.each(["traceparent", "tracestate", "baggage", "b3"])(
+    "sends no %s header inside a span",
+    (header) =>
+      Effect.gen(function* () {
+        const sent: Record<string, string>[] = [];
+        const client = HttpClient.make((request) =>
+          Effect.sync(() => {
+            sent.push(request.headers);
+            return HttpClientResponse.fromWeb(request, new Response("{}"));
+          }),
+        );
+
+        yield* runOperation(Platform.listApplications({}), {
+          client,
+          credentials: platformFromApiKey({ apiKey: Redacted.make("ak_test"), apiBaseUrl: BASE }),
+          onFailure: () => "unreachable",
+        }).pipe(Effect.withSpan("caller"));
+
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).not.toHaveProperty(header);
+      }),
+  );
+
+  it.effect.each([
+    { name: "to follow", caller: undefined, mode: "follow" },
+    { name: "as the caller chose", caller: "error" as const, mode: "error" },
+  ])("leaves redirects to fetch, $name", ({ caller, mode }) =>
+    Effect.gen(function* () {
+      let redirect: string | undefined;
+      const client = HttpClient.make((request) =>
+        Effect.gen(function* () {
+          const init = yield* Effect.serviceOption(FetchHttpClient.RequestInit);
+          redirect = Option.getOrUndefined(init)?.redirect;
+          return HttpClientResponse.fromWeb(request, new Response("{}"));
+        }),
+      );
+      const call = runOperation(Platform.listApplications({}), {
+        client,
+        credentials: platformFromApiKey({ apiKey: Redacted.make("ak_test"), apiBaseUrl: BASE }),
+        onFailure: () => "unreachable",
+      });
+
+      yield* caller
+        ? Effect.provideService(call, FetchHttpClient.RequestInit, { redirect: caller })
+        : call;
+
+      expect(redirect).toBe(mode);
+    }),
+  );
+
+  it.effect.each(["", ".", ".."])(
+    "fails an ID of %j, which can't go in a path, with a UsageError",
+    (applicationID) =>
+      Effect.gen(function* () {
+        const { seen, run } = setup(() => new Response("{}"));
+
+        const error = yield* Effect.flip(run(Platform.getApplication({ applicationID })));
+
+        expect(error).toBeInstanceOf(UsageError);
+        expect((error as UsageError).message).toContain("applicationID");
+        expect(seen).toEqual([]);
+      }),
+  );
+
   it.effect(
     "answers the body as the API sent it, in its order and with secrets in plain text",
     () =>

@@ -4,7 +4,7 @@
 
 import { type ClerkOpContext, fromApiKey } from "@distilled.cloud/clerk";
 import { Context, Effect, Layer, Redacted } from "effect";
-import { HttpClient, type HttpMethod, HttpClientRequest } from "effect/http";
+import { HttpBody, HttpClient, type HttpMethod, HttpClientRequest } from "effect/http";
 import { runOperation } from "./distilled.ts";
 import { Environment } from "./environment.ts";
 import { BapiRequestError } from "./errors.ts";
@@ -23,6 +23,17 @@ export interface BapiRequestOptions {
   /** Pins the response shape with a `Clerk-API-Version` header. Omitted, BAPI uses its default. */
   readonly apiVersion?: string;
 }
+
+/**
+ * Options for {@link Bapi}'s `run` and `runText`.
+ */
+export interface BapiRunOptions extends BapiRequestOptions {
+  /** Send no body where the SDK would send `{}`. */
+  readonly noBody?: boolean;
+}
+
+/** A `@distilled.cloud/clerk` Backend API operation. */
+export type BapiOperation = Effect.Effect<unknown, unknown, ClerkOpContext>;
 
 /**
  * Backend API requests authenticated with an instance secret key.
@@ -68,16 +79,19 @@ export class Bapi extends Context.Service<Bapi>()("clerk-cli/lib/Bapi", {
     });
 
     const runText = Effect.fn("Bapi.runText")(function* (
-      operation: Effect.Effect<unknown, unknown, ClerkOpContext>,
+      operation: BapiOperation,
       secretKey: string,
-      options: BapiRequestOptions = {},
+      options: BapiRunOptions = {},
     ) {
+      // The SDK pins an API version on every request; send one only when the
+      // caller asks, so BAPI answers in its default shape as before.
+      const versioned = options.apiVersion
+        ? client
+        : client.pipe(HttpClient.mapRequest(HttpClientRequest.removeHeader("clerk-api-version")));
       const { body } = yield* runOperation(operation, {
-        // The SDK pins an API version on every request; send one only when the
-        // caller asks, so BAPI answers in its default shape as before.
-        client: options.apiVersion
-          ? client
-          : client.pipe(HttpClient.mapRequest(HttpClientRequest.removeHeader("clerk-api-version"))),
+        client: options.noBody
+          ? versioned.pipe(HttpClient.mapRequest(HttpClientRequest.setBody(HttpBody.empty)))
+          : versioned,
         credentials: fromApiKey({
           apiKey: Redacted.make(secretKey),
           apiBaseUrl: `${bapiBaseUrl}/v1`,
@@ -89,11 +103,8 @@ export class Bapi extends Context.Service<Bapi>()("clerk-cli/lib/Bapi", {
       return body;
     });
 
-    const run = (
-      operation: Effect.Effect<unknown, unknown, ClerkOpContext>,
-      secretKey: string,
-      options?: BapiRequestOptions,
-    ) => Effect.map(runText(operation, secretKey, options), parseJsonOrText);
+    const run = (operation: BapiOperation, secretKey: string, options?: BapiRunOptions) =>
+      Effect.map(runText(operation, secretKey, options), parseJsonOrText);
 
     const get = (path: string, secretKey: string, options?: BapiRequestOptions) =>
       request("GET", path, secretKey, undefined, options);

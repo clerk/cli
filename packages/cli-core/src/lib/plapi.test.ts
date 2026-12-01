@@ -6,7 +6,12 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { Log } from "./log.ts";
 import { ClerkHttpClient } from "./fetch.ts";
 import { Credentials } from "./credentials.ts";
-import { AuthRequiredError, PlapiRequestError, toFailure } from "./errors.ts";
+import {
+  AuthRequiredError,
+  PlapiRequestError,
+  PlapiUnexpectedResponseError,
+  toFailure,
+} from "./errors.ts";
 import { Plapi } from "./plapi.ts";
 
 type Seen = { method: string; url: string; headers: Record<string, string>; body: string };
@@ -584,7 +589,13 @@ describe("Plapi instance config", () => {
           plapi[name]("app_1", "ins_dev", {}, { destructive: true, dryRun: true, ifMatch: "v7" }),
         );
 
-        expect(requests[0]!.url).toBe(`${CONFIG_URL}?destructive=true&dry_run=true`);
+        const url = new URL(requests[0]!.url);
+        expect(`${url.origin}${url.pathname}`).toBe(CONFIG_URL);
+        // The API reads the query as a set, so its order is not pinned.
+        expect([...url.searchParams].toSorted(([a], [b]) => a.localeCompare(b))).toEqual([
+          ["destructive", "true"],
+          ["dry_run", "true"],
+        ]);
         expect(requests[0]!.headers["if-match"]).toBe("v7");
       }),
     );
@@ -1079,6 +1090,18 @@ describe("Plapi deploy endpoints", () => {
       }),
     );
   });
+});
+
+describe("Plapi typed calls", () => {
+  it.effect("reads an empty 2xx body as null, an unexpected response", () =>
+    Effect.gen(function* () {
+      const { run } = setup({ apiKey: "ak_test", response: () => new Response("") });
+
+      const exit = yield* run(Plapi.use((plapi) => plapi.getNativeSettings("app_1", "ins_dev")));
+
+      expect(failureOf(exit)).toBeInstanceOf(PlapiUnexpectedResponseError);
+    }),
+  );
 });
 
 describe("Plapi passthrough", () => {

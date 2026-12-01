@@ -34,7 +34,7 @@ export const listUserSessions = Effect.fn("Sessions.list")(function* (
   const body = yield* (yield* Bapi).run(
     Clerk.getSessionList({
       user_id: query.userId,
-      ...(query.status ? { status: query.status } : {}),
+      status: query.status || undefined,
     }),
     secretKey,
   );
@@ -50,5 +50,7 @@ export const revokeSession = Effect.fn("Sessions.revoke")(function* (
   secretKey: string,
   sessionId: string,
 ) {
-  yield* (yield* Bapi).run(Clerk.revokeSession({ session_id: sessionId }), secretKey);
+  yield* (yield* Bapi).run(Clerk.revokeSession({ session_id: sessionId }), secretKey, {
+    noBody: true,
+  });
 });

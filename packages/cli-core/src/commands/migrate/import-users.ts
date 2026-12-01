@@ -18,7 +18,7 @@
 
 import * as Clerk from "@distilled.cloud/clerk";
 import { Deferred, Effect, Schema } from "effect";
-import { Bapi } from "../../lib/bapi.ts";
+import { Bapi, type BapiOperation } from "../../lib/bapi.ts";
 import { parseApiBody } from "../../startup/errors.ts";
 import {
   BapiRequestError,
@@ -343,7 +343,7 @@ const attachIdentifier = Effect.fn("migrate.attachIdentifier")(function* (
   let turn: Turn | undefined = reserved;
   // The quota does not stop an attach: the user exists already. A Ctrl-C
   // interrupts it, and the attach stays pending on the user's line.
-  const send = (operation: Effect.Effect<unknown, unknown, Clerk.ClerkOpContext>) =>
+  const send = (operation: BapiOperation) =>
     retryOn429(
       Effect.suspend(() => {
         const options = { first: true, turn };
