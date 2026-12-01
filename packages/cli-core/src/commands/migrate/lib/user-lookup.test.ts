@@ -142,9 +142,9 @@ test("fails, rather than looping or stopping short, when the cursor does not mov
     platform.layer,
   );
 
-  // As main's plain `CliError`: exit 1, no error code.
   expect(toFailure(failureOf(exit))).toEqual({
     kind: "cli",
+    code: "migrate_failed",
     exitCode: 1,
     message: "Clerk returned the same page of users twice, so the lookup can't finish",
   });

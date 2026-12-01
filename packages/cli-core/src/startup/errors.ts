@@ -161,6 +161,18 @@ export const ERROR_CODE = {
   BAPI_UNEXPECTED_RESPONSE: "bapi_unexpected_response",
   /** The command needs a TTY that isn't available. */
   NO_INTERACTIVE_TERMINAL: "no_interactive_terminal",
+  /** `$VISUAL`, `$EDITOR`, or the default editor could not be run. */
+  EDITOR_FAILED: "editor_failed",
+  /** An `agents mcp` step failed with no more specific code. */
+  AGENTS_MCP_FAILED: "agents_mcp_failed",
+  /** A `migrate` step failed with no more specific code. */
+  MIGRATE_FAILED: "migrate_failed",
+  /** A Backend API request got no answer in time. */
+  BAPI_TIMEOUT: "bapi_timeout",
+  /** Clerk or a migration source kept rate limiting after every retry. */
+  RATE_LIMITED: "rate_limited",
+  /** The webhook relay could not be reached. */
+  RELAY_UNREACHABLE: "relay_unreachable",
   /** Named environment isn't configured. */
   INVALID_ENVIRONMENT: "invalid_environment",
 

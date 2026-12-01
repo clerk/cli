@@ -17,6 +17,7 @@ import {
   BapiRequestError,
   BapiResponseError,
   BapiTimeoutError,
+  EditorError,
   BillingError,
   ClaimRequiredError,
   ConfigError,
@@ -328,6 +329,7 @@ export const FAILURE_FIXTURES: [string, () => Effect.Effect<never, never>][] = (
     ["UserAbortError", new UserAbortError()],
     ["NoInteractiveTerminalError", new NoInteractiveTerminalError({ message: "Needs a TTY." })],
     ["InvalidEnvironmentError", new InvalidEnvironmentError({ message: "No such env." })],
+    ["EditorError", new EditorError({ command: "vim", cause: new Error("not found") })],
     [
       "DoctorFailedError",
       new DoctorFailedError({ message: "Doctor found issues", crashed: false }),

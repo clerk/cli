@@ -447,11 +447,11 @@ export class McpError extends Schema.TaggedError<McpError>()("McpError", {
  * held by another OAuth resource, the application is on the legacy OAuth
  * provider, the URL is not a registered server, or a check failed. A
  * registration that failed for another reason after instance settings were
- * turned on carries that failure's code, or none.
+ * turned on carries that failure's code, if it has one.
  */
 export class AgentsMcpError extends Schema.TaggedError<AgentsMcpError>()("AgentsMcpError", {
   message: Schema.String,
-  /** The error code agents see; none when unset. */
+  /** The error code agents see; `agents_mcp_failed` when unset. */
   code: Schema.optional(Schema.Literals(Object.values(ERROR_CODE))),
 }) {}
 
@@ -676,7 +676,7 @@ export class PlanInsufficientError extends Schema.TaggedError<PlanInsufficientEr
  */
 export class MigrateError extends Schema.TaggedError<MigrateError>()("MigrateError", {
   message: Schema.String,
-  /** The error code agents see; none when unset. */
+  /** The error code agents see; `migrate_failed` when unset. */
   code: Schema.optional(Schema.Literals(Object.values(ERROR_CODE))),
   docsUrl: Schema.optional(Schema.String),
   /** Shown beneath the error, as `CliError`'s `examples`. */
@@ -835,6 +835,15 @@ export class NoInteractiveTerminalError extends Schema.TaggedError<NoInteractive
 ) {}
 
 /**
+ * The user's editor could not be run: `command` is not installed or not
+ * executable, or it was killed.
+ */
+export class EditorError extends Schema.TaggedError<EditorError>()("EditorError", {
+  command: Schema.String,
+  cause: Schema.Defect(),
+}) {}
+
+/**
  * Attach a human-readable context to PLAPI failures. The global handler prints
  * it as the error's prefix.
  */
@@ -911,6 +920,7 @@ const EffectCliError = Schema.Union([
   ApiCatalogError,
   UserAbortError,
   NoInteractiveTerminalError,
+  EditorError,
   InvalidEnvironmentError,
   DoctorFailedError,
   InitError,
@@ -981,8 +991,9 @@ function fromTagged(error: EffectCliError): Failure {
     case "PlapiRequestError":
       return apiFailure(error.status, error.body, { context: error.context, url: error.url });
     case "PlapiResponseError":
-      return unexpected(
+      return cli(
         `${error.context ?? "Request failed"}: unexpected response from the Platform API (${error.detail})`,
+        { code: ERROR_CODE.PLAPI_UNEXPECTED_RESPONSE },
       );
     case "PlapiUnexpectedResponseError":
       return cli(`Clerk returned an unexpected ${error.resource} response.`, {
@@ -1013,7 +1024,9 @@ function fromTagged(error: EffectCliError): Failure {
     case "BapiResponseError":
       return cli(error.message, { code: ERROR_CODE.BAPI_UNEXPECTED_RESPONSE });
     case "BapiTimeoutError":
-      return cli(`Could not reach ${error.url} within ${error.seconds}s.`);
+      return cli(`Could not reach ${error.url} within ${error.seconds}s.`, {
+        code: ERROR_CODE.BAPI_TIMEOUT,
+      });
     case "FapiRequestError":
       return apiFailure(error.status, error.body, { context: error.context, url: error.url });
     case "FapiResponseError":
@@ -1046,7 +1059,7 @@ function fromTagged(error: EffectCliError): Failure {
     case "McpError":
       return cli(error.message, { code: error.code, docsUrl: error.docsUrl });
     case "AgentsMcpError":
-      return cli(error.message, { code: error.code });
+      return cli(error.message, { code: error.code ?? ERROR_CODE.AGENTS_MCP_FAILED });
     case "BillingError":
       return cli(error.message, { code: error.code, docsUrl: error.docsUrl });
     case "ImpersonationError":
@@ -1065,11 +1078,15 @@ function fromTagged(error: EffectCliError): Failure {
     case "InvalidInputFileError":
       return cli(error.message, { code: ERROR_CODE.INVALID_JSON });
     case "RateLimitExceededError":
-      return unexpected(`Rate limit exceeded after ${error.attempts} retries`);
+      return cli(`Rate limit exceeded after ${error.attempts} retries`, {
+        code: ERROR_CODE.RATE_LIMITED,
+      });
     case "WebhookSignatureError":
       return cli(error.message, { code: ERROR_CODE.INVALID_WEBHOOK_SIGNATURE });
     case "RelayUnreachableError":
-      return unexpected("Cannot reach the Svix relay — check your network and try again.");
+      return cli("Cannot reach the Svix relay — check your network and try again.", {
+        code: ERROR_CODE.RELAY_UNREACHABLE,
+      });
     case "ApiCatalogError":
       return cli(
         `Unable to fetch API catalog. Check your network connection.\n` +
@@ -1081,6 +1098,12 @@ function fromTagged(error: EffectCliError): Failure {
       return ABORTED;
     case "NoInteractiveTerminalError":
       return cli(error.message, { code: ERROR_CODE.NO_INTERACTIVE_TERMINAL });
+    case "EditorError":
+      return cli(
+        `Could not run the editor \`${error.command}\`: ${failureMessage(error.cause)}\n` +
+          "Set VISUAL or EDITOR to an installed editor command.",
+        { code: ERROR_CODE.EDITOR_FAILED },
+      );
     case "InvalidEnvironmentError":
       return cli(error.message, { code: ERROR_CODE.INVALID_ENVIRONMENT });
     case "InitError":
@@ -1118,7 +1141,7 @@ function fromTagged(error: EffectCliError): Failure {
       return cli(error.message, { code: error.code, examples: error.examples });
     case "MigrateError":
       return cli(error.message, {
-        code: error.code,
+        code: error.code ?? ERROR_CODE.MIGRATE_FAILED,
         docsUrl: error.docsUrl,
         examples: error.examples,
       });

@@ -135,9 +135,7 @@ describe("toFailure", () => {
     expect(error.message).toBe("nope");
   });
 
-  // A code-less known failure renders as plain text even in agent mode; a
-  // malformed body has always reported the `unexpected_error` JSON envelope.
-  test("PlapiResponseError is an unexpected failure naming the context", () => {
+  test("PlapiResponseError names the context and reports plapi_unexpected_response", () => {
     const error = toFailure(
       new PlapiResponseError({
         url: "https://x",
@@ -146,7 +144,7 @@ describe("toFailure", () => {
       }),
     );
 
-    expect(error).toMatchObject({ kind: "unexpected" });
+    expect(error).toMatchObject({ code: ERROR_CODE.PLAPI_UNEXPECTED_RESPONSE });
     expect(error.message).toBe(
       "Failed to list applications: unexpected response from the Platform API (Expected Application)",
     );
@@ -418,10 +416,10 @@ describe("toFailure", () => {
     });
   });
 
-  test("RelayUnreachableError is an unexpected failure", () => {
+  test("RelayUnreachableError reports relay_unreachable", () => {
     const error = toFailure(new RelayUnreachableError());
 
-    expect(error).toMatchObject({ kind: "unexpected" });
+    expect(error).toMatchObject({ code: ERROR_CODE.RELAY_UNREACHABLE });
     expect(error.message).toBe("Cannot reach the Svix relay — check your network and try again.");
   });
 
@@ -537,10 +535,10 @@ describe("toFailure", () => {
     ).toEqual({ kind: "unexpected", message: system.message });
   });
 
-  test("RateLimitExceededError is an unexpected failure", () => {
+  test("RateLimitExceededError reports rate_limited", () => {
     const error = toFailure(new RateLimitExceededError({ attempts: 5 }));
 
-    expect(error).toMatchObject({ kind: "unexpected" });
+    expect(error).toMatchObject({ code: ERROR_CODE.RATE_LIMITED });
     expect(error.message).toBe("Rate limit exceeded after 5 retries");
   });
 

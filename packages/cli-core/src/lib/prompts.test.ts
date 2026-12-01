@@ -3,7 +3,13 @@ import { Cause, Context, Effect, Exit, FileSystem, Layer, Option } from "effect"
 import { ChildProcessSpawner } from "effect/process";
 import { _resetMode, setMode } from "../startup/mode.ts";
 import { UserAbortError as StartupUserAbortError } from "../startup/errors.ts";
-import { InitError, NoInteractiveTerminalError, UsageError, UserAbortError } from "./errors.ts";
+import {
+  InitError,
+  NoInteractiveTerminalError,
+  toFailure,
+  UsageError,
+  UserAbortError,
+} from "./errors.ts";
 import { Log } from "./log.ts";
 import { runCommandEffect } from "../test/lib/command.ts";
 import { fakePlatform } from "../test/lib/platform.ts";
@@ -585,6 +591,20 @@ describe("Prompts.editor", () => {
     expect(captured.err).toContain("Enter request body (JSON):");
     // The temp file is removed once read.
     expect(platform.files[spawned!.args.at(-1)!]).toBeUndefined();
+  });
+
+  test.each([
+    ["EDITOR", { EDITOR: "no-such-editor --wait" }],
+    ["VISUAL", { VISUAL: "no-such-editor" }],
+  ])("a missing editor named by %s says to set VISUAL or EDITOR", async (_, env) => {
+    const platform = fakePlatform({ env, spawn: () => ({ notFound: true }) });
+
+    const exit = await runCommandEffect(edit({ message: "Notes?" }), platform.layer, "human");
+
+    const failure = toFailure(Option.getOrThrow(Exit.findErrorOption(exit)));
+    expect(failure).toMatchObject({ kind: "cli", code: "editor_failed" });
+    expect(failure.kind === "cli" && failure.message).toContain("no-such-editor");
+    expect(failure.kind === "cli" && failure.message).toContain("Set VISUAL or EDITOR");
   });
 
   test("prefers $VISUAL over $EDITOR", async () => {

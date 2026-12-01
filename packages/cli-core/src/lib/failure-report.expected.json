@@ -38,10 +38,10 @@
     "telemetry": {
       "outcome": "error",
       "exitCode": 1,
-      "errorCode": "unexpected_error"
+      "errorCode": "plapi_unexpected_response"
     },
     "verbose": "\u001b[31merror: Ctx: unexpected response from the Platform API (missing id)\u001b[0m",
-    "agent": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Ctx: unexpected response from the Platform API (missing id)\"}}"
+    "agent": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Ctx: unexpected response from the Platform API (missing id)\"}}"
   },
   "PlapiUnexpectedResponseError": {
     "exit": 1,
@@ -280,10 +280,10 @@
     "telemetry": {
       "outcome": "error",
       "exitCode": 1,
-      "errorCode": "cli_error"
+      "errorCode": "bapi_timeout"
     },
     "verbose": "\u001b[31merror: Could not reach https://api.clerk.com/v1/x within 30s.\u001b[0m",
-    "agent": "error: Could not reach https://api.clerk.com/v1/x within 30s."
+    "agent": "{\"error\":{\"code\":\"bapi_timeout\",\"message\":\"Could not reach https://api.clerk.com/v1/x within 30s.\"}}"
   },
   "FapiRequestError": {
     "exit": 1,
@@ -533,10 +533,10 @@
     "telemetry": {
       "outcome": "error",
       "exitCode": 1,
-      "errorCode": "cli_error"
+      "errorCode": "agents_mcp_failed"
     },
     "verbose": "\u001b[31merror: Registration failed.\u001b[0m",
-    "agent": "error: Registration failed."
+    "agent": "{\"error\":{\"code\":\"agents_mcp_failed\",\"message\":\"Registration failed.\"}}"
   },
   "UpdateCheckError unreachable": {
     "exit": 1,
@@ -621,10 +621,10 @@
     "telemetry": {
       "outcome": "error",
       "exitCode": 1,
-      "errorCode": "unexpected_error"
+      "errorCode": "rate_limited"
     },
     "verbose": "\u001b[31merror: Rate limit exceeded after 5 retries\u001b[0m",
-    "agent": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Rate limit exceeded after 5 retries\"}}"
+    "agent": "{\"error\":{\"code\":\"rate_limited\",\"message\":\"Rate limit exceeded after 5 retries\"}}"
   },
   "WebhookSignatureError": {
     "exit": 1,
@@ -643,10 +643,10 @@
     "telemetry": {
       "outcome": "error",
       "exitCode": 1,
-      "errorCode": "unexpected_error"
+      "errorCode": "relay_unreachable"
     },
     "verbose": "\u001b[31merror: Cannot reach the Svix relay — check your network and try again.\u001b[0m",
-    "agent": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Cannot reach the Svix relay — check your network and try again.\"}}"
+    "agent": "{\"error\":{\"code\":\"relay_unreachable\",\"message\":\"Cannot reach the Svix relay — check your network and try again.\"}}"
   },
   "ApiCatalogError": {
     "exit": 1,
@@ -690,6 +690,17 @@
     },
     "verbose": "\u001b[31merror: No such env.\u001b[0m",
     "agent": "{\"error\":{\"code\":\"invalid_environment\",\"message\":\"No such env.\"}}"
+  },
+  "EditorError": {
+    "exit": 1,
+    "human": "\u001b[31merror: Could not run the editor `vim`: not found\nSet VISUAL or EDITOR to an installed editor command.\u001b[0m",
+    "telemetry": {
+      "outcome": "error",
+      "exitCode": 1,
+      "errorCode": "editor_failed"
+    },
+    "verbose": "\u001b[31merror: Could not run the editor `vim`: not found\nSet VISUAL or EDITOR to an installed editor command.\u001b[0m",
+    "agent": "{\"error\":{\"code\":\"editor_failed\",\"message\":\"Could not run the editor `vim`: not found\\nSet VISUAL or EDITOR to an installed editor command.\"}}"
   },
   "DoctorFailedError": {
     "exit": 1,
@@ -862,10 +873,10 @@
     "telemetry": {
       "outcome": "error",
       "exitCode": 1,
-      "errorCode": "cli_error"
+      "errorCode": "migrate_failed"
     },
     "verbose": "\u001b[31merror: Auth0 rejected the export job.\u001b[0m\n\nFor more information, see: https://clerk.com/docs/guides/development/migrating/auth0",
-    "agent": "error: Auth0 rejected the export job.\n\nFor more information, see: https://clerk.com/docs/guides/development/migrating/auth0.md"
+    "agent": "{\"error\":{\"code\":\"migrate_failed\",\"message\":\"Auth0 rejected the export job.\",\"docsUrl\":\"https://clerk.com/docs/guides/development/migrating/auth0.md\"}}"
   },
   "PlanInsufficientError": {
     "exit": 1,

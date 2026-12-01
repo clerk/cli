@@ -14,6 +14,7 @@ import { Mode } from "./mode.ts";
 import { optionalEnv } from "./environment.ts";
 import { UserAbortError as StartupUserAbortError } from "../startup/errors.ts";
 import {
+  EditorError,
   NoInteractiveTerminalError,
   failureMessage,
   UsageError,
@@ -335,11 +336,12 @@ export class Prompts extends Context.Service<
      * notepad on Windows), opened on a temp file holding `default`, editing
      * again until `validate` accepts it. One trailing newline is dropped.
      * Answered as {@link confirm} is, and fails as it does in agent mode; a
-     * flag's value `validate` rejects fails as it does for {@link text}.
+     * flag's value `validate` rejects fails as it does for {@link text}. An
+     * editor that can't be run fails with `EditorError`.
      */
     editor<E = never>(
       options: EditorOptions<E>,
-    ): Effect.Effect<string, NoInteractiveTerminalError | UsageError | E>;
+    ): Effect.Effect<string, NoInteractiveTerminalError | UsageError | EditorError | E>;
     /**
      * Whether stdin is a terminal. Prompts still render without one, reading
      * the controlling terminal instead, so this only matters to commands that
@@ -398,12 +400,13 @@ export class Prompts extends Context.Service<
                       }),
                     ),
                     (handle) => handle.exitCode,
-                  ),
+                  ).pipe(Effect.mapError((cause) => new EditorError({ command: program, cause }))),
                 (end) => Effect.sync(end),
               );
               return yield* fs.readFileString(path);
             }),
-          ).pipe(Effect.orDie);
+            // A temp file that can't be written or read back is a defect.
+          ).pipe(Effect.catchTag("PlatformError", Effect.die));
 
         const editor = Effect.fn("Prompts.editor")(function* <E = never>({
           answeredBy,
