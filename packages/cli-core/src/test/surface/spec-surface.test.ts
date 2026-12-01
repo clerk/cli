@@ -13,7 +13,7 @@ import { isCommandSpec } from "../../startup/command-spec.ts";
 
 const reference = recorded as unknown as Surface;
 
-/** Every command group spec a registrant exports. */
+/** Every command group spec an index.ts exports. */
 const groups = Object.values(
   import.meta.glob<Record<string, unknown>>("../../commands/*/index.ts", { eager: true }),
 ).flatMap((module) => Object.values(module).filter(isCommandSpec));
