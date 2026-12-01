@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { formatSkillsPromptMessage, getFrameworkSkills, resolveUpstreamSkills } from "./skills.ts";
 
 const DEFAULTS = [

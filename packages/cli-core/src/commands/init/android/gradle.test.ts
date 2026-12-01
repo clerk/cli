@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import {
   appendToCatalogSection,
   blocks,
@@ -141,7 +141,7 @@ android-application = { id = "com.android.application", version.ref = "agp" }
       '[versions]\nminSdk-legacy = "21"\nminSdk = "23" # shared\nminSdk.other = "23"\n';
     const found = catalogValueOffsets(source, "minSdk", "23")!;
     expect(source.slice(found.start, found.end)).toBe("23");
-    expect(source.slice(0, found.start)).toEndWith('minSdk = "');
+    expect(source.slice(0, found.start).endsWith('minSdk = "')).toBe(true);
     expect(catalogValueOffsets(source, "minSdk", "24")).toBeUndefined();
     expect(catalogValueOffsets(source, "min.*", "23")).toBeUndefined();
     expect(catalogValueOffsets('minSdk = { strictly = "23" }\n', "minSdk", "23")).toBeUndefined();

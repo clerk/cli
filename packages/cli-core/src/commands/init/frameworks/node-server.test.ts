@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe } from "vitest";
 import { findStatementEnd } from "./node-server.ts";
 import { maskCommentsAndStrings } from "./source-scan.ts";
 

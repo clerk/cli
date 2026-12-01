@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe } from "vitest";
 import { findMatchingDelimiter, maskCommentsAndStrings } from "./source-scan.ts";
 
 const newlineIndexes = (source: string): number[] =>

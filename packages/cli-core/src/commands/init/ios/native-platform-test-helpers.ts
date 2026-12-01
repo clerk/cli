@@ -8,7 +8,6 @@
  */
 
 import { Effect } from "effect";
-import { _resetMode } from "../../../startup/mode.ts";
 import { toFailure } from "../../../lib/errors.ts";
 import type {
   Application,
@@ -17,7 +16,7 @@ import type {
   NativeSettings,
 } from "../../../lib/plapi.ts";
 import type { MainServices } from "../../../lib/runtime.ts";
-import { runCommandEffect } from "../../../test/lib/command.ts";
+import { runCommand } from "../../../test/lib/effect.ts";
 import { liveSafeFiles } from "../../../lib/safe-files.ts";
 import { realFileSystem } from "../../../test/lib/init-platform.ts";
 import {
@@ -231,7 +230,7 @@ export const nativeResponses =
  * Run `program` against `dependencies`, read as it runs, and answer what the
  * CLI would see: its result, or the failure the global handler gets.
  */
-export async function runNativeExit<A, E>(
+export const runNativeExitEffect = Effect.fn("runNativeExit")(function* <A, E>(
   program: Effect.Effect<A, E, MainServices | Xcode>,
   dependencies: NativeDependencies = {},
   { mode = "agent", processes, xcode = true, onHost = false, ...prompts }: NativeScenario = {},
@@ -248,24 +247,49 @@ export async function runNativeExit<A, E>(
     spawn: processes ?? nativeProcesses(dependencies),
     respond: nativeResponses(dependencies),
   });
-  try {
-    const exit = await runCommandEffect(Effect.provide(program, Xcode.layer), platform.layer, mode);
-    const failure = failureOf(exit);
-    return {
-      exit,
-      error: failure === undefined ? undefined : toFailure(failure),
-      spawned: platform.spawned,
-      requests: platform.requests,
-      prompted: platform.prompted,
-    };
-  } finally {
-    _resetMode();
-  }
+  const exit = yield* runCommand(Effect.provide(program, Xcode.layer), platform.layer, mode);
+  const failure = failureOf(exit);
+  return {
+    exit,
+    error: failure === undefined ? undefined : toFailure(failure),
+    spawned: platform.spawned,
+    requests: platform.requests,
+    prompted: platform.prompted,
+  };
+});
+
+/**
+ * {@link runNativeExitEffect}, succeeding with the program's result or failing
+ * with the error the CLI would report.
+ */
+export const runNativeEffect = <A, E>(
+  program: Effect.Effect<A, E, MainServices | Xcode>,
+  dependencies?: NativeDependencies,
+  scenario?: NativeScenario,
+): Effect.Effect<A, unknown> =>
+  runNativeExitEffect(program, dependencies, scenario).pipe(
+    Effect.flatMap(({ exit, error }) =>
+      exit._tag === "Success"
+        ? Effect.succeed(exit.value)
+        : Effect.fail(error ?? new Error("The native setup program was interrupted.")),
+    ),
+  );
+
+/**
+ * {@link runNativeExitEffect} as a promise, for callers outside an Effect
+ * test (`scripts/apple-setup`).
+ */
+export async function runNativeExit<A, E>(
+  program: Effect.Effect<A, E, MainServices | Xcode>,
+  dependencies?: NativeDependencies,
+  scenario?: NativeScenario,
+) {
+  return Effect.runPromise(runNativeExitEffect(program, dependencies, scenario));
 }
 
 /**
- * {@link runNativeExit}, answering the program's result or rejecting with
- * the error the CLI would report.
+ * {@link runNativeEffect} as a promise, rejecting with the error the CLI
+ * would report.
  */
 export async function runNative<A, E>(
   program: Effect.Effect<A, E, MainServices | Xcode>,

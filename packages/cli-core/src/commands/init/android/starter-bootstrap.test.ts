@@ -1,10 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { NativeStarterInputError, UsageError } from "../../../lib/errors.ts";
 import { ERROR_CODE } from "../../../startup/errors.ts";
+import { captureLog } from "../../../test/lib/effect.ts";
 import type { FakePlatformOptions } from "../../../test/lib/platform.ts";
-import { useCaptureLog } from "../../../test/lib/stubs.ts";
 import { describeStarterInput } from "../native/starter-input.ts";
 import {
   defaultApplicationId,
@@ -14,197 +14,234 @@ import {
 import {
   androidProject,
   readProjectFile,
-  runAndroid,
-  runAndroidExit,
+  runAndroidEffect,
+  runAndroidExitEffect,
   writeProjectFile,
   type AndroidScenario,
+  failureMessage,
 } from "./test-helpers.ts";
-
-useCaptureLog();
 
 const run = (
   root: string,
   options: Partial<AndroidStarterOptions<UsageError>>,
   scenario?: AndroidScenario,
-) => runAndroid(promptAndroidStarter(root, { skipConfirm: true, ...options }), { root }, scenario);
-const failure = async (root: string, options: Partial<AndroidStarterOptions>) =>
-  (await runAndroidExit(promptAndroidStarter(root, { skipConfirm: true, ...options }), { root }))
-    .failure;
+) =>
+  // Captures the "Creating ..." lines so they stay out of the test output.
+  captureLog.pipe(
+    Effect.andThen(
+      runAndroidEffect(
+        promptAndroidStarter(root, { skipConfirm: true, ...options }),
+        { root },
+        scenario,
+      ),
+    ),
+  );
+const failure = (root: string, options: Partial<AndroidStarterOptions>) =>
+  runAndroidExitEffect(promptAndroidStarter(root, { skipConfirm: true, ...options }), {
+    root,
+  }).pipe(Effect.map(({ failure }) => failure));
 
 describe("promptAndroidStarter", () => {
-  test("writes the project with the flags' answers", async () => {
-    const { root } = androidProject();
-    const result = await run(root, { name: "MyApp", applicationId: "com.acme.myapp" });
-    expect(result).toEqual({
-      projectDir: join(root, "MyApp"),
-      projectName: "MyApp",
-      android: { applicationId: "com.acme.myapp" },
-    });
-    expect(readProjectFile(root, "MyApp/app/build.gradle.kts")).toContain(
-      'applicationId = "com.acme.myapp"',
-    );
-  });
+  it.effect("writes the project with the flags' answers", () =>
+    Effect.gen(function* () {
+      const { root } = androidProject();
+      const result = yield* run(root, { name: "MyApp", applicationId: "com.acme.myapp" });
+      expect(result).toEqual({
+        projectDir: join(root, "MyApp"),
+        projectName: "MyApp",
+        android: { applicationId: "com.acme.myapp" },
+      });
+      expect(readProjectFile(root, "MyApp/app/build.gradle.kts")).toContain(
+        'applicationId = "com.acme.myapp"',
+      );
+    }),
+  );
 
-  test("defaults the name and Android Studio's applicationId when it isn't asked", async () => {
-    const { root } = androidProject();
-    const result = await run(root, {});
-    expect(result.projectName).toBe("MyClerkApp");
-    expect(result.android.applicationId).toBe("com.example.myclerkapp");
-    expect(defaultApplicationId("My_App")).toBe("com.example.my_app");
-  });
+  it.effect("defaults the name and Android Studio's applicationId when it isn't asked", () =>
+    Effect.gen(function* () {
+      const { root } = androidProject();
+      const result = yield* run(root, {});
+      expect(result.projectName).toBe("MyClerkApp");
+      expect(result.android.applicationId).toBe("com.example.myclerkapp");
+      expect(defaultApplicationId("My_App")).toBe("com.example.my_app");
+    }),
+  );
 
-  test("skips a default name that's taken", async () => {
-    const { root } = androidProject();
-    writeProjectFile(root, "MyClerkApp/README.md", "mine");
-    expect((await run(root, {})).projectName).toBe("MyClerkApp2");
-  });
+  it.effect("skips a default name that's taken", () =>
+    Effect.gen(function* () {
+      const { root } = androidProject();
+      writeProjectFile(root, "MyClerkApp/README.md", "mine");
+      expect((yield* run(root, {})).projectName).toBe("MyClerkApp2");
+    }),
+  );
 
-  test("asks at a terminal, with the defaults offered", async () => {
-    const { root } = androidProject();
-    const answers = ["Demo", "org.example.demo"];
-    const offered: (string | undefined)[] = [];
-    const scenario: AndroidScenario & Pick<FakePlatformOptions, "text"> = {
-      mode: "human",
-      text: async (question) => {
-        offered.push(question.default);
-        return answers.shift()!;
-      },
-    };
-    const result = await run(root, { skipConfirm: false }, scenario);
-    expect(offered).toEqual(["MyClerkApp", "com.example.demo"]);
-    expect(result).toMatchObject({
-      projectName: "Demo",
-      android: { applicationId: "org.example.demo" },
-    });
-  });
+  it.effect("asks at a terminal, with the defaults offered", () =>
+    Effect.gen(function* () {
+      const { root } = androidProject();
+      const answers = ["Demo", "org.example.demo"];
+      const offered: (string | undefined)[] = [];
+      const scenario: AndroidScenario & Pick<FakePlatformOptions, "text"> = {
+        mode: "human",
+        text: async (question) => {
+          offered.push(question.default);
+          return answers.shift()!;
+        },
+      };
+      const result = yield* run(root, { skipConfirm: false }, scenario);
+      expect(offered).toEqual(["MyClerkApp", "com.example.demo"]);
+      expect(result).toMatchObject({
+        projectName: "Demo",
+        android: { applicationId: "org.example.demo" },
+      });
+    }),
+  );
 
-  test("asks again for a typed name whose folder exists, which the prompt's listing missed", async () => {
-    const { root } = androidProject();
-    writeProjectFile(root, "Taken/README.md", "mine");
-    // The stand-in terminal skips the prompt's own check, as a listing that misses a folder
-    // (a case-only match on a case-insensitive disk) would.
-    const answers = ["Taken", "Demo", "org.example.demo"];
-    const asked: string[] = [];
-    const scenario: AndroidScenario & Pick<FakePlatformOptions, "text"> = {
-      mode: "human",
-      text: async ({ message }) => {
-        asked.push(message);
-        return answers.shift()!;
-      },
-    };
-    const result = await run(root, { skipConfirm: false }, scenario);
-    expect(asked).toEqual(["App name:", "App name:", "Application ID (package name):"]);
-    expect(result.projectName).toBe("Demo");
-    expect(readProjectFile(root, "Taken/README.md")).toBe("mine");
-  });
+  it.effect(
+    "asks again for a typed name whose folder exists, which the prompt's listing missed",
+    () =>
+      Effect.gen(function* () {
+        const { root } = androidProject();
+        writeProjectFile(root, "Taken/README.md", "mine");
+        // The stand-in terminal skips the prompt's own check, as a listing that misses a folder
+        // (a case-only match on a case-insensitive disk) would.
+        const answers = ["Taken", "Demo", "org.example.demo"];
+        const asked: string[] = [];
+        const scenario: AndroidScenario & Pick<FakePlatformOptions, "text"> = {
+          mode: "human",
+          text: async ({ message }) => {
+            asked.push(message);
+            return answers.shift()!;
+          },
+        };
+        const result = yield* run(root, { skipConfirm: false }, scenario);
+        expect(asked).toEqual(["App name:", "App name:", "Application ID (package name):"]);
+        expect(result.projectName).toBe("Demo");
+        expect(readProjectFile(root, "Taken/README.md")).toBe("mine");
+      }),
+  );
 
-  test.each([
+  it.effect.each([
     [{ name: "2fast" }, "name", "start with a letter"],
     [{ name: "class" }, "name", "Kotlin keyword"],
     [{ name: "MyApp", applicationId: "myapp" }, "androidPackage", "reverse-DNS"],
     [{ name: "MyApp", applicationId: "com.example.object" }, "androidPackage", "Kotlin keyword"],
-  ] as const)("refuses %j before writing anything", async (options, field, message) => {
-    const { root } = androidProject();
-    const error = await failure(root, options);
-    expect(error).toBeInstanceOf(NativeStarterInputError);
-    const input = describeStarterInput(error as NativeStarterInputError);
-    expect(input).toMatchObject({ field, issue: expect.stringContaining(message) });
-    expect(input.flag).toBe(field === "name" ? "--name" : "--android-package");
-    expect(readProjectFile(root, "MyApp/settings.gradle.kts")).toBeUndefined();
-  });
+  ] as const)("refuses %j before writing anything", ([options, field, message]) =>
+    Effect.gen(function* () {
+      const { root } = androidProject();
+      const error = yield* failure(root, options);
+      expect(error).toBeInstanceOf(NativeStarterInputError);
+      const input = describeStarterInput(error as NativeStarterInputError);
+      expect(input).toMatchObject({ field, issue: expect.stringContaining(message) });
+      expect(input.flag).toBe(field === "name" ? "--name" : "--android-package");
+      expect(readProjectFile(root, "MyApp/settings.gradle.kts")).toBeUndefined();
+    }),
+  );
 
-  test("with --json, a missing --name is asked for with a suggestion", async () => {
-    const { root } = androidProject();
-    const error = await failure(root, { requireName: true });
-    expect(describeStarterInput(error as NativeStarterInputError)).toMatchObject({
-      field: "name",
-      suggestion: "MyClerkApp",
-    });
-  });
+  it.effect("with --json, a missing --name is asked for with a suggestion", () =>
+    Effect.gen(function* () {
+      const { root } = androidProject();
+      const error = yield* failure(root, { requireName: true });
+      expect(describeStarterInput(error as NativeStarterInputError)).toMatchObject({
+        field: "name",
+        suggestion: "MyClerkApp",
+      });
+    }),
+  );
 
-  test("refuses a name whose directory exists", async () => {
-    const { root } = androidProject();
-    writeProjectFile(root, "Taken/README.md", "mine");
-    const error = await failure(root, { name: "Taken" });
-    expect(error).toBeInstanceOf(NativeStarterInputError);
-    expect((error as NativeStarterInputError).code).toBe(ERROR_CODE.PROJECT_DIR_EXISTS);
-  });
+  it.effect("refuses a name whose directory exists", () =>
+    Effect.gen(function* () {
+      const { root } = androidProject();
+      writeProjectFile(root, "Taken/README.md", "mine");
+      const error = yield* failure(root, { name: "Taken" });
+      expect(error).toBeInstanceOf(NativeStarterInputError);
+      expect((error as NativeStarterInputError).code).toBe(ERROR_CODE.PROJECT_DIR_EXISTS);
+    }),
+  );
 
-  test("runs beforeWrite once the answers are settled, and writes nothing when it fails", async () => {
-    const { root } = androidProject();
-    const seen: string[] = [];
-    await expect(
-      run(root, {
-        name: "MyApp",
-        beforeWrite: (dir) =>
-          Effect.suspend(() => {
-            seen.push(dir);
-            return Effect.fail(new UsageError({ message: "linked elsewhere" }));
+  it.effect("runs beforeWrite once the answers are settled, and writes nothing when it fails", () =>
+    Effect.gen(function* () {
+      const { root } = androidProject();
+      const seen: string[] = [];
+      expect(
+        yield* failureMessage(
+          run(root, {
+            name: "MyApp",
+            beforeWrite: (dir) =>
+              Effect.suspend(() => {
+                seen.push(dir);
+                return Effect.fail(new UsageError({ message: "linked elsewhere" }));
+              }),
           }),
-      }),
-    ).rejects.toThrow("linked elsewhere");
-    expect(seen).toEqual([join(root, "MyApp")]);
-    expect(readProjectFile(root, "MyApp/settings.gradle.kts")).toBeUndefined();
-  });
+        ),
+      ).toContain("linked elsewhere");
+      expect(seen).toEqual([join(root, "MyApp")]);
+      expect(readProjectFile(root, "MyApp/settings.gradle.kts")).toBeUndefined();
+    }),
+  );
 });
 
 describe("the starter's flags answer its prompts", () => {
   /** A run that isn't `-y`, whose prompts record their message and refuse to be answered. */
-  async function unanswered(options: Partial<AndroidStarterOptions>, mode: "human" | "agent") {
-    const { root } = androidProject();
-    const asked: string[] = [];
-    const scenario: AndroidScenario & Pick<FakePlatformOptions, "text"> = {
-      mode,
-      text: async ({ message }) => {
-        asked.push(message);
-        throw new Error("unexpected prompt");
-      },
-    };
-    const program = promptAndroidStarter(root, { skipConfirm: false, ...options });
-    const { failure: error } = await runAndroidExit(program, { root }, scenario);
-    return { root, asked, error };
-  }
+  const unanswered = (options: Partial<AndroidStarterOptions>, mode: "human" | "agent") =>
+    Effect.gen(function* () {
+      const { root } = androidProject();
+      const asked: string[] = [];
+      const scenario: AndroidScenario & Pick<FakePlatformOptions, "text"> = {
+        mode,
+        text: async ({ message }) => {
+          asked.push(message);
+          throw new Error("unexpected prompt");
+        },
+      };
+      const program = promptAndroidStarter(root, { skipConfirm: false, ...options });
+      const { failure: error } = yield* runAndroidExitEffect(program, { root }, scenario);
+      return { root, asked, error };
+    });
 
-  test.each([
+  it.effect.each([
     { flag: "--name", options: {}, message: "App name:" },
     {
       flag: "--android-package",
       options: { name: "MyApp" },
       message: "Application ID (package name):",
     },
-  ])("in agent mode without $flag, names the flag", async ({ flag, options, message }) => {
-    const { root, asked, error } = await unanswered(options, "agent");
+  ])("in agent mode without $flag, names the flag", ({ flag, options, message }) =>
+    Effect.gen(function* () {
+      const { root, asked, error } = yield* unanswered(options, "agent");
 
-    expect(error).toStrictEqual(
-      new UsageError({ message: `Cannot prompt in agent mode: "${message}". Pass ${flag}.` }),
-    );
-    expect(asked).toEqual([]);
-    expect(readProjectFile(root, "MyApp/settings.gradle.kts")).toBeUndefined();
-  });
+      expect(error).toStrictEqual(
+        new UsageError({ message: `Cannot prompt in agent mode: "${message}". Pass ${flag}.` }),
+      );
+      expect(asked).toEqual([]);
+      expect(readProjectFile(root, "MyApp/settings.gradle.kts")).toBeUndefined();
+    }),
+  );
 
-  test("valid flags answer every prompt without asking", async () => {
-    const { root } = androidProject();
-    const asked: string[] = [];
-    const result = await run(
-      root,
-      { skipConfirm: false, name: "MyApp", applicationId: "org.example.myapp" },
-      {
-        mode: "human",
-        text: async ({ message }) => {
-          asked.push(message);
-          throw new Error("unexpected prompt");
+  it.effect("valid flags answer every prompt without asking", () =>
+    Effect.gen(function* () {
+      const { root } = androidProject();
+      const asked: string[] = [];
+      const result = yield* run(
+        root,
+        { skipConfirm: false, name: "MyApp", applicationId: "org.example.myapp" },
+        {
+          mode: "human",
+          text: async ({ message }) => {
+            asked.push(message);
+            throw new Error("unexpected prompt");
+          },
         },
-      },
-    );
+      );
 
-    expect(asked).toEqual([]);
-    expect(result).toMatchObject({
-      projectName: "MyApp",
-      android: { applicationId: "org.example.myapp" },
-    });
-  });
+      expect(asked).toEqual([]);
+      expect(result).toMatchObject({
+        projectName: "MyApp",
+        android: { applicationId: "org.example.myapp" },
+      });
+    }),
+  );
 
-  test.each<{
+  it.effect.each<{
     flag: string;
     options: Partial<AndroidStarterOptions>;
     input: Record<string, unknown> & { issue: string };
@@ -241,24 +278,27 @@ describe("the starter's flags answer its prompts", () => {
     },
   ])(
     "an invalid $flag is the starter's input error, at a terminal too",
-    async ({ flag, options, input }) => {
-      const { root, asked, error } = await unanswered(options, "human");
+    ({ flag, options, input }) =>
+      Effect.gen(function* () {
+        const { root, asked, error } = yield* unanswered(options, "human");
 
-      expect(error).toBeInstanceOf(NativeStarterInputError);
-      const described: object = describeStarterInput(error as NativeStarterInputError);
-      expect(described).toEqual({ ...input, flag });
-      expect(asked).toEqual([]);
-      expect(readProjectFile(root, "MyApp/settings.gradle.kts")).toBeUndefined();
-    },
+        expect(error).toBeInstanceOf(NativeStarterInputError);
+        const described: object = describeStarterInput(error as NativeStarterInputError);
+        expect(described).toEqual({ ...input, flag });
+        expect(asked).toEqual([]);
+        expect(readProjectFile(root, "MyApp/settings.gradle.kts")).toBeUndefined();
+      }),
   );
 
-  test("a taken --name keeps project_dir_exists at a terminal", async () => {
-    const { root } = androidProject();
-    writeProjectFile(root, "Taken/README.md", "mine");
-    const program = promptAndroidStarter(root, { skipConfirm: false, name: "Taken" });
-    const { failure: error } = await runAndroidExit(program, { root }, { mode: "human" });
+  it.effect("a taken --name keeps project_dir_exists at a terminal", () =>
+    Effect.gen(function* () {
+      const { root } = androidProject();
+      writeProjectFile(root, "Taken/README.md", "mine");
+      const program = promptAndroidStarter(root, { skipConfirm: false, name: "Taken" });
+      const { failure: error } = yield* runAndroidExitEffect(program, { root }, { mode: "human" });
 
-    expect(error).toBeInstanceOf(NativeStarterInputError);
-    expect((error as NativeStarterInputError).code).toBe(ERROR_CODE.PROJECT_DIR_EXISTS);
-  });
+      expect(error).toBeInstanceOf(NativeStarterInputError);
+      expect((error as NativeStarterInputError).code).toBe(ERROR_CODE.PROJECT_DIR_EXISTS);
+    }),
+  );
 });

@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { runNative } from "./native-platform-test-helpers.ts";
+import { runNativeEffect } from "./native-platform-test-helpers.ts";
 import { nativeProject, type NativeProject } from "./native-project-test-helpers.ts";
 import { configuredPublishableKey, scanSwiftSources } from "./publishable-key.ts";
 import type { Inspection } from "./xcode.ts";
@@ -12,12 +12,7 @@ const LIVE = `pk_live_${btoa("clerk.example.com$")}`;
 const PLIST = (entries: string) =>
   `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>${entries}</dict></plist>\n`;
 
-let project: NativeProject;
-let root: string;
-beforeEach(() => {
-  project = nativeProject();
-  root = project.root;
-});
+const { root } = nativeProject();
 
 // Test-case unions widen absent properties to undefined.
 type Entries = Record<string, string | undefined>;
@@ -26,9 +21,9 @@ const defined = (entries: Entries = {}) =>
     Object.entries(entries).filter((entry): entry is [string, string] => entry[1] !== undefined),
   );
 
-async function write(files: Entries) {
+function write(project: NativeProject, files: Entries) {
   for (const [path, content] of Object.entries(defined(files)))
-    await project.write(join(root, path), content);
+    project.write(join(root, path), content);
 }
 
 // Two app targets, each compiling its own synchronized folder; MyApp leaves Excluded.swift out.
@@ -73,20 +68,19 @@ function inspection(configuration: string, settings: Record<string, string> = {}
 }
 
 /** The key `selected`'s first configuration passes to Clerk.configure, read from the project. */
-const configuredKey = async (selected: Inspection) =>
-  runNative(
+const configuredKey = (project: NativeProject, selected: Inspection) =>
+  runNativeEffect(
     Effect.flatMap(scanSwiftSources(selected), (scan) =>
       configuredPublishableKey(selected.contexts[0]!, scan),
     ),
     { project },
   );
 
-async function resolveKey(configuration: string, settings?: Entries) {
-  return configuredKey(inspection(configuration, defined(settings)));
-}
+const resolveKey = (project: NativeProject, configuration: string, settings?: Entries) =>
+  configuredKey(project, inspection(configuration, defined(settings)));
 
 describe("resolved keys", () => {
-  test.each([
+  it.effect.each([
     {
       name: "a literal passed to Clerk.configure",
       swift: `Clerk.configure(publishableKey: "${LIVE}")`,
@@ -120,14 +114,24 @@ describe("resolved keys", () => {
       key: LIVE,
       source: "the Info.plist entry ClerkKey",
     },
-  ])("$name", async ({ swift, plist, configuration, settings, key, source }) => {
-    await write({ "MyApp/App.swift": swift, ...(plist ? { "MyApp/Info.plist": plist } : {}) });
-    expect(await resolveKey(configuration, settings)).toEqual({ status: "resolved", key, source });
-  });
+  ])("$name", ({ swift, plist, configuration, settings, key, source }) =>
+    Effect.gen(function* () {
+      const project = nativeProject();
+      write(project, {
+        "MyApp/App.swift": swift,
+        ...(plist ? { "MyApp/Info.plist": plist } : {}),
+      });
+      expect(yield* resolveKey(project, configuration, settings)).toEqual({
+        status: "resolved",
+        key,
+        source,
+      });
+    }),
+  );
 });
 
 describe("unresolved keys", () => {
-  test.each([
+  it.effect.each([
     {
       name: "no Clerk.configure call",
       files: { "MyApp/App.swift": "struct App {}" },
@@ -252,15 +256,18 @@ describe("unresolved keys", () => {
       settings: { INFOPLIST_FILE: "MyApp/Info.plist", INFOPLIST_PREPROCESS: "YES" },
       reason: "the Info.plist is preprocessed",
     },
-  ])("$name", async ({ files, settings, reason }) => {
-    await write(files);
-    const result = await resolveKey("Release", settings);
-    expect(result.status).toBe("unresolved");
-    expect(result.status === "unresolved" && result.reason).toContain(reason);
-  });
+  ])("$name", ({ files, settings, reason }) =>
+    Effect.gen(function* () {
+      const project = nativeProject();
+      write(project, files);
+      const result = yield* resolveKey(project, "Release", settings);
+      expect(result.status).toBe("unresolved");
+      expect(result.status === "unresolved" && result.reason).toContain(reason);
+    }),
+  );
 });
 
-test.each([
+it.effect.each([
   {
     name: "another target's sources",
     files: { "AdminApp/AdminApp.swift": `Clerk.configure(publishableKey: "${DEV}")` },
@@ -281,28 +288,39 @@ test.each([
       "build/Generated.swift": `Clerk.configure(publishableKey: "${DEV}")`,
     },
   },
-])("ignores $name", async ({ files, settings }) => {
-  await write({ "MyApp/App.swift": `Clerk.configure(publishableKey: "${LIVE}")`, ...files });
-  expect(await resolveKey("Release", settings)).toMatchObject({ status: "resolved", key: LIVE });
-});
+])("ignores $name", ({ files, settings }) =>
+  Effect.gen(function* () {
+    const project = nativeProject();
+    write(project, { "MyApp/App.swift": `Clerk.configure(publishableKey: "${LIVE}")`, ...files });
+    expect(yield* resolveKey(project, "Release", settings)).toMatchObject({
+      status: "resolved",
+      key: LIVE,
+    });
+  }),
+);
 
 // Xcode 16 records a file shared from another target's synchronized folder as an exception set
 // on that folder naming this target; its `membershipExceptions` then lists included files.
-test("a file shared in from another target's synchronized folder reports the key as unresolved", async () => {
-  await write({
-    "MyApp/App.swift": `Clerk.configure(publishableKey: "${LIVE}")`,
-    "AdminApp/Shared.swift": `Clerk.configure(publishableKey: "${DEV}")`,
-  });
-  const shared = PROJECT.replace(
-    "DDDDDDDDDDDDDDDDDDDDDDDD = { isa = PBXFileSystemSynchronizedRootGroup; path = AdminApp;",
-    "FFFFFFFFFFFFFFFFFFFFFFFF = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = ( Shared.swift ); target = 111111111111111111111111; };\n    DDDDDDDDDDDDDDDDDDDDDDDD = { isa = PBXFileSystemSynchronizedRootGroup; exceptions = ( FFFFFFFFFFFFFFFFFFFFFFFF ); path = AdminApp;",
-  );
-  expect(shared).not.toBe(PROJECT);
-  const selected = inspection("Release");
-  selected.document.source = shared;
-  const result = await configuredKey(selected);
-  expect(result.status).toBe("unresolved");
-  expect(result.status === "unresolved" && result.reason).toContain(
-    "shares files into the target from another target's synchronized folder",
-  );
-});
+it.effect(
+  "a file shared in from another target's synchronized folder reports the key as unresolved",
+  () =>
+    Effect.gen(function* () {
+      const project = nativeProject();
+      write(project, {
+        "MyApp/App.swift": `Clerk.configure(publishableKey: "${LIVE}")`,
+        "AdminApp/Shared.swift": `Clerk.configure(publishableKey: "${DEV}")`,
+      });
+      const shared = PROJECT.replace(
+        "DDDDDDDDDDDDDDDDDDDDDDDD = { isa = PBXFileSystemSynchronizedRootGroup; path = AdminApp;",
+        "FFFFFFFFFFFFFFFFFFFFFFFF = { isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = ( Shared.swift ); target = 111111111111111111111111; };\n    DDDDDDDDDDDDDDDDDDDDDDDD = { isa = PBXFileSystemSynchronizedRootGroup; exceptions = ( FFFFFFFFFFFFFFFFFFFFFFFF ); path = AdminApp;",
+      );
+      expect(shared).not.toBe(PROJECT);
+      const selected = inspection("Release");
+      selected.document.source = shared;
+      const result = yield* configuredKey(project, selected);
+      expect(result.status).toBe("unresolved");
+      expect(result.status === "unresolved" && result.reason).toContain(
+        "shares files into the target from another target's synchronized folder",
+      );
+    }),
+);
