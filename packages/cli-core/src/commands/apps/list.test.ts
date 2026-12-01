@@ -229,7 +229,7 @@ describe("apps list (Effect)", () => {
       const { exit } = await runList({ json: true }, { apps });
 
       expect(toFailure(failureOf(exit))).toMatchObject({
-        kind: "unexpected",
+        code: "plapi_unexpected_response",
         message:
           'Failed to list applications: unexpected response from the Platform API (Expected string\n  at [0]["instances"][0]["instance_id"])',
       });
