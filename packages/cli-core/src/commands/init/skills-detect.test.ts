@@ -328,9 +328,9 @@ describe("claudeSessionStartFromPid", () => {
 
 describe("claudeSessionFolderFromPid", () => {
   test("reads the working directory of the CLAUDE_PID process", () => {
-    expect(claudeSessionFolderFromPid({ CLAUDE_PID: String(process.pid) })).toBe(
-      realpathSync(process.cwd()),
-    );
+    const folder = claudeSessionFolderFromPid({ CLAUDE_PID: String(process.pid) });
+    if (process.platform === "win32") return expect(folder).toBeUndefined();
+    expect(folder).toBe(realpathSync(process.cwd()));
   });
 
   test.each([[{}], [{ CLAUDE_PID: "not-a-pid" }]])("returns undefined for %o", (env) => {
