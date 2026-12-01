@@ -42,6 +42,8 @@ Adjust the relative paths based on the file's location under `packages/cli-core/
 
 `log.data()` writes to **stdout** — this is what gets piped (e.g., `clerk apps list | jq`). Everything else writes to **stderr** as UI for humans. Never mix these.
 
+One exception: prompt frames are written straight to stdout by `lib/terminal.ts`'s `display`, where interactive prompts have always drawn.
+
 ## Debug logging
 
 `log.debug()` is gated by `--verbose`. Use for diagnostic details (request URLs, timing, intermediate state):

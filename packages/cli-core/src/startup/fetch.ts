@@ -30,7 +30,7 @@ export function _resetUserAgentCache(): void {
  * Mark the rest of this process's Backend API requests as `clerk migrate`'s:
  * their User-Agent gains a `migrate` segment, under the same opt-outs as
  * `AIAgent`. The `UserAgent` service in `lib/user-agent.ts` reads the same
- * mark, so the `clerk migrate` registrant can set it before its handler loads.
+ * mark, so the `clerk migrate` spec can set it before its handler loads.
  */
 export function markMigrateRequests(): void {
   migrateRequests = true;

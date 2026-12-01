@@ -67,7 +67,7 @@ describe("agent mode through the real program", () => {
     expect(error.examples?.length).toBeGreaterThan(0);
   });
 
-  test("an invalid --outcome is exit 2 with the JSON envelope, not Commander's plain text", async () => {
+  test("an invalid --outcome is exit 2 with the JSON envelope, not the parser's plain text", async () => {
     const result = await clerk.raw("--mode", "agent", "feedback", ...COMPLETE, "--outcome", "nope");
     expect(result.exitCode).toBe(2);
     expect(parseJsonError(result.stderr).code).toBe("usage_error");
@@ -330,8 +330,7 @@ describe("first run", () => {
 
 describe("help", () => {
   test("`clerk feedback --help` names the three triggers and the rules", async () => {
-    // Under the harness Commander's help signal is an error `runProgram`
-    // catches (production exits 0 inside Commander), so only stdout is checked.
+    // Only stdout is checked: help is printed before any command runs.
     const result = await clerk.raw("feedback", "--help");
     // The help is word-wrapped at 80 columns; compare on one line.
     const help = result.stdout.replace(/\s+/g, " ");

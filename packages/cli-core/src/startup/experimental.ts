@@ -8,21 +8,16 @@
  * gate a command and how to remove the gate when it ships.
  *
  * @example
- * // In the command group's register<Name>(), before building the real tree:
- * if (!isExperimentEnabled("my-command", env)) {
- *   const stub = program
- *     .command("my-command", { hidden: true })
- *     .helpOption(false)
- *     .allowUnknownOption()
- *     .allowExcessArguments()
- *     .argument("[args...]")
- *     .action(() => requireExperiment("my-command", env));
- *   stub.helpInformation = () => {
- *     requireExperiment("my-command", env);
- *     return "";
- *   };
- *   return;
- * }
+ * // In the command group's index.ts, in place of the full spec:
+ * export const myCommand = isExperimentEnabled("my-command", env)
+ *   ? command("my-command", { … })
+ *   : command("my-command", {
+ *       description: "",
+ *       hidden: true,
+ *       passThrough: true,
+ *       arguments: { args: argument("[args...]", "") },
+ *       action: () => requireExperiment("my-command", env),
+ *     });
  */
 import { CliError, ERROR_CODE, EXIT_CODE } from "./errors.ts";
 

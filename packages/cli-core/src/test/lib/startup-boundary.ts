@@ -4,8 +4,8 @@
  * `__complete`), so these are the modules even `clerk --version` pays for.
  *
  * Inside the boundary: the `startup/` directory, the two entry points, each
- * command group's `index.ts` registrant, and the few Effect-free helpers a
- * registrant needs to build its options (the completion scripts, the MCP
+ * command group's `index.ts` spec, and the few Effect-free helpers a
+ * spec needs to build its options (the completion scripts, the MCP
  * client table, the migrate sources). Everything else in `src/` sits behind a
  * dynamic `import()` in an action.
  */
@@ -20,12 +20,12 @@ const ENTRY_POINTS = new Set(["cli.ts", "cli-program.ts"]);
 /** Directory whose every module is inside the boundary. */
 const STARTUP_DIR = "startup/";
 
-/** A command group's registrant: `commands/<name>/index.ts`. */
-const REGISTRANT = /^commands\/[^/]+\/index\.ts$/;
+/** A command group's spec: `commands/<name>/index.ts`. */
+const SPEC_MODULE = /^commands\/[^/]+\/index\.ts$/;
 
 /**
  * Registration helpers outside `startup/`, relative to `src/`. Each is loaded
- * statically by a registrant (or the `__complete` fast path) and must stay
+ * statically by a spec (or the `__complete` fast path) and must stay
  * Effect-free.
  */
 export const REGISTRATION_HELPERS: readonly string[] = [
@@ -78,7 +78,7 @@ export function inStartupBoundary(relative: string): boolean {
   return (
     relative.startsWith(STARTUP_DIR) ||
     ENTRY_POINTS.has(relative) ||
-    REGISTRANT.test(relative) ||
+    SPEC_MODULE.test(relative) ||
     HELPERS.has(relative)
   );
 }

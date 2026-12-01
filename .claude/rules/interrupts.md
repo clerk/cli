@@ -6,6 +6,11 @@ paths:
   - "packages/cli-core/src/startup/fetch.ts"
   - "packages/cli-core/src/lib/auth-callback-server.ts"
   - "packages/cli-core/src/commands/webhooks/**"
+  - "packages/cli-core/src/lib/prompt-render.ts"
+  - "packages/cli-core/src/lib/terminal.ts"
+  - "packages/cli-core/src/lib/prompts.ts"
+  - "packages/cli-core/src/startup/frame.ts"
+  - "packages/cli-core/src/startup/spinner.ts"
 alwaysApply: false
 ---
 

@@ -1,3 +1,13 @@
+---
+description: Shell completion — how new commands and options get tab-completed
+paths:
+  - "packages/cli-core/src/commands/**"
+  - "packages/cli-core/src/cli-program.ts"
+  - "packages/cli-core/src/startup/command-spec.ts"
+  - "packages/cli-core/src/commands/completion/__complete.ts"
+alwaysApply: false
+---
+
 `__complete.ts` walks the command spec tree. Command names, aliases, flags, and any values declared with `choices` are completed automatically.
 
 ## When you add or change a command
@@ -9,7 +19,7 @@ arguments: { path: argument("<path>", "Dashboard path", { choices: ["users", "ap
 options: { format: option("--format <fmt>", "Output format", { choices: ["json", "yaml"] }) },
 ```
 
-A value outside `choices` is a usage error from the parser (exit 2, the `usage_error` envelope in agent mode).
+A value outside `choices` is a usage error from the parser (exit 2, the `usage_error` envelope in agent mode). `handlerValidates: true` keeps the choices in help and completion but leaves rejecting to the handler, for an option whose error has its own code (`mcp --client`).
 
 **2. Common hint values, but the option also accepts other input — add to `KNOWN_OPTION_VALUES`** in `packages/cli-core/src/commands/completion/__complete.ts`:
 

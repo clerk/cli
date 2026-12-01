@@ -1,3 +1,17 @@
+---
+description: Command registration conventions — every command group exports a command spec from its index.ts, listed in COMMANDS
+paths:
+  - "packages/cli-core/src/cli.ts"
+  - "packages/cli-core/src/cli-program.ts"
+  - "packages/cli-core/src/commands/*/index.ts"
+  - "packages/cli-core/src/startup/**"
+  - "packages/cli-core/src/lib/command-parser.ts"
+  - "packages/cli-core/src/test/surface/**"
+  - "packages/cli-core/src/startup-boundary.test.ts"
+  - "packages/cli-core/src/test/lib/startup-boundary.ts"
+alwaysApply: false
+---
+
 Every command group is described by a **command spec**, plain data exported from the group's `index.ts`, never built inline in `createProgram()`. Specs are parsed and dispatched by `effect/cli`, loaded only once a command line is parsed.
 
 ## The pattern
@@ -73,6 +87,8 @@ Because `commands/<name>/index.ts` is inside the boundary by name, never use `in
 ## The surface fixture
 
 `src/test/surface/surface.json` records the CLI's surface (commands, flags, completions, parse-error exits) as it was under Commander. `surface.test.ts`, `surface.subprocess.test.ts` and `spec-surface.test.ts` diff the live surface against it; every difference must be listed, with the reason, in `breaking-changes.json`. Never re-record `surface.json`; `record.ts <out.json>` writes the live surface elsewhere for comparison.
+
+The tree diff doesn't see how a line is parsed. `argv-corpus.subprocess.test.ts` runs the command lines in `argv-corpus.ts` and diffs exit code and error code against `argv-corpus.json`, recorded from the Commander build; list an intended difference in the test's `CHANGED` table.
 
 ## Groups with shared options and subcommands
 

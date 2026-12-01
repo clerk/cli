@@ -20,15 +20,15 @@ When creating or modifying a command, evaluate whether it needs an agent mode. C
 
 ## Shell completion
 
-When adding or modifying a command, ensure tab-completion stays correct. See `.claude/rules/completion.md` for the full guide. Short version: use `.choices()` on arguments and options so completions are automatic; only touch `__complete.ts` when `.choices()` is not suitable.
+When adding or modifying a command, ensure tab-completion stays correct. See `.claude/rules/completion.md` for the full guide. Short version: use the `choices` config on arguments and options so completions are automatic; only touch `__complete.ts` when `choices` is not suitable.
 
 ## Shipping a command behind `CLERK_EXPERIMENTAL`
 
-A command can merge to `main`, and reach `@canary` and releases, before it's ready, behind a name in `CLERK_EXPERIMENTAL`. `src/lib/experimental.ts` holds the gate: `isExperimentEnabled(name)` and `requireExperiment(name)`. `clerk migrate` and `clerk logs` shipped this way, one slice per PR.
+A command can merge to `main`, and reach `@canary` and releases, before it's ready, behind a name in `CLERK_EXPERIMENTAL`. `src/startup/experimental.ts` holds the gate: `isExperimentEnabled(name)` and `requireExperiment(name)`. `clerk migrate` and `clerk logs` shipped this way, one slice per PR.
 
 To gate a command:
 
-1. In its `index.ts`, export a hidden stub in place of the full spec when `isExperimentEnabled(name, env)` is off: `command(name, { hidden: true, passThrough: true, arguments: { args: argument("[args...]", "") }, action: () => requireExperiment(name, env) })`. A pass-through command hands `--help` to its action too, so `clerk <name> --help` refuses. The stub has no subcommands, so it stays out of `clerk --help` and completion, and every invocation exits 2 with `experiment_disabled`, naming the variable to set.
+1. In its `index.ts`, export a hidden stub in place of the full spec when `isExperimentEnabled(name, env)` is off: `command(name, { hidden: true, passThrough: true, arguments: { args: argument("[args...]", "") }, action: () => requireExperiment(name, env) })`. A pass-through command hands `--help` to its action too, so `clerk <name> --help` refuses, and `clerk help <name>` runs a hidden pass-through command's action for the same reason. The stub has no subcommands, so it stays out of `clerk --help` and completion, and every invocation exits 2 with `experiment_disabled`, naming the variable to set.
 2. Set `CLERK_EXPERIMENTAL=<name>` in the command's tests and E2E runs.
 3. Say so in its README and every changeset: the command is experimental and needs `CLERK_EXPERIMENTAL=<name>`.
 
