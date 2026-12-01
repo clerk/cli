@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test";
+import { expect, test } from "vitest";
 import { join } from "node:path";
 import { API } from "typescript/unstable/async";
 import {

@@ -4,7 +4,7 @@
  * OAuth settings and resources.
  */
 
-import { test, expect, beforeEach, describe } from "bun:test";
+import { beforeEach, describe, expect, test } from "vitest";
 import type { OAuthResource as Resource } from "../../lib/plapi.ts";
 import {
   useIntegrationTestHarness,
@@ -351,7 +351,7 @@ test("configure is not stopped by a registered URI the URL parser refuses", asyn
 
 describe("configure when the registration fails after the settings were saved", () => {
   function failWrites(method: string, path: RegExp) {
-    const plapi = globalThis.fetch;
+    const plapi = http.handler;
     http.stub(async (url, init) =>
       (init?.method ?? "GET") === method && path.test(new URL(url).pathname)
         ? json({ errors: [{ message: "boom", code: "internal_clerk_error" }] }, 500)
@@ -397,7 +397,7 @@ describe("configure when the registration fails after the settings were saved", 
     expect(result.exitCode).toBe(1);
     expect(sent("PATCH", "/oauth_application_settings")).toHaveLength(0);
     const message = JSON.parse(result.stderr).error.message;
-    expect(message).toStartWith("Failed to register the OAuth resource (500)");
+    expect(message).toMatch(/^Failed to register the OAuth resource \(500\)/);
   });
 });
 
@@ -567,7 +567,7 @@ test("configure reports the issuer from the instance's publishable key", async (
       { ...MOCK_APP.instances[0]!, publishable_key: `pk_test_${btoa("clerk.example.com$")}` },
     ],
   };
-  const plapi = globalThis.fetch;
+  const plapi = http.handler;
   http.stub(async (url, init) =>
     new URL(url).pathname === "/v1/platform/applications/app_1" ? json(app) : plapi(url, init),
   );

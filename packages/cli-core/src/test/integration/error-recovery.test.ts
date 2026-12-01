@@ -3,7 +3,7 @@
  * CLI provides helpful error messages for common failure modes.
  */
 
-import { test, expect, describe } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { join } from "node:path";
 import {
   useIntegrationTestHarness,

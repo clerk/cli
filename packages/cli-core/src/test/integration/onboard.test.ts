@@ -3,7 +3,7 @@
  * Tests the link -> env pull flow with framework-specific env var detection.
  */
 
-import { test, expect } from "bun:test";
+import { expect, test } from "vitest";
 import { join } from "node:path";
 import {
   useIntegrationTestHarness,

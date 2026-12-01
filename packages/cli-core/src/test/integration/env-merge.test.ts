@@ -5,7 +5,7 @@
  * the --file flag.
  */
 
-import { test, expect, beforeEach } from "bun:test";
+import { beforeEach, expect, test } from "vitest";
 import { join } from "node:path";
 import {
   useIntegrationTestHarness,

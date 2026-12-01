@@ -3,7 +3,7 @@
  * Review config, check schema, patch settings.
  */
 
-import { test, expect } from "bun:test";
+import { expect, test } from "vitest";
 import {
   useIntegrationTestHarness,
   http,

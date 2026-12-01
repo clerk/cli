@@ -6,9 +6,10 @@
  * report or error, what was requested, and the production id in the profile.
  */
 
-import { describe, test, expect } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { _setCliPrefix } from "../../lib/cli-invocation.ts";
 import {
   useIntegrationTestHarness,
   http,
@@ -24,7 +25,6 @@ import {
 const h = useIntegrationTestHarness({ advanceClockOnSleep: true });
 // The test process isn't a clerk install, so commands would start with bun
 // and the test runner. The prefix rule has its own tests.
-const { _setCliPrefix } = await import("../../lib/cli-invocation.ts");
 _setCliPrefix("clerk");
 
 const APP = "/v1/platform/applications/app_1";
@@ -500,8 +500,8 @@ describe("when the read after the instance exists fails", () => {
     // Clerk's own code, not one of the CLI's: only a 404 on the domain's
     // status is translated.
     expect(agentError(result).code).toBe("internal_clerk_error");
-    expect(agentError(result).message).toStartWith(
-      "The production instance exists, but its status could not be read; run `clerk deploy status` to retry",
+    expect(agentError(result).message).toMatch(
+      /^The production instance exists, but its status could not be read; run `clerk deploy status` to retry/,
     );
     expect(result.stdout).toBe("");
     expect(await savedProductionInstance()).toBe("ins_prod");

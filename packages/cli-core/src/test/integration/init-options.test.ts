@@ -4,7 +4,7 @@
  * options that are advertised in help/examples but never registered.
  */
 
-import { test, expect } from "bun:test";
+import { expect, test } from "vitest";
 import { useIntegrationTestHarness, clerk } from "./lib/harness.ts";
 
 useIntegrationTestHarness();

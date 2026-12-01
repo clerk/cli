@@ -4,8 +4,9 @@
  * events one run produces. The POST is captured through CLERK_TELEMETRY_URL.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { join } from "node:path";
+import { markTelemetryNoticeShown } from "../../startup/config.ts";
 import { clerk, http, mockPrompts, useIntegrationTestHarness } from "./lib/harness.ts";
 
 const h = useIntegrationTestHarness();
@@ -24,31 +25,15 @@ const COMPLETE = [
   "worked_around",
 ];
 
-let originalCi: string | undefined;
-
-beforeEach(async () => {
-  delete process.env.CLERK_TELEMETRY_URL;
-  delete process.env.CLERK_TELEMETRY_DISABLED;
-  delete process.env.DO_NOT_TRACK;
-  originalCi = process.env.CI;
-  delete process.env.CI;
+// Isolate from ambient env, which vitest restores after each test: a
+// pre-set CLERK_TELEMETRY_URL/CLERK_TELEMETRY_DISABLED/DO_NOT_TRACK in the shell
+// can't decide whether telemetry is on, and CI would suppress the notice.
+beforeEach(() => {
+  vi.stubEnv("CLERK_TELEMETRY_URL", undefined);
+  vi.stubEnv("CLERK_TELEMETRY_DISABLED", undefined);
+  vi.stubEnv("DO_NOT_TRACK", undefined);
+  vi.stubEnv("CI", undefined);
 });
-afterEach(async () => {
-  delete process.env.CLERK_TELEMETRY_URL;
-  delete process.env.CLERK_TELEMETRY_DISABLED;
-  delete process.env.DO_NOT_TRACK;
-  if (originalCi === undefined) delete process.env.CI;
-  else process.env.CI = originalCi;
-  // --mode agent sets the mocked mode module's state, which the harness does
-  // not reset between tests in the same file.
-  const { setMode } = await import("../../startup/mode.ts");
-  setMode("human");
-});
-
-async function markNoticeAlreadyShown() {
-  const { markTelemetryNoticeShown } = await import("../../startup/config.ts");
-  await markTelemetryNoticeShown();
-}
 
 function events(): { event: string; payload: Record<string, any> }[] {
   return http.requests
@@ -62,8 +47,8 @@ function parseJsonError(stderr: string): { code: string; message: string; exampl
 
 /** Telemetry on, past the notice, endpoint mocked: the shape every send test wants. */
 async function readyToSend() {
-  await markNoticeAlreadyShown();
-  process.env.CLERK_TELEMETRY_URL = TELEMETRY_URL;
+  await markTelemetryNoticeShown();
+  vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
   http.mock({ "test-telemetry.clerk.com": {} });
 }
 
@@ -72,7 +57,7 @@ describe("agent mode through the real program", () => {
     ["plain", []],
     ["with --dry-run", ["--dry-run"]],
   ])("a missing required field is exit 2 with the JSON envelope, %s", async (_label, extra) => {
-    process.env.CLERK_TELEMETRY_DISABLED = "1";
+    vi.stubEnv("CLERK_TELEMETRY_DISABLED", "1");
     const result = await clerk.raw("--mode", "agent", "feedback", "--goal", "x", ...extra);
     expect(result.exitCode).toBe(2);
     expect(result.stdout).toBe("");
@@ -138,8 +123,8 @@ describe("agent mode through the real program", () => {
   test.each(["--verbose", "--mode=agent", "-v"])(
     "the root's own %s right after --issue is not sent as the issue",
     async (flag) => {
-      await markNoticeAlreadyShown();
-      process.env.CLERK_TELEMETRY_URL = TELEMETRY_URL;
+      await markTelemetryNoticeShown();
+      vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
       http.mock(); // any fetch would record and throw
       await clerk.raw(
         "--mode",
@@ -159,9 +144,9 @@ describe("agent mode through the real program", () => {
   );
 
   test("an opted-out run prints sent: false with the issues URL and exits 0", async () => {
-    await markNoticeAlreadyShown();
-    process.env.CLERK_TELEMETRY_URL = TELEMETRY_URL;
-    process.env.CLERK_TELEMETRY_DISABLED = "1";
+    await markTelemetryNoticeShown();
+    vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+    vi.stubEnv("CLERK_TELEMETRY_DISABLED", "1");
     http.mock(); // any fetch would record and throw
     const result = await clerk("--mode", "agent", "feedback", ...COMPLETE);
     expect(JSON.parse(result.stdout)).toEqual({
@@ -273,9 +258,9 @@ describe("human mode", () => {
   });
 
   test("an opted-out run is told before any prompt", async () => {
-    await markNoticeAlreadyShown();
-    process.env.CLERK_TELEMETRY_URL = TELEMETRY_URL;
-    process.env.DO_NOT_TRACK = "1";
+    await markTelemetryNoticeShown();
+    vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+    vi.stubEnv("DO_NOT_TRACK", "1");
     http.mock();
     // No prompts queued: an unexpected prompt fails the test.
     const result = await clerk("feedback");
@@ -318,7 +303,7 @@ describe("human mode", () => {
 // run the CLI.
 describe("first run", () => {
   test("a real send shows the feedback notice variant and yields both events", async () => {
-    process.env.CLERK_TELEMETRY_URL = TELEMETRY_URL;
+    vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
     http.mock({ "test-telemetry.clerk.com": {} });
     const result = await clerk("--mode", "agent", "feedback", ...COMPLETE);
     expect(JSON.parse(result.stdout).sent).toBe(true);
@@ -331,7 +316,7 @@ describe("first run", () => {
   });
 
   test("a --dry-run shows the standard notice from the ordinary flush and yields no event", async () => {
-    process.env.CLERK_TELEMETRY_URL = TELEMETRY_URL;
+    vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
     http.mock(); // any fetch would record and throw
     const result = await clerk("--mode", "agent", "feedback", ...COMPLETE, "--dry-run");
     const out = JSON.parse(result.stdout);

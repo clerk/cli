@@ -9,7 +9,7 @@
  * `commands/whoami/whoami.test.ts`.
  */
 
-import { test, expect } from "bun:test";
+import { expect, test } from "vitest";
 import { useIntegrationTestHarness, mockState, clerk, http } from "./lib/harness.ts";
 import { BROWSER_AUTHORIZATION_CODE } from "./lib/platform.ts";
 
