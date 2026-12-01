@@ -39,10 +39,15 @@ function telemetryEvents() {
 // The run that first shows the disclosure notice deliberately sends nothing,
 // so tests that expect an event pre-mark it as shown (`markTelemetryNoticeShown`).
 
-/** Telemetry on, past the notice, endpoint mocked: the shape every send test wants. */
-async function readyToSend(): Promise<void> {
+/** Telemetry on and past the notice; the endpoint is left for the test to mock. */
+async function pastNotice(): Promise<void> {
   await markTelemetryNoticeShown();
   vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+}
+
+/** Telemetry on, past the notice, endpoint mocked: the shape every send test wants. */
+async function readyToSend(): Promise<void> {
+  await pastNotice();
   http.mock({ "test-telemetry.clerk.com": {} });
 }
 
@@ -135,8 +140,7 @@ it.live("an unfinished `deploy status` is recorded as incomplete, not an error",
   Effect.gen(function* () {
     yield* preserveExitCode;
     yield* Effect.promise(async () => {
-      await markTelemetryNoticeShown();
-      vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+      await pastNotice();
       await linkDevOnlyApp();
       // Development-only: no production instance, so the report is `not_started`
       // and no domain or config call follows.
@@ -172,8 +176,7 @@ it.live("a caught uncoded 404 from `clerk api` is recorded as api_not_found", ()
   Effect.gen(function* () {
     yield* preserveExitCode;
     yield* Effect.promise(async () => {
-      await markTelemetryNoticeShown();
-      vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+      await pastNotice();
       http.stub(async (url) => {
         if (url.startsWith(TELEMETRY_URL)) return new Response("{}");
         return new Response("404 page not found", { status: 404 });
@@ -198,8 +201,7 @@ it.live("a caught uncoded 404 from `clerk api` is recorded as api_not_found", ()
 // hidden default subcommand — the warehouse contract keys on `deploy run` —
 // and that the stage set inside the command reaches the event it sends.
 test("`clerk deploy` under an agent with no production instance records stage not_started", async () => {
-  await markTelemetryNoticeShown();
-  vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+  await pastNotice();
   await linkDevOnlyApp();
   http.mock({
     [`/applications/${MOCK_APP_DEV_ONLY.application_id}`]: MOCK_APP_DEV_ONLY,
@@ -248,8 +250,7 @@ test("an invalid --mode value is a parse error, which sends no event", async () 
 test.each([[["users", "sk_test_secret123"]], [["sk_live_pasted"]]])(
   "mistyped input %o never reaches an event",
   async (argv) => {
-    await markTelemetryNoticeShown();
-    vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+    await pastNotice();
     http.mock(); // any fetch would record and throw
 
     const result = await clerk.raw(...argv);
@@ -276,8 +277,7 @@ test("no telemetry traffic without CLERK_TELEMETRY_URL (dev build guard)", async
 
 describe("error rendering is not blocked by the telemetry send", () => {
   test("the error is on stderr before the telemetry POST fires", async () => {
-    await markTelemetryNoticeShown();
-    vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+    await pastNotice();
 
     let stderrWhenTelemetryFired: string | null = null;
     http.stub(async (url) => {
@@ -326,8 +326,7 @@ test("agent-mode first run also gets the notice and sends nothing", async () => 
 });
 
 test("`clerk telemetry disable` itself sends nothing, and the opt-out persists", async () => {
-  await markTelemetryNoticeShown();
-  vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+  await pastNotice();
   http.mock(); // any fetch would record and throw — none may happen
 
   await clerk("telemetry", "disable");
@@ -349,8 +348,7 @@ test("`clerk telemetry enable` turns events back on", async () => {
 });
 
 test("`clerk telemetry status` reports the state and the winning reason", async () => {
-  await markTelemetryNoticeShown();
-  vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL); // lifts the dev-build guard
+  await pastNotice(); // lifts the dev-build guard
   http.mock({ "test-telemetry.clerk.com": {} });
 
   const enabled = await clerk("telemetry", "status");

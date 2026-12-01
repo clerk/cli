@@ -53,8 +53,7 @@ test("doctor --input-json with json:true outputs JSON", async () => {
   // doctor may exit non-zero if checks fail, so use clerk.raw
   const result = await clerk.raw("doctor", "--input-json", '{"json":true}');
   // doctor --json outputs a JSON array of check results to stdout
-  const parsed = JSON.parse(result.stdout);
-  expect(Array.isArray(parsed)).toBe(true);
+  expect(Array.isArray(JSON.parse(result.stdout))).toBe(true);
 });
 
 test("config patch --input-json with dryRun shows preview", async () => {
@@ -74,22 +73,14 @@ test("config patch --input-json with dryRun shows preview", async () => {
   expect(stderr).toContain("[dry-run]");
 });
 
-test("rejects invalid JSON", async () => {
-  const result = await clerk.raw("init", "--input-json", "not-json");
+test.each([
+  ["invalid JSON", "not-json", "Invalid JSON"],
+  ["JSON array", "[1,2,3]", "must be a JSON object"],
+  ["nested objects", '{"nested":{"key":"value"}}', "Nested objects are not supported"],
+])("rejects %s", async (_label, input, message) => {
+  const result = await clerk.raw("init", "--input-json", input);
   expect(result.exitCode).not.toBe(0);
-  expect(result.stderr).toContain("Invalid JSON");
-});
-
-test("rejects JSON array", async () => {
-  const result = await clerk.raw("init", "--input-json", "[1,2,3]");
-  expect(result.exitCode).not.toBe(0);
-  expect(result.stderr).toContain("must be a JSON object");
-});
-
-test("rejects nested objects", async () => {
-  const result = await clerk.raw("init", "--input-json", '{"nested":{"key":"value"}}');
-  expect(result.exitCode).not.toBe(0);
-  expect(result.stderr).toContain("Nested objects are not supported");
+  expect(result.stderr).toContain(message);
 });
 
 test("rejects missing value after --input-json", async () => {
@@ -107,8 +98,7 @@ test("empty JSON object is a no-op", async () => {
   // Empty JSON adds no flags. doctor is non-side-effecting and returns JSON
   // when --json is in argv elsewhere — here we just need a clean exit.
   const result = await clerk.raw("doctor", "--input-json", "{}", "--json");
-  const parsed = JSON.parse(result.stdout);
-  expect(Array.isArray(parsed)).toBe(true);
+  expect(Array.isArray(JSON.parse(result.stdout))).toBe(true);
 });
 
 test("@file.json reads options from a temp file", async () => {
@@ -117,8 +107,7 @@ test("@file.json reads options from a temp file", async () => {
 
   // doctor may exit non-zero if checks fail, so use clerk.raw
   const result = await clerk.raw("doctor", "--input-json", `@${filePath}`);
-  const parsed = JSON.parse(result.stdout);
-  expect(Array.isArray(parsed)).toBe(true);
+  expect(Array.isArray(JSON.parse(result.stdout))).toBe(true);
 });
 
 test("@file.json errors on missing file", async () => {
@@ -172,8 +161,7 @@ test("api command with positional args + JSON options", async () => {
 test("apps list --json via --input-json", async () => {
   http.mock({ "/applications": [] });
   const { stdout } = await clerk("apps", "list", "--input-json", '{"json":true}');
-  const parsed = JSON.parse(stdout);
-  expect(Array.isArray(parsed)).toBe(true);
+  expect(Array.isArray(JSON.parse(stdout))).toBe(true);
 });
 
 test("config pull with array keys via --input-json", async () => {
@@ -187,8 +175,7 @@ test("config pull with array keys via --input-json", async () => {
     "--input-json",
     '{"keys":["auth_email","session"]}',
   );
-  const parsed = JSON.parse(stdout);
-  expect(parsed).toBeDefined();
+  expect(JSON.parse(stdout)).toBeDefined();
 });
 
 test("config schema with array keys via --input-json", async () => {
@@ -196,8 +183,7 @@ test("config schema with array keys via --input-json", async () => {
   answerEveryRequestWith({ type: "object", properties: {} });
 
   const { stdout } = await clerk("config", "schema", "--input-json", '{"keys":["session"]}');
-  const parsed = JSON.parse(stdout);
-  expect(parsed).toBeDefined();
+  expect(JSON.parse(stdout)).toBeDefined();
 });
 
 test("--input-json before nested subcommand errors on non-root flags", async () => {
@@ -212,8 +198,7 @@ test("--input-json after nested subcommand targets that subcommand", async () =>
   // Same JSON placed after the subcommand routes --json to `apps list`, which accepts it.
   http.mock({ "/applications": [] });
   const { stdout } = await clerk("apps", "list", "--input-json", '{"json":true}');
-  const parsed = JSON.parse(stdout);
-  expect(Array.isArray(parsed)).toBe(true);
+  expect(Array.isArray(JSON.parse(stdout))).toBe(true);
 });
 
 test("noSkills negated boolean via --input-json", async () => {
@@ -237,27 +222,14 @@ test("--input-json is registered as a global option", async () => {
   expect(parsed.error).toBeDefined();
 });
 
-test("structured JSON error in agent mode for invalid JSON", async () => {
+test.each([
+  ["invalid JSON", "{bad}", "invalid_json"],
+  ["file not found", "@/tmp/does-not-exist-clerk.json", "file_not_found"],
+  ["nested objects", '{"nested":{"key":"value"}}', "invalid_json"],
+])("structured JSON error in agent mode for %s", async (_label, input, code) => {
   // `--input-json` expands before `--mode` is parsed, so agent mode comes from the env.
   vi.stubEnv("CLERK_MODE", "agent");
-  const result = await clerk.raw("init", "--input-json", "{bad}");
+  const result = await clerk.raw("init", "--input-json", input);
   expect(result.exitCode).not.toBe(0);
-  const parsed = JSON.parse(result.stderr);
-  expect(parsed.error.code).toBe("invalid_json");
-});
-
-test("structured JSON error in agent mode for file not found", async () => {
-  vi.stubEnv("CLERK_MODE", "agent");
-  const result = await clerk.raw("init", "--input-json", "@/tmp/does-not-exist-clerk.json");
-  expect(result.exitCode).not.toBe(0);
-  const parsed = JSON.parse(result.stderr);
-  expect(parsed.error.code).toBe("file_not_found");
-});
-
-test("structured JSON error in agent mode for nested objects", async () => {
-  vi.stubEnv("CLERK_MODE", "agent");
-  const result = await clerk.raw("init", "--input-json", '{"nested":{"key":"value"}}');
-  expect(result.exitCode).not.toBe(0);
-  const parsed = JSON.parse(result.stderr);
-  expect(parsed.error.code).toBe("invalid_json");
+  expect(JSON.parse(result.stderr).error.code).toBe(code);
 });

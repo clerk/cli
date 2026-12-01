@@ -45,11 +45,22 @@ function parseJsonError(stderr: string): { code: string; message: string; exampl
   return JSON.parse(stderr).error;
 }
 
-/** Telemetry on, past the notice, endpoint mocked: the shape every send test wants. */
-async function readyToSend() {
+/** Telemetry on and past the notice; the endpoint is left for the test to mock. */
+async function pastNotice() {
   await markTelemetryNoticeShown();
   vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+}
+
+/** Telemetry on, past the notice, endpoint mocked: the shape every send test wants. */
+async function readyToSend() {
+  await pastNotice();
   http.mock({ "test-telemetry.clerk.com": {} });
+}
+
+/** `clerk feedback --help` on one line: the help is word-wrapped at 80 columns. */
+async function feedbackHelp() {
+  const result = await clerk.raw("feedback", "--help");
+  return result.stdout.replace(/\s+/g, " ");
 }
 
 describe("agent mode through the real program", () => {
@@ -124,8 +135,7 @@ describe("agent mode through the real program", () => {
   test.each(["--verbose", "--mode=agent", "-v"])(
     "the root's own %s right after --issue is not sent as the issue",
     async (flag) => {
-      await markTelemetryNoticeShown();
-      vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+      await pastNotice();
       http.mock(); // any fetch would record and throw
       await clerk.raw(
         "--mode",
@@ -145,8 +155,7 @@ describe("agent mode through the real program", () => {
   );
 
   test("an opted-out run prints sent: false with the issues URL and exits 0", async () => {
-    await markTelemetryNoticeShown();
-    vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+    await pastNotice();
     vi.stubEnv("CLERK_TELEMETRY_DISABLED", "1");
     http.mock(); // any fetch would record and throw
     const result = await clerk("--mode", "agent", "feedback", ...COMPLETE);
@@ -259,8 +268,7 @@ describe("human mode", () => {
   });
 
   test("an opted-out run is told before any prompt", async () => {
-    await markTelemetryNoticeShown();
-    vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+    await pastNotice();
     vi.stubEnv("DO_NOT_TRACK", "1");
     http.mock();
     // No prompts queued: an unexpected prompt fails the test.
@@ -332,9 +340,7 @@ describe("first run", () => {
 describe("help", () => {
   test("`clerk feedback --help` names the three triggers and the rules", async () => {
     // Only stdout is checked: help is printed before any command runs.
-    const result = await clerk.raw("feedback", "--help");
-    // The help is word-wrapped at 80 columns; compare on one line.
-    const help = result.stdout.replace(/\s+/g, " ");
+    const help = await feedbackHelp();
     expect(help).toContain("USAGE clerk feedback [flags]");
     expect(help).toContain("exited 0 but did something other than what you expected");
     expect(help).toContain("confusing or wrong");
@@ -364,12 +370,10 @@ describe("help", () => {
     ["environment name"],
     ["workspace and app ids when a project is linked"],
   ])("`clerk feedback --help` names the attached field: %s", async (phrase) => {
-    const result = await clerk.raw("feedback", "--help");
-    expect(result.stdout.replace(/\s+/g, " ")).toContain(phrase);
+    expect(await feedbackHelp()).toContain(phrase);
   });
 
   test("`clerk feedback --help` states the per-field input ceiling", async () => {
-    const result = await clerk.raw("feedback", "--help");
-    expect(result.stdout.replace(/\s+/g, " ")).toContain("1,000,000 characters");
+    expect(await feedbackHelp()).toContain("1,000,000 characters");
   });
 });

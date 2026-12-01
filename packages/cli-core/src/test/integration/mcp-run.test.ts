@@ -17,8 +17,7 @@ describe("clerk mcp run (removed)", () => {
   ])("reaches the removal error with %s", async (_label, args) => {
     const result = await clerk.raw("--mode", "agent", "mcp", "run", ...args);
     expect(result.exitCode).toBe(1);
-    const parsed = JSON.parse(result.stderr) as { error: { code: string } };
-    expect(parsed.error.code).toBe("mcp_bridge_removed");
+    expect(JSON.parse(result.stderr).error.code).toBe("mcp_bridge_removed");
   });
 
   // 3.x's `clerk mcp run` took no flags, so only a hand-edited entry passes
@@ -33,8 +32,7 @@ describe("clerk mcp run (removed)", () => {
       "https://mcp.clerk.com/mcp",
     );
     expect(result.exitCode).toBe(2);
-    const parsed = JSON.parse(result.stderr) as { error: { code: string } };
-    expect(parsed.error.code).toBe("usage_error");
+    expect(JSON.parse(result.stderr).error.code).toBe("usage_error");
   });
 
   test("is left out of completion", () => {

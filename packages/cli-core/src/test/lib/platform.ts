@@ -380,16 +380,7 @@ export function inMemoryFileSystem(
     readFileString: (linked) =>
       Effect.suspend(() => {
         const path = resolved(linked);
-        if (unreadable.includes(path)) {
-          return Effect.fail(
-            PlatformError.systemError({
-              _tag: "PermissionDenied",
-              module: "FileSystem",
-              method: "readFileString",
-              pathOrDescriptor: path,
-            }),
-          );
-        }
+        if (unreadable.includes(path)) return Effect.fail(permissionDenied("readFileString", path));
         const contents = files[path];
         return contents === undefined
           ? Effect.fail(notFound("readFileString", linked))
@@ -416,14 +407,7 @@ export function inMemoryFileSystem(
           unwritable.includes(path) ||
           (creates && unwritable.includes(posix.dirname(path)))
         ) {
-          return Effect.fail(
-            PlatformError.systemError({
-              _tag: "PermissionDenied",
-              module: "FileSystem",
-              method: "writeFileString",
-              pathOrDescriptor: linked,
-            }),
-          );
+          return Effect.fail(permissionDenied("writeFileString", linked));
         }
         if (options?.flag === "wx" && (path in files || resolvedParent(linked) in links)) {
           return Effect.fail(
@@ -663,16 +647,15 @@ export function inMemorySafeFiles(
       const real = resolved(path);
       return exists(real) ? real : fail("ENOENT", "realpath", path);
     }),
-    isSymbolicLink: step("isSymbolicLink", (path) =>
-      symlinks.has(path) ? true : exists(path) ? false : fail("ENOENT", "lstat", path),
-    ),
-    stat: step("stat", (path) =>
-      symlinks.has(path)
-        ? { directory: false, symbolicLink: true }
-        : exists(path)
-          ? { directory: isDirectory(path), symbolicLink: false }
-          : fail("ENOENT", "lstat", path),
-    ),
+    isSymbolicLink: step("isSymbolicLink", (path) => {
+      if (symlinks.has(path)) return true;
+      return exists(path) ? false : fail("ENOENT", "lstat", path);
+    }),
+    stat: step("stat", (path) => {
+      if (symlinks.has(path)) return { directory: false, symbolicLink: true };
+      if (exists(path)) return { directory: isDirectory(path), symbolicLink: false };
+      return fail("ENOENT", "lstat", path);
+    }),
     readNoFollow: (path, maxSize) =>
       step("readNoFollow", () => {
         if (symlinks.has(path)) return fail("ELOOP", "open", path);

@@ -9,8 +9,7 @@ import { useIntegrationTestHarness, clerk, mockState } from "./lib/harness.ts";
 useIntegrationTestHarness();
 
 function parseJsonError(stderr: string): { code: string; message: string; docsUrl?: string } {
-  const parsed = JSON.parse(stderr);
-  return parsed.error;
+  return JSON.parse(stderr).error;
 }
 
 test("not_linked error includes code in agent mode", async () => {

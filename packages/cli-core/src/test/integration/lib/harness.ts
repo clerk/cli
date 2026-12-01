@@ -57,7 +57,7 @@ const promptQueues: Record<PromptType, unknown[]> = {
   editor: [],
 };
 
-function dequeuePrompt(name: PromptType) {
+function dequeuePrompt<A>(name: PromptType): () => Promise<A> {
   return async () => {
     const queue = promptQueues[name];
     if (queue.length === 0) {
@@ -66,7 +66,7 @@ function dequeuePrompt(name: PromptType) {
           `Use a CLI flag (e.g. --yes) to bypass prompts, or queue a response with mockPrompts.${name}().`,
       );
     }
-    return queue.shift();
+    return queue.shift() as A;
   };
 }
 
@@ -451,7 +451,7 @@ const integrationHarness = (options: IntegrationTestHarnessOptions) =>
           normalizedRemote: mockState.gitNormalizedRemote,
         }),
         fetch: http.fetch,
-        confirm: async () => (await dequeuePrompt("confirm")()) as boolean,
+        confirm: dequeuePrompt<boolean>("confirm"),
         select: dequeuePrompt("select"),
         search: dequeuePrompt("search"),
         // Login's paste-back prompt races the browser redirect; with nothing
@@ -459,10 +459,10 @@ const integrationHarness = (options: IntegrationTestHarnessOptions) =>
         text: async (options, signal) =>
           options.message === PASTE_REDIRECT_PROMPT && promptQueues.input.length === 0
             ? unansweredUntilAborted(signal)
-            : ((await dequeuePrompt("input")()) as string),
-        password: async () => (await dequeuePrompt("password")()) as string,
-        multiselect: async () => (await dequeuePrompt("multiselect")()) as unknown[],
-        editor: async () => (await dequeuePrompt("editor")()) as string,
+            : dequeuePrompt<string>("input")(),
+        password: dequeuePrompt<string>("password"),
+        multiselect: dequeuePrompt<unknown[]>("multiselect"),
+        editor: dequeuePrompt<string>("editor"),
         advanceClockOnSleep: options.advanceClockOnSleep,
       }),
     );
