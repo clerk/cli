@@ -1,11 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Exit, FileSystem } from "effect";
+import { Effect, Exit } from "effect";
 import { inMemoryFileSystem } from "./platform.ts";
-
-const run = <A, E>(
-  fs: FileSystem.FileSystem,
-  program: (fs: FileSystem.FileSystem) => Effect.Effect<A, E>,
-) => Effect.exit(program(fs));
 
 describe("inMemoryFileSystem", () => {
   it.effect("writes and reads follow a link to its target", () =>
@@ -15,7 +10,9 @@ describe("inMemoryFileSystem", () => {
         "/home/config.json": "/dotfiles/config.json",
       };
 
-      const exit = yield* run(inMemoryFileSystem(files, [], [], [], links), (fs) =>
+      const fs = inMemoryFileSystem(files, [], [], [], links);
+
+      const exit = yield* Effect.exit(
         fs.writeFileString("/home/config.json", "new").pipe(
           Effect.andThen(fs.readFile("/home/config.json")),
           Effect.map((bytes) => new TextDecoder().decode(bytes)),
@@ -37,8 +34,8 @@ describe("inMemoryFileSystem", () => {
         "/home/config.json": "/dotfiles/config.json",
       };
 
-      yield* run(inMemoryFileSystem(files, [], [], [], links), (fs) =>
-        fs.writeFileString("/home/config.json", "new"),
+      yield* Effect.exit(
+        inMemoryFileSystem(files, [], [], [], links).writeFileString("/home/config.json", "new"),
       );
 
       expect(files).toStrictEqual({ "/dotfiles/config.json": "new" });
@@ -55,8 +52,8 @@ describe("inMemoryFileSystem", () => {
         "/home/config.json": "/dotfiles/config.json",
       };
 
-      yield* run(inMemoryFileSystem(files, [], [], [], links), (fs) =>
-        fs.rename("/home/tmp", "/home/config.json"),
+      yield* Effect.exit(
+        inMemoryFileSystem(files, [], [], [], links).rename("/home/tmp", "/home/config.json"),
       );
 
       expect(links).toStrictEqual({});
@@ -72,8 +69,8 @@ describe("inMemoryFileSystem", () => {
       const files: Record<string, string> = { "/real/tmp": "new" };
       const links: Record<string, string> = { "/home": "/real" };
 
-      yield* run(inMemoryFileSystem(files, [], [], [], links), (fs) =>
-        fs.rename("/home/tmp", "/home/config.json"),
+      yield* Effect.exit(
+        inMemoryFileSystem(files, [], [], [], links).rename("/home/tmp", "/home/config.json"),
       );
 
       expect(files).toStrictEqual({ "/real/config.json": "new" });
@@ -87,10 +84,10 @@ describe("inMemoryFileSystem", () => {
         "/home/link": "/dangling",
       });
 
-      expect(yield* run(fs, (fs) => fs.readLink("/home/link"))).toStrictEqual(
+      expect(yield* Effect.exit(fs.readLink("/home/link"))).toStrictEqual(
         Exit.succeed("/dangling"),
       );
-      expect(Exit.isFailure(yield* run(fs, (fs) => fs.readLink("/home/file")))).toBe(true);
+      expect(Exit.isFailure(yield* Effect.exit(fs.readLink("/home/file")))).toBe(true);
     }),
   );
 
@@ -107,7 +104,7 @@ describe("inMemoryFileSystem", () => {
         modes,
       );
 
-      const exit = yield* run(fs, (fs) =>
+      const exit = yield* Effect.exit(
         fs.chmod("/home/config.json", 0o600).pipe(
           Effect.andThen(fs.writeFileString("/dotfiles/config.json", "new")),
           Effect.andThen(fs.stat("/home/config.json")),
@@ -126,7 +123,7 @@ describe("inMemoryFileSystem", () => {
       const modes: Record<string, number> = {};
       const fs = inMemoryFileSystem(files, [], [], [], {}, modes);
 
-      const exit = yield* run(fs, (fs) =>
+      const exit = yield* Effect.exit(
         Effect.gen(function* () {
           yield* fs.writeFileString("/a", "");
           const fresh = (yield* fs.stat("/a")).mode;
@@ -149,7 +146,9 @@ describe("inMemoryFileSystem", () => {
       const files: Record<string, string> = { [real]: "old" };
       const links: Record<string, string> = { "/home/config.json": target };
 
-      const exit = yield* run(inMemoryFileSystem(files, [], [], [], links), (fs) =>
+      const fs = inMemoryFileSystem(files, [], [], [], links);
+
+      const exit = yield* Effect.exit(
         fs
           .writeFileString("/home/config.json", "new")
           .pipe(Effect.andThen(fs.realPath("/home/config.json"))),
@@ -166,7 +165,7 @@ describe("inMemoryFileSystem", () => {
       const modes: Record<string, number> = {};
       const fs = inMemoryFileSystem(files, [], [], [], {}, modes);
 
-      const exit = yield* run(fs, (fs) =>
+      const exit = yield* Effect.exit(
         Effect.gen(function* () {
           yield* fs.writeFileString("/home/secret", "", { mode: 0o600 });
           yield* fs.writeFileString("/home/shared", "", { mode: 0o666 });
@@ -191,10 +190,10 @@ describe("inMemoryFileSystem", () => {
 
         const [create, rename, remove, update] = yield* Effect.all(
           [
-            run(fs, (fs) => fs.writeFileString("/ro/new.json", "")),
-            run(fs, (fs) => fs.rename("/rw/tmp", "/ro/config.json")),
-            run(fs, (fs) => fs.remove("/ro/config.json")),
-            run(fs, (fs) => fs.writeFileString("/ro/config.json", "new")),
+            Effect.exit(fs.writeFileString("/ro/new.json", "")),
+            Effect.exit(fs.rename("/rw/tmp", "/ro/config.json")),
+            Effect.exit(fs.remove("/ro/config.json")),
+            Effect.exit(fs.writeFileString("/ro/config.json", "new")),
           ],
           { concurrency: "unbounded" },
         );
@@ -212,9 +211,7 @@ describe("inMemoryFileSystem", () => {
         "/home/config.json": "/dotfiles/config.json",
       };
 
-      yield* run(inMemoryFileSystem(files, [], [], [], links), (fs) =>
-        fs.remove("/home/config.json"),
-      );
+      yield* Effect.exit(inMemoryFileSystem(files, [], [], [], links).remove("/home/config.json"));
 
       expect(links).toStrictEqual({});
       expect(files).toStrictEqual({ "/dotfiles/config.json": "old" });

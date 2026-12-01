@@ -94,7 +94,7 @@ export function usersPlatform(options: UsersPlatformOptions = {}) {
     files: { [`${USERS_CONFIG_DIR}/config.json`]: JSON.stringify({ profiles }), ...files },
     respond: (request) => {
       const url = new URL(request.url);
-      const path = pathOf(request);
+      const path = url.pathname;
       if (url.host === FAPI_HOST) {
         if (path === "/v1/dev_browser") return jsonResponse({ token: "dev-jwt" });
         if (path === "/v1/environment" && userSettings) {
