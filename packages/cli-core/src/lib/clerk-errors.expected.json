@@ -38,19 +38,19 @@
   "apps list / empty 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to list applications: unexpected response from the Platform API (Expected array)\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to list applications: unexpected response from the Platform API (Expected array)\"}}",
     "requests": ["GET /v1/platform/applications"]
   },
   "apps list / unexpected 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to list applications: unexpected response from the Platform API (Expected array)\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to list applications: unexpected response from the Platform API (Expected array)\"}}",
     "requests": ["GET /v1/platform/applications"]
   },
   "apps list / paginated, then a failure": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to list applications: unexpected response from the Platform API (Expected array)\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to list applications: unexpected response from the Platform API (Expected array)\"}}",
     "requests": ["GET /v1/platform/applications"]
   },
   "apps create / notFound": {
@@ -92,19 +92,19 @@
   "apps create / empty 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to create application: unexpected response from the Platform API (Expected object)\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to create application: unexpected response from the Platform API (Expected object)\"}}",
     "requests": ["POST /v1/platform/applications"]
   },
   "apps create / unexpected 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to create application: unexpected response from the Platform API (Missing key\\n  at [\\\"application_id\\\"])\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to create application: unexpected response from the Platform API (Missing key\\n  at [\\\"application_id\\\"])\"}}",
     "requests": ["POST /v1/platform/applications"]
   },
   "apps create / paginated, then a failure": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to create application: unexpected response from the Platform API (Missing key\\n  at [\\\"application_id\\\"])\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to create application: unexpected response from the Platform API (Missing key\\n  at [\\\"application_id\\\"])\"}}",
     "requests": ["POST /v1/platform/applications"]
   },
   "config pull / notFound": {
@@ -164,7 +164,7 @@
   "config pull / empty 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to fetch config: unexpected response from the Platform API (Expected object)\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to fetch config: unexpected response from the Platform API (Expected object)\"}}",
     "requests": [
       "GET /v1/platform/applications/app_1",
       "GET /v1/platform/applications/app_1/instances/ins_dev/config"
@@ -245,7 +245,7 @@
   "config patch / empty 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to fetch current config: unexpected response from the Platform API (Expected object)\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to fetch current config: unexpected response from the Platform API (Expected object)\"}}",
     "requests": [
       "GET /v1/platform/applications/app_1",
       "GET /v1/platform/applications/app_1/instances/ins_dev/config"
@@ -364,19 +364,19 @@
   "link / empty 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to fetch application: unexpected response from the Platform API (Expected object)\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to fetch application: unexpected response from the Platform API (Expected object)\"}}",
     "requests": ["GET /v1/platform/applications/app_1"]
   },
   "link / unexpected 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to fetch application: unexpected response from the Platform API (Missing key\\n  at [\\\"application_id\\\"])\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to fetch application: unexpected response from the Platform API (Missing key\\n  at [\\\"application_id\\\"])\"}}",
     "requests": ["GET /v1/platform/applications/app_1"]
   },
   "link / paginated, then a failure": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to fetch application: unexpected response from the Platform API (Missing key\\n  at [\\\"application_id\\\"])\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to fetch application: unexpected response from the Platform API (Missing key\\n  at [\\\"application_id\\\"])\"}}",
     "requests": ["GET /v1/platform/applications/app_1"]
   },
   "agents mcp check / notFound": {
@@ -442,7 +442,7 @@
   "agents mcp check / empty 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to fetch OAuth settings: unexpected response from the Platform API (Expected object)\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to fetch OAuth settings: unexpected response from the Platform API (Expected object)\"}}",
     "requests": [
       "GET /v1/platform/applications/app_1",
       "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
@@ -452,7 +452,7 @@
   "agents mcp check / unexpected 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to list OAuth resources: unexpected response from the Platform API (Missing key\\n  at [\\\"data\\\"])\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to list OAuth resources: unexpected response from the Platform API (Missing key\\n  at [\\\"data\\\"])\"}}",
     "requests": [
       "GET /v1/platform/applications/app_1",
       "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
@@ -778,19 +778,19 @@
   "init: OAuth resources / empty 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Request failed: unexpected response from the Platform API (Expected object)\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Request failed: unexpected response from the Platform API (Expected object)\"}}",
     "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"]
   },
   "init: OAuth resources / unexpected 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Request failed: unexpected response from the Platform API (Missing key\\n  at [\\\"data\\\"])\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Request failed: unexpected response from the Platform API (Missing key\\n  at [\\\"data\\\"])\"}}",
     "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"]
   },
   "init: OAuth resources / paginated, then a failure": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Request failed: unexpected response from the Platform API (Missing key\\n  at [\\\"data\\\"][0][\\\"uri\\\"])\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Request failed: unexpected response from the Platform API (Missing key\\n  at [\\\"data\\\"][0][\\\"uri\\\"])\"}}",
     "requests": ["GET /v1/platform/applications/app_1/instances/ins_dev/oauth_resources"]
   },
   "whoami / notFound": {
@@ -916,7 +916,7 @@
   "migrate export / rateLimited": {
     "exit": 1,
     "stdout": "",
-    "stderr": "Source: Clerk, development instance key_969b73e7d5529376\nKey from: --secret-key\n{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Rate limit exceeded after 5 retries\"}}",
+    "stderr": "Source: Clerk, development instance key_969b73e7d5529376\nKey from: --secret-key\n{\"error\":{\"code\":\"rate_limited\",\"message\":\"Rate limit exceeded after 5 retries\"}}",
     "requests": [
       "GET /v1/instance",
       "GET /v1/instance",
@@ -970,55 +970,55 @@
   },
   "doctor / notFound": {
     "exit": 1,
-    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"not found\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
+    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"not found\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"Pinned JWT key\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no pinned JWT key configured)\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
     "stderr": "{\"error\":{\"code\":\"doctor_failed\",\"message\":\"Doctor found issues with your Clerk integration\"}}",
     "requests": ["GET /clerk", "GET /v1/platform/applications"]
   },
   "doctor / validation": {
     "exit": 1,
-    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"is invalid\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
+    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"is invalid\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"Pinned JWT key\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no pinned JWT key configured)\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
     "stderr": "{\"error\":{\"code\":\"doctor_failed\",\"message\":\"Doctor found issues with your Clerk integration\"}}",
     "requests": ["GET /clerk", "GET /v1/platform/applications"]
   },
   "doctor / rateLimited": {
     "exit": 1,
-    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"Too many requests\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
+    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"Too many requests\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"Pinned JWT key\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no pinned JWT key configured)\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
     "stderr": "{\"error\":{\"code\":\"doctor_failed\",\"message\":\"Doctor found issues with your Clerk integration\"}}",
     "requests": ["GET /clerk", "GET /v1/platform/applications"]
   },
   "doctor / serverError 500": {
     "exit": 1,
-    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"<html>upstream error</html>\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
+    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"<html>upstream error</html>\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"Pinned JWT key\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no pinned JWT key configured)\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
     "stderr": "{\"error\":{\"code\":\"doctor_failed\",\"message\":\"Doctor found issues with your Clerk integration\"}}",
     "requests": ["GET /clerk", "GET /v1/platform/applications"]
   },
   "doctor / serverError 599": {
     "exit": 1,
-    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"<html>upstream error</html>\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
+    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"<html>upstream error</html>\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"Pinned JWT key\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no pinned JWT key configured)\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
     "stderr": "{\"error\":{\"code\":\"doctor_failed\",\"message\":\"Doctor found issues with your Clerk integration\"}}",
     "requests": ["GET /clerk", "GET /v1/platform/applications"]
   },
   "doctor / nonJson2xx": {
     "exit": 1,
-    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"JSON Parse error: Unrecognized token '<'\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
+    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"JSON Parse error: Unrecognized token '<'\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"Pinned JWT key\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no pinned JWT key configured)\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
     "stderr": "{\"error\":{\"code\":\"doctor_failed\",\"message\":\"Doctor found issues with your Clerk integration\"}}",
     "requests": ["GET /clerk", "GET /v1/platform/applications"]
   },
   "doctor / empty 2xx": {
     "exit": 1,
-    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"Request failed: unexpected response from the Platform API (Expected array)\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
+    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"Request failed: unexpected response from the Platform API (Expected array)\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"Pinned JWT key\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no pinned JWT key configured)\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
     "stderr": "{\"error\":{\"code\":\"doctor_failed\",\"message\":\"Doctor found issues with your Clerk integration\"}}",
     "requests": ["GET /clerk", "GET /v1/platform/applications"]
   },
   "doctor / unexpected 2xx": {
     "exit": 1,
-    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"Request failed: unexpected response from the Platform API (Expected array)\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
+    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"Request failed: unexpected response from the Platform API (Expected array)\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"Pinned JWT key\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no pinned JWT key configured)\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
     "stderr": "{\"error\":{\"code\":\"doctor_failed\",\"message\":\"Doctor found issues with your Clerk integration\"}}",
     "requests": ["GET /clerk", "GET /v1/platform/applications"]
   },
   "doctor / paginated, then a failure": {
     "exit": 1,
-    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"<html>upstream error</html>\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
+    "stdout": "[\n  {\n    \"name\": \"Host execution\",\n    \"status\": \"pass\",\n    \"message\": \"Host-only Clerk state is writable in agent mode\"\n  },\n  {\n    \"name\": \"CLI version\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach npm registry to check for updates\",\n    \"detail\": \"Check your network connection.\"\n  },\n  {\n    \"name\": \"Logged in\",\n    \"status\": \"pass\",\n    \"message\": \"Platform API key configured\"\n  },\n  {\n    \"name\": \"Authentication valid\",\n    \"status\": \"warn\",\n    \"message\": \"Could not reach Clerk to verify the Platform API key\",\n    \"detail\": \"<html>upstream error</html>\",\n    \"remedy\": \"Check your network connection and rerun `clerk doctor`.\"\n  },\n  {\n    \"name\": \"Project linked\",\n    \"status\": \"fail\",\n    \"message\": \"Not linked to a Clerk application\",\n    \"remedy\": \"Run `clerk link` to associate this project with a Clerk app.\",\n    \"fix\": \"Link project with clerk link\"\n  },\n  {\n    \"name\": \"Application reachable\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Instance IDs\",\n    \"status\": \"warn\",\n    \"message\": \"Skipped (no project linked)\"\n  },\n  {\n    \"name\": \"Environment variables\",\n    \"status\": \"warn\",\n    \"message\": \"No .env.local or .env file found\",\n    \"remedy\": \"Run `clerk env pull` to create one with your Clerk keys.\",\n    \"fix\": \"Pull env vars with clerk env pull\"\n  },\n  {\n    \"name\": \"Pinned JWT key\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no pinned JWT key configured)\"\n  },\n  {\n    \"name\": \"CLI configuration\",\n    \"status\": \"pass\",\n    \"message\": \"/fake-clerk/config.json is valid (0 profiles, auth: no)\"\n  },\n  {\n    \"name\": \"Shell completion\",\n    \"status\": \"pass\",\n    \"message\": \"Shell completion (could not detect shell, skipped)\"\n  },\n  {\n    \"name\": \"MCP server\",\n    \"status\": \"pass\",\n    \"message\": \"Skipped (no Clerk MCP entry installed)\"\n  }\n]",
     "stderr": "{\"error\":{\"code\":\"doctor_failed\",\"message\":\"Doctor found issues with your Clerk integration\"}}",
     "requests": ["GET /clerk", "GET /v1/platform/applications"]
   },
@@ -1460,7 +1460,7 @@
   "agents mcp configure: settings / empty 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Failed to update OAuth settings: unexpected response from the Platform API (Expected object)\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to update OAuth settings: unexpected response from the Platform API (Expected object)\"}}",
     "requests": [
       "GET /v1/platform/applications/app_1",
       "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
@@ -1471,7 +1471,7 @@
   "agents mcp configure: settings / unexpected 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "error: Failed to register the OAuth resource after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: Failed to register the OAuth resource after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: unexpected response from the Platform API (Missing key\n  at [\"id\"])",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to register the OAuth resource after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: Failed to register the OAuth resource after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: unexpected response from the Platform API (Missing key\\n  at [\\\"id\\\"])\"}}",
     "requests": [
       "GET /v1/platform/applications/app_1",
       "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
@@ -1555,7 +1555,7 @@
   "agents mcp configure: create / nonJson2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "error: Failed to register the OAuth resource after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: JSON Parse error: Unrecognized token '<'",
+    "stderr": "{\"error\":{\"code\":\"agents_mcp_failed\",\"message\":\"Failed to register the OAuth resource after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: JSON Parse error: Unrecognized token '<'\"}}",
     "requests": [
       "GET /v1/platform/applications/app_1",
       "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
@@ -1567,7 +1567,7 @@
   "agents mcp configure: create / empty 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "error: Failed to register the OAuth resource after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: Failed to register the OAuth resource after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: unexpected response from the Platform API (Expected object)",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to register the OAuth resource after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: Failed to register the OAuth resource after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: unexpected response from the Platform API (Expected object)\"}}",
     "requests": [
       "GET /v1/platform/applications/app_1",
       "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
@@ -1579,7 +1579,7 @@
   "agents mcp configure: create / unexpected 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "error: Failed to register the OAuth resource after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: Failed to register the OAuth resource after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: unexpected response from the Platform API (Missing key\n  at [\"id\"])",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to register the OAuth resource after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: Failed to register the OAuth resource after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: unexpected response from the Platform API (Missing key\\n  at [\\\"id\\\"])\"}}",
     "requests": [
       "GET /v1/platform/applications/app_1",
       "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
@@ -1591,7 +1591,7 @@
   "agents mcp configure: create / paginated, then a failure": {
     "exit": 1,
     "stdout": "",
-    "stderr": "error: Failed to register the OAuth resource after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: Failed to register the OAuth resource after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: unexpected response from the Platform API (Missing key\n  at [\"id\"])",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to register the OAuth resource after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: Failed to register the OAuth resource after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: unexpected response from the Platform API (Missing key\\n  at [\\\"id\\\"])\"}}",
     "requests": [
       "GET /v1/platform/applications/app_1",
       "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
@@ -1663,7 +1663,7 @@
   "agents mcp configure: mark / nonJson2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "error: Failed to mark the OAuth resource as an MCP server after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: JSON Parse error: Unrecognized token '<'",
+    "stderr": "{\"error\":{\"code\":\"agents_mcp_failed\",\"message\":\"Failed to mark the OAuth resource as an MCP server after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: JSON Parse error: Unrecognized token '<'\"}}",
     "requests": [
       "GET /v1/platform/applications/app_1",
       "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
@@ -1675,7 +1675,7 @@
   "agents mcp configure: mark / empty 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "error: Failed to mark the OAuth resource as an MCP server after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: Failed to mark the OAuth resource as an MCP server after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: unexpected response from the Platform API (Expected object)",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to mark the OAuth resource as an MCP server after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: Failed to mark the OAuth resource as an MCP server after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: unexpected response from the Platform API (Expected object)\"}}",
     "requests": [
       "GET /v1/platform/applications/app_1",
       "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
@@ -1687,7 +1687,7 @@
   "agents mcp configure: mark / unexpected 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "error: Failed to mark the OAuth resource as an MCP server after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: Failed to mark the OAuth resource as an MCP server after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: unexpected response from the Platform API (Missing key\n  at [\"id\"])",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to mark the OAuth resource as an MCP server after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: Failed to mark the OAuth resource as an MCP server after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: unexpected response from the Platform API (Missing key\\n  at [\\\"id\\\"])\"}}",
     "requests": [
       "GET /v1/platform/applications/app_1",
       "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
@@ -1699,7 +1699,7 @@
   "agents mcp configure: mark / paginated, then a failure": {
     "exit": 1,
     "stdout": "",
-    "stderr": "error: Failed to mark the OAuth resource as an MCP server after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: Failed to mark the OAuth resource as an MCP server after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: unexpected response from the Platform API (Missing key\n  at [\"id\"])",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Failed to mark the OAuth resource as an MCP server after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: Failed to mark the OAuth resource as an MCP server after turning on client_id_metadata_documents_advertised, aud_claim_enabled for the whole instance, which stay on; run the command again to finish: unexpected response from the Platform API (Missing key\\n  at [\\\"id\\\"])\"}}",
     "requests": [
       "GET /v1/platform/applications/app_1",
       "GET /v1/platform/applications/app_1/instances/ins_dev/oauth_application_settings",
@@ -1747,19 +1747,19 @@
   "deploy: create instance / empty 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Request failed: unexpected response from the Platform API (Expected object)\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Request failed: unexpected response from the Platform API (Expected object)\"}}",
     "requests": ["POST /v1/platform/applications/app_1/instances"]
   },
   "deploy: create instance / unexpected 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Request failed: unexpected response from the Platform API (Missing key\\n  at [\\\"id\\\"])\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Request failed: unexpected response from the Platform API (Missing key\\n  at [\\\"id\\\"])\"}}",
     "requests": ["POST /v1/platform/applications/app_1/instances"]
   },
   "deploy: create instance / paginated, then a failure": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Request failed: unexpected response from the Platform API (Missing key\\n  at [\\\"id\\\"])\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Request failed: unexpected response from the Platform API (Missing key\\n  at [\\\"id\\\"])\"}}",
     "requests": ["POST /v1/platform/applications/app_1/instances"]
   },
   "deploy: domains / notFound": {
@@ -1801,19 +1801,19 @@
   "deploy: domains / empty 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Request failed: unexpected response from the Platform API (Expected object)\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Request failed: unexpected response from the Platform API (Expected object)\"}}",
     "requests": ["GET /v1/platform/applications/app_1/domains"]
   },
   "deploy: domains / unexpected 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Request failed: unexpected response from the Platform API (Missing key\\n  at [\\\"data\\\"])\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Request failed: unexpected response from the Platform API (Missing key\\n  at [\\\"data\\\"])\"}}",
     "requests": ["GET /v1/platform/applications/app_1/domains"]
   },
   "deploy: domains / paginated, then a failure": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Request failed: unexpected response from the Platform API (Missing key\\n  at [\\\"data\\\"][0][\\\"name\\\"])\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Request failed: unexpected response from the Platform API (Missing key\\n  at [\\\"data\\\"][0][\\\"name\\\"])\"}}",
     "requests": ["GET /v1/platform/applications/app_1/domains"]
   },
   "deploy: DNS check / notFound": {
@@ -1855,7 +1855,7 @@
   "deploy: DNS check / empty 2xx": {
     "exit": 1,
     "stdout": "",
-    "stderr": "{\"error\":{\"code\":\"unexpected_error\",\"message\":\"Request failed: unexpected response from the Platform API (Expected object)\"}}",
+    "stderr": "{\"error\":{\"code\":\"plapi_unexpected_response\",\"message\":\"Request failed: unexpected response from the Platform API (Expected object)\"}}",
     "requests": ["POST /v1/platform/applications/app_1/domains/dmn_1/dns_check"]
   },
   "deploy: DNS check / unexpected 2xx": {
