@@ -12,8 +12,7 @@ import { test, expect, afterAll, beforeAll } from "vitest";
 import { join } from "node:path";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-
-const CLI_PATH = join(import.meta.dirname, "../../packages/cli-core/src/cli.ts");
+import { clerk } from "./lib/cli.ts";
 
 let APP_ID: string;
 let configDir: string;
@@ -28,7 +27,7 @@ type SchemaOutput = {
 
 function logsSchema(eventType?: string) {
   const args = eventType === undefined ? [] : [eventType];
-  return Bun.$`bun ${CLI_PATH} logs schema ${args} --json --app ${APP_ID}`
+  return clerk`logs schema ${args} --json --app ${APP_ID}`
     .env({
       ...process.env,
       CLERK_CONFIG_DIR: configDir,

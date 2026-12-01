@@ -1,8 +1,6 @@
-import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { log } from "./logger.ts";
-
-const CLI_PATH = join(import.meta.dirname, "../../../packages/cli-core/src/cli.ts");
+import { clerk } from "./cli.ts";
 
 export interface TestUser {
   id: string;
@@ -61,11 +59,10 @@ export async function createTestUser(configDir: string, target: TestUserTarget):
 
   log(`creating test user: ${email}`);
 
-  const result =
-    await Bun.$`bun ${CLI_PATH} users create -d ${body} --json --yes ${targetArgs(target)}`
-      .env(clerkEnv(configDir, target))
-      .quiet()
-      .nothrow();
+  const result = await clerk`users create -d ${body} --json --yes ${targetArgs(target)}`
+    .env(clerkEnv(configDir, target))
+    .quiet()
+    .nothrow();
 
   if (result.exitCode !== 0) {
     throw new Error(`Failed to create test user:\n${outputDetail(result)}`);
@@ -85,11 +82,10 @@ export async function deleteTestUser(
 ): Promise<void> {
   log(`deleting test user: ${userId}`);
 
-  const result =
-    await Bun.$`bun ${CLI_PATH} api /users/${userId} -X DELETE --yes ${targetArgs(target)}`
-      .env(clerkEnv(configDir, target))
-      .quiet()
-      .nothrow();
+  const result = await clerk`api /users/${userId} -X DELETE --yes ${targetArgs(target)}`
+    .env(clerkEnv(configDir, target))
+    .quiet()
+    .nothrow();
 
   if (result.exitCode !== 0) {
     log(`warning: failed to delete test user ${userId}: ${outputDetail(result)}`);

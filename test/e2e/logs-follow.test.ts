@@ -13,8 +13,8 @@ import { join } from "node:path";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createTestUser, deleteTestUser } from "./lib/test-user.ts";
+import { CLI_PATH } from "./lib/cli.ts";
 
-const CLI_PATH = join(import.meta.dirname, "../../packages/cli-core/src/cli.ts");
 /** Logs reach the API through the event stream pipeline, so allow for its lag. */
 const WAIT_FOR_LOG_MS = 60_000;
 

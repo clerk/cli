@@ -14,8 +14,7 @@ import { join } from "node:path";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createTestUser, deleteTestUser } from "./lib/test-user.ts";
-
-const CLI_PATH = join(import.meta.dirname, "../../packages/cli-core/src/cli.ts");
+import { clerk } from "./lib/cli.ts";
 
 let APP_ID: string;
 let configDir: string;
@@ -50,7 +49,7 @@ test("users list --json returns a { data, hasMore } envelope around the BAPI use
   };
   const users = await Promise.all([createTrackedUser(), createTrackedUser(), createTrackedUser()]);
 
-  const result = await Bun.$`bun ${CLI_PATH} users list --json --app ${APP_ID} \
+  const result = await clerk`users list --json --app ${APP_ID} \
     --user-id ${users[0].id} --user-id ${users[1].id} --user-id ${users[2].id}`
     .env({ ...process.env, CLERK_CONFIG_DIR: configDir })
     .quiet();

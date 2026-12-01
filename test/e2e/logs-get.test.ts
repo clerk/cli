@@ -18,8 +18,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { signUpThroughFapi } from "./lib/fapi-sign-up.ts";
 import { deleteTestUser } from "./lib/test-user.ts";
-
-const CLI_PATH = join(import.meta.dirname, "../../packages/cli-core/src/cli.ts");
+import { clerk } from "./lib/cli.ts";
 
 let APP_ID: string;
 let configDir: string;
@@ -41,7 +40,7 @@ type GetOutput = {
 };
 
 function logsGet(args: string[]) {
-  return Bun.$`bun ${CLI_PATH} logs get ${args} --app ${APP_ID}`
+  return clerk`logs get ${args} --app ${APP_ID}`
     .env({
       ...process.env,
       CLERK_CONFIG_DIR: configDir,

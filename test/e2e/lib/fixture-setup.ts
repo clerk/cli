@@ -5,10 +5,10 @@ import { parseEnv } from "node:util";
 import { fixtures, type FixtureName } from "../fixtures.manifest.ts";
 import type { FixtureConfig } from "./types.ts";
 import { log } from "./logger.ts";
+import { clerk } from "./cli.ts";
 
 const FIXTURES_DIR = join(import.meta.dirname, "..", "fixtures");
 // Path to CLI entry point relative to this file (test/e2e/lib/ -> packages/cli-core/src/cli.ts)
-const CLI_PATH = join(import.meta.dirname, "../../../packages/cli-core/src/cli.ts");
 
 function requireEnv(name: string): string {
   const val = process.env[name];
@@ -60,7 +60,7 @@ export async function linkProject(
   const appId = requireEnv("CLERK_CLI_TEST_APP_ID");
   const platformAPIKey = requireEnv("CLERK_PLATFORM_API_KEY");
 
-  const result = await Bun.$`bun ${CLI_PATH} --mode human link --app ${appId}`
+  const result = await clerk`--mode human link --app ${appId}`
     .cwd(projectDir)
     .env({
       CLERK_CONFIG_DIR: configDir,
@@ -99,7 +99,7 @@ export async function gitInit(projectDir: string): Promise<void> {
 async function runClerkInit(projectDir: string, configDir: string): Promise<void> {
   const platformAPIKey = requireEnv("CLERK_PLATFORM_API_KEY");
 
-  const result = await Bun.$`bun ${CLI_PATH} --mode human init --yes --no-skills`
+  const result = await clerk`--mode human init --yes --no-skills`
     .cwd(projectDir)
     .env({
       CLERK_CONFIG_DIR: configDir,

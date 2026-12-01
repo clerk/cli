@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { cp, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CLI_PATH } from "./lib/cli.ts";
 
 /**
  * This journey creates and deletes a disposable production Clerk application,
@@ -13,7 +14,6 @@ import { join } from "node:path";
  */
 const LIVE_NATIVE_E2E = process.env.CLERK_E2E_NATIVE_LIVE === "1";
 const liveTest = LIVE_NATIVE_E2E ? test : test.skip;
-const CLI_PATH = join(import.meta.dirname, "../../packages/cli-core/src/cli.ts");
 const IOS_FIXTURE = join(import.meta.dirname, "fixtures/ios");
 const BUNDLE_IDENTIFIER = "com.example.MyApp";
 const APP_ID_PREFIX = "LEGACY1234";

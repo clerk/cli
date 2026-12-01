@@ -104,7 +104,7 @@ Exceptions where a loop in the test body is fine:
 Telemetry must never be sent from a test. Set `CLERK_TELEMETRY_DISABLED` on every subprocess that runs the CLI:
 
 ```ts
-Bun.$`bun ${CLI_PATH} link --app ${appId}`.env({
+clerk`link --app ${appId}`.env({
   CLERK_CONFIG_DIR: configDir,
   CLERK_TELEMETRY_DISABLED: "1",
 });

@@ -16,8 +16,7 @@ import { join } from "node:path";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createTestUser, deleteTestUser } from "./lib/test-user.ts";
-
-const CLI_PATH = join(import.meta.dirname, "../../packages/cli-core/src/cli.ts");
+import { clerk } from "./lib/cli.ts";
 
 let APP_ID: string;
 let configDir: string;
@@ -44,7 +43,7 @@ type ListOutput = {
 };
 
 function logsList(args: string[]) {
-  return Bun.$`bun ${CLI_PATH} logs list --json --limit 100 --app ${APP_ID} ${args}`
+  return clerk`logs list --json --limit 100 --app ${APP_ID} ${args}`
     .env({
       ...process.env,
       CLERK_CONFIG_DIR: configDir,
