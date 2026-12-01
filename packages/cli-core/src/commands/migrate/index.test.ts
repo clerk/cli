@@ -28,8 +28,6 @@ const longs = (command: Descriptor | undefined) =>
 const findLong = (command: Descriptor | undefined, long: string) =>
   command?.flags.find((flag) => `--${flag.name}` === long);
 
-const firstArgument = (command: Descriptor | undefined) => command?.arguments[0];
-
 /**
  * A full run, with an `exit` that records the code instead of ending the
  * worker. The action is allowed to fail: only what ran before it is under test.
@@ -175,18 +173,18 @@ describe("registerMigrate", () => {
 
   test("registers runs with an optional run ID", () => {
     const runsCommand = findCommand(["migrate", "runs"]);
-    expect(firstArgument(runsCommand)?.required).toBe(false);
+    expect(runsCommand?.arguments[0]?.required).toBe(false);
     expect(longs(runsCommand)).toEqual(["--json", "--runs-dir"]);
   });
 
   test("registers sources with an optional source and --json", () => {
     const sourcesCommand = findCommand(["migrate", "sources"]);
-    expect(firstArgument(sourcesCommand)?.required).toBe(false);
+    expect(sourcesCommand?.arguments[0]?.required).toBe(false);
     expect(longs(sourcesCommand)).toEqual(["--json"]);
   });
   test("registers undo with a required run ID and its flags", () => {
     const undoCommand = findCommand(["migrate", "undo"]);
-    expect(firstArgument(undoCommand)?.required).toBe(true);
+    expect(undoCommand?.arguments[0]?.required).toBe(true);
     expect(longs(undoCommand)).toEqual([
       "--dry-run",
       "--yes",
@@ -206,7 +204,7 @@ describe("registerMigrate", () => {
   });
 
   test("takes the file, or the export run that wrote it, as an optional argument", () => {
-    const argument = firstArgument(findCommand(["migrate", "import"]));
+    const argument = findCommand(["migrate", "import"])?.arguments[0];
     expect(argument?.name).toBe("file|export-run-id");
     expect(argument?.required).toBe(false);
   });

@@ -8,6 +8,8 @@ import { captureLog, forceMode } from "../../test/lib/effect.ts";
 // A --json starter is read by a program, so it runs in agent mode: sign-in, the app picker,
 // relinking, and the starter's own questions all stand down instead of prompting mid-JSON.
 describe("clerk init --starter --json", () => {
+  const STARTER_JSON = ["init", "--starter", "--framework", "ios", "--json"];
+
   // The run's failure is reported through `exit`, which records nothing here.
   const exit = (() => undefined) as unknown as (code: number) => never;
 
@@ -23,9 +25,7 @@ describe("clerk init --starter --json", () => {
 
   it.effect("runs in agent mode", () =>
     Effect.gen(function* () {
-      expect(yield* inHumanMode(["init", "--starter", "--framework", "ios", "--json"])).toBe(
-        "agent",
-      );
+      expect(yield* inHumanMode(STARTER_JSON)).toBe("agent");
     }),
   );
 
@@ -43,26 +43,14 @@ describe("clerk init --starter --json", () => {
 
   it.effect("an explicit --mode wins", () =>
     Effect.gen(function* () {
-      expect(
-        yield* inHumanMode([
-          "--mode",
-          "human",
-          "init",
-          "--starter",
-          "--framework",
-          "ios",
-          "--json",
-        ]),
-      ).toBe("human");
+      expect(yield* inHumanMode(["--mode", "human", ...STARTER_JSON])).toBe("human");
     }),
   );
 
   it.effect("an explicit CLERK_MODE wins", () =>
     Effect.gen(function* () {
       vi.stubEnv("CLERK_MODE", "human");
-      expect(yield* inHumanMode(["init", "--starter", "--framework", "ios", "--json"])).toBe(
-        "human",
-      );
+      expect(yield* inHumanMode(STARTER_JSON)).toBe("human");
     }),
   );
 });

@@ -18,6 +18,10 @@ function commandAt(...path: string[]): Completions.CommandDescriptor {
   return command;
 }
 
+/** The names of a command's subcommands. */
+const subcommandNames = (...path: string[]): string[] =>
+  commandAt(...path).subcommands.map((c) => c.name);
+
 /** The long flags a command accepts, without dashes. */
 const flagNames = (...path: string[]): string[] => commandAt(...path).flags.map((f) => f.name);
 
@@ -27,17 +31,15 @@ async function helpAt(...path: string[]): Promise<string> {
 }
 
 test("registers users as a top-level command", () => {
-  expect(commandAt().subcommands.map((c) => c.name)).toContain("users");
+  expect(subcommandNames()).toContain("users");
 });
 
 test("does not register the removed clerk skill command", () => {
-  expect(commandAt().subcommands.map((c) => c.name)).not.toContain("skill");
+  expect(subcommandNames()).not.toContain("skill");
 });
 
 test("registers users create and list as subcommands", () => {
-  expect(commandAt("users").subcommands.map((c) => c.name)).toEqual(
-    expect.arrayContaining(["create", "list"]),
-  );
+  expect(subcommandNames("users")).toEqual(expect.arrayContaining(["create", "list"]));
 });
 
 test("users list exposes common filters, pagination, and the shared targeting flags", () => {
@@ -127,15 +129,18 @@ describe("custom-parsed flag values", () => {
 });
 
 describe("a failed API request under --verbose", () => {
+  const stubFailedRequest = () =>
+    http.stub(
+      async () =>
+        new Response(JSON.stringify({ errors: [{ message: "nope" }], clerk_trace_id: "t1" }), {
+          status: 422,
+        }),
+    );
+
   test.each(["--verbose", "--verbose=true"])(
     "%s adds the request URL and trace id",
     async (flag) => {
-      http.stub(
-        async () =>
-          new Response(JSON.stringify({ errors: [{ message: "nope" }], clerk_trace_id: "t1" }), {
-            status: 422,
-          }),
-      );
+      stubFailedRequest();
       const result = await clerk.raw("--mode", "human", flag, "apps", "list");
       expect(result.stderr).toContain("URL: ");
       expect(result.stderr).toContain("Trace: t1");
@@ -143,12 +148,7 @@ describe("a failed API request under --verbose", () => {
   );
 
   test.each(["--verbose=false", "--no-verbose"])("%s leaves them out", async (flag) => {
-    http.stub(
-      async () =>
-        new Response(JSON.stringify({ errors: [{ message: "nope" }], clerk_trace_id: "t1" }), {
-          status: 422,
-        }),
-    );
+    stubFailedRequest();
     const result = await clerk.raw("--mode", "human", flag, "apps", "list");
     expect(result.stderr).toContain("nope");
     expect(result.stderr).not.toContain("URL: ");
