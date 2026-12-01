@@ -13,7 +13,7 @@ import { Cause, Effect, Exit, FileSystem, Layer, Option, Path, Stdio, Terminal }
 import { Argument, CliConfig, CliError, CliOutput, Command, Flag, GlobalFlag } from "effect/cli";
 import type * as Param from "effect/cli/Param";
 import { ChildProcessSpawner } from "effect/process";
-import { fixedSize } from "./terminal.ts";
+import { fixedDimensions } from "./terminal.ts";
 import {
   type ActionContext,
   type ArgumentSpec,
@@ -287,9 +287,7 @@ const ParserPlatform = Layer.mergeAll(
   Layer.succeed(
     Terminal.Terminal,
     Terminal.make({
-      columns: Effect.succeed(80),
-      rows: Effect.succeed(24),
-      size: fixedSize(80, 24),
+      ...fixedDimensions(80, 24),
       readInput: Effect.die("effect/cli: no terminal input"),
       readLine: Effect.die("effect/cli: no terminal input"),
       display: () => Effect.void,
