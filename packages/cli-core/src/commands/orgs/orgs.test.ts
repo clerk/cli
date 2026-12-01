@@ -2,14 +2,13 @@ import { describe, expect, it } from "@effect/vitest";
 import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
 import { Exit, Effect } from "effect";
 import {
-  failureOf,
   fakePlatform,
   jsonResponse,
   notARepo,
   type RecordedRequest,
+  reportedFailureOf,
 } from "../../test/lib/platform.ts";
 import { type Profile } from "../../startup/config.ts";
-import { toFailure } from "../../lib/errors.ts";
 import { ERROR_CODE, EXIT_CODE } from "../../startup/errors.ts";
 import { orgsDisableProgram, orgsEnableProgram } from "./orgs.ts";
 
@@ -120,8 +119,6 @@ const run = Effect.fn("run")(function* (
   const exit = yield* runCommand(program({ ...options, cwd: CWD }), platform.layer, mode);
   return { exit, requests: platform.requests, prompted: platform.prompted };
 });
-
-const reportedFailureOf = <A, E>(exit: Exit.Exit<A, E>) => toFailure(failureOf(exit));
 
 const writesOf = (requests: ReadonlyArray<RecordedRequest>) =>
   requests.filter((r) => r.method !== "GET");

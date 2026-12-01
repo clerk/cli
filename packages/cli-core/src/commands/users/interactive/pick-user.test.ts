@@ -24,8 +24,7 @@ function setup(
   respond: (request: RecordedRequest) => Response | undefined,
   search?: (options: TerminalSearchOptions<unknown>) => Promise<unknown>,
 ) {
-  const platform = fakePlatform({ env: { CLERK_BACKEND_API_URL: BAPI_URL }, respond, search });
-  return platform;
+  return fakePlatform({ env: { CLERK_BACKEND_API_URL: BAPI_URL }, respond, search });
 }
 
 describe("searchUsers", () => {

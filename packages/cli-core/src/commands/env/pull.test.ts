@@ -7,11 +7,10 @@ import {
   type ProcessResult,
   type RecordedRequest,
   type SpawnedCommand,
-  failureOf,
+  reportedFailureOf,
   notARepo,
 } from "../../test/lib/platform.ts";
 import type { Profile } from "../../startup/config.ts";
-import { toFailure } from "../../lib/errors.ts";
 import { EXIT_CODE } from "../../startup/errors.ts";
 import { envPullProgram } from "./pull.ts";
 
@@ -116,11 +115,6 @@ const output = Effect.gen(function* () {
   const log = yield* captureLog;
   return { log, ui };
 });
-
-/**
- * The error the global handler would receive for a failed run.
- */
-const reportedFailureOf = <A, E>(exit: Exit.Exit<A, E>) => toFailure(failureOf(exit));
 
 describe("env pull (Effect)", () => {
   describe("context resolution", () => {

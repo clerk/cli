@@ -59,7 +59,7 @@ describe("mcp uninstall", () => {
       yield* captureLog;
       const { files } = yield* runUninstall(
         { client: ["cursor"] },
-        { files: { [CURSOR_CONFIG]: servers({ clerk: { url: DEFAULT_MCP_URL } }) } },
+        { files: { [CURSOR_CONFIG]: CURSOR_INSTALLED } },
       );
 
       // Removing the only entry drops the now-empty `mcpServers` key entirely
@@ -73,7 +73,7 @@ describe("mcp uninstall", () => {
       const captured = yield* captureLog;
       const { exit } = yield* runUninstall(
         { client: ["cursor"] },
-        { files: { [CURSOR_CONFIG]: servers({ clerk: { url: DEFAULT_MCP_URL } }) } },
+        { files: { [CURSOR_CONFIG]: CURSOR_INSTALLED } },
       );
 
       expect(exit).toStrictEqual(Exit.succeed(undefined));

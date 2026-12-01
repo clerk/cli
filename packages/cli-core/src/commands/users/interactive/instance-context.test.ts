@@ -8,39 +8,24 @@ import {
   jsonResponse,
   notARepo,
   type RecordedRequest,
+  reportedFailureOf,
 } from "../../../test/lib/platform.ts";
+import {
+  DEV_INSTANCE,
+  FAPI_HOST,
+  PK_LIVE,
+  PK_TEST,
+  PROD_INSTANCE,
+  USERS_CONFIG_DIR,
+  USERS_CWD,
+} from "../../../test/lib/users.ts";
 import { type Profile } from "../../../startup/config.ts";
 import { ERROR_CODE } from "../../../startup/errors.ts";
-import {
-  InvalidKeyFormatError,
-  NotLinkedError,
-  toFailure,
-  UsageError,
-} from "../../../lib/errors.ts";
+import { InvalidKeyFormatError, NotLinkedError, UsageError } from "../../../lib/errors.ts";
 import {
   resolveUsersInstanceContext,
   type ResolveUsersInstanceContextOptions,
 } from "./instance-context.ts";
-
-const CONFIG_DIR = "/fake-clerk";
-const CWD = "/projects/my-app";
-// base64("ideal-louse-61.clerk.accounts.dev$")
-const PK_TEST = "pk_test_aWRlYWwtbG91c2UtNjEuY2xlcmsuYWNjb3VudHMuZGV2JA";
-const PK_LIVE = "pk_live_aWRlYWwtbG91c2UtNjEuY2xlcmsuYWNjb3VudHMuZGV2JA";
-const FAPI_HOST = "ideal-louse-61.clerk.accounts.dev";
-
-const DEV = {
-  instance_id: "ins_dev",
-  environment_type: "development",
-  publishable_key: PK_TEST,
-  secret_key: "sk_test_dev",
-};
-const PROD = {
-  instance_id: "ins_prod",
-  environment_type: "production",
-  publishable_key: PK_LIVE,
-  secret_key: "sk_live_prod",
-};
 
 const application = (appId: string, instances: unknown[]) => ({
   application_id: appId,
@@ -73,8 +58,8 @@ function setup(
   prompts: Partial<FakePlatformOptions> = {},
 ) {
   const platform = fakePlatform({
-    env: { CLERK_CONFIG_DIR: CONFIG_DIR, CLERK_PLATFORM_API_KEY: "ak_test_key" },
-    files: { [`${CONFIG_DIR}/config.json`]: JSON.stringify({ profiles }) },
+    env: { CLERK_CONFIG_DIR: USERS_CONFIG_DIR, CLERK_PLATFORM_API_KEY: "ak_test_key" },
+    files: { [`${USERS_CONFIG_DIR}/config.json`]: JSON.stringify({ profiles }) },
     spawn: notARepo,
     ...prompts,
     respond: (request) => {
@@ -91,7 +76,8 @@ function setup(
   const run = (
     options: Omit<ResolveUsersInstanceContextOptions, "cwd">,
     mode: "human" | "agent" = "human",
-  ) => runCommand(resolveUsersInstanceContext({ cwd: CWD, ...options }), platform.layer, mode);
+  ) =>
+    runCommand(resolveUsersInstanceContext({ cwd: USERS_CWD, ...options }), platform.layer, mode);
   return { run, platform };
 }
 
@@ -99,7 +85,7 @@ describe("resolveUsersInstanceContext", () => {
   it.effect("resolves labels, keys, and the FAPI host when --app is passed", () =>
     Effect.gen(function* () {
       yield* captureLog;
-      const { run } = setup({ apps: { app_123: [DEV] } });
+      const { run } = setup({ apps: { app_123: [DEV_INSTANCE] } });
 
       const exit = yield* run({ app: "app_123" });
 
@@ -166,7 +152,7 @@ describe("resolveUsersInstanceContext", () => {
     Effect.gen(function* () {
       yield* captureLog;
       const { run } = setup({
-        profiles: { [CWD]: linked },
+        profiles: { [USERS_CWD]: linked },
         instance: { id: "ins_dev", publishable_key: PK_TEST },
       });
 
@@ -198,7 +184,7 @@ describe("resolveUsersInstanceContext", () => {
 
       const exit = yield* run({ secretKey: "sk_test_raw", app: "app_123" });
 
-      expect(toFailure(failureOf(exit)).message).toBe(
+      expect(reportedFailureOf(exit).message).toBe(
         "BAPI /v1/instance response did not include an instance id.",
       );
     }),
@@ -216,7 +202,7 @@ describe("resolveUsersInstanceContext", () => {
 
       const exit = yield* run({ secretKey: "sk_test_raw", app: "app_123" });
 
-      expect(toFailure(failureOf(exit))).toMatchObject({
+      expect(reportedFailureOf(exit)).toMatchObject({
         kind: "cli",
         message:
           kind === "non-JSON response"
@@ -241,7 +227,10 @@ describe("resolveUsersInstanceContext", () => {
   it.effect("falls back to the app picker in human mode when nothing is linked", () =>
     Effect.gen(function* () {
       yield* captureLog;
-      const { run, platform } = setup({ apps: { app_picked: [DEV] } }, { selects: ["app_picked"] });
+      const { run, platform } = setup(
+        { apps: { app_picked: [DEV_INSTANCE] } },
+        { selects: ["app_picked"] },
+      );
 
       const exit = yield* run({});
 
@@ -259,7 +248,7 @@ describe("resolveUsersInstanceContext", () => {
     Effect.gen(function* () {
       yield* captureLog;
       const { run, platform } = setup(
-        { apps: { app_picked: [DEV, PROD] } },
+        { apps: { app_picked: [DEV_INSTANCE, PROD_INSTANCE] } },
         { selects: ["app_picked", "ins_prod"] },
       );
 
@@ -281,7 +270,7 @@ describe("resolveUsersInstanceContext", () => {
     Effect.gen(function* () {
       yield* captureLog;
       const { run, platform } = setup(
-        { apps: { app_picked: [DEV, PROD] } },
+        { apps: { app_picked: [DEV_INSTANCE, PROD_INSTANCE] } },
         { selects: ["app_picked"] },
       );
 
@@ -296,7 +285,7 @@ describe("resolveUsersInstanceContext", () => {
     Effect.gen(function* () {
       yield* captureLog;
       const { run } = setup(
-        { profiles: { [CWD]: linked }, apps: { app_linked: [DEV, PROD] } },
+        { profiles: { [USERS_CWD]: linked }, apps: { app_linked: [DEV_INSTANCE, PROD_INSTANCE] } },
         { selects: ["ins_prod"] },
       );
 
@@ -313,7 +302,10 @@ describe("resolveUsersInstanceContext", () => {
   it.effect("agent mode fails on a multi-instance app without --instance", () =>
     Effect.gen(function* () {
       yield* captureLog;
-      const { run } = setup({ profiles: { [CWD]: linked }, apps: { app_linked: [DEV, PROD] } });
+      const { run } = setup({
+        profiles: { [USERS_CWD]: linked },
+        apps: { app_linked: [DEV_INSTANCE, PROD_INSTANCE] },
+      });
 
       const exit = yield* run({}, "agent");
 
@@ -326,7 +318,10 @@ describe("resolveUsersInstanceContext", () => {
   it.effect("agent mode resolves a single-instance app without prompting", () =>
     Effect.gen(function* () {
       yield* captureLog;
-      const { run } = setup({ profiles: { [CWD]: linked }, apps: { app_linked: [DEV] } });
+      const { run } = setup({
+        profiles: { [USERS_CWD]: linked },
+        apps: { app_linked: [DEV_INSTANCE] },
+      });
 
       const exit = yield* run({}, "agent");
 
@@ -349,13 +344,11 @@ describe("resolveUsersInstanceContext", () => {
   it.effect("an instance with no secret key fails with no_secret_key", () =>
     Effect.gen(function* () {
       yield* captureLog;
-      const { run } = setup({ apps: { app_123: [{ ...DEV, secret_key: undefined }] } });
+      const { run } = setup({ apps: { app_123: [{ ...DEV_INSTANCE, secret_key: undefined }] } });
 
       const exit = yield* run({ app: "app_123" });
 
-      expect(toFailure(failureOf(exit)).message).toBe(
-        "No secret key found for development instance.",
-      );
+      expect(reportedFailureOf(exit).message).toBe("No secret key found for development instance.");
     }),
   );
 });

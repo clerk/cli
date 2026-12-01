@@ -6,7 +6,7 @@ import {
   captureTelemetry,
   captureUi,
   forceMode,
-  testMainLayer,
+  runCommand,
   yieldToMacrotasks,
 } from "../../test/lib/effect.ts";
 import {
@@ -251,18 +251,22 @@ const runStatus = Effect.fn("runStatus")(function* (scenario: Scenario = {}) {
     spawn: notARepo,
   });
 
-  const exit = yield* Effect.gen(function* () {
-    const fiber = yield* Effect.forkChild(deployStatusProgram({ wait, cwd: CWD }));
-    while (fiber.pollUnsafe() === undefined) {
-      if (server.hung) {
-        yield* Fiber.interrupt(fiber);
-        break;
+  const exit = yield* runCommand(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(deployStatusProgram({ wait, cwd: CWD }));
+      while (fiber.pollUnsafe() === undefined) {
+        if (server.hung) {
+          yield* Fiber.interrupt(fiber);
+          break;
+        }
+        yield* yieldToMacrotasks;
+        yield* TestClock.adjust(1000);
       }
-      yield* yieldToMacrotasks;
-      yield* TestClock.adjust(1000);
-    }
-    return yield* Fiber.join(fiber);
-  }).pipe(Effect.exit, Effect.provide(testMainLayer(platform.layer, mode)));
+      return yield* Fiber.join(fiber);
+    }),
+    platform.layer,
+    mode,
+  );
 
   return { exit, requests: platform.requests };
 });

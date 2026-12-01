@@ -1,12 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
 import { captureLog, runCommand } from "../../test/lib/effect.ts";
-import { Effect, Exit, Fiber, type Exit as ExitType } from "effect";
+import { Effect, Exit, Fiber } from "effect";
 import type { Profile } from "../../startup/config.ts";
-import { toFailure } from "../../lib/errors.ts";
 import { ERROR_CODE, type ErrorCode } from "../../startup/errors.ts";
 import {
   asCliFailure,
-  failureOf,
+  reportedFailureOf,
   fakePlatform,
   jsonResponse,
   notARepo,
@@ -88,10 +87,7 @@ const open = Effect.fn("open")(function* (
   return { exit, opened, requests: platform.requests };
 });
 
-/** The error the global handler would receive for a failed run. */
-const reportedFailureOf = <A, E>(exit: ExitType.Exit<A, E>) => toFailure(failureOf(exit));
-
-const expectCliError = <A, E>(exit: ExitType.Exit<A, E>, code: ErrorCode, message: RegExp) => {
+const expectCliError = <A, E>(exit: Exit.Exit<A, E>, code: ErrorCode, message: RegExp) => {
   const error = asCliFailure(reportedFailureOf(exit));
   expect(error.code).toBe(code);
   expect(error.message).toMatch(message);
