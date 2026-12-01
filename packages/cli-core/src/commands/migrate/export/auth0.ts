@@ -100,9 +100,10 @@ export const withoutRedirects = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
  */
 export const resolveAuth0Credentials = Effect.fn("migrate.export.auth0.resolveCredentials")(
   function* (options: Auth0ExportOptions) {
-    // Trimmed before the fallback: a blank flag must not hide a set variable.
+    // Trimmed before the fallback: a blank flag must not hide a set variable,
+    // and a blank variable counts as unset, so it is asked for.
     const pick = (flag: string | undefined, variable: Option.Option<string>) =>
-      flag?.trim() || Option.getOrUndefined(variable)?.trim();
+      flag?.trim() || Option.getOrUndefined(variable)?.trim() || undefined;
     const resolved = {
       domain: pick(options.domain, yield* optionalEnv("AUTH0_DOMAIN")),
       clientId: pick(options.clientId, yield* optionalEnv("AUTH0_CLIENT_ID")),
@@ -167,27 +168,26 @@ export const resolveAuth0Credentials = Effect.fn("migrate.export.auth0.resolveCr
 export const promptAuth0Credentials = Effect.fn("migrate.export.auth0.promptCredentials")(
   function* (known: Partial<Auth0Credentials> = {}) {
     const prompts = yield* Prompts;
-    const domain =
-      known.domain ??
-      (yield* prompts.text({
-        message: "Auth0 tenant domain (e.g. my-tenant.us.auth0.com)",
-        validate: (value) => {
-          if (!value?.trim()) return "A domain is required";
-          return isAuth0Domain(value) ? undefined : DOMAIN_HINT;
-        },
-      }));
-    const clientId =
-      known.clientId ??
-      (yield* prompts.text({
-        message: "Machine-to-machine client ID",
-        validate: (value) => (value?.trim() ? undefined : "A client ID is required"),
-      }));
-    const clientSecret =
-      known.clientSecret ??
-      (yield* prompts.password({
-        message: "Machine-to-machine client secret",
-        validate: (value) => (value?.trim() ? undefined : "A client secret is required"),
-      }));
+    // What is known came from a flag or its variable, already checked, and
+    // answers its prompt.
+    const domain = yield* prompts.text({
+      message: "Auth0 tenant domain (e.g. my-tenant.us.auth0.com)",
+      validate: (value) => {
+        if (!value?.trim()) return "A domain is required";
+        return isAuth0Domain(value) ? undefined : DOMAIN_HINT;
+      },
+      answeredBy: { flag: "--domain", value: Option.fromNullishOr(known.domain) },
+    });
+    const clientId = yield* prompts.text({
+      message: "Machine-to-machine client ID",
+      validate: (value) => (value?.trim() ? undefined : "A client ID is required"),
+      answeredBy: { flag: "--client-id", value: Option.fromNullishOr(known.clientId) },
+    });
+    const clientSecret = yield* prompts.password({
+      message: "Machine-to-machine client secret",
+      validate: (value) => (value?.trim() ? undefined : "A client secret is required"),
+      answeredBy: { flag: "--client-secret", value: Option.fromNullishOr(known.clientSecret) },
+    });
 
     return {
       domain: normalizeAuth0Domain(domain),

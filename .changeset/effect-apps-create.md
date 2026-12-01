@@ -17,4 +17,5 @@ Check Platform API responses, write the config file atomically, add the user ID 
 - When Clerk creates the accountless application for `clerk init --accountless` but sends back no publishable key or no secret key, `clerk init` now stops with the `keyless_app_incomplete` error (exit 1), names the missing key, and writes no keys to your env file, instead of writing `undefined` ones. A response with both keys but no claim link still writes them, then warns.
 - `clerk api --platform --dry-run` no longer requires you to be signed in.
 - `clerk mcp install` and `clerk mcp uninstall` now report the `mcp_client_cli_failed` error code when an MCP client's CLI can't be started, instead of an unexpected error.
+- `clerk migrate export auth0` now treats an empty `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID` or `AUTH0_CLIENT_SECRET` as unset and asks for it, instead of sending a blank credential to Auth0.
 - `clerk migrate` now reports a CSV file it can't parse the same way as an unreadable JSON file, naming the file, instead of as an unexpected error.
