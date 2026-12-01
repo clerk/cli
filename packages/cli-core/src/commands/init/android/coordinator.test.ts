@@ -295,9 +295,7 @@ describe("clerk init for a new Android starter", () => {
       const dir = join(cwd, "MyApp");
       yield* runAndroidEffect(
         writeAndroidStarter(dir, { name: "MyApp", applicationId: "com.example.myapp" }),
-        {
-          root: cwd,
-        },
+        { root: cwd },
       );
       const { api, state } = fakeNativeAPI();
       return {

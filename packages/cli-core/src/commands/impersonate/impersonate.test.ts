@@ -6,16 +6,10 @@ import {
   type ImpersonatePlatformOptions,
   pathOf,
 } from "../../test/lib/impersonate.ts";
-import { failureOf, jsonResponse } from "../../test/lib/platform.ts";
+import { failureOf, jsonResponse, reportedFailureOf } from "../../test/lib/platform.ts";
 import { PROD_INSTANCE, USERS_CWD } from "../../test/lib/users.ts";
 import { BILLING_ERROR_REASON, ERROR_CODE } from "../../startup/errors.ts";
-import {
-  AuthRequiredError,
-  BillingError,
-  toFailure,
-  UsageError,
-  UserAbortError,
-} from "../../lib/errors.ts";
+import { AuthRequiredError, BillingError, UsageError, UserAbortError } from "../../lib/errors.ts";
 import { impersonateProgram, type ImpersonateOptions } from "./impersonate.ts";
 
 const SIGN_IN_URL = "https://example.clerk.accounts.dev/v1/tickets/accept?ticket=tkt_abc";
@@ -366,7 +360,7 @@ describe("impersonate", () => {
             docsUrl: BILLING_URL,
           }),
         );
-        expect(toFailure(failureOf(exit))).toMatchObject({
+        expect(reportedFailureOf(exit)).toMatchObject({
           kind: "cli",
           code: ERROR_CODE.IMPERSONATION_NOT_ENABLED,
           docsUrl: BILLING_URL,

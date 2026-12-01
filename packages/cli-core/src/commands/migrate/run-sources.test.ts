@@ -9,14 +9,13 @@ import path from "node:path";
 import { describe, expect, it, vi } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import { EXIT_CODE } from "../../startup/errors.ts";
-import { toFailure } from "../../lib/errors.ts";
 import type { Failure } from "../../startup/failure.ts";
 import {
-  failureOf,
   fakePlatform,
   jsonResponse,
   notARepo,
   type RecordedRequest,
+  reportedFailureOf,
 } from "../../test/lib/platform.ts";
 import { captureLog } from "../../test/lib/effect.ts";
 import type { RunRecord } from "./lib/run-store.ts";
@@ -125,7 +124,7 @@ type ReportedFailure = Failure & {
 };
 
 /** What a failed run reports to the global handler. */
-const errorOf = <A, E>(exit: Exit.Exit<A, E>) => toFailure(failureOf(exit)) as ReportedFailure;
+const errorOf = <A, E>(exit: Exit.Exit<A, E>) => reportedFailureOf(exit) as ReportedFailure;
 
 const baseOptions: MigrateRunOptions = {
   source: "clerk",

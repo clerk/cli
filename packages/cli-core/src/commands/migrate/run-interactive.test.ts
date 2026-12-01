@@ -9,17 +9,16 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import type { Profile } from "../../startup/config.ts";
-import { toFailure } from "../../lib/errors.ts";
 import type { Failure } from "../../startup/failure.ts";
 import type { Application } from "../../lib/plapi.ts";
 import {
-  failureOf,
   fakePlatform,
   type FakePlatformOptions,
   isRevoke,
   jsonResponse,
   type RecordedRequest,
   type SpawnedCommand,
+  reportedFailureOf,
 } from "../../test/lib/platform.ts";
 import { captureLog, captureUi } from "../../test/lib/effect.ts";
 import { PASTE_REDIRECT_PROMPT } from "../auth/login.ts";
@@ -179,7 +178,7 @@ type ReportedFailure = Failure & {
 };
 
 /** What a failed run reports to the global handler. */
-const errorOf = <A, E>(exit: Exit.Exit<A, E>) => toFailure(failureOf(exit)) as ReportedFailure;
+const errorOf = <A, E>(exit: Exit.Exit<A, E>) => reportedFailureOf(exit) as ReportedFailure;
 
 /**
  * Captures what the run prints until the test ends: `log.*` in `captured`,

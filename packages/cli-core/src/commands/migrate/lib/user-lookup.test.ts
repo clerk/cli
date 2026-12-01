@@ -1,11 +1,10 @@
 import { expect, it } from "@effect/vitest";
 import { Clock, Effect, Exit } from "effect";
-import { toFailure } from "../../../lib/errors.ts";
 import {
-  failureOf,
   fakePlatform,
   jsonResponse,
   type RecordedRequest,
+  reportedFailureOf,
 } from "../../../test/lib/platform.ts";
 import { drive } from "../test-helpers.ts";
 import { makeApiScheduler } from "./scheduler.ts";
@@ -145,7 +144,7 @@ it.effect("fails, rather than looping or stopping short, when the cursor does no
     );
 
     // As main's plain `CliError`: exit 1, no error code.
-    expect(toFailure(failureOf(exit))).toEqual({
+    expect(reportedFailureOf(exit)).toEqual({
       kind: "cli",
       code: "migrate_failed",
       exitCode: 1,

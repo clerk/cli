@@ -4,18 +4,17 @@ import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { beforeEach, describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Fiber } from "effect";
-import { toFailure } from "../../lib/errors.ts";
 import { quoteArg } from "../../lib/json-body.ts";
 import type { MainServices } from "../../lib/runtime.ts";
 import { EXIT_CODE } from "../../startup/errors.ts";
 import type { Failure } from "../../startup/failure.ts";
 import { captureLog } from "../../test/lib/effect.ts";
 import {
-  failureOf,
   fakePlatform,
   jsonResponse,
   notARepo,
   type RecordedRequest,
+  reportedFailureOf,
 } from "../../test/lib/platform.ts";
 import {
   continueRun,
@@ -196,7 +195,7 @@ type ReportedFailure = Failure & {
 /** What a failed undo reports to the global handler. */
 const errorOf = <A, E>(exit: Exit.Exit<A, E>) => {
   expect(Exit.isFailure(exit)).toBe(true);
-  return toFailure(failureOf(exit)) as ReportedFailure;
+  return reportedFailureOf(exit) as ReportedFailure;
 };
 
 /** The exit code an undo that did not fail leaves the process with. */

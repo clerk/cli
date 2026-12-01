@@ -1,15 +1,14 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import { EXIT_CODE } from "../../../startup/errors.ts";
-import { toFailure } from "../../../lib/errors.ts";
 import {
-  failureOf,
   fakePlatform,
   jsonResponse,
   notARepo,
   SESSION_KEYCHAIN_KEY,
   storedSession,
   type FakePlatformOptions,
+  reportedFailureOf,
 } from "../../../test/lib/platform.ts";
 import { captureLog, withLogLevel } from "../../../test/lib/effect.ts";
 import { drive } from "../test-helpers.ts";
@@ -206,7 +205,7 @@ describe("fetchInstanceIdentity", () => {
     ).pipe(
       Effect.map(
         (exit) =>
-          toFailure(failureOf(exit)) as {
+          reportedFailureOf(exit) as {
             kind: string;
             code?: string;
             message: string;
@@ -289,7 +288,7 @@ describe("resolveClerkTarget --instance", () => {
         }),
       );
 
-      const error = toFailure(failureOf(exit)) as { exitCode?: number; message: string };
+      const error = reportedFailureOf(exit) as { exitCode?: number; message: string };
       expect(error.exitCode).toBe(EXIT_CODE.USAGE);
       expect(error.message).toContain("does not match the key");
     }),
@@ -303,7 +302,7 @@ describe("resolveClerkTarget --instance", () => {
         platformWith({ respond: () => new Response("nope", { status: 500 }) }),
       );
 
-      const error = toFailure(failureOf(exit)) as { exitCode?: number; message: string };
+      const error = reportedFailureOf(exit) as { exitCode?: number; message: string };
       expect(error.exitCode).toBe(EXIT_CODE.USAGE);
       expect(error.message).toContain("Could not verify");
       expect(error.message).not.toContain("does not match");

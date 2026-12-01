@@ -1,7 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
 import { Effect, Exit } from "effect";
-import { failureOf, jsonResponse, type RecordedRequest } from "../../test/lib/platform.ts";
+import {
+  failureOf,
+  jsonResponse,
+  type RecordedRequest,
+  reportedFailureOf,
+} from "../../test/lib/platform.ts";
 import {
   DEV_INSTANCE,
   LINKED_PROFILE,
@@ -293,7 +298,7 @@ describe("users open", () => {
 
         const exit = yield* run({ userId: "user_123" }, "agent");
 
-        const message = toFailure(failureOf(exit)).message;
+        const message = reportedFailureOf(exit).message;
         expect(message).toContain("If this application is unclaimed, run `clerk auth login`");
         expect(message).toContain("If it belongs to a Clerk account, run `clerk link`");
       }),
@@ -341,7 +346,7 @@ describe("users open", () => {
 
           const exit = yield* run({ secretKey: "sk_test_raw" });
 
-          const message = toFailure(failureOf(exit)).message;
+          const message = reportedFailureOf(exit).message;
           expect(message).toContain(
             "secret key from the `--secret-key` flag belongs to an unclaimed accountless application",
           );

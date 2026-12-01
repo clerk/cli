@@ -15,9 +15,7 @@ import {
 const inspect = (root: string, sdk: "core" | "ui" = "core") =>
   runAndroidEffect(
     inspectAndroidProject({ root, sdk, minimumVersion: CLERK_ANDROID_MINIMUM_VERSION }),
-    {
-      root,
-    },
+    { root },
   );
 const plan = (
   options: Parameters<typeof createAndroidFixture>[0] = {},

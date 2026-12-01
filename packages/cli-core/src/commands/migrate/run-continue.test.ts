@@ -1,14 +1,13 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
-import { toFailure } from "../../lib/errors.ts";
 import type { Failure } from "../../startup/failure.ts";
 import {
-  failureOf,
   fakePlatform,
   jsonResponse,
   notARepo,
   type FakePlatformOptions,
   type RecordedRequest,
+  reportedFailureOf,
 } from "../../test/lib/platform.ts";
 import { captureLog, type CapturedOutput } from "../../test/lib/effect.ts";
 import type { RunRecord, UserLine } from "./lib/run-store.ts";
@@ -233,7 +232,7 @@ type ReportedFailure = Failure & {
 };
 
 /** What a failed run reports to the global handler. */
-const errorOf = <A, E>(exit: Exit.Exit<A, E>) => toFailure(failureOf(exit)) as ReportedFailure;
+const errorOf = <A, E>(exit: Exit.Exit<A, E>) => reportedFailureOf(exit) as ReportedFailure;
 
 /** Answers every `POST /v1/email_addresses` with `response`. */
 const emailsAnswer =

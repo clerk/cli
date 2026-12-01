@@ -1,15 +1,14 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Fiber } from "effect";
 import { UPDATE_CACHE_FILE } from "../../startup/constants.ts";
-import { toFailure } from "../../lib/errors.ts";
 import { ERROR_CODE } from "../../startup/errors.ts";
 import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
 import {
-  failureOf,
   fakePlatform,
   type FakePlatformOptions,
   jsonResponse,
   type ProcessResult,
+  reportedFailureOf,
   type SpawnedCommand,
 } from "../../test/lib/platform.ts";
 import { frameClose } from "../../test/lib/stubs.ts";
@@ -91,7 +90,7 @@ const installs = (platform: ReturnType<typeof machine>) =>
     .map(({ command, args }) => [command, ...args].join(" "));
 
 const handlerFailure = (exit: Exit.Exit<unknown, unknown>) => {
-  const error = toFailure(failureOf(exit));
+  const error = reportedFailureOf(exit);
   return { message: error.message, code: error.kind === "cli" ? error.code : undefined };
 };
 
