@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { BapiRequestError } from "../../../lib/errors.ts";
 import { failureOf } from "./failures.ts";
 

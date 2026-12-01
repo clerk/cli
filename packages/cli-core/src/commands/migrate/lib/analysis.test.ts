@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { analyzeFields, hasValue } from "./analysis.ts";
 
 describe("hasValue", () => {
@@ -12,7 +12,7 @@ describe("hasValue", () => {
     ["an empty array", [], false],
     ["null", null, false],
     ["undefined", undefined, false],
-  ])("treats %s as present: %p", (_label, value, expected) => {
+  ])("treats %s as present: %o", (_label, value, expected) => {
     expect(hasValue(value)).toBe(expected);
   });
 });
