@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test, onTestFinished } from "vitest";
 import { expandInputJson, toKebabCase } from "./input-json.ts";
 import { join } from "node:path";
 import { mkdtemp } from "node:fs/promises";
@@ -56,6 +56,10 @@ describe("expandInputJson", () => {
     // The `mcp run` stub reads stdin for the editor's `initialize` request;
     // an implicit read here would consume it. Without --input-json, argv is
     // returned unchanged and stdin is left alone.
+    const isTTY = process.stdin.isTTY;
+    onTestFinished(() => {
+      process.stdin.isTTY = isTTY;
+    });
     process.stdin.isTTY = false;
     expect(await expandInputJson(argv)).toEqual(argv);
   });
