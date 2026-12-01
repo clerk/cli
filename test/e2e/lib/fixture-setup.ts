@@ -173,13 +173,37 @@ export type Fixture = {
   cleanup: () => Promise<void>;
 };
 
+/** How long to wait before setting a fixture up again after the Clerk API throttled it. */
+const THROTTLED_RETRY_DELAY_MS = 15_000;
+
+/** Whether an error, or any error in its `cause` chain, reports an HTTP 429 from the Clerk API. */
+function isThrottled(err: unknown): boolean {
+  return err instanceof Error && (err.message.includes("(429)") || isThrottled(err.cause));
+}
+
 /**
  * Shared setup: look up the fixture in the manifest, copy it to a temp dir,
  * pre-link, run clerk init, npm ci. Returns a `Fixture` that embeds the
  * resolved config and fixtureDir so downstream helpers don't need to thread
  * them separately.
+ *
+ * Fixture files run in parallel, so their `clerk link` and `clerk init` calls
+ * reach the Platform API in a burst that it can throttle. Setup runs in
+ * `beforeAll`, which vitest's `retry` does not rerun, so a throttled setup
+ * runs once more here, in fresh temp dirs.
  */
 export async function setupFixture(name: FixtureName): Promise<Fixture> {
+  try {
+    return await setupFixtureOnce(name);
+  } catch (err) {
+    if (!isThrottled(err)) throw err;
+    log(`setup throttled by the Clerk API, retrying in ${THROTTLED_RETRY_DELAY_MS / 1000}s`);
+    await Bun.sleep(THROTTLED_RETRY_DELAY_MS);
+    return setupFixtureOnce(name);
+  }
+}
+
+async function setupFixtureOnce(name: FixtureName): Promise<Fixture> {
   const config = fixtures[name];
   const fixtureDir = join(FIXTURES_DIR, name);
   log("setup started");
