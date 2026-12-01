@@ -11,8 +11,9 @@
  * commands read MySQL through `Bun.sql` rather than `mysql2`. Verified against
  * MySQL 8.4 -- the adapter landed in Bun 1.2.21, but VARBINARY/BLOB columns
  * came back as lossily decoded strings until 1.3.6, which would silently
- * corrupt exported password hashes. The 1.3.13 floor above already covers it;
- * do not drop below 1.3.6 when lowering it.
+ * corrupt exported password hashes. The `engines.bun` floor, 1.3.13, predates
+ * vitest (`bun test --parallel` needed it) and is kept because the suite has not
+ * been tried on anything older; do not drop below 1.3.6 when lowering it.
  *
  * Usage:
  *   bun run scripts/check-bun-version.ts

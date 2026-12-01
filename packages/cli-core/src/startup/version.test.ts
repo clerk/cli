@@ -32,7 +32,10 @@ async function compileVersionFixture(version: string | undefined): Promise<Compi
     }
     buildArgs.push(entrypoint, "--outfile", executable);
 
-    const build = Bun.spawnSync(buildArgs, { stdio: ["ignore", "pipe", "pipe"] });
+    const build = Bun.spawnSync(buildArgs, {
+      env: process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     if (build.exitCode !== 0) {
       throw new Error(`Failed to compile version fixture: ${build.stderr.toString().trim()}`);
     }
