@@ -1,14 +1,12 @@
-import { test, expect, describe, afterEach } from "bun:test";
+import { describe, expect, it, test } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import { TestClock } from "effect/testing";
 import { OPENAPI_SPEC_URLS } from "../../startup/constants.ts";
 import { ERROR_CODE } from "../../startup/errors.ts";
 import { toFailure } from "../../lib/errors.ts";
-import { _resetMode } from "../../startup/mode.ts";
 import { apiPlatform, cachedCatalog, catalogCachePath } from "../../test/lib/api.ts";
-import { runCommandEffect } from "../../test/lib/command.ts";
+import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
 import { asCliFailure, failureOf } from "../../test/lib/platform.ts";
-import { useCaptureLog } from "../../test/lib/stubs.ts";
 import {
   parseSpec,
   loadCatalog,
@@ -207,11 +205,12 @@ describe("endpointsByTag", () => {
 });
 
 describe("loadCatalog", () => {
-  const captured = useCaptureLog();
   const HOUR = 60 * 60 * 1000;
 
-  afterEach(() => {
-    _resetMode();
+  /** The `log.*` output of a test, with `ui.*` output kept off the terminal. */
+  const output = Effect.gen(function* () {
+    yield* captureUi;
+    return yield* captureLog;
   });
 
   function setup(options: { files?: Record<string, string>; respond?: () => Response } = {}) {
@@ -219,8 +218,8 @@ describe("loadCatalog", () => {
       files: options.files ?? {},
       respond: options.respond ?? (() => new Response(MINIMAL_SPEC)),
     });
-    const run = async (loadOptions?: { platform?: boolean }, now = 0) =>
-      runCommandEffect(
+    const run = (loadOptions?: { platform?: boolean }, now = 0) =>
+      runCommand(
         Effect.gen(function* () {
           yield* TestClock.setTime(now);
           return yield* loadCatalog(loadOptions);
@@ -231,93 +230,117 @@ describe("loadCatalog", () => {
     return { run, platform };
   }
 
-  test("fetches and caches on first load", async () => {
-    const { run, platform } = setup();
+  it.effect("fetches and caches on first load", () =>
+    Effect.gen(function* () {
+      yield* output;
+      const { run, platform } = setup();
 
-    const exit = await run();
+      const exit = yield* run();
 
-    expect(platform.requests.map((r) => r.url)).toEqual([OPENAPI_SPEC_URLS.bapi]);
-    expect(Exit.isSuccess(exit) && exit.value.endpoints.length).toBe(6);
-    expect(JSON.parse(platform.files[catalogCachePath()]!).endpoints).toHaveLength(6);
-  });
+      expect(platform.requests.map((r) => r.url)).toEqual([OPENAPI_SPEC_URLS.bapi]);
+      expect(Exit.isSuccess(exit) && exit.value.endpoints.length).toBe(6);
+      expect(JSON.parse(platform.files[catalogCachePath()]!).endpoints).toHaveLength(6);
+    }),
+  );
 
-  test("uses cache when fresh", async () => {
-    const { run, platform } = setup({ files: cachedCatalog(MINIMAL_SPEC, { fetchedAt: 0 }) });
+  it.effect("uses cache when fresh", () =>
+    Effect.gen(function* () {
+      yield* output;
+      const { run, platform } = setup({ files: cachedCatalog(MINIMAL_SPEC, { fetchedAt: 0 }) });
 
-    const exit = await run(undefined, HOUR - 1);
+      const exit = yield* run(undefined, HOUR - 1);
 
-    expect(platform.requests).toHaveLength(0);
-    expect(Exit.isSuccess(exit) && exit.value.endpoints.length).toBe(6);
-  });
+      expect(platform.requests).toHaveLength(0);
+      expect(Exit.isSuccess(exit) && exit.value.endpoints.length).toBe(6);
+    }),
+  );
 
-  test("a corrupt cache is a miss and is re-fetched", async () => {
-    const { run, platform } = setup({ files: { [catalogCachePath()]: "{not json" } });
+  it.effect("a corrupt cache is a miss and is re-fetched", () =>
+    Effect.gen(function* () {
+      yield* output;
+      const { run, platform } = setup({ files: { [catalogCachePath()]: "{not json" } });
 
-    const exit = await run(undefined, HOUR);
+      const exit = yield* run(undefined, HOUR);
 
-    expect(platform.requests.map((r) => r.url)).toEqual([OPENAPI_SPEC_URLS.bapi]);
-    expect(Exit.isSuccess(exit) && exit.value.endpoints.length).toBe(6);
-    expect(JSON.parse(platform.files[catalogCachePath()]!).fetchedAt).toBe(HOUR);
-  });
+      expect(platform.requests.map((r) => r.url)).toEqual([OPENAPI_SPEC_URLS.bapi]);
+      expect(Exit.isSuccess(exit) && exit.value.endpoints.length).toBe(6);
+      expect(JSON.parse(platform.files[catalogCachePath()]!).fetchedAt).toBe(HOUR);
+    }),
+  );
 
-  test("re-fetches when cache is expired", async () => {
-    const { run, platform } = setup({ files: cachedCatalog(MINIMAL_SPEC, { fetchedAt: 0 }) });
+  it.effect("re-fetches when cache is expired", () =>
+    Effect.gen(function* () {
+      yield* output;
+      const { run, platform } = setup({ files: cachedCatalog(MINIMAL_SPEC, { fetchedAt: 0 }) });
 
-    const exit = await run(undefined, 25 * HOUR);
+      const exit = yield* run(undefined, 25 * HOUR);
 
-    expect(platform.requests).toHaveLength(1);
-    expect(Exit.isSuccess(exit) && exit.value.fetchedAt).toBe(25 * HOUR);
-  });
+      expect(platform.requests).toHaveLength(1);
+      expect(Exit.isSuccess(exit) && exit.value.fetchedAt).toBe(25 * HOUR);
+    }),
+  );
 
-  test("returns stale cache on network failure", async () => {
-    const { run } = setup({
-      files: cachedCatalog(MINIMAL_SPEC, { fetchedAt: 0 }),
-      respond: () => {
-        throw new Error("Network error");
-      },
-    });
+  it.effect("returns stale cache on network failure", () =>
+    Effect.gen(function* () {
+      const captured = yield* output;
+      const { run } = setup({
+        files: cachedCatalog(MINIMAL_SPEC, { fetchedAt: 0 }),
+        respond: () => {
+          throw new Error("Network error");
+        },
+      });
 
-    const exit = await run(undefined, 25 * HOUR);
+      const exit = yield* run(undefined, 25 * HOUR);
 
-    expect(Exit.isSuccess(exit) && exit.value.endpoints.length).toBe(6);
-    expect(captured.err).toContain("Unable to refresh");
-  });
+      expect(Exit.isSuccess(exit) && exit.value.endpoints.length).toBe(6);
+      expect(captured.err).toContain("Unable to refresh");
+    }),
+  );
 
-  test("returns stale cache on an error status", async () => {
-    const { run } = setup({
-      files: cachedCatalog(MINIMAL_SPEC, { fetchedAt: 0 }),
-      respond: () => new Response("nope", { status: 503 }),
-    });
+  it.effect("returns stale cache on an error status", () =>
+    Effect.gen(function* () {
+      const captured = yield* output;
+      const { run } = setup({
+        files: cachedCatalog(MINIMAL_SPEC, { fetchedAt: 0 }),
+        respond: () => new Response("nope", { status: 503 }),
+      });
 
-    const exit = await run(undefined, 25 * HOUR);
+      const exit = yield* run(undefined, 25 * HOUR);
 
-    expect(Exit.isSuccess(exit)).toBe(true);
-    expect(captured.err).toContain("Unable to refresh");
-  });
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(captured.err).toContain("Unable to refresh");
+    }),
+  );
 
-  test("errors when offline with no cache", async () => {
-    const { run } = setup({ respond: () => new Response("nope", { status: 503 }) });
+  it.effect("errors when offline with no cache", () =>
+    Effect.gen(function* () {
+      yield* output;
+      const { run } = setup({ respond: () => new Response("nope", { status: 503 }) });
 
-    const exit = await run();
+      const exit = yield* run();
 
-    const error = asCliFailure(toFailure(failureOf(exit)));
-    expect(error.code).toBe(ERROR_CODE.CATALOG_ERROR);
-    expect(error.message).toBe(
-      "Unable to fetch API catalog. Check your network connection.\n" +
-        `  URL: ${OPENAPI_SPEC_URLS.bapi}\n` +
-        "  HTTP 503",
-    );
-  });
+      const error = asCliFailure(toFailure(failureOf(exit)));
+      expect(error.code).toBe(ERROR_CODE.CATALOG_ERROR);
+      expect(error.message).toBe(
+        "Unable to fetch API catalog. Check your network connection.\n" +
+          `  URL: ${OPENAPI_SPEC_URLS.bapi}\n` +
+          "  HTTP 503",
+      );
+    }),
+  );
 
-  test("uses platform URL and cache file when platform flag set", async () => {
-    const { run, platform } = setup();
+  it.effect("uses platform URL and cache file when platform flag set", () =>
+    Effect.gen(function* () {
+      yield* output;
+      const { run, platform } = setup();
 
-    await run({ platform: true });
+      yield* run({ platform: true });
 
-    expect(platform.requests.map((r) => r.url)).toEqual([OPENAPI_SPEC_URLS.platform]);
-    expect(platform.files[catalogCachePath(true)]).toBeDefined();
-    expect(platform.files[catalogCachePath()]).toBeUndefined();
-  });
+      expect(platform.requests.map((r) => r.url)).toEqual([OPENAPI_SPEC_URLS.platform]);
+      expect(platform.files[catalogCachePath(true)]).toBeDefined();
+      expect(platform.files[catalogCachePath()]).toBeUndefined();
+    }),
+  );
 });
 
 const SPEC = {

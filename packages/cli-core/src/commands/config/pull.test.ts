@@ -1,7 +1,6 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Exit } from "effect";
-import { captureUi, useCaptureLog } from "../../test/lib/stubs.ts";
-import { runCommandEffect } from "../../test/lib/command.ts";
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, Exit } from "effect";
+import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
 import {
   failureOf,
   fakePlatform,
@@ -9,8 +8,7 @@ import {
   notARepo,
   type RecordedRequest,
 } from "../../test/lib/platform.ts";
-import { _resetMode } from "../../startup/mode.ts";
-import { _setConfigDir, type Profile } from "../../startup/config.ts";
+import type { Profile } from "../../startup/config.ts";
 import { toFailure } from "../../lib/errors.ts";
 import { configPullProgram } from "./pull.ts";
 
@@ -78,7 +76,7 @@ interface RunOptions {
   readonly mode?: "human" | "agent";
 }
 
-async function runPull(
+const runPull = Effect.fn("runPull")(function* (
   options: { app?: string; instance?: string; output?: string; keys?: string[] } = {},
   {
     profiles,
@@ -93,6 +91,7 @@ async function runPull(
   const platform = fakePlatform({
     env: {
       CLERK_PLATFORM_API_URL: PLAPI_URL,
+      CLERK_CONFIG_DIR: CONFIG_DIR,
       CLERK_BACKEND_API_URL: BAPI_URL,
       ...(apiKey && { CLERK_PLATFORM_API_KEY: "ak_test_key" }),
       ...env,
@@ -105,13 +104,16 @@ async function runPull(
     spawn: notARepo,
     unwritable,
   });
-  const exit = await runCommandEffect(
-    configPullProgram({ ...options, cwd: CWD }),
-    platform.layer,
-    mode,
-  );
+  const exit = yield* runCommand(configPullProgram({ ...options, cwd: CWD }), platform.layer, mode);
   return { exit, files: platform.files, requests: platform.requests };
-}
+});
+
+/** The `log.*` and `ui.*` output of a test. */
+const output = Effect.gen(function* () {
+  const uiCapture = yield* captureUi;
+  const captured = yield* captureLog;
+  return { captured, uiCapture };
+});
 
 const reportedFailureOf = <A, E>(exit: Exit.Exit<A, E>) => toFailure(failureOf(exit));
 
@@ -119,210 +121,249 @@ const requestLines = (requests: ReadonlyArray<RecordedRequest>) =>
   requests.map((r) => `${r.method} ${r.url}`);
 
 describe("config pull (Effect)", () => {
-  const captured = useCaptureLog();
-  let uiCapture: ReturnType<typeof captureUi>;
-
-  beforeEach(() => {
-    _setConfigDir(CONFIG_DIR);
-    uiCapture = captureUi();
-    uiCapture.install();
-  });
-
-  afterEach(() => {
-    uiCapture.teardown();
-    _setConfigDir(undefined);
-    _resetMode();
-  });
-
   describe("linked project", () => {
-    test("prints the config JSON to stdout", async () => {
-      const { exit, requests } = await runPull({}, { profiles: { [CWD]: devProfile } });
+    it.effect("prints the config JSON to stdout", () =>
+      Effect.gen(function* () {
+        const { captured } = yield* output;
+        const { exit, requests } = yield* runPull({}, { profiles: { [CWD]: devProfile } });
 
-      expect(Exit.isSuccess(exit)).toBe(true);
-      expect(captured.out).toBe(JSON.stringify(CONFIG, null, 2));
-      expect(requestLines(requests)).toEqual([
-        `GET ${PLAPI_URL}/v1/platform/applications/app_1/instances/ins_dev/config`,
-      ]);
-    });
+        expect(Exit.isSuccess(exit)).toBe(true);
+        expect(captured.out).toBe(JSON.stringify(CONFIG, null, 2));
+        expect(requestLines(requests)).toEqual([
+          `GET ${PLAPI_URL}/v1/platform/applications/app_1/instances/ins_dev/config`,
+        ]);
+      }),
+    );
 
-    test("frames the run and shows the target in the spinner", async () => {
-      await runPull({}, { profiles: { [CWD]: { ...devProfile, appName: "My SaaS App" } } });
+    it.effect("frames the run and shows the target in the spinner", () =>
+      Effect.gen(function* () {
+        const { uiCapture } = yield* output;
+        yield* runPull({}, { profiles: { [CWD]: { ...devProfile, appName: "My SaaS App" } } });
 
-      expect(uiCapture.out).toContain("Pulling configuration");
-      expect(uiCapture.out).toContain("Pulling config from My SaaS App (development)");
-    });
+        expect(uiCapture.out).toContain("Pulling configuration");
+        expect(uiCapture.out).toContain("Pulling config from My SaaS App (development)");
+      }),
+    );
 
-    test("--instance prod targets the production instance", async () => {
-      const { requests } = await runPull(
-        { instance: "prod" },
-        {
-          profiles: {
-            [CWD]: { ...devProfile, instances: { development: "ins_dev", production: "ins_prod" } },
+    it.effect("--instance prod targets the production instance", () =>
+      Effect.gen(function* () {
+        const { uiCapture } = yield* output;
+        const { requests } = yield* runPull(
+          { instance: "prod" },
+          {
+            profiles: {
+              [CWD]: {
+                ...devProfile,
+                instances: { development: "ins_dev", production: "ins_prod" },
+              },
+            },
           },
-        },
-      );
+        );
 
-      expect(uiCapture.out).toContain("Pulling config from app_1 (production)");
-      expect(requests[0]!.url).toContain("/instances/ins_prod/config");
-    });
+        expect(uiCapture.out).toContain("Pulling config from app_1 (production)");
+        expect(requests[0]!.url).toContain("/instances/ins_prod/config");
+      }),
+    );
 
-    test("--instance with a literal ID passes through", async () => {
-      const { requests } = await runPull(
-        { instance: "ins_custom_123" },
-        { profiles: { [CWD]: devProfile } },
-      );
+    it.effect("--instance with a literal ID passes through", () =>
+      Effect.gen(function* () {
+        yield* output;
+        const { requests } = yield* runPull(
+          { instance: "ins_custom_123" },
+          { profiles: { [CWD]: devProfile } },
+        );
 
-      expect(requests[0]!.url).toContain("/instances/ins_custom_123/config");
-    });
+        expect(requests[0]!.url).toContain("/instances/ins_custom_123/config");
+      }),
+    );
 
-    test("--keys become repeated query params, split on commas and trimmed", async () => {
-      const { requests } = await runPull(
-        { keys: ["session, auth_email", "sign_up"] },
-        { profiles: { [CWD]: devProfile } },
-      );
+    it.effect("--keys become repeated query params, split on commas and trimmed", () =>
+      Effect.gen(function* () {
+        yield* output;
+        const { requests } = yield* runPull(
+          { keys: ["session, auth_email", "sign_up"] },
+          { profiles: { [CWD]: devProfile } },
+        );
 
-      expect(new URL(requests[0]!.url).searchParams.getAll("keys")).toEqual([
-        "session",
-        "auth_email",
-        "sign_up",
-      ]);
-    });
+        expect(new URL(requests[0]!.url).searchParams.getAll("keys")).toEqual([
+          "session",
+          "auth_email",
+          "sign_up",
+        ]);
+      }),
+    );
 
-    test("--output writes the config to a file instead of stdout", async () => {
-      const { files } = await runPull(
-        { output: "/out/config.json" },
-        { profiles: { [CWD]: devProfile } },
-      );
+    it.effect("--output writes the config to a file instead of stdout", () =>
+      Effect.gen(function* () {
+        const { captured } = yield* output;
+        const { files } = yield* runPull(
+          { output: "/out/config.json" },
+          { profiles: { [CWD]: devProfile } },
+        );
 
-      expect(files["/out/config.json"]).toBe(JSON.stringify(CONFIG, null, 2) + "\n");
-      expect(captured.out).toBe("");
-      expect(captured.err).toContain("Config written to /out/config.json");
-    });
+        expect(files["/out/config.json"]).toBe(JSON.stringify(CONFIG, null, 2) + "\n");
+        expect(captured.out).toBe("");
+        expect(captured.err).toContain("Config written to /out/config.json");
+      }),
+    );
 
-    test("an unwritable --output fails with the system error", async () => {
-      const { exit } = await runPull(
-        { output: "/out/config.json" },
-        { profiles: { [CWD]: devProfile }, unwritable: ["/out/config.json"] },
-      );
+    it.effect("an unwritable --output fails with the system error", () =>
+      Effect.gen(function* () {
+        yield* output;
+        const { exit } = yield* runPull(
+          { output: "/out/config.json" },
+          { profiles: { [CWD]: devProfile }, unwritable: ["/out/config.json"] },
+        );
 
-      expect(reportedFailureOf(exit).message).toContain("PermissionDenied");
-    });
+        expect(reportedFailureOf(exit).message).toContain("PermissionDenied");
+      }),
+    );
 
-    test("an API error fails with the fetch context", async () => {
-      const { exit } = await runPull(
-        {},
-        {
-          profiles: { [CWD]: devProfile },
-          respond: () => new Response("Unauthorized", { status: 401 }),
-        },
-      );
+    it.effect("an API error fails with the fetch context", () =>
+      Effect.gen(function* () {
+        const { uiCapture } = yield* output;
+        const { exit } = yield* runPull(
+          {},
+          {
+            profiles: { [CWD]: devProfile },
+            respond: () => new Response("Unauthorized", { status: 401 }),
+          },
+        );
 
-      expect(reportedFailureOf(exit)).toMatchObject({
-        status: 401,
-        context: "Failed to fetch config",
-      });
-      expect(uiCapture.out).toContain("Failed");
-    });
+        expect(reportedFailureOf(exit)).toMatchObject({
+          status: 401,
+          context: "Failed to fetch config",
+        });
+        expect(uiCapture.out).toContain("Failed");
+      }),
+    );
 
-    test("errors when the linked profile has no production instance", async () => {
-      const { exit } = await runPull({ instance: "prod" }, { profiles: { [CWD]: devProfile } });
+    it.effect("errors when the linked profile has no production instance", () =>
+      Effect.gen(function* () {
+        yield* output;
+        const { exit } = yield* runPull({ instance: "prod" }, { profiles: { [CWD]: devProfile } });
 
-      expect(reportedFailureOf(exit)).toMatchObject({
-        message: expect.stringContaining("No production instance configured"),
-        code: "instance_not_found",
-      });
-    });
+        expect(reportedFailureOf(exit)).toMatchObject({
+          message: expect.stringContaining("No production instance configured"),
+          code: "instance_not_found",
+        });
+      }),
+    );
 
-    test("errors when not authenticated", async () => {
-      const { exit } = await runPull({}, { profiles: { [CWD]: devProfile }, apiKey: false });
+    it.effect("errors when not authenticated", () =>
+      Effect.gen(function* () {
+        yield* output;
+        const { exit } = yield* runPull({}, { profiles: { [CWD]: devProfile }, apiKey: false });
 
-      expect(reportedFailureOf(exit)).toMatchObject({
-        message: expect.stringContaining("Not authenticated"),
-      });
-    });
+        expect(reportedFailureOf(exit)).toMatchObject({
+          message: expect.stringContaining("Not authenticated"),
+        });
+      }),
+    );
 
-    test("agent mode prints the JSON with no frame or spinner", async () => {
-      await runPull({}, { profiles: { [CWD]: devProfile }, mode: "agent" });
+    it.effect("agent mode prints the JSON with no frame or spinner", () =>
+      Effect.gen(function* () {
+        const { captured, uiCapture } = yield* output;
+        yield* runPull({}, { profiles: { [CWD]: devProfile }, mode: "agent" });
+
+        expect(captured.out).toBe(JSON.stringify(CONFIG, null, 2));
+        expect(uiCapture.out).toBe("");
+      }),
+    );
+  });
+
+  it.effect("--app works without a linked profile", () =>
+    Effect.gen(function* () {
+      const { captured } = yield* output;
+      const { requests } = yield* runPull({ app: "app_1" });
 
       expect(captured.out).toBe(JSON.stringify(CONFIG, null, 2));
-      expect(uiCapture.out).toBe("");
-    });
-  });
+      expect(requests.map((r) => new URL(r.url).pathname)).toEqual([
+        "/v1/platform/applications/app_1",
+        "/v1/platform/applications/app_1/instances/ins_dev/config",
+      ]);
+    }),
+  );
 
-  test("--app works without a linked profile", async () => {
-    const { requests } = await runPull({ app: "app_1" });
+  it.effect("errors when no profile is linked and no secret key is on disk", () =>
+    Effect.gen(function* () {
+      yield* output;
+      const { exit } = yield* runPull();
 
-    expect(captured.out).toBe(JSON.stringify(CONFIG, null, 2));
-    expect(requests.map((r) => new URL(r.url).pathname)).toEqual([
-      "/v1/platform/applications/app_1",
-      "/v1/platform/applications/app_1/instances/ins_dev/config",
-    ]);
-  });
-
-  test("errors when no profile is linked and no secret key is on disk", async () => {
-    const { exit } = await runPull();
-
-    expect(reportedFailureOf(exit)).toMatchObject({
-      message: expect.stringContaining("No Clerk project linked"),
-      code: "not_linked",
-    });
-  });
+      expect(reportedFailureOf(exit)).toMatchObject({
+        message: expect.stringContaining("No Clerk project linked"),
+        code: "not_linked",
+      });
+    }),
+  );
 
   describe("keyless project", () => {
     const envFile = `CLERK_SECRET_KEY=${SECRET_KEY}\n`;
 
-    test("prints the BAPI envelope of the readable groups without an account", async () => {
-      const { requests } = await runPull({}, { envFile, apiKey: false });
+    it.effect("prints the BAPI envelope of the readable groups without an account", () =>
+      Effect.gen(function* () {
+        const { captured, uiCapture } = yield* output;
+        const { requests } = yield* runPull({}, { envFile, apiKey: false });
 
-      expect(captured.out).toBe(JSON.stringify(KEYLESS_ENVELOPE, null, 2));
-      expect(requestLines(requests)).toEqual(
-        Object.keys(BAPI_GROUPS).map((path) => `GET ${BAPI_URL}${path}`),
-      );
-      expect(requests[0]!.headers.authorization).toBe(`Bearer ${SECRET_KEY}`);
-      expect(uiCapture.out).toContain(
-        "Pulling config from this accountless application (secret key from .env)",
-      );
-      expect(captured.err).not.toContain("no read route");
-      expect(captured.err).not.toContain("isn't linked to an application");
-    });
+        expect(captured.out).toBe(JSON.stringify(KEYLESS_ENVELOPE, null, 2));
+        expect(requestLines(requests)).toEqual(
+          Object.keys(BAPI_GROUPS).map((path) => `GET ${BAPI_URL}${path}`),
+        );
+        expect(requests[0]!.headers.authorization).toBe(`Bearer ${SECRET_KEY}`);
+        expect(uiCapture.out).toContain(
+          "Pulling config from this accountless application (secret key from .env)",
+        );
+        expect(captured.err).not.toContain("no read route");
+        expect(captured.err).not.toContain("isn't linked to an application");
+      }),
+    );
 
-    test("--keys reads only the named groups", async () => {
-      const { requests } = await runPull({ keys: ["protect", "instance"] }, { envFile });
+    it.effect("--keys reads only the named groups", () =>
+      Effect.gen(function* () {
+        const { captured } = yield* output;
+        const { requests } = yield* runPull({ keys: ["protect", "instance"] }, { envFile });
 
-      expect(captured.out).toBe(
-        JSON.stringify(
-          { protect: KEYLESS_ENVELOPE.protect, instance: KEYLESS_ENVELOPE.instance },
-          null,
-          2,
-        ),
-      );
-      expect(requests.map((r) => new URL(r.url).pathname)).toEqual([
-        "/v1/instance/protect",
-        "/v1/instance",
-      ]);
-    });
+        expect(captured.out).toBe(
+          JSON.stringify(
+            { protect: KEYLESS_ENVELOPE.protect, instance: KEYLESS_ENVELOPE.instance },
+            null,
+            2,
+          ),
+        );
+        expect(requests.map((r) => new URL(r.url).pathname)).toEqual([
+          "/v1/instance/protect",
+          "/v1/instance",
+        ]);
+      }),
+    );
 
-    test("warns that a write-only group cannot be read and omits it", async () => {
-      const { requests } = await runPull({ keys: ["restrictions"] }, { envFile });
+    it.effect("warns that a write-only group cannot be read and omits it", () =>
+      Effect.gen(function* () {
+        const { captured } = yield* output;
+        const { requests } = yield* runPull({ keys: ["restrictions"] }, { envFile });
 
-      expect(captured.out).toBe("{}");
-      expect(captured.err).toContain(
-        "Clerk's Backend API has no read route for restrictions — omitted from the output.",
-      );
-      expect(requests).toEqual([]);
-    });
+        expect(captured.out).toBe("{}");
+        expect(captured.err).toContain(
+          "Clerk's Backend API has no read route for restrictions — omitted from the output.",
+        );
+        expect(requests).toEqual([]);
+      }),
+    );
 
-    test("rejects keys that are not keyless groups", async () => {
-      const { exit, requests } = await runPull({ keys: ["session"] }, { envFile });
+    it.effect("rejects keys that are not keyless groups", () =>
+      Effect.gen(function* () {
+        yield* output;
+        const { exit, requests } = yield* runPull({ keys: ["session"] }, { envFile });
 
-      expect(reportedFailureOf(exit)).toMatchObject({
-        message: expect.stringContaining("Unsupported config key"),
-        code: "usage_error",
-        exitCode: 2,
-      });
-      // The refusal reads the instance once, to word itself; nothing else is sent.
-      expect(requests.map((r) => new URL(r.url).pathname)).toEqual(["/v1/instance"]);
-    });
+        expect(reportedFailureOf(exit)).toMatchObject({
+          message: expect.stringContaining("Unsupported config key"),
+          code: "usage_error",
+          exitCode: 2,
+        });
+        // The refusal reads the instance once, to word itself; nothing else is sent.
+        expect(requests.map((r) => new URL(r.url).pathname)).toEqual(["/v1/instance"]);
+      }),
+    );
 
     /** BAPI with the instance group saying the application belongs to an account. */
     const claimed = (request: RecordedRequest) =>
@@ -330,58 +371,79 @@ describe("config pull (Effect)", () => {
         ? jsonResponse({ object: "instance", id: "ins_1", workspace_id: "org_123" })
         : respondDefault(request);
 
-    test("a claimed application says what the secret key left out", async () => {
-      await runPull({}, { envFile, respond: claimed });
+    it.effect("a claimed application says what the secret key left out", () =>
+      Effect.gen(function* () {
+        const { captured } = yield* output;
+        yield* runPull({}, { envFile, respond: claimed });
 
-      expect(captured.err).toContain(
-        "This application belongs to a Clerk account, but the secret key from .env only reads instance",
-      );
-      expect(captured.err).toContain("A login alone isn't enough");
-    });
+        expect(captured.err).toContain(
+          "This application belongs to a Clerk account, but the secret key from .env only reads instance",
+        );
+        expect(captured.err).toContain("A login alone isn't enough");
+      }),
+    );
 
-    test("an unclaimed application says nothing extra", async () => {
-      await runPull({}, { envFile });
+    it.effect("an unclaimed application says nothing extra", () =>
+      Effect.gen(function* () {
+        const { captured } = yield* output;
+        yield* runPull({}, { envFile });
 
-      expect(captured.err).not.toContain("belongs to a Clerk account");
-    });
+        expect(captured.err).not.toContain("belongs to a Clerk account");
+      }),
+    );
 
     // `--keys` names the groups, so "only reads" them is no news.
-    test("--keys of a claimed application says nothing extra", async () => {
-      await runPull({ keys: ["protect"] }, { envFile, respond: claimed });
+    it.effect("--keys of a claimed application says nothing extra", () =>
+      Effect.gen(function* () {
+        const { captured } = yield* output;
+        yield* runPull({ keys: ["protect"] }, { envFile, respond: claimed });
 
-      expect(captured.err).not.toContain("belongs to a Clerk account");
-    });
+        expect(captured.err).not.toContain("belongs to a Clerk account");
+      }),
+    );
 
-    test("an unknown key on a claimed application is worded for the account", async () => {
-      const { exit } = await runPull({ keys: ["session"] }, { envFile, respond: claimed });
+    it.effect("an unknown key on a claimed application is worded for the account", () =>
+      Effect.gen(function* () {
+        yield* output;
+        const { exit } = yield* runPull({ keys: ["session"] }, { envFile, respond: claimed });
 
-      const { message } = reportedFailureOf(exit) as { message: string };
-      expect(message).toContain("Unsupported config key with only a secret key: session");
-      expect(message).not.toContain("unclaimed");
-    });
+        const { message } = reportedFailureOf(exit) as { message: string };
+        expect(message).toContain("Unsupported config key with only a secret key: session");
+        expect(message).not.toContain("unclaimed");
+      }),
+    );
 
-    test("a BAPI error names the group being fetched", async () => {
-      const { exit } = await runPull(
-        {},
-        { envFile, respond: () => new Response('{"errors":[]}', { status: 500 }) },
-      );
+    it.effect("a BAPI error names the group being fetched", () =>
+      Effect.gen(function* () {
+        yield* output;
+        const { exit } = yield* runPull(
+          {},
+          { envFile, respond: () => new Response('{"errors":[]}', { status: 500 }) },
+        );
 
-      expect(reportedFailureOf(exit)).toMatchObject({
-        status: 500,
-        context: "Failed to fetch instance",
-      });
-    });
+        expect(reportedFailureOf(exit)).toMatchObject({
+          status: 500,
+          context: "Failed to fetch instance",
+        });
+      }),
+    );
 
-    test("says the keyless view covers less when an account is available", async () => {
-      await runPull({}, { envFile });
+    it.effect("says the keyless view covers less when an account is available", () =>
+      Effect.gen(function* () {
+        const { captured } = yield* output;
+        yield* runPull({}, { envFile });
 
-      expect(captured.err).toContain("This directory isn't linked to an application");
-    });
+        expect(captured.err).toContain("This directory isn't linked to an application");
+      }),
+    );
 
-    test("--output writes the envelope to a file", async () => {
-      const { files } = await runPull({ output: "/out/config.json" }, { envFile });
+    it.effect("--output writes the envelope to a file", () =>
+      Effect.gen(function* () {
+        yield* output;
+        const { files } = yield* runPull({ output: "/out/config.json" }, { envFile });
 
-      expect(files["/out/config.json"]).toBe(JSON.stringify(KEYLESS_ENVELOPE, null, 2) + "\n");
-    });
+        expect(files["/out/config.json"]).toBe(JSON.stringify(KEYLESS_ENVELOPE, null, 2) + "\n");
+      }),
+    );
   });
 });

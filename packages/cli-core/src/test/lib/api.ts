@@ -16,7 +16,7 @@ import {
   type RecordedRequest,
 } from "./platform.ts";
 
-/** The config directory the tests point `_setConfigDir` at. */
+/** The config directory {@link apiPlatform} sets as `CLERK_CONFIG_DIR`. */
 export const API_CONFIG_DIR = "/fake-clerk";
 
 /** The directory the commands run in. */
@@ -108,7 +108,12 @@ export function apiPlatform(options: ApiPlatformOptions = {}) {
   return fakePlatform({
     spawn: notARepo,
     ...options,
-    env: { CLERK_BACKEND_API_URL: BAPI_URL, CLERK_PLATFORM_API_URL: PLAPI_URL, ...env },
+    env: {
+      CLERK_BACKEND_API_URL: BAPI_URL,
+      CLERK_PLATFORM_API_URL: PLAPI_URL,
+      CLERK_CONFIG_DIR: API_CONFIG_DIR,
+      ...env,
+    },
     files: { [`${API_CONFIG_DIR}/config.json`]: JSON.stringify({ profiles }), ...files },
     respond: (request) => {
       const url = new URL(request.url);

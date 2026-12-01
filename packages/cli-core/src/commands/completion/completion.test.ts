@@ -1,9 +1,7 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { Cause, Exit, Option } from "effect";
-import { useCaptureLog } from "../../test/lib/stubs.ts";
-import { runCommandEffect } from "../../test/lib/command.ts";
+import { describe, expect, it, test } from "@effect/vitest";
+import { Cause, Effect, Exit, Option } from "effect";
+import { captureLog, runCommand } from "../../test/lib/effect.ts";
 import { fakePlatform } from "../../test/lib/platform.ts";
-import { _resetMode } from "../../startup/mode.ts";
 import { UsageError } from "../../lib/errors.ts";
 import { generate as generateBash } from "./shells/bash.ts";
 import { generate as generateZsh } from "./shells/zsh.ts";
@@ -29,46 +27,51 @@ const failure = (exit: Exit.Exit<unknown, unknown>) =>
 
 function runCompletion(shell: string | undefined, mode: "human" | "agent" = "human") {
   const platform = fakePlatform();
-  return runCommandEffect(completionProgram(shell), platform.layer, mode);
+  return runCommand(completionProgram(shell), platform.layer, mode);
 }
 
 describe("completion (Effect)", () => {
-  const captured = useCaptureLog();
-
-  afterEach(() => {
-    _resetMode();
-  });
-
   describe.each(SHELLS)("$name", ({ name, generate, hint }) => {
-    test("prints the generated script to stdout unchanged", async () => {
-      expect(Exit.isSuccess(await runCompletion(name))).toBe(true);
+    it.effect("prints the generated script to stdout unchanged", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        expect(Exit.isSuccess(yield* runCompletion(name))).toBe(true);
 
-      // The capture drops the final newline the stdout write ends with.
-      expect(captured.stdout).toStrictEqual([generate(BINARY).replace(/\n$/, "")]);
-    });
+        // The capture drops the final newline the stdout write ends with.
+        expect(captured.stdout).toStrictEqual([generate(BINARY).replace(/\n$/, "")]);
+      }),
+    );
 
-    test("follows the script with install hints on stderr for a human", async () => {
-      await runCompletion(name);
+    it.effect("follows the script with install hints on stderr for a human", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        yield* runCompletion(name);
 
-      expect(captured.err).toContain(hint);
-      expect(captured.out).not.toContain(hint);
-    });
+        expect(captured.err).toContain(hint);
+        expect(captured.out).not.toContain(hint);
+      }),
+    );
 
-    test("prints only the script in agent mode", async () => {
-      expect(Exit.isSuccess(await runCompletion(name, "agent"))).toBe(true);
+    it.effect("prints only the script in agent mode", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        expect(Exit.isSuccess(yield* runCompletion(name, "agent"))).toBe(true);
 
-      expect(captured.stdout).toStrictEqual([generate(BINARY).replace(/\n$/, "")]);
-      expect(captured.err).toBe("");
-    });
+        expect(captured.stdout).toStrictEqual([generate(BINARY).replace(/\n$/, "")]);
+        expect(captured.err).toBe("");
+      }),
+    );
   });
 
-  test("fails with a usage error naming the shells when none is given", async () => {
-    const exit = await runCompletion(undefined);
+  it.effect("fails with a usage error naming the shells when none is given", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const exit = yield* runCompletion(undefined);
 
-    expect(failure(exit)).toStrictEqual(
-      Option.some(
-        new UsageError({
-          message: `Missing required shell argument. Supported shells: bash, zsh, fish, powershell
+      expect(failure(exit)).toStrictEqual(
+        Option.some(
+          new UsageError({
+            message: `Missing required shell argument. Supported shells: bash, zsh, fish, powershell
 
 Usage:
   $ clerk completion <shell>
@@ -79,24 +82,28 @@ Examples:
   $ eval "$(clerk completion bash)"    Enable completions in current session
 
 Run 'clerk completion --help' for full setup instructions.`,
-        }),
-      ),
-    );
-    expect(captured.out).toBe("");
-  });
+          }),
+        ),
+      );
+      expect(captured.out).toBe("");
+    }),
+  );
 
-  test("fails with a usage error for an unsupported shell", async () => {
-    const exit = await runCompletion("nushell");
+  it.effect("fails with a usage error for an unsupported shell", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const exit = yield* runCompletion("nushell");
 
-    expect(failure(exit)).toStrictEqual(
-      Option.some(
-        new UsageError({
-          message: "Unsupported shell: nushell. Supported: bash, zsh, fish, powershell",
-        }),
-      ),
-    );
-    expect(captured.out).toBe("");
-  });
+      expect(failure(exit)).toStrictEqual(
+        Option.some(
+          new UsageError({
+            message: "Unsupported shell: nushell. Supported: bash, zsh, fish, powershell",
+          }),
+        ),
+      );
+      expect(captured.out).toBe("");
+    }),
+  );
 });
 
 describe("shell script generators", () => {
@@ -123,7 +130,7 @@ describe("shell script generators", () => {
   });
 
   test("zsh has compdef header", () => {
-    expect(generateZsh(BINARY)).toStartWith(`#compdef ${BINARY}`);
+    expect(generateZsh(BINARY)).toMatch(new RegExp(`^#compdef ${BINARY}`));
   });
 
   test("zsh registers via compdef", () => {

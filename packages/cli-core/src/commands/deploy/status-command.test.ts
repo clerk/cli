@@ -1,10 +1,8 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { describe, expect, it, test, vi } from "@effect/vitest";
 import { Effect, Exit, Fiber } from "effect";
 import { TestClock } from "effect/testing";
-import { captureTelemetryPayload, captureUi, useCaptureLog } from "../../test/lib/stubs.ts";
+import { captureLog, captureUi, forceMode, testMainLayer } from "../../test/lib/effect.ts";
+import { captureTelemetryPayload } from "../../test/lib/stubs.ts";
 import {
   failureOf,
   fakePlatform,
@@ -12,13 +10,11 @@ import {
   notARepo,
   type RecordedRequest,
 } from "../../test/lib/platform.ts";
-import { _resetMode, setMode } from "../../startup/mode.ts";
-import { _setConfigDir, type Profile } from "../../startup/config.ts";
+import type { Profile } from "../../startup/config.ts";
 import { ERROR_CODE, EXIT_CODE } from "../../startup/errors.ts";
 import { toFailure } from "../../lib/errors.ts";
 import { CommandFailure } from "../../startup/failure.ts";
 import { reportError } from "../../cli-program.ts";
-import { makeMainLayer } from "../../lib/runtime.ts";
 import { _setCliPrefix } from "../../lib/cli-invocation.ts";
 import { deployStatusExitCode, deployStatusProgram, humanNextAction } from "./status-command.ts";
 import type { DeployStatusReport } from "./status-report.ts";
@@ -234,7 +230,7 @@ const settle = Effect.promise(() => new Promise((resolve) => setTimeout(resolve,
  * second at a time until it finishes, or interrupting it once the scenario's
  * `interruptOn` request is in flight.
  */
-async function runStatus(scenario: Scenario = {}) {
+const runStatus = Effect.fn("runStatus")(function* (scenario: Scenario = {}) {
   const { mode = "agent", wait, linked = true, env = {}, files = {} } = scenario;
   const server = plapiServer(scenario);
   const platform = fakePlatform({
@@ -252,45 +248,51 @@ async function runStatus(scenario: Scenario = {}) {
     spawn: notARepo,
   });
 
-  setMode(mode);
-  const exit = await Effect.runPromiseExit(
-    Effect.gen(function* () {
-      const fiber = yield* Effect.forkChild(deployStatusProgram({ wait, cwd: CWD }));
-      while (fiber.pollUnsafe() === undefined) {
-        if (server.hung) {
-          yield* Fiber.interrupt(fiber);
-          break;
-        }
-        yield* settle;
-        yield* TestClock.adjust(1000);
+  const exit = yield* Effect.gen(function* () {
+    const fiber = yield* Effect.forkChild(deployStatusProgram({ wait, cwd: CWD }));
+    while (fiber.pollUnsafe() === undefined) {
+      if (server.hung) {
+        yield* Fiber.interrupt(fiber);
+        break;
       }
-      return yield* Fiber.join(fiber);
-    }).pipe(Effect.provide(makeMainLayer(platform.layer))),
-  );
+      yield* settle;
+      yield* TestClock.adjust(1000);
+    }
+    return yield* Fiber.join(fiber);
+  }).pipe(Effect.exit, Effect.provide(testMainLayer(platform.layer, mode)));
 
   return { exit, requests: platform.requests };
+});
+
+/**
+ * End a run as its Commander action would: a report sets the exit code, and a
+ * failure is thrown as the error the global handler receives.
+ */
+function endAsAction({ exit }: { exit: Exit.Exit<DeployStatusReport, unknown> }) {
+  if (Exit.isSuccess(exit)) {
+    process.exitCode = deployStatusExitCode(exit.value);
+    return;
+  }
+  const error = failureOf(exit);
+  if (error) throw new CommandFailure(toFailure(error));
+  throw new Error("interrupted");
 }
 
 /**
- * Run the command as its Commander action would: a report sets the exit code,
- * and a failure is thrown as the error the global handler receives.
+ * The telemetry event a run as the Commander action sends. The capture is
+ * promise-based startup code, so the run goes back into this test's services
+ * (and its test clock) from inside it.
  */
-async function runAsAction(scenario: Scenario = {}) {
-  const result = await runStatus(scenario);
-  if (Exit.isSuccess(result.exit)) {
-    process.exitCode = deployStatusExitCode(result.exit.value);
-  } else {
-    const error = failureOf(result.exit);
-    if (error) throw new CommandFailure(toFailure(error));
-    throw new Error("interrupted");
-  }
-  return result;
-}
-
-const statusTelemetry = (scenario: Scenario = {}) =>
-  captureTelemetryPayload("deploy status", async () => void (await runAsAction(scenario)), {
-    captureError: true,
-  });
+const statusTelemetry = Effect.fn("statusTelemetry")(function* (scenario: Scenario = {}) {
+  const run = Effect.runPromiseWith(yield* Effect.context<never>());
+  return yield* Effect.promise(() =>
+    captureTelemetryPayload(
+      "deploy status",
+      async () => endAsAction(await run(runStatus(scenario))),
+      { captureError: true },
+    ),
+  );
+});
 
 const reportOf = (exit: Exit.Exit<DeployStatusReport, unknown>) => {
   if (!Exit.isSuccess(exit)) throw new Error("expected a report");
@@ -304,115 +306,120 @@ function stripAnsi(value: string): string {
   return value.replace(new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g"), "");
 }
 
+/** The `log.*` output of a test, with `ui.*` output kept off the terminal. */
+const capturedOutput = Effect.gen(function* () {
+  yield* captureUi;
+  return yield* captureLog;
+});
+
 describe("deploy status (Effect)", () => {
-  const captured = useCaptureLog();
-  let uiCapture: ReturnType<typeof captureUi>;
-  let tempDir = "";
-  let exitCodeBefore: typeof process.exitCode;
-
-  beforeEach(async () => {
-    exitCodeBefore = process.exitCode;
-    // Bun ignores `process.exitCode = undefined`; only a number resets it.
-    process.exitCode = EXIT_CODE.SUCCESS;
-    // The telemetry capture marks its notice shown in the real config dir.
-    tempDir = await mkdtemp(join(tmpdir(), "clerk-status-test-"));
-    _setConfigDir(tempDir);
-    uiCapture = captureUi();
-    uiCapture.install();
-  });
-
-  afterEach(async () => {
-    uiCapture.teardown();
-    _setConfigDir(undefined);
-    await rm(tempDir, { recursive: true, force: true });
-    process.exitCode = exitCodeBefore ?? EXIT_CODE.SUCCESS;
-    _resetMode();
-  });
-
   describe("agent mode", () => {
-    test("no production instance reports not_started without a DNS check", async () => {
-      const { exit, requests } = await runStatus({ production: false });
+    it.effect("no production instance reports not_started without a DNS check", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
 
-      const report = reportOf(exit);
-      expect(report).toMatchObject({ state: "not_started", complete: false });
-      expect(deployStatusExitCode(report)).toBe(EXIT_CODE.GENERAL);
-      expect(JSON.parse(captured.out).state).toBe("not_started");
-      expect(requestLines(requests)).not.toContain(`POST ${APP_PATH}/domains/dmn_1/dns_check`);
-    });
+        const { exit, requests } = yield* runStatus({ production: false });
 
-    test("a complete deploy triggers one DNS check and reports complete", async () => {
-      const { exit, requests } = await runStatus();
+        const report = reportOf(exit);
+        expect(report).toMatchObject({ state: "not_started", complete: false });
+        expect(deployStatusExitCode(report)).toBe(EXIT_CODE.GENERAL);
+        expect(JSON.parse(captured.out).state).toBe("not_started");
+        expect(requestLines(requests)).not.toContain(`POST ${APP_PATH}/domains/dmn_1/dns_check`);
+      }),
+    );
 
-      const report = reportOf(exit);
-      expect(deployStatusExitCode(report)).toBe(EXIT_CODE.SUCCESS);
-      expect(JSON.parse(captured.out)).toMatchObject({
-        complete: true,
-        state: "complete",
-        domain: "example.com",
-        domainStatus: { dns: "complete", ssl: "complete", mail: "complete" },
-      });
-      expect(requestLines(requests).filter((line) => line.endsWith("/dns_check"))).toEqual([
-        `POST ${APP_PATH}/domains/dmn_1/dns_check`,
-      ]);
-    });
+    it.effect("a complete deploy triggers one DNS check and reports complete", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
 
-    test("pending DNS reports the records to add, after one check and one read", async () => {
-      const { exit, requests } = await runStatus({ statuses: [pendingDnsStatus()] });
+        const { exit, requests } = yield* runStatus();
 
-      expect(deployStatusExitCode(reportOf(exit))).toBe(EXIT_CODE.GENERAL);
-      const lines = requestLines(requests);
-      const trigger = lines.indexOf(`POST ${APP_PATH}/domains/dmn_1/dns_check`);
-      const read = lines.indexOf(`GET ${APP_PATH}/domains/dmn_1/status`);
-      expect(trigger).toBeGreaterThanOrEqual(0);
-      expect(trigger).toBeLessThan(read);
-      expect(lines.filter((line) => line.endsWith("/status"))).toHaveLength(1);
-      const payload = JSON.parse(captured.out);
-      expect(payload).toMatchObject({
-        state: "domain_pending",
-        complete: false,
-        domainStatus: { dns: "pending", ssl: "complete", mail: "complete" },
-      });
-      expect(payload.pendingDnsRecords).toEqual([{ type: "CNAME", ...FRONTEND_API_RECORD }]);
-    });
+        const report = reportOf(exit);
+        expect(deployStatusExitCode(report)).toBe(EXIT_CODE.SUCCESS);
+        expect(JSON.parse(captured.out)).toMatchObject({
+          complete: true,
+          state: "complete",
+          domain: "example.com",
+          domainStatus: { dns: "complete", ssl: "complete", mail: "complete" },
+        });
+        expect(requestLines(requests).filter((line) => line.endsWith("/dns_check"))).toEqual([
+          `POST ${APP_PATH}/domains/dmn_1/dns_check`,
+        ]);
+      }),
+    );
 
-    test("an optional record passes through as required: false", async () => {
-      await runStatus({
-        domains: [
-          domain([
-            FRONTEND_API_RECORD,
-            { host: "accounts.example.com", value: "accounts.clerk.services", required: false },
+    it.effect("pending DNS reports the records to add, after one check and one read", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
+
+        const { exit, requests } = yield* runStatus({ statuses: [pendingDnsStatus()] });
+
+        expect(deployStatusExitCode(reportOf(exit))).toBe(EXIT_CODE.GENERAL);
+        const lines = requestLines(requests);
+        const trigger = lines.indexOf(`POST ${APP_PATH}/domains/dmn_1/dns_check`);
+        const read = lines.indexOf(`GET ${APP_PATH}/domains/dmn_1/status`);
+        expect(trigger).toBeGreaterThanOrEqual(0);
+        expect(trigger).toBeLessThan(read);
+        expect(lines.filter((line) => line.endsWith("/status"))).toHaveLength(1);
+        const payload = JSON.parse(captured.out);
+        expect(payload).toMatchObject({
+          state: "domain_pending",
+          complete: false,
+          domainStatus: { dns: "pending", ssl: "complete", mail: "complete" },
+        });
+        expect(payload.pendingDnsRecords).toEqual([{ type: "CNAME", ...FRONTEND_API_RECORD }]);
+      }),
+    );
+
+    it.effect("an optional record passes through as required: false", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
+
+        yield* runStatus({
+          domains: [
+            domain([
+              FRONTEND_API_RECORD,
+              { host: "accounts.example.com", value: "accounts.clerk.services", required: false },
+            ]),
+          ],
+          statuses: [pendingDnsStatus()],
+        });
+
+        const payload = JSON.parse(captured.out);
+        expect(
+          payload.pendingDnsRecords.map((r: { host: string; required: boolean }) => [
+            r.host,
+            r.required,
           ]),
-        ],
-        statuses: [pendingDnsStatus()],
-      });
+        ).toEqual([
+          ["clerk.example.com", true],
+          ["accounts.example.com", false],
+        ]);
+      }),
+    );
+    it.effect("a failed status read fails the run and prints nothing", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
 
-      const payload = JSON.parse(captured.out);
-      expect(
-        payload.pendingDnsRecords.map((r: { host: string; required: boolean }) => [
-          r.host,
-          r.required,
-        ]),
-      ).toEqual([
-        ["clerk.example.com", true],
-        ["accounts.example.com", false],
-      ]);
-    });
+        const { exit, requests } = yield* runStatus({ statuses: [serverError()] });
 
-    test("a failed status read fails the run and prints nothing", async () => {
-      const { exit, requests } = await runStatus({ statuses: [serverError()] });
+        expect(toFailure(failureOf(exit))).toMatchObject({ kind: "api" });
+        expect(captured.out).toBe("");
+        expect(requestLines(requests)).toContain(`POST ${APP_PATH}/domains/dmn_1/dns_check`);
+      }),
+    );
 
-      expect(toFailure(failureOf(exit))).toMatchObject({ kind: "api" });
-      expect(captured.out).toBe("");
-      expect(requestLines(requests)).toContain(`POST ${APP_PATH}/domains/dmn_1/dns_check`);
-    });
+    it.effect("a DNS check already in flight is not an error", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
 
-    test("a DNS check already in flight is not an error", async () => {
-      const { exit } = await runStatus({
-        trigger: () => jsonResponse({ errors: [{ code: "conflict" }] }, 409),
-      });
+        const { exit } = yield* runStatus({
+          trigger: () => jsonResponse({ errors: [{ code: "conflict" }] }, 409),
+        });
 
-      expect(reportOf(exit).state).toBe("complete");
-    });
+        expect(reportOf(exit).state).toBe("complete");
+      }),
+    );
 
     // A 404 from the domain's own endpoints means its status isn't readable yet.
     // The application was read moments earlier, so "re-link" would be wrong.
@@ -423,48 +430,64 @@ describe("deploy status (Effect)", () => {
       "Run `clerk deploy status` again shortly. " +
       "If the production instance was deleted, `clerk deploy status` reports `not_started` once Clerk stops listing it; then run `clerk deploy --domain`.";
 
-    test("a 404 on the domain status says the instance exists, not to re-link", async () => {
-      const { exit } = await runStatus({ statuses: [domainNotFound()] });
+    it.effect("a 404 on the domain status says the instance exists, not to re-link", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
 
-      expect(toFailure(failureOf(exit))).toMatchObject({
-        kind: "cli",
-        code: ERROR_CODE.DEPLOY_INSTANCE_UNRESOLVED,
-        message: domainStatusUnreadable,
-      });
-      expect(captured.out).toBe("");
-    });
+        const { exit } = yield* runStatus({ statuses: [domainNotFound()] });
 
-    test("a 404 on the DNS check says the instance exists, not to re-link", async () => {
-      const { exit, requests } = await runStatus({ trigger: domainNotFound });
+        expect(toFailure(failureOf(exit))).toMatchObject({
+          kind: "cli",
+          code: ERROR_CODE.DEPLOY_INSTANCE_UNRESOLVED,
+          message: domainStatusUnreadable,
+        });
+        expect(captured.out).toBe("");
+      }),
+    );
 
-      expect(toFailure(failureOf(exit))).toMatchObject({
-        code: ERROR_CODE.DEPLOY_INSTANCE_UNRESOLVED,
-        message: domainStatusUnreadable,
-      });
-      expect(requestLines(requests).filter((line) => line.endsWith("/status"))).toEqual([]);
-    });
+    it.effect("a 404 on the DNS check says the instance exists, not to re-link", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
 
-    test("a 404 while waiting on DNS says the instance exists, not to re-link", async () => {
-      const { exit } = await runStatus({
-        wait: true,
-        statuses: [pendingDnsStatus(), domainNotFound()],
-      });
+        const { exit, requests } = yield* runStatus({ trigger: domainNotFound });
 
-      expect(toFailure(failureOf(exit))).toMatchObject({
-        code: ERROR_CODE.DEPLOY_INSTANCE_UNRESOLVED,
-        message: domainStatusUnreadable,
-      });
-    });
+        expect(toFailure(failureOf(exit))).toMatchObject({
+          code: ERROR_CODE.DEPLOY_INSTANCE_UNRESOLVED,
+          message: domainStatusUnreadable,
+        });
+        expect(requestLines(requests).filter((line) => line.endsWith("/status"))).toEqual([]);
+      }),
+    );
 
-    test("an unlinked directory fails with not_linked", async () => {
-      const { exit } = await runStatus({ linked: false });
+    it.effect("a 404 while waiting on DNS says the instance exists, not to re-link", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
 
-      expect(toFailure(failureOf(exit))).toMatchObject({
-        code: ERROR_CODE.NOT_LINKED,
-        message:
-          "No Clerk project linked to this directory. Run `clerk link`, then rerun `clerk deploy status`.",
-      });
-    });
+        const { exit } = yield* runStatus({
+          wait: true,
+          statuses: [pendingDnsStatus(), domainNotFound()],
+        });
+
+        expect(toFailure(failureOf(exit))).toMatchObject({
+          code: ERROR_CODE.DEPLOY_INSTANCE_UNRESOLVED,
+          message: domainStatusUnreadable,
+        });
+      }),
+    );
+
+    it.effect("an unlinked directory fails with not_linked", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
+
+        const { exit } = yield* runStatus({ linked: false });
+
+        expect(toFailure(failureOf(exit))).toMatchObject({
+          code: ERROR_CODE.NOT_LINKED,
+          message:
+            "No Clerk project linked to this directory. Run `clerk link`, then rerun `clerk deploy status`.",
+        });
+      }),
+    );
 
     describe("not_linked message names the app the folder runs on", () => {
       const INIT_APP =
@@ -499,15 +522,18 @@ describe("deploy status (Effect)", () => {
         return {};
       };
 
-      test.each([
+      it.effect.each([
         ["init_app", INIT_APP],
         ["sdk_app", SDK_APP],
         ["plain", PLAIN],
-      ] as const)(
-        "%s folder: the agent JSON error carries the message",
-        async (state, expected) => {
-          const { exit } = await runStatus({ linked: false, files: unlinkedFolder(state) });
+      ] as const)("%s folder: the agent JSON error carries the message", ([state, expected]) =>
+        Effect.gen(function* () {
+          const captured = yield* capturedOutput;
+
+          const { exit } = yield* runStatus({ linked: false, files: unlinkedFolder(state) });
           captured.clear();
+          // The handler renders for the mode the command ran in.
+          yield* forceMode("agent");
 
           const exitCode = reportError(new CommandFailure(toFailure(failureOf(exit))), false);
 
@@ -515,56 +541,72 @@ describe("deploy status (Effect)", () => {
           expect(JSON.parse(captured.err.trim())).toEqual({
             error: { code: "not_linked", message: expected },
           });
-        },
+        }),
       );
 
-      test("init_app folder in human mode prints the same message", async () => {
-        const { exit } = await runStatus({
-          mode: "human",
-          linked: false,
-          files: unlinkedFolder("init_app"),
+      it.effect("init_app folder in human mode prints the same message", () =>
+        Effect.gen(function* () {
+          yield* capturedOutput;
+
+          const { exit } = yield* runStatus({
+            mode: "human",
+            linked: false,
+            files: unlinkedFolder("init_app"),
+          });
+
+          expect(toFailure(failureOf(exit))).toMatchObject({
+            code: ERROR_CODE.NOT_LINKED,
+            message: INIT_APP,
+          });
+        }),
+      );
+    });
+
+    it.effect("--wait polls with backoff until the domain verifies", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
+
+        const { exit, requests } = yield* runStatus({
+          wait: true,
+          statuses: [pendingDnsStatus(), pendingSslStatus(), completeStatus()],
         });
 
-        expect(toFailure(failureOf(exit))).toMatchObject({
-          code: ERROR_CODE.NOT_LINKED,
-          message: INIT_APP,
+        expect(reportOf(exit)).toMatchObject({ state: "complete", complete: true });
+        // The state read, then two polls.
+        expect(requestLines(requests).filter((line) => line.endsWith("/status"))).toHaveLength(3);
+      }),
+    );
+
+    it.effect("--wait gives up after five retries and reports what the last poll saw", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
+
+        const { exit, requests } = yield* runStatus({
+          wait: true,
+          statuses: [pendingDnsStatus(), pendingDnsStatus(), pendingSslStatus()],
         });
-      });
-    });
 
-    test("--wait polls with backoff until the domain verifies", async () => {
-      const { exit, requests } = await runStatus({
-        wait: true,
-        statuses: [pendingDnsStatus(), pendingSslStatus(), completeStatus()],
-      });
+        expect(reportOf(exit)).toMatchObject({
+          state: "domain_pending",
+          domainStatus: { dns: "complete", ssl: "pending", mail: "complete" },
+        });
+        // The state read, the first wait read, then five retries.
+        expect(requestLines(requests).filter((line) => line.endsWith("/status"))).toHaveLength(7);
+      }),
+    );
 
-      expect(reportOf(exit)).toMatchObject({ state: "complete", complete: true });
-      // The state read, then two polls.
-      expect(requestLines(requests).filter((line) => line.endsWith("/status"))).toHaveLength(3);
-    });
+    it.effect("--wait stops on a failed poll", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
 
-    test("--wait gives up after five retries and reports what the last poll saw", async () => {
-      const { exit, requests } = await runStatus({
-        wait: true,
-        statuses: [pendingDnsStatus(), pendingDnsStatus(), pendingSslStatus()],
-      });
+        const { exit } = yield* runStatus({
+          wait: true,
+          statuses: [pendingDnsStatus(), serverError()],
+        });
 
-      expect(reportOf(exit)).toMatchObject({
-        state: "domain_pending",
-        domainStatus: { dns: "complete", ssl: "pending", mail: "complete" },
-      });
-      // The state read, the first wait read, then five retries.
-      expect(requestLines(requests).filter((line) => line.endsWith("/status"))).toHaveLength(7);
-    });
-
-    test("--wait stops on a failed poll", async () => {
-      const { exit } = await runStatus({
-        wait: true,
-        statuses: [pendingDnsStatus(), serverError()],
-      });
-
-      expect(toFailure(failureOf(exit))).toMatchObject({ kind: "api" });
-    });
+        expect(toFailure(failureOf(exit))).toMatchObject({ kind: "api" });
+      }),
+    );
   });
 
   describe("native-only Apple", () => {
@@ -586,62 +628,86 @@ describe("deploy status (Effect)", () => {
       ...scenario,
     });
 
-    test("an exact production registration completes Apple", async () => {
-      const { exit, requests } = await runStatus(apple({ iosApplications: [registration] }));
+    it.effect("an exact production registration completes Apple", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
 
-      expect(reportOf(exit)).toMatchObject({ state: "complete", complete: true });
-      expect(requestLines(requests)).toEqual(
-        expect.arrayContaining([
-          `GET ${APP_PATH}/instances/ins_prod/native_applications/ios`,
-          `GET ${APP_PATH}/instances/ins_prod/native_settings`,
-        ]),
-      );
-    });
+        const { exit, requests } = yield* runStatus(apple({ iosApplications: [registration] }));
 
-    test("records verified native Apple registration as OAuth complete without web credentials", async () => {
-      const { payload, error } = await statusTelemetry(apple({ iosApplications: [registration] }));
+        expect(reportOf(exit)).toMatchObject({ state: "complete", complete: true });
+        expect(requestLines(requests)).toEqual(
+          expect.arrayContaining([
+            `GET ${APP_PATH}/instances/ins_prod/native_applications/ios`,
+            `GET ${APP_PATH}/instances/ins_prod/native_settings`,
+          ]),
+        );
+      }),
+    );
 
-      expect(error).toBeUndefined();
-      expect(payload.components).toEqual({ dns: true, ssl: true, mail: true, oauth: true });
-    });
+    it.effect(
+      "records verified native Apple registration as OAuth complete without web credentials",
+      () =>
+        Effect.gen(function* () {
+          yield* capturedOutput;
 
-    test("a missing registration points at the Native Applications page", async () => {
-      const { exit } = await runStatus(
-        apple({ iosApplications: [{ ...registration, bundle_id: "com.example.other" }] }),
-      );
+          const { payload, error } = yield* statusTelemetry(
+            apple({ iosApplications: [registration] }),
+          );
 
-      const report = reportOf(exit);
-      expect(report.state).toBe("oauth_pending");
-      expect(report.nativeAppleReadinessIssue).toEqual({
-        bundleId: "com.example.native",
-        reason: "registration-missing",
-        dashboardUrl:
-          "https://dashboard.clerk.com/apps/app_1/instances/ins_prod/native-applications",
-      });
-      expect(report.nextAction).not.toContain("missing production credentials: apple");
-    });
-
-    test("a malformed native response is unverifiable, not missing", async () => {
-      const { exit } = await runStatus(apple({ nativeSettings: { object: "native_settings" } }));
-
-      const report = reportOf(exit);
-      expect(report.nativeAppleReadinessIssue?.reason).toBe("verification-unavailable");
-      expect(report.nextAction).toContain("don't create another registration");
-    });
-
-    test("production cloned without a Bundle ID keeps development's native intent", async () => {
-      const { exit, requests } = await runStatus(
-        apple({
-          devConfig: { connection_oauth_apple: nativeConnection },
-          prodConfig: { connection_oauth_apple: { enabled: true, authenticatable: true } },
+          expect(error).toBeUndefined();
+          expect(payload.components).toEqual({ dns: true, ssl: true, mail: true, oauth: true });
         }),
-      );
+    );
 
-      const report = reportOf(exit);
-      expect(report.nativeAppleReadinessIssue).toMatchObject({ reason: "bundle-id-missing" });
-      expect(report.nextAction).toContain("has no Bundle ID");
-      expect(requestLines(requests).some((line) => line.includes("native_"))).toBe(false);
-    });
+    it.effect("a missing registration points at the Native Applications page", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
+
+        const { exit } = yield* runStatus(
+          apple({ iosApplications: [{ ...registration, bundle_id: "com.example.other" }] }),
+        );
+
+        const report = reportOf(exit);
+        expect(report.state).toBe("oauth_pending");
+        expect(report.nativeAppleReadinessIssue).toEqual({
+          bundleId: "com.example.native",
+          reason: "registration-missing",
+          dashboardUrl:
+            "https://dashboard.clerk.com/apps/app_1/instances/ins_prod/native-applications",
+        });
+        expect(report.nextAction).not.toContain("missing production credentials: apple");
+      }),
+    );
+
+    it.effect("a malformed native response is unverifiable, not missing", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
+
+        const { exit } = yield* runStatus(apple({ nativeSettings: { object: "native_settings" } }));
+
+        const report = reportOf(exit);
+        expect(report.nativeAppleReadinessIssue?.reason).toBe("verification-unavailable");
+        expect(report.nextAction).toContain("don't create another registration");
+      }),
+    );
+
+    it.effect("production cloned without a Bundle ID keeps development's native intent", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
+
+        const { exit, requests } = yield* runStatus(
+          apple({
+            devConfig: { connection_oauth_apple: nativeConnection },
+            prodConfig: { connection_oauth_apple: { enabled: true, authenticatable: true } },
+          }),
+        );
+
+        const report = reportOf(exit);
+        expect(report.nativeAppleReadinessIssue).toMatchObject({ reason: "bundle-id-missing" });
+        expect(report.nextAction).toContain("has no Bundle ID");
+        expect(requestLines(requests).some((line) => line.includes("native_"))).toBe(false);
+      }),
+    );
 
     /** Production cloned without the Bundle ID development's native-only Apple has. */
     const clonedWithoutBundleId = (scenario: Scenario = {}): Scenario =>
@@ -654,44 +720,58 @@ describe("deploy status (Effect)", () => {
     // `oauth.setup` asks for web credentials (Services ID, .p8 key), which
     // native-only Apple doesn't use; an entry there would bury the Bundle ID
     // fix the readiness issue carries.
-    test("leaves native-only Apple out of oauth.setup", async () => {
-      const report = reportOf((await runStatus(clonedWithoutBundleId())).exit);
+    it.effect("leaves native-only Apple out of oauth.setup", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
 
-      expect(report.state).toBe("oauth_pending");
-      // Still pending: the readiness issue is what's missing.
-      expect(report.oauth.pending).toEqual(["apple"]);
-      expect(report.oauth.setup).toEqual([]);
-      expect(report.nativeAppleReadinessIssue?.reason).toBe("bundle-id-missing");
-      expect(report.nextAction).toContain("has no Bundle ID");
-      expect(report.nextAction).not.toContain("oauth.setup");
-    });
+        const report = reportOf((yield* runStatus(clonedWithoutBundleId())).exit);
+
+        expect(report.state).toBe("oauth_pending");
+        // Still pending: the readiness issue is what's missing.
+        expect(report.oauth.pending).toEqual(["apple"]);
+        expect(report.oauth.setup).toEqual([]);
+        expect(report.nativeAppleReadinessIssue?.reason).toBe("bundle-id-missing");
+        expect(report.nextAction).toContain("has no Bundle ID");
+        expect(report.nextAction).not.toContain("oauth.setup");
+      }),
+    );
 
     // A Bundle ID with no web credentials reads as native-only, but the app may
     // also offer Apple sign-in on the web, which development serves with
     // Clerk's shared credentials. The wizard asks; the report says it.
-    test("says web Sign in with Apple still needs web credentials", async () => {
-      const report = reportOf((await runStatus(clonedWithoutBundleId())).exit);
+    it.effect("says web Sign in with Apple still needs web credentials", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
 
-      expect(report.nextAction).toContain(
-        "If the app also offers Sign in with Apple on the web, production needs Apple web " +
-          "credentials too; the user can add them with `clerk deploy` in a terminal.",
-      );
-    });
+        const report = reportOf((yield* runStatus(clonedWithoutBundleId())).exit);
 
-    test("leaves native-only Apple out of oauth.setup while the domain is pending", async () => {
-      const report = reportOf(
-        (await runStatus(clonedWithoutBundleId({ statuses: [allPendingStatus()] }))).exit,
-      );
+        expect(report.nextAction).toContain(
+          "If the app also offers Sign in with Apple on the web, production needs Apple web " +
+            "credentials too; the user can add them with `clerk deploy` in a terminal.",
+        );
+      }),
+    );
 
-      expect(report.state).toBe("domain_pending");
-      expect(report.oauth.setup).toEqual([]);
-      expect(report.nextAction).toContain("has no Bundle ID");
-    });
+    it.effect("leaves native-only Apple out of oauth.setup while the domain is pending", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
 
-    test("sends a pending Google to oauth.setup next to the native Apple guidance", async () => {
-      const report = reportOf(
-        (
-          await runStatus(
+        const report = reportOf(
+          (yield* runStatus(clonedWithoutBundleId({ statuses: [allPendingStatus()] }))).exit,
+        );
+
+        expect(report.state).toBe("domain_pending");
+        expect(report.oauth.setup).toEqual([]);
+        expect(report.nextAction).toContain("has no Bundle ID");
+      }),
+    );
+
+    it.effect("sends a pending Google to oauth.setup next to the native Apple guidance", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
+
+        const report = reportOf(
+          (yield* runStatus(
             clonedWithoutBundleId({
               schema: {
                 properties: {
@@ -705,236 +785,298 @@ describe("deploy status (Effect)", () => {
                 ...GOOGLE_ENABLED,
               },
             }),
-          )
-        ).exit,
-      );
+          )).exit,
+        );
 
-      expect(report.state).toBe("oauth_pending");
-      expect(report.oauth.pending).toEqual(["apple", "google"]);
-      expect(report.oauth.setup.map((entry) => entry.provider)).toEqual(["google"]);
-      expect(report.nextAction).toContain("has no Bundle ID");
-      expect(report.nextAction).toContain("also missing production credentials: google");
-      expect(report.nextAction).toContain("For each entry in `oauth.setup`");
-      // The wizard would ask for Apple web credentials first.
-      expect(report.nextAction).not.toContain("in a terminal to enter them interactively");
-    });
+        expect(report.state).toBe("oauth_pending");
+        expect(report.oauth.pending).toEqual(["apple", "google"]);
+        expect(report.oauth.setup.map((entry) => entry.provider)).toEqual(["google"]);
+        expect(report.nextAction).toContain("has no Bundle ID");
+        expect(report.nextAction).toContain("also missing production credentials: google");
+        expect(report.nextAction).toContain("For each entry in `oauth.setup`");
+        // The wizard would ask for Apple web credentials first.
+        expect(report.nextAction).not.toContain("in a terminal to enter them interactively");
+      }),
+    );
   });
 
   describe("Ctrl-C", () => {
-    test("while resolving the linked application reports interrupted", async () => {
-      const { exit } = await runStatus({ interruptOn: (_, path) => path === APP_PATH });
+    it.effect("while resolving the linked application reports interrupted", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
 
-      expect(Exit.hasInterrupts(exit)).toBe(true);
-      expect(JSON.parse(captured.out).state).toBe("interrupted");
-    });
+        const { exit } = yield* runStatus({ interruptOn: (_, path) => path === APP_PATH });
 
-    test("during the preflight reports interrupted, not not_started", async () => {
-      const { exit } = await runStatus({
-        interruptOn: (request) => request.method === "POST",
-      });
+        expect(Exit.hasInterrupts(exit)).toBe(true);
+        expect(JSON.parse(captured.out).state).toBe("interrupted");
+      }),
+    );
 
-      expect(Exit.hasInterrupts(exit)).toBe(true);
-      const payload = JSON.parse(captured.out);
-      expect(payload).toMatchObject({ complete: false, state: "interrupted", domain: null });
-      expect(payload.nextAction).toContain("Run `clerk deploy status` again");
-    });
+    it.effect("during the preflight reports interrupted, not not_started", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
 
-    test("during the state read reports interrupted", async () => {
-      const { exit } = await runStatus({ interruptOn: (_, path) => path.endsWith("/status") });
+        const { exit } = yield* runStatus({
+          interruptOn: (request) => request.method === "POST",
+        });
 
-      expect(Exit.hasInterrupts(exit)).toBe(true);
-      expect(JSON.parse(captured.out).state).toBe("interrupted");
-    });
+        expect(Exit.hasInterrupts(exit)).toBe(true);
+        const payload = JSON.parse(captured.out);
+        expect(payload).toMatchObject({ complete: false, state: "interrupted", domain: null });
+        expect(payload.nextAction).toContain("Run `clerk deploy status` again");
+      }),
+    );
 
-    test("mid-wait reports what the last completed poll established", async () => {
-      let reads = 0;
-      const { exit } = await runStatus({
-        wait: true,
-        statuses: [pendingDnsStatus(), pendingSslStatus()],
-        interruptOn: (_, path) => path.endsWith("/status") && ++reads > 2,
-      });
+    it.effect("during the state read reports interrupted", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
 
-      expect(Exit.hasInterrupts(exit)).toBe(true);
-      const payload = JSON.parse(captured.out);
-      expect(payload.state).toBe("domain_pending");
-      // From the poll, not the state read, which still had DNS pending.
-      expect(payload.domainStatus).toEqual({ dns: "complete", ssl: "pending", mail: "complete" });
-    });
+        const { exit } = yield* runStatus({ interruptOn: (_, path) => path.endsWith("/status") });
+
+        expect(Exit.hasInterrupts(exit)).toBe(true);
+        expect(JSON.parse(captured.out).state).toBe("interrupted");
+      }),
+    );
+
+    it.effect("mid-wait reports what the last completed poll established", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
+
+        let reads = 0;
+        const { exit } = yield* runStatus({
+          wait: true,
+          statuses: [pendingDnsStatus(), pendingSslStatus()],
+          interruptOn: (_, path) => path.endsWith("/status") && ++reads > 2,
+        });
+
+        expect(Exit.hasInterrupts(exit)).toBe(true);
+        const payload = JSON.parse(captured.out);
+        expect(payload.state).toBe("domain_pending");
+        // From the poll, not the state read, which still had DNS pending.
+        expect(payload.domainStatus).toEqual({ dns: "complete", ssl: "pending", mail: "complete" });
+      }),
+    );
 
     // The interrupted report carries the last observation rather than a
     // hardcoded "not verified", so a deploy that was already complete when
     // the interrupt landed says so. The exit code is what tells a script the
     // command did not finish.
-    test("mid-wait on an already complete deploy still reports complete", async () => {
-      let reads = 0;
-      const { exit } = await runStatus({
-        wait: true,
-        interruptOn: (_, path) => path.endsWith("/status") && ++reads > 1,
-      });
+    it.effect("mid-wait on an already complete deploy still reports complete", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
 
-      expect(Exit.hasInterrupts(exit)).toBe(true);
-      expect(JSON.parse(captured.out)).toMatchObject({ complete: true, state: "complete" });
-    });
+        let reads = 0;
+        const { exit } = yield* runStatus({
+          wait: true,
+          interruptOn: (_, path) => path.endsWith("/status") && ++reads > 1,
+        });
 
-    test("in human mode during the preflight prints only the next action", async () => {
-      await runStatus({ mode: "human", interruptOn: (request) => request.method === "POST" });
+        expect(Exit.hasInterrupts(exit)).toBe(true);
+        expect(JSON.parse(captured.out)).toMatchObject({ complete: true, state: "complete" });
+      }),
+    );
 
-      const output = stripAnsi(captured.err);
-      expect(output).toContain("Interrupted before the deploy status could be read");
-      expect(output).not.toContain("OAuth");
-      expect(captured.out).toBe("");
-    });
+    it.effect("in human mode during the preflight prints only the next action", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
+
+        yield* runStatus({ mode: "human", interruptOn: (request) => request.method === "POST" });
+
+        const output = stripAnsi(captured.err);
+        expect(output).toContain("Interrupted before the deploy status could be read");
+        expect(output).not.toContain("OAuth");
+        expect(captured.out).toBe("");
+      }),
+    );
   });
 
   describe("human mode", () => {
     const human = (scenario: Scenario = {}) => runStatus({ mode: "human", ...scenario });
 
-    test("not_started prints a readable status block and no JSON", async () => {
-      await human({ production: false });
+    it.effect("not_started prints a readable status block and no JSON", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
 
-      expect(captured.out).toBe("");
-      const output = stripAnsi(captured.err);
-      expect(output).toContain("No production instance yet.");
-      expect(output).toContain("Run `clerk deploy` to set it up.");
-      expect(output).toContain(
-        "If `clerk deploy` just created it, Clerk may not list it yet: run `clerk deploy` again " +
-          "with the same domain instead of choosing a new one.",
-      );
-      expect(output).not.toContain("ask the user");
-      expect(output).not.toContain("OAuth");
-    });
+        yield* human({ production: false });
 
-    test("domain_provisioning does not claim OAuth was checked", async () => {
-      await human({ domains: [] });
+        expect(captured.out).toBe("");
+        const output = stripAnsi(captured.err);
+        expect(output).toContain("No production instance yet.");
+        expect(output).toContain("Run `clerk deploy` to set it up.");
+        expect(output).toContain(
+          "If `clerk deploy` just created it, Clerk may not list it yet: run `clerk deploy` again " +
+            "with the same domain instead of choosing a new one.",
+        );
+        expect(output).not.toContain("ask the user");
+        expect(output).not.toContain("OAuth");
+      }),
+    );
 
-      const output = stripAnsi(captured.err);
-      expect(output).toContain("its domain is still provisioning");
-      // Same advice as the wizard's: until the domain shows, `clerk deploy
-      // --domain` is refused and a bare `clerk deploy` has nothing to resume.
-      expect(output).toContain(
-        "Run `clerk deploy status` again shortly, and run `clerk deploy` again once it shows the domain.",
-      );
-      expect(output).not.toContain("to finish setup");
-      expect(output).not.toContain("OAuth");
-    });
+    it.effect("domain_provisioning does not claim OAuth was checked", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
 
-    test("oauth_pending tells the person to finish the wizard", async () => {
-      await human({ prodConfig: GOOGLE_ENABLED });
+        yield* human({ domains: [] });
 
-      const output = stripAnsi(captured.err);
-      expect(output).toContain("OAuth    pending: google");
-      expect(output).toContain(
-        "missing production credentials: google. Run `clerk deploy` to finish setup.",
-      );
-      expect(output).not.toContain("domains page");
-    });
+        const output = stripAnsi(captured.err);
+        expect(output).toContain("its domain is still provisioning");
+        // Same advice as the wizard's: until the domain shows, `clerk deploy
+        // --domain` is refused and a bare `clerk deploy` has nothing to resume.
+        expect(output).toContain(
+          "Run `clerk deploy status` again shortly, and run `clerk deploy` again once it shows the domain.",
+        );
+        expect(output).not.toContain("to finish setup");
+        expect(output).not.toContain("OAuth");
+      }),
+    );
 
-    test("says the unsupported-provider warning once, in its own row", async () => {
-      await human({
-        devConfig: { ...GOOGLE_ENABLED, connection_oauth_discord: { enabled: true } },
-        prodConfig: { ...GOOGLE_CONFIGURED, connection_oauth_discord: { enabled: true } },
-      });
+    it.effect("oauth_pending tells the person to finish the wizard", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
 
-      const output = stripAnsi(captured.err);
-      expect(output).toContain("not supported by automated deploy: discord");
-      expect(output).not.toContain("could not configure them for production");
-    });
+        yield* human({ prodConfig: GOOGLE_ENABLED });
 
-    test("prints the pending records and refers to them", async () => {
-      await human({ statuses: [pendingDnsStatus()] });
+        const output = stripAnsi(captured.err);
+        expect(output).toContain("OAuth    pending: google");
+        expect(output).toContain(
+          "missing production credentials: google. Run `clerk deploy` to finish setup.",
+        );
+        expect(output).not.toContain("domains page");
+      }),
+    );
 
-      const output = stripAnsi(captured.err);
-      expect(output).toContain(
-        "Add the following records at your DNS provider if you haven't already:",
-      );
-      expect(output).toContain("Host:  clerk.example.com");
-      expect(output).toContain("Value: frontend-api.clerk.services");
-      expect(output).toContain("Once they're added, run `clerk deploy` again to resume.");
-      expect(output).not.toContain("--wait");
-      expect(output).not.toContain("pendingDnsRecords");
-    });
+    it.effect("says the unsupported-provider warning once, in its own row", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
 
-    test("keeps Clerk's optional flag on a pending record instead of inventing one", async () => {
-      await human({
-        domains: [
-          domain([
-            FRONTEND_API_RECORD,
-            { host: "clk2._domainkey.example.com", value: "dkim2.clerk.services", required: false },
-          ]),
-        ],
-        statuses: [{ ...pendingDnsStatus(), mail: { status: "not_started", required: true } }],
-      });
+        yield* human({
+          devConfig: { ...GOOGLE_ENABLED, connection_oauth_discord: { enabled: true } },
+          prodConfig: { ...GOOGLE_CONFIGURED, connection_oauth_discord: { enabled: true } },
+        });
 
-      const output = stripAnsi(captured.err);
-      // The wizard prints the same record as optional; status must agree.
-      expect(output).toMatch(
-        /Email \(DKIM\) \(optional\)\n\s+Type:  CNAME\n\s+Host:  clk2\._domainkey\.example\.com/,
-      );
-      expect(output).not.toMatch(/Frontend API \(optional\)/);
-    });
+        const output = stripAnsi(captured.err);
+        expect(output).toContain("not supported by automated deploy: discord");
+        expect(output).not.toContain("could not configure them for production");
+      }),
+    );
 
-    test("omits the email note when only non-email records are pending", async () => {
-      // Email DNS verified, Frontend API not: the filtered list has no email
-      // row, so a sentence about "the email records" would point at nothing.
-      await human({
-        domains: [
-          domain([
-            FRONTEND_API_RECORD,
-            { host: "clkmail.example.com", value: "mail.clerk.services", required: true },
-          ]),
-        ],
-        statuses: [pendingDnsStatus()],
-      });
+    it.effect("prints the pending records and refers to them", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
 
-      const output = stripAnsi(captured.err);
-      expect(output).toContain("Host:  clerk.example.com");
-      expect(output).not.toContain("Host:  clkmail.example.com");
-      expect(output).not.toContain("SPF or DKIM");
-    });
+        yield* human({ statuses: [pendingDnsStatus()] });
 
-    test("records missing from the API says so and how to resume", async () => {
-      await human({ domains: [domain()], statuses: [pendingDnsStatus()] });
+        const output = stripAnsi(captured.err);
+        expect(output).toContain(
+          "Add the following records at your DNS provider if you haven't already:",
+        );
+        expect(output).toContain("Host:  clerk.example.com");
+        expect(output).toContain("Value: frontend-api.clerk.services");
+        expect(output).toContain("Once they're added, run `clerk deploy` again to resume.");
+        expect(output).not.toContain("--wait");
+        expect(output).not.toContain("pendingDnsRecords");
+      }),
+    );
 
-      expect(stripAnsi(captured.err)).toContain(
-        "DNS records not found yet for example.com, but Clerk didn't return the list of records to add. Find them on the Domains page in the Clerk Dashboard, add them, then run `clerk deploy` again to resume.",
-      );
-    });
+    it.effect("keeps Clerk's optional flag on a pending record instead of inventing one", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
 
-    test("shows Dashboard monitoring guidance for pending SSL", async () => {
-      await human({ statuses: [pendingSslStatus()] });
+        yield* human({
+          domains: [
+            domain([
+              FRONTEND_API_RECORD,
+              {
+                host: "clk2._domainkey.example.com",
+                value: "dkim2.clerk.services",
+                required: false,
+              },
+            ]),
+          ],
+          statuses: [{ ...pendingDnsStatus(), mail: { status: "not_started", required: true } }],
+        });
 
-      const output = stripAnsi(captured.err);
-      expect(output).toContain(
-        "SSL certificate still pending for example.com. Clerk issues it automatically now that DNS is verified; re-run `clerk deploy status` in a few minutes. Visit the Clerk Dashboard domains page to monitor its status there: https://dashboard.clerk.com/apps/app_1/instances/ins_prod/domains",
-      );
-      expect(output).not.toContain("Add the following records");
-    });
+        const output = stripAnsi(captured.err);
+        // The wizard prints the same record as optional; status must agree.
+        expect(output).toMatch(
+          /Email \(DKIM\) \(optional\)\n\s+Type:  CNAME\n\s+Host:  clk2\._domainkey\.example\.com/,
+        );
+        expect(output).not.toMatch(/Frontend API \(optional\)/);
+      }),
+    );
+
+    it.effect("omits the email note when only non-email records are pending", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
+
+        // Email DNS verified, Frontend API not: the filtered list has no email
+        // row, so a sentence about "the email records" would point at nothing.
+        yield* human({
+          domains: [
+            domain([
+              FRONTEND_API_RECORD,
+              { host: "clkmail.example.com", value: "mail.clerk.services", required: true },
+            ]),
+          ],
+          statuses: [pendingDnsStatus()],
+        });
+
+        const output = stripAnsi(captured.err);
+        expect(output).toContain("Host:  clerk.example.com");
+        expect(output).not.toContain("Host:  clkmail.example.com");
+        expect(output).not.toContain("SPF or DKIM");
+      }),
+    );
+
+    it.effect("records missing from the API says so and how to resume", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
+
+        yield* human({ domains: [domain()], statuses: [pendingDnsStatus()] });
+
+        expect(stripAnsi(captured.err)).toContain(
+          "DNS records not found yet for example.com, but Clerk didn't return the list of records to add. Find them on the Domains page in the Clerk Dashboard, add them, then run `clerk deploy` again to resume.",
+        );
+      }),
+    );
+
+    it.effect("shows Dashboard monitoring guidance for pending SSL", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
+
+        yield* human({ statuses: [pendingSslStatus()] });
+
+        const output = stripAnsi(captured.err);
+        expect(output).toContain(
+          "SSL certificate still pending for example.com. Clerk issues it automatically now that DNS is verified; re-run `clerk deploy status` in a few minutes. Visit the Clerk Dashboard domains page to monitor its status there: https://dashboard.clerk.com/apps/app_1/instances/ins_prod/domains",
+        );
+        expect(output).not.toContain("Add the following records");
+      }),
+    );
 
     // Dashboard links follow CLERK_DASHBOARD_URL, which is http:// for a local
     // Dashboard; the human rewrite must not depend on https.
     // The report's Dashboard links read the process environment, not the
     // platform's.
-    test("rewrites the agent clause for a plain-http Dashboard URL too", async () => {
-      const previous = process.env.CLERK_DASHBOARD_URL;
-      process.env.CLERK_DASHBOARD_URL = "http://localhost:4000";
-      try {
-        await human({
+    it.effect("rewrites the agent clause for a plain-http Dashboard URL too", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
+
+        vi.stubEnv("CLERK_DASHBOARD_URL", "http://localhost:4000");
+        yield* human({
           statuses: [pendingSslStatus()],
           env: { CLERK_DASHBOARD_URL: "http://localhost:4000" },
         });
-      } finally {
-        if (previous === undefined) delete process.env.CLERK_DASHBOARD_URL;
-        else process.env.CLERK_DASHBOARD_URL = previous;
-      }
 
-      const output = stripAnsi(captured.err);
-      expect(output).toContain(
-        "Visit the Clerk Dashboard domains page to monitor its status there: http://localhost:4000/apps/app_1/instances/ins_prod/domains",
-      );
-      expect(output).not.toContain("Ask the user to visit");
-    });
+        const output = stripAnsi(captured.err);
+        expect(output).toContain(
+          "Visit the Clerk Dashboard domains page to monitor its status there: http://localhost:4000/apps/app_1/instances/ins_prod/domains",
+        );
+        expect(output).not.toContain("Ask the user to visit");
+      }),
+    );
 
-    test.each([
+    it.effect.each([
       {
         label: "finalizing",
         domain: (): DomainStatus => ({ ...completeStatus(), status: "incomplete" }),
@@ -946,127 +1088,181 @@ describe("deploy status (Effect)", () => {
         expected:
           "Manage users, settings, and billing for this instance: https://dashboard.clerk.com/apps/app_1/instances/ins_prod",
       },
-    ])("$label prints no records block and no agent copy", async ({ domain, expected }) => {
-      await human({ statuses: [domain()], trigger: () => jsonResponse(domain()) });
+    ])("$label prints no records block and no agent copy", ({ domain, expected }) =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
 
-      const output = stripAnsi(captured.err);
-      expect(output).toContain(expected);
-      expect(output).not.toContain("Add the following records");
-      expect(output).not.toContain("Ask the user");
-      expect(output).not.toContain("--wait");
-    });
+        yield* human({ statuses: [domain()], trigger: () => jsonResponse(domain()) });
 
-    test("complete links the instance and prints the verified line", async () => {
-      await human();
+        const output = stripAnsi(captured.err);
+        expect(output).toContain(expected);
+        expect(output).not.toContain("Add the following records");
+        expect(output).not.toContain("Ask the user");
+        expect(output).not.toContain("--wait");
+      }),
+    );
 
-      const output = stripAnsi(captured.err);
-      expect(output).toContain(
-        "Manage users, settings, and billing for this instance: https://dashboard.clerk.com/apps/app_1/instances/ins_prod",
-      );
-      expect(output).toContain("DNS verified for example.com.");
-    });
+    it.effect("complete links the instance and prints the verified line", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
 
-    test("waits through the DNS check under a spinner, then polls with a countdown", async () => {
-      await human({ statuses: [pendingDnsStatus(), completeStatus()] });
+        yield* human();
 
-      const ui = stripAnsi(uiCapture.out);
-      expect(ui).toContain("Waiting for Clerk DNS check to process");
-      expect(ui).toContain("Verifying DNS records for example.com");
-      expect(stripAnsi(captured.err)).toContain("DNS verified for example.com.");
-    });
+        const output = stripAnsi(captured.err);
+        expect(output).toContain(
+          "Manage users, settings, and billing for this instance: https://dashboard.clerk.com/apps/app_1/instances/ins_prod",
+        );
+        expect(output).toContain("DNS verified for example.com.");
+      }),
+    );
+
+    it.effect("waits through the DNS check under a spinner, then polls with a countdown", () =>
+      Effect.gen(function* () {
+        const captured = yield* capturedOutput;
+        const uiCapture = yield* captureUi;
+
+        yield* human({ statuses: [pendingDnsStatus(), completeStatus()] });
+
+        const ui = stripAnsi(uiCapture.out);
+        expect(ui).toContain("Waiting for Clerk DNS check to process");
+        expect(ui).toContain("Verifying DNS records for example.com");
+        expect(stripAnsi(captured.err)).toContain("DNS verified for example.com.");
+      }),
+    );
   });
 
   describe("telemetry", () => {
-    test("a deploy with no production instance is incomplete at not_started", async () => {
-      const { payload } = await statusTelemetry({ production: false });
+    it.effect("a deploy with no production instance is incomplete at not_started", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
 
-      expect(payload).toMatchObject({
-        outcome: "incomplete",
-        exit_code: EXIT_CODE.GENERAL,
-        stage: "not_started",
-      });
-    });
+        const { payload } = yield* statusTelemetry({ production: false });
 
-    test("a provisioning domain is incomplete at domain_provisioning", async () => {
-      const { payload } = await statusTelemetry({ domains: [] });
+        expect(payload).toMatchObject({
+          outcome: "incomplete",
+          exit_code: EXIT_CODE.GENERAL,
+          stage: "not_started",
+        });
+      }),
+    );
 
-      expect(payload).toMatchObject({ outcome: "incomplete", stage: "domain_provisioning" });
-    });
+    it.effect("a provisioning domain is incomplete at domain_provisioning", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
 
-    test("a verified domain missing OAuth credentials is incomplete at oauth_pending", async () => {
-      const { payload } = await statusTelemetry({ prodConfig: GOOGLE_ENABLED });
+        const { payload } = yield* statusTelemetry({ domains: [] });
 
-      expect(payload).toMatchObject({ outcome: "incomplete", stage: "oauth_pending" });
-      expect(payload.components).toEqual({ dns: true, ssl: true, mail: true, oauth: false });
-    });
+        expect(payload).toMatchObject({ outcome: "incomplete", stage: "domain_provisioning" });
+      }),
+    );
 
-    test("a complete deploy declares nothing and is a success at exit 0", async () => {
-      const { payload } = await statusTelemetry();
+    it.effect("a verified domain missing OAuth credentials is incomplete at oauth_pending", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
 
-      expect(payload).toMatchObject({
-        outcome: "success",
-        exit_code: EXIT_CODE.SUCCESS,
-        stage: "complete",
-      });
-    });
+        const { payload } = yield* statusTelemetry({ prodConfig: GOOGLE_ENABLED });
+
+        expect(payload).toMatchObject({ outcome: "incomplete", stage: "oauth_pending" });
+        expect(payload.components).toEqual({ dns: true, ssl: true, mail: true, oauth: false });
+      }),
+    );
+
+    it.effect("a complete deploy declares nothing and is a success at exit 0", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
+
+        const { payload } = yield* statusTelemetry();
+
+        expect(payload).toMatchObject({
+          outcome: "success",
+          exit_code: EXIT_CODE.SUCCESS,
+          stage: "complete",
+        });
+      }),
+    );
 
     // The deploy a fresh wizard run leaves behind when it skips OAuth (see
     // "a fresh run that skips OAuth is at domain_pending" in index.test.ts):
     // instance present, DNS unverified, OAuth unconfigured.
-    test("a deploy with DNS unverified and OAuth unconfigured is incomplete at domain_pending", async () => {
-      const { payload } = await statusTelemetry({
-        prodConfig: GOOGLE_ENABLED,
-        statuses: [allPendingStatus()],
-      });
+    it.effect(
+      "a deploy with DNS unverified and OAuth unconfigured is incomplete at domain_pending",
+      () =>
+        Effect.gen(function* () {
+          yield* capturedOutput;
 
-      expect(payload).toMatchObject({ outcome: "incomplete", stage: "domain_pending" });
-      expect(payload.components).toEqual({ dns: false, ssl: false, mail: false, oauth: false });
-    });
+          const { payload } = yield* statusTelemetry({
+            prodConfig: GOOGLE_ENABLED,
+            statuses: [allPendingStatus()],
+          });
 
-    test("a run that fails before it has a report is an error with no stage", async () => {
-      const { payload, error } = await statusTelemetry({ statuses: [serverError()] });
+          expect(payload).toMatchObject({ outcome: "incomplete", stage: "domain_pending" });
+          expect(payload.components).toEqual({ dns: false, ssl: false, mail: false, oauth: false });
+        }),
+    );
 
-      expect(error).toMatchObject({ failure: { kind: "api" } });
-      expect(payload.outcome).toBe("error");
-      expect(payload.stage).toBeNull();
-    });
+    it.effect("a run that fails before it has a report is an error with no stage", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
 
-    test("not linked fails before any state and records null", async () => {
-      const { payload } = await statusTelemetry({ linked: false });
+        const { payload, error } = yield* statusTelemetry({ statuses: [serverError()] });
 
-      expect(payload.error_code).toBe("not_linked");
-      expect(payload.stage).toBeNull();
-    });
+        expect(error).toMatchObject({ failure: { kind: "api" } });
+        expect(payload.outcome).toBe("error");
+        expect(payload.stage).toBeNull();
+      }),
+    );
 
+    it.effect("not linked fails before any state and records null", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
+
+        const { payload } = yield* statusTelemetry({ linked: false });
+
+        expect(payload.error_code).toBe("not_linked");
+        expect(payload.stage).toBeNull();
+      }),
+    );
     // No state was established, so no stage — but the configuration read that
     // ran alongside the failed domain read did observe OAuth.
-    test("a failed domain read keeps the OAuth the configuration read observed", async () => {
-      const { payload } = await statusTelemetry({
-        statuses: [serverError()],
-        statusDelayMs: 20,
-      });
+    it.effect("a failed domain read keeps the OAuth the configuration read observed", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
 
-      expect(payload.stage).toBeNull();
-      expect(payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: true });
-    });
+        const { payload } = yield* statusTelemetry({
+          statuses: [serverError()],
+          statusDelayMs: 20,
+        });
+
+        expect(payload.stage).toBeNull();
+        expect(payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: true });
+      }),
+    );
 
     // Both answer at once: the configuration read's failure must not cancel
     // the domain read before it records.
-    test("a failed configuration read keeps what the domain read observed", async () => {
-      const { payload, error } = await statusTelemetry({ prodConfig: serverError() });
+    it.effect("a failed configuration read keeps what the domain read observed", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
 
-      expect(error).toMatchObject({ failure: { kind: "api" } });
-      expect(payload.stage).toBeNull();
-      expect(payload.components).toEqual({ dns: true, ssl: true, mail: true, oauth: null });
-    });
+        const { payload, error } = yield* statusTelemetry({ prodConfig: serverError() });
 
-    test("a failed domain read keeps the OAuth an immediate configuration read observed", async () => {
-      const { payload } = await statusTelemetry({ statuses: [serverError()] });
+        expect(error).toMatchObject({ failure: { kind: "api" } });
+        expect(payload.stage).toBeNull();
+        expect(payload.components).toEqual({ dns: true, ssl: true, mail: true, oauth: null });
+      }),
+    );
 
-      expect(payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: true });
-    });
+    it.effect("a failed domain read keeps the OAuth an immediate configuration read observed", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
 
-    test.each([
+        const { payload } = yield* statusTelemetry({ statuses: [serverError()] });
+
+        expect(payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: true });
+      }),
+    );
+
+    it.effect.each([
       ["DNS only", pendingDnsStatus, { dns: false, ssl: true, mail: true, oauth: true }],
       ["SSL only", pendingSslStatus, { dns: true, ssl: false, mail: true, oauth: true }],
       ["email DNS only", pendingMailStatus, { dns: true, ssl: true, mail: false, oauth: true }],
@@ -1076,43 +1272,64 @@ describe("deploy status (Effect)", () => {
         { dns: false, ssl: false, mail: false, oauth: true },
       ],
       ["nothing", completeStatus, { dns: true, ssl: true, mail: true, oauth: true }],
-    ])("%s pending records the observed booleans", async (_, status, expected) => {
-      const { payload } = await statusTelemetry({ statuses: [status()] });
+    ] as const)("%s pending records the observed booleans", ([, status, expected]) =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
 
-      expect(payload.components).toEqual(expected);
-    });
+        const { payload } = yield* statusTelemetry({ statuses: [status()] });
 
-    test("under --wait the last poll's state is recorded, and OAuth is read once", async () => {
-      const result = await statusTelemetry({
-        wait: true,
-        statuses: [pendingDnsStatus(), pendingSslStatus(), completeStatus()],
-      });
+        expect(payload.components).toEqual(expected);
+      }),
+    );
 
-      expect(result.payload).toMatchObject({ outcome: "success", stage: "complete" });
-      expect(result.payload.components).toEqual({ dns: true, ssl: true, mail: true, oauth: true });
-    });
+    it.effect("under --wait the last poll's state is recorded, and OAuth is read once", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
 
-    test("a failed poll after a successful state read keeps what the read observed", async () => {
-      const { payload, error } = await statusTelemetry({
-        wait: true,
-        statuses: [pendingDnsStatus(), serverError()],
-      });
+        const result = yield* statusTelemetry({
+          wait: true,
+          statuses: [pendingDnsStatus(), pendingSslStatus(), completeStatus()],
+        });
 
-      expect(error).toMatchObject({ failure: { kind: "api" } });
-      expect(payload.stage).toBe("domain_pending");
-      expect(payload.components).toEqual({ dns: false, ssl: true, mail: true, oauth: true });
-    });
+        expect(result.payload).toMatchObject({ outcome: "success", stage: "complete" });
+        expect(result.payload.components).toEqual({
+          dns: true,
+          ssl: true,
+          mail: true,
+          oauth: true,
+        });
+      }),
+    );
 
-    test("Ctrl-C mid-wait keeps the state the last completed poll established", async () => {
-      let reads = 0;
-      const { payload } = await statusTelemetry({
-        wait: true,
-        statuses: [pendingDnsStatus()],
-        interruptOn: (_, path) => path.endsWith("/status") && ++reads > 2,
-      });
+    it.effect("a failed poll after a successful state read keeps what the read observed", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
 
-      expect(payload.stage).toBe("domain_pending");
-    });
+        const { payload, error } = yield* statusTelemetry({
+          wait: true,
+          statuses: [pendingDnsStatus(), serverError()],
+        });
+
+        expect(error).toMatchObject({ failure: { kind: "api" } });
+        expect(payload.stage).toBe("domain_pending");
+        expect(payload.components).toEqual({ dns: false, ssl: true, mail: true, oauth: true });
+      }),
+    );
+
+    it.effect("Ctrl-C mid-wait keeps the state the last completed poll established", () =>
+      Effect.gen(function* () {
+        yield* capturedOutput;
+
+        let reads = 0;
+        const { payload } = yield* statusTelemetry({
+          wait: true,
+          statuses: [pendingDnsStatus()],
+          interruptOn: (_, path) => path.endsWith("/status") && ++reads > 2,
+        });
+
+        expect(payload.stage).toBe("domain_pending");
+      }),
+    );
   });
 });
 
@@ -1135,7 +1352,7 @@ describe("humanNextAction", () => {
           dashboardUrl: "https://dashboard.clerk.com/native-applications",
         },
       });
-      expect(line).toStartWith(domainGuidance);
+      expect(line.slice(0, domainGuidance.length)).toBe(domainGuidance);
       expect(line).toContain("Native API is disabled");
       expect(line).toContain("https://dashboard.clerk.com/native-applications");
     },

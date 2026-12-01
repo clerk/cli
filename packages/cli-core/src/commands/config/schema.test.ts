@@ -1,7 +1,6 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Exit } from "effect";
-import { captureUi, useCaptureLog } from "../../test/lib/stubs.ts";
-import { runCommandEffect } from "../../test/lib/command.ts";
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, Exit } from "effect";
+import { captureLog, captureUi, runCommand } from "../../test/lib/effect.ts";
 import {
   failureOf,
   fakePlatform,
@@ -9,8 +8,7 @@ import {
   notARepo,
   type RecordedRequest,
 } from "../../test/lib/platform.ts";
-import { _resetMode } from "../../startup/mode.ts";
-import { _setConfigDir, type Profile } from "../../startup/config.ts";
+import type { Profile } from "../../startup/config.ts";
 import { toFailure } from "../../lib/errors.ts";
 import { configSchemaProgram } from "./schema.ts";
 
@@ -56,13 +54,14 @@ interface RunOptions {
   readonly mode?: "human" | "agent";
 }
 
-async function runSchema(
+const runSchema = Effect.fn("runSchema")(function* (
   options: { app?: string; instance?: string; output?: string; keys?: string[] } = {},
   { profiles, envFile, apiKey = true, respond = respondDefault, mode = "human" }: RunOptions = {},
 ) {
   const platform = fakePlatform({
     env: {
       CLERK_PLATFORM_API_URL: PLAPI_URL,
+      CLERK_CONFIG_DIR: CONFIG_DIR,
       ...(apiKey && { CLERK_PLATFORM_API_KEY: "ak_test_key" }),
     },
     files: {
@@ -72,122 +71,141 @@ async function runSchema(
     respond,
     spawn: notARepo,
   });
-  const exit = await runCommandEffect(
+  const exit = yield* runCommand(
     configSchemaProgram({ ...options, cwd: CWD }),
     platform.layer,
     mode,
   );
   return { exit, files: platform.files, requests: platform.requests };
-}
+});
+
+/** The `log.*` and `ui.*` output of a test. */
+const output = Effect.gen(function* () {
+  const uiCapture = yield* captureUi;
+  const captured = yield* captureLog;
+  return { captured, uiCapture };
+});
 
 const reportedFailureOf = <A, E>(exit: Exit.Exit<A, E>) => toFailure(failureOf(exit));
 
 describe("config schema (Effect)", () => {
-  const captured = useCaptureLog();
-  let uiCapture: ReturnType<typeof captureUi>;
+  it.effect("prints the schema JSON to stdout for the linked development instance", () =>
+    Effect.gen(function* () {
+      const { captured, uiCapture } = yield* output;
+      const { exit, requests } = yield* runSchema({}, { profiles: { [CWD]: devProfile } });
 
-  beforeEach(() => {
-    _setConfigDir(CONFIG_DIR);
-    uiCapture = captureUi();
-    uiCapture.install();
-  });
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(captured.out).toBe(JSON.stringify(SCHEMA, null, 2));
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+        `GET ${PLAPI_URL}/v1/platform/applications/app_1/instances/ins_dev/config/schema`,
+      ]);
+      expect(uiCapture.out).toContain("Fetching configuration schema");
+    }),
+  );
 
-  afterEach(() => {
-    uiCapture.teardown();
-    _setConfigDir(undefined);
-    _resetMode();
-  });
+  it.effect("says which instance it is pulling from", () =>
+    Effect.gen(function* () {
+      const { captured } = yield* output;
+      yield* runSchema({ instance: "prod" }, { profiles: { [CWD]: devProfile } });
 
-  test("prints the schema JSON to stdout for the linked development instance", async () => {
-    const { exit, requests } = await runSchema({}, { profiles: { [CWD]: devProfile } });
+      expect(captured.err).toContain("Pulling config schema from app_1 (production)...");
+    }),
+  );
 
-    expect(Exit.isSuccess(exit)).toBe(true);
-    expect(captured.out).toBe(JSON.stringify(SCHEMA, null, 2));
-    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
-      `GET ${PLAPI_URL}/v1/platform/applications/app_1/instances/ins_dev/config/schema`,
-    ]);
-    expect(uiCapture.out).toContain("Fetching configuration schema");
-  });
+  it.effect("--instance with a literal ID passes through", () =>
+    Effect.gen(function* () {
+      yield* output;
+      const { requests } = yield* runSchema(
+        { instance: "ins_custom_123" },
+        { profiles: { [CWD]: devProfile } },
+      );
 
-  test("says which instance it is pulling from", async () => {
-    await runSchema({ instance: "prod" }, { profiles: { [CWD]: devProfile } });
+      expect(requests[0]!.url).toContain("/instances/ins_custom_123/config/schema");
+    }),
+  );
 
-    expect(captured.err).toContain("Pulling config schema from app_1 (production)...");
-  });
+  it.effect("--keys become repeated query params, split on commas and trimmed", () =>
+    Effect.gen(function* () {
+      yield* output;
+      const { requests } = yield* runSchema(
+        { keys: ["session, auth_email"] },
+        { profiles: { [CWD]: devProfile } },
+      );
 
-  test("--instance with a literal ID passes through", async () => {
-    const { requests } = await runSchema(
-      { instance: "ins_custom_123" },
-      { profiles: { [CWD]: devProfile } },
-    );
+      expect(new URL(requests[0]!.url).searchParams.getAll("keys")).toEqual([
+        "session",
+        "auth_email",
+      ]);
+    }),
+  );
 
-    expect(requests[0]!.url).toContain("/instances/ins_custom_123/config/schema");
-  });
+  it.effect("--app works without a linked profile", () =>
+    Effect.gen(function* () {
+      const { captured } = yield* output;
+      const { requests } = yield* runSchema({ app: "app_1" });
 
-  test("--keys become repeated query params, split on commas and trimmed", async () => {
-    const { requests } = await runSchema(
-      { keys: ["session, auth_email"] },
-      { profiles: { [CWD]: devProfile } },
-    );
+      expect(captured.out).toBe(JSON.stringify(SCHEMA, null, 2));
+      expect(requests.map((r) => new URL(r.url).pathname)).toEqual([
+        "/v1/platform/applications/app_1",
+        "/v1/platform/applications/app_1/instances/ins_dev/config/schema",
+      ]);
+    }),
+  );
 
-    expect(new URL(requests[0]!.url).searchParams.getAll("keys")).toEqual([
-      "session",
-      "auth_email",
-    ]);
-  });
+  it.effect("--output writes the schema to a file instead of stdout", () =>
+    Effect.gen(function* () {
+      const { captured } = yield* output;
+      const { files } = yield* runSchema(
+        { output: "/out/schema.json" },
+        { profiles: { [CWD]: devProfile } },
+      );
 
-  test("--app works without a linked profile", async () => {
-    const { requests } = await runSchema({ app: "app_1" });
+      expect(files["/out/schema.json"]).toBe(JSON.stringify(SCHEMA, null, 2) + "\n");
+      expect(captured.out).toBe("");
+      expect(captured.err).toContain("Schema written to /out/schema.json");
+    }),
+  );
 
-    expect(captured.out).toBe(JSON.stringify(SCHEMA, null, 2));
-    expect(requests.map((r) => new URL(r.url).pathname)).toEqual([
-      "/v1/platform/applications/app_1",
-      "/v1/platform/applications/app_1/instances/ins_dev/config/schema",
-    ]);
-  });
+  it.effect("an API error fails with the fetch context", () =>
+    Effect.gen(function* () {
+      yield* output;
+      const { exit } = yield* runSchema(
+        {},
+        {
+          profiles: { [CWD]: devProfile },
+          respond: () => new Response("Unauthorized", { status: 401 }),
+        },
+      );
 
-  test("--output writes the schema to a file instead of stdout", async () => {
-    const { files } = await runSchema(
-      { output: "/out/schema.json" },
-      { profiles: { [CWD]: devProfile } },
-    );
+      expect(reportedFailureOf(exit)).toMatchObject({
+        status: 401,
+        context: "Failed to fetch config schema",
+      });
+    }),
+  );
 
-    expect(files["/out/schema.json"]).toBe(JSON.stringify(SCHEMA, null, 2) + "\n");
-    expect(captured.out).toBe("");
-    expect(captured.err).toContain("Schema written to /out/schema.json");
-  });
+  it.effect("errors when no profile is linked", () =>
+    Effect.gen(function* () {
+      yield* output;
+      const { exit } = yield* runSchema();
 
-  test("an API error fails with the fetch context", async () => {
-    const { exit } = await runSchema(
-      {},
-      {
-        profiles: { [CWD]: devProfile },
-        respond: () => new Response("Unauthorized", { status: 401 }),
-      },
-    );
+      expect(reportedFailureOf(exit)).toMatchObject({
+        message: expect.stringContaining("No Clerk project linked"),
+        code: "not_linked",
+      });
+    }),
+  );
 
-    expect(reportedFailureOf(exit)).toMatchObject({
-      status: 401,
-      context: "Failed to fetch config schema",
-    });
-  });
+  it.effect("errors when not authenticated", () =>
+    Effect.gen(function* () {
+      yield* output;
+      const { exit } = yield* runSchema({}, { profiles: { [CWD]: devProfile }, apiKey: false });
 
-  test("errors when no profile is linked", async () => {
-    const { exit } = await runSchema();
-
-    expect(reportedFailureOf(exit)).toMatchObject({
-      message: expect.stringContaining("No Clerk project linked"),
-      code: "not_linked",
-    });
-  });
-
-  test("errors when not authenticated", async () => {
-    const { exit } = await runSchema({}, { profiles: { [CWD]: devProfile }, apiKey: false });
-
-    expect(reportedFailureOf(exit)).toMatchObject({
-      message: expect.stringContaining("Not authenticated"),
-    });
-  });
+      expect(reportedFailureOf(exit)).toMatchObject({
+        message: expect.stringContaining("Not authenticated"),
+      });
+    }),
+  );
 
   /** Answers GET /v1/instance with this `workspace_id`. */
   const workspace =
@@ -197,41 +215,52 @@ describe("config schema (Effect)", () => {
         ? jsonResponse({ object: "instance", id: "ins_1", workspace_id: workspaceId })
         : undefined;
 
-  test("a keyless project is told the schema needs a claimed application", async () => {
-    const { exit, requests } = await runSchema(
-      {},
-      { envFile: "CLERK_SECRET_KEY=sk_test_keyless\n", apiKey: false, respond: workspace(null) },
-    );
+  it.effect("a keyless project is told the schema needs a claimed application", () =>
+    Effect.gen(function* () {
+      yield* output;
+      const { exit, requests } = yield* runSchema(
+        {},
+        { envFile: "CLERK_SECRET_KEY=sk_test_keyless\n", apiKey: false, respond: workspace(null) },
+      );
 
-    expect(reportedFailureOf(exit)).toMatchObject({
-      message: expect.stringContaining("Config schema is only available for a claimed application"),
-      code: "auth_required",
-    });
-    // The refusal reads the instance once, to word itself; nothing else is sent.
-    expect(requests.map((r) => `${r.method} ${new URL(r.url).pathname}`)).toEqual([
-      "GET /v1/instance",
-    ]);
-  });
+      expect(reportedFailureOf(exit)).toMatchObject({
+        message: expect.stringContaining(
+          "Config schema is only available for a claimed application",
+        ),
+        code: "auth_required",
+      });
+      // The refusal reads the instance once, to word itself; nothing else is sent.
+      expect(requests.map((r) => `${r.method} ${new URL(r.url).pathname}`)).toEqual([
+        "GET /v1/instance",
+      ]);
+    }),
+  );
 
-  test("a claimed application reached by its secret key is pointed at the account", async () => {
-    const { exit } = await runSchema(
-      {},
-      {
-        envFile: "CLERK_SECRET_KEY=sk_test_keyless\n",
-        apiKey: false,
-        respond: workspace("org_123"),
-      },
-    );
+  it.effect("a claimed application reached by its secret key is pointed at the account", () =>
+    Effect.gen(function* () {
+      yield* output;
+      const { exit } = yield* runSchema(
+        {},
+        {
+          envFile: "CLERK_SECRET_KEY=sk_test_keyless\n",
+          apiKey: false,
+          respond: workspace("org_123"),
+        },
+      );
 
-    const { message } = reportedFailureOf(exit) as { message: string };
-    expect(message).toContain("a secret key can't read the config schema");
-    expect(message).not.toContain("unclaimed");
-  });
+      const { message } = reportedFailureOf(exit) as { message: string };
+      expect(message).toContain("a secret key can't read the config schema");
+      expect(message).not.toContain("unclaimed");
+    }),
+  );
 
-  test("agent mode prints the JSON with no frame", async () => {
-    await runSchema({}, { profiles: { [CWD]: devProfile }, mode: "agent" });
+  it.effect("agent mode prints the JSON with no frame", () =>
+    Effect.gen(function* () {
+      const { captured, uiCapture } = yield* output;
+      yield* runSchema({}, { profiles: { [CWD]: devProfile }, mode: "agent" });
 
-    expect(captured.out).toBe(JSON.stringify(SCHEMA, null, 2));
-    expect(uiCapture.out).toBe("");
-  });
+      expect(captured.out).toBe(JSON.stringify(SCHEMA, null, 2));
+      expect(uiCapture.out).toBe("");
+    }),
+  );
 });
