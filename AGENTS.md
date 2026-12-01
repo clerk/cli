@@ -12,14 +12,15 @@ This is a Bun workspace monorepo:
 - `packages/cli/` — npm wrapper package with platform binary shim (not run directly during development; do not add command logic here)
 - `scripts/releaser/` — release publishing script that generates platform packages and publishes to npm
 
-Inside `packages/cli-core/src/`, commands run on Effect, and the code that runs before a command action must not load it:
+Inside `packages/cli-core/src/`, commands are `effect/cli` commands and run on Effect:
 
-- `startup/` — the Effect-free modules that `createProgram()` and the `__complete` fast path load: the global error handler's failure data, `log`, option parsers, config reads for the `preAction` hook, telemetry, the update check, the clack prompt and spinner renderers
+- `commands/<name>/index.ts` — each command group's `effect/cli` `Command` (`Command.make`, `Flag`, `Argument`, `Command.withSubcommands`); its handlers load their modules with a dynamic `import()`
+- `lib/command.ts` — the global flags, the `action` handler that wraps every command in the startup work (telemetry, `--verbose`, `--mode`, environment banner, update notice), and the flag shapes the groups share
 - `lib/` — the Effect services and the platform layer that command programs run on. Several share a base name with a `startup/` module (`lib/log.ts` is the `Log` service, `startup/log.ts` the plain `log` it writes through), so name the directory when referring to one
-- `commands/<name>/index.ts` — each command group's registrant; it loads its handler with a dynamic `import()` inside the action
-- `cli.ts`, `cli-program.ts` — the entry points
+- `startup/` — Effect-free modules: the global error handler's failure data, `log`, option parsers, config reads for the handler hooks, telemetry, the update check, the frame and spinner renderers
+- `cli.ts` (answers `--version` before Effect loads), `cli-program.ts` (the root command and `runProgram`) — the entry points
 
-`startup-boundary.test.ts` fails if a `startup/` module or registration file statically imports anything outside that set, or `effect`; `cli-program.subprocess.test.ts` fails if registering commands loads it. See [.claude/rules/command-registration.md](.claude/rules/command-registration.md).
+`startup-boundary.test.ts` fails if `cli.ts` or a `startup/` module statically imports anything outside that set, or `effect`; `cli-program.subprocess.test.ts` fails if `--version` loads it. See [.claude/rules/command-registration.md](.claude/rules/command-registration.md).
 
 See [docs/releasing.md](docs/releasing.md) for the full release flow, channels, and safeguards.
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, pre-release install methods, and PR guidelines.

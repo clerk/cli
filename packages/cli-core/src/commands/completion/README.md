@@ -59,15 +59,13 @@ clerk completion powershell >> $PROFILE
 
 ## How It Works
 
-The `completion` command outputs a shell script to stdout. The script registers a completion handler that calls `clerk __complete` (a hidden internal command) on every Tab press. The `__complete` command walks the CLI's command tree and returns matching candidates.
+The `completion` command prints a static script that `effect/cli` generates from the CLI's command tree (`Completions.generate`). The script holds every command, alias, flag and fixed value itself, so Tab never runs the CLI.
 
 ### What gets completed
 
 - Command and subcommand names (e.g., `clerk au<TAB>` → `auth`)
-- Command aliases (e.g., `clerk auth sign<TAB>` → `signin`, `signup`, etc.)
-- Option flags (e.g., `clerk link --<TAB>` → `--app`, `--yes`, etc.)
-- Known option values (e.g., `clerk --mode <TAB>` → `human`, `agent`)
+- Command aliases (e.g., `clerk auth sign<TAB>` → `signin`)
+- Flags (e.g., `clerk link --<TAB>` → `--app`, `--yes`, etc.)
+- Fixed values of a flag or argument (e.g., `clerk --mode <TAB>` → `human`, `agent`)
 
-### Internal: `__complete`
-
-The hidden `__complete` subcommand is invoked by the shell completion scripts. It is not intended for direct use. It outputs tab-separated `candidate\tdescription` lines followed by a Cobra-style directive on the final line.
+Values that depend on your account or project (app IDs, instance IDs) are not completed. Re-run `clerk completion <shell>` after upgrading the CLI so the script matches its commands.

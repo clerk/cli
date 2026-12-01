@@ -16,19 +16,19 @@ clerk doctor --fix       # Offer to auto-fix issues
 
 ## Options
 
-| Flag                                | Description                                                                           |
-| ----------------------------------- | ------------------------------------------------------------------------------------- |
-| `--verbose`                         | Show detailed diagnostic info for each check                                          |
-| `--json`                            | Output results as machine-readable JSON                                               |
-| `--spotlight`                       | Only show warnings and failures (hide passing checks)                                 |
-| `--fix`                             | Offer to auto-fix issues with known remedies                                          |
-| `--xcode-project <path>`            | Xcode project or workspace to check; also selects the iOS checks                      |
-| `--xcode-target <name-or-id>`       | Xcode app target to check                                                             |
-| `--xcode-configuration <name>`      | Xcode build configuration to check                                                    |
-| `--app-id-prefix <prefix>`          | Apple App ID Prefix to check the native registration against, such as a legacy prefix |
-| `--android-module <path>`           | Android application module to check; also selects the Android checks                  |
-| `--android-package <id>`            | Installed `applicationId` to check, including any variant suffix                      |
-| `--android-fingerprint <sha256...>` | Signing certificate fingerprints to check against the registration                    |
+| Flag                             | Description                                                                           |
+| -------------------------------- | ------------------------------------------------------------------------------------- |
+| `--verbose`                      | Show detailed diagnostic info for each check                                          |
+| `--json`                         | Output results as machine-readable JSON                                               |
+| `--spotlight`                    | Only show warnings and failures (hide passing checks)                                 |
+| `--fix`                          | Offer to auto-fix issues with known remedies                                          |
+| `--xcode-project <path>`         | Xcode project or workspace to check; also selects the iOS checks                      |
+| `--xcode-target <name-or-id>`    | Xcode app target to check                                                             |
+| `--xcode-configuration <name>`   | Xcode build configuration to check                                                    |
+| `--app-id-prefix <prefix>`       | Apple App ID Prefix to check the native registration against, such as a legacy prefix |
+| `--android-module <path>`        | Android application module to check; also selects the Android checks                  |
+| `--android-package <id>`         | Installed `applicationId` to check, including any variant suffix                      |
+| `--android-fingerprint <sha256>` | Signing certificate fingerprints to check against the registration                    |
 
 ## Checks
 

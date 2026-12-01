@@ -54,7 +54,7 @@ The CLI's process-wide state lives in the Effect-free startup modules, which can
 | Fixture                         | What it holds                                                      |
 | ------------------------------- | ------------------------------------------------------------------ |
 | `captureLog`                    | The `log` capture buffer (`out` for stdout, `err` for stderr)      |
-| `captureUi`                     | The clack UI output (spinner, intro, outro)                        |
+| `captureUi`                     | The frame UI output (spinner, intro, outro)                        |
 | `captureLogOnly`                | `captureLog`, with `captureUi` only keeping UI off the terminal    |
 | `captureLogAndUi`               | Both, as `{ captured, uiCapture }`                                 |
 | `captureDebugLog`               | `captureLog` at the `"debug"` log level                            |

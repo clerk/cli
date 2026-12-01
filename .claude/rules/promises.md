@@ -116,7 +116,7 @@ scaffold(n: number): Promise<string> { return Promise.resolve(`b${n}`); } // pro
 ```
 
 Such functions are common here because callback contracts demand a promise
-(the `ask` thunks `Prompts` hands to the clack renderers).
+(the `ask` thunks `Prompts.layerFrom`'s stand-ins answer with).
 
 ## Don't `async` a memoized promise getter
 

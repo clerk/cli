@@ -57,49 +57,47 @@ npm install -g clerk
 ## Usage
 
 ```
-Usage: clerk [options] [command]
+DESCRIPTION
+  Clerk CLI
 
-Clerk CLI
+USAGE
+  clerk <subcommand> [flags]
 
-Options:
-  -h, --help           Display help for command
-  --input-json <json>  Pass command options as a JSON string, @file.json, or -
-                       for stdin
-  --mode <mode>        Force interaction mode (human or agent). Also settable
-                       via the CLERK_MODE environment variable. Defaults to
-                       agent when run by a known AI agent or without a TTY.
-  -v, --version        Output the version number
-  --verbose            Show detailed output (enables debug messages)
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
 
-Commands:
-  agents                                          Set up Clerk auth for agent tooling you build, such as MCP servers
-  api              [options] [endpoint] [filter]  Call any Clerk API endpoint (200+; `clerk api ls` to browse)
-  apps                                            Manage your Clerk applications
-  auth                                            Manage authentication
-  completion       [shell]                        Generate shell autocompletion script
-  config                                          Manage instance configuration
-  deploy           [options]                      Deploy a Clerk application to production
-  disable                                         Disable Clerk features on the linked instance
-  doctor           [options]                      Check your project's Clerk integration health
-  enable                                          Enable Clerk features on the linked instance
-  env                                             Manage environment variables
-  feedback         [options]                      Report a wrong result, a confusing error, a missing capability or a needed improvement to Clerk
-  help             [command]                      Display help for command
-  impersonate|imp  [options] [user]               Impersonate a Clerk user
-  init             [options]                      Initialize Clerk in your project
-  link             [options]                      Link this project to a Clerk application
-  logs             [options]                      Read your instance's Application Logs
-  mcp                                             Manage the Clerk remote MCP server connection for AI editors and CLIs
-  migrate                                         Migrate users into Clerk from another auth platform or another Clerk instance
-  open                                            Open Clerk resources in your browser
-  security                                        Audit an instance against Clerk's security recommendations
-  telemetry                                       Control CLI usage telemetry (status, disable, enable)
-  unlink           [options]                      Unlink this project from its Clerk application
-  update           [options]                      Update the Clerk CLI to the latest version
-  users            [options]                      Manage Clerk users
-  webhooks                                        Stream webhook events to a local handler and verify their signatures
-  whoami           [options]                      Show the current logged-in user and linked application
-  bird                                            Play Clerk Bird, a Flappy Bird game in your terminal
+SUBCOMMANDS
+  init                Initialize Clerk in your project
+  auth                Manage authentication
+  link                Link this project to a Clerk application
+  unlink              Unlink this project from its Clerk application
+  whoami              Show the current logged-in user and linked application
+  open                Open Clerk resources in your browser
+  apps                Manage your Clerk applications
+  users               Manage Clerk users
+  logs                Read your instance's Application Logs
+  impersonate, imp    Impersonate a Clerk user
+  env                 Manage environment variables
+  config              Manage instance configuration
+  telemetry           Control CLI usage telemetry (status, disable, enable)
+  feedback            Report a wrong result, a confusing error, a missing capability or a needed improvement to Clerk
+  enable              Enable Clerk features on the linked instance
+  disable             Disable Clerk features on the linked instance
+  api                 Call any Clerk API endpoint (200+; `clerk api ls` to browse)
+  doctor              Check your project's Clerk integration health
+  security            Audit an instance against Clerk's security recommendations
+  mcp                 Manage the Clerk remote MCP server connection for AI editors and CLIs
+  agents              Set up Clerk auth for agent tooling you build, such as MCP servers
+  completion          Generate shell autocompletion script
+  update              Update the Clerk CLI to the latest version
+  deploy              Deploy a Clerk application to production
+  webhooks            Stream webhook events to a local handler and verify their signatures
+  migrate             Migrate users into Clerk from another auth platform or another Clerk instance
+  bird                Play Clerk Bird, a Flappy Bird game in your terminal
 ```
 
 ## Output stability
@@ -129,7 +127,7 @@ addresses before it leaves your machine;
 disclosure notice and sends nothing (CI environments send from the first run), except
 `clerk feedback`, which shows the notice and then sends the report you asked it to send
 and the run's usage event. `clerk --verbose` prints every event before it is sent. Shell
-completion (`clerk completion <shell>` and the `__complete` helper behind Tab) sends
+completion (`clerk completion <shell>` and the script it installs) sends
 nothing at all. See https://clerk.com/docs/telemetry for details.
 
 Feedback reports are stored in Clerk's internal telemetry warehouse next to usage
