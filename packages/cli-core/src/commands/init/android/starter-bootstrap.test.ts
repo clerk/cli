@@ -78,6 +78,26 @@ describe("promptAndroidStarter", () => {
     });
   });
 
+  test("asks again for a typed name whose folder exists, which the prompt's listing missed", async () => {
+    const { root } = androidProject();
+    writeProjectFile(root, "Taken/README.md", "mine");
+    // The stand-in terminal skips the prompt's own check, as a listing that misses a folder
+    // (a case-only match on a case-insensitive disk) would.
+    const answers = ["Taken", "Demo", "org.example.demo"];
+    const asked: string[] = [];
+    const scenario: AndroidScenario & Pick<FakePlatformOptions, "text"> = {
+      mode: "human",
+      text: async ({ message }) => {
+        asked.push(message);
+        return answers.shift()!;
+      },
+    };
+    const result = await run(root, { skipConfirm: false }, scenario);
+    expect(asked).toEqual(["App name:", "App name:", "Application ID (package name):"]);
+    expect(result.projectName).toBe("Demo");
+    expect(readProjectFile(root, "Taken/README.md")).toBe("mine");
+  });
+
   test.each([
     [{ name: "2fast" }, "name", "start with a letter"],
     [{ name: "class" }, "name", "Kotlin keyword"],

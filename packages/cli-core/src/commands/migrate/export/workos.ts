@@ -265,14 +265,19 @@ export const fetchAllWorkOsUsers = Effect.fn("migrate.export.workos.fetchAllUser
  */
 export const resolveWithIdentities = Effect.fn("migrate.export.workos.resolveWithIdentities")(
   function* (options: WorkOsExportOptions, userCount: number) {
-    if (options.withIdentities !== undefined) return options.withIdentities;
-    if (userCount === 0) return false;
-    if (isAssumeYes()) return false;
-    if (options.json || !(yield* Mode).isHuman) return false;
+    if (options.withIdentities === undefined) {
+      if (userCount === 0) return false;
+      if (isAssumeYes()) return false;
+      if (options.json || !(yield* Mode).isHuman) return false;
+    }
 
     return yield* (yield* Prompts).confirm({
       message: `Also fetch each user's OAuth providers? That is ${userCount} extra request${userCount === 1 ? "" : "s"}, and the result is report-only — Clerk's import cannot take external accounts.`,
       default: false,
+      answeredBy: {
+        flag: "--with-identities",
+        value: Option.fromNullishOr(options.withIdentities),
+      },
     });
   },
 );

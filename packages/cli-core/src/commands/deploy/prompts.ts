@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { Effect, FileSystem } from "effect";
+import { Effect, FileSystem, Option } from "effect";
 import { errorMessage } from "../../startup/errors.ts";
 import { UsageError } from "../../lib/errors.ts";
 import { Log } from "../../lib/log.ts";
@@ -41,9 +41,16 @@ export const confirmProceed = (yes: boolean | undefined) =>
     prompts.confirm({ message: "Proceed?", default: true, answeredBy: answeredByYes(yes) }),
   );
 
-export const collectCustomDomain = Effect.fn("deploy.collectCustomDomain")(function* () {
+/**
+ * The production domain, answered by `--domain` when given, which
+ * {@link assertValidDomain} has already checked.
+ */
+export const collectCustomDomain = Effect.fn("deploy.collectCustomDomain")(function* (
+  flag: string | undefined,
+) {
   const domain = yield* (yield* Prompts).text({
     message: "Production domain (e.g. example.com)",
+    answeredBy: { flag: "--domain", value: Option.fromNullishOr(flag) },
     validate: (value) => {
       const verdict = validateDomain(value);
       return verdict === true ? undefined : verdict;

@@ -10,7 +10,7 @@
  */
 
 import { existsSync } from "node:fs";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import { Log } from "../../lib/log.ts";
 import { Prompts } from "../../lib/prompts.ts";
 import { MAX_SCRYPT_COST } from "./lib/firebase-hash.ts";
@@ -24,8 +24,13 @@ function hint(description: string): string {
   return firstSentence.length > 96 ? `${firstSentence.slice(0, 93)}...` : firstSentence;
 }
 
-/** Asks which platform the file came from. Built from the registry. */
-export const promptForSource = Effect.fn("migrate.promptForSource")(function* () {
+/**
+ * Asks which platform the file came from, answered by `source` (`--source`, or
+ * the file's own word) when there is one. Built from the registry.
+ */
+export const promptForSource = Effect.fn("migrate.promptForSource")(function* (
+  source: string | undefined,
+) {
   return yield* (yield* Prompts).select<string>({
     message: "Which platform did this file come from?",
     choices: sources.map((entry) => ({
@@ -33,6 +38,7 @@ export const promptForSource = Effect.fn("migrate.promptForSource")(function* ()
       value: entry.key,
       description: hint(entry.description),
     })),
+    answeredBy: { flag: "--source", value: Option.fromNullishOr(source) },
   });
 });
 

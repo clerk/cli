@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import { ERROR_CODE } from "../../../startup/errors.ts";
 import { AndroidSetupError, UserAbortError } from "../../../lib/errors.ts";
 import { Log } from "../../../lib/log.ts";
@@ -241,26 +241,34 @@ const setUpAndroid = Effect.fn("android.androidInit")(function* (
     setup.signInUI = true;
   if (interactive) {
     yield* log.success(`Found Android app: ${inspection.selection.applicationId}`);
-    if (!options.androidSdk && !inspection.dependencies.length && !starter)
+    if (!inspection.dependencies.length && !starter)
       setup.sdk = yield* prompts.select({
         message: "Which Clerk SDK artifact should this app use?",
         choices: [
           { name: `${ARTIFACTS.core} (custom authentication UI)`, value: "core" as const },
           { name: `${ARTIFACTS.ui} (prebuilt authentication UI)`, value: "ui" as const },
         ],
+        answeredBy: { flag: "--android-sdk", value: Option.fromNullishOr(options.androidSdk) },
       });
-    if (options.prebuiltAuthUi == null && starter && setup.sdk === "ui")
+    if (starter && setup.sdk === "ui")
       setup.signInUI = yield* prompts.confirm({
         message: "Add Clerk’s prebuilt sign-in screen?",
         // A new starter has no screens of its own yet.
         default: newApp != null,
+        answeredBy: {
+          flag: "--prebuilt-auth-ui",
+          value: Option.fromNullishOr(options.prebuiltAuthUi),
+        },
       });
-  }
-  if (interactive && setup.signInWithGoogle == null)
     setup.signInWithGoogle = yield* prompts.confirm({
       message: "Enable native Sign in with Google?",
       default: false,
+      answeredBy: {
+        flag: "--sign-in-with-google",
+        value: Option.fromNullishOr(setup.signInWithGoogle),
+      },
     });
+  }
   if (setup.sdk !== inspection.sdk) setup.inspection = { ...inspection, sdk: setup.sdk };
   setup.remote = { applicationId };
   yield* telemetry.setStage("android_plan");
