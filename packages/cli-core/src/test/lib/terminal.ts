@@ -1,4 +1,6 @@
-import { type Cause, Effect, Layer, Option, Queue, Terminal } from "effect";
+import { type Cause, Effect, FileSystem, Layer, Option, Queue, Terminal } from "effect";
+import { ChildProcessSpawner } from "effect/process";
+import { Log } from "../../lib/log.ts";
 import { isQuit } from "../../lib/terminal.ts";
 
 /**
@@ -25,6 +27,16 @@ const typed = (character: string): Terminal.UserInput => ({
 
 const toInputs = (press: KeyPress): ReadonlyArray<Terminal.UserInput> =>
   typeof press === "string" ? [...press].map(typed) : [press];
+
+/** What prompts need besides a terminal when no test opens the editor. */
+export const unusedEditorPlatform = Layer.mergeAll(
+  Log.layer,
+  Layer.succeed(FileSystem.FileSystem, FileSystem.makeNoop({})),
+  Layer.succeed(
+    ChildProcessSpawner.ChildProcessSpawner,
+    ChildProcessSpawner.make(() => Effect.die("unexpected spawn")),
+  ),
+);
 
 export interface ScriptedTerminal {
   readonly layer: Layer.Layer<Terminal.Terminal>;
@@ -78,7 +90,8 @@ export const scriptedTerminal = (keys: ReadonlyArray<KeyPress> = []): ScriptedTe
     display: (text) => Effect.sync(() => void chunks.push(text)),
   });
 
-  const plain = () => chunks.join("").replace(SGR, "");
+  const output = () => chunks.join("");
+  const plain = () => output().replace(SGR, "");
 
   const waitFor = (check: () => boolean, what: string) =>
     Effect.gen(function* () {
@@ -91,16 +104,15 @@ export const scriptedTerminal = (keys: ReadonlyArray<KeyPress> = []): ScriptedTe
 
   return {
     layer: Layer.succeed(Terminal.Terminal, terminal),
-    output: () => chunks.join(""),
+    output,
     plain,
     reads: () => reads,
     press: (...presses) =>
-      Effect.flatMap(
+      Effect.andThen(
         waitFor(() => current !== undefined, "a prompt to read keys"),
-        () =>
-          Effect.sync(() => {
-            for (const press of presses) offer(current!, press);
-          }),
+        Effect.sync(() => {
+          for (const press of presses) offer(current!, press);
+        }),
       ),
     until: (check) => waitFor(() => check(plain()), "the expected output"),
   };
