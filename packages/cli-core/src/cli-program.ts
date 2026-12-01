@@ -40,7 +40,14 @@ import { updateCommand } from "./commands/update/index.ts";
 import { usersCommand } from "./commands/users/index.ts";
 import { webhooksCommand } from "./commands/webhooks/index.ts";
 import { whoamiCommand } from "./commands/whoami/index.ts";
-import { action, ActionFailure, GLOBAL_FLAGS, HelpText, setInvocation } from "./lib/command.ts";
+import {
+  action,
+  ActionFailure,
+  GLOBAL_FLAGS,
+  HelpText,
+  invocationVerbose,
+  setInvocation,
+} from "./lib/command.ts";
 import { bold, colorDisabled } from "./startup/color.ts";
 import { CliError, ERROR_CODE, EXIT_CODE } from "./startup/errors.ts";
 import { failureExitCode, failureOfThrown } from "./startup/failure.ts";
@@ -104,16 +111,16 @@ export const rootCommand = Command.make("clerk").pipe(
 export type Program = typeof rootCommand;
 
 /**
- * Renders a help screen with `effect/cli`'s formatter, then the command's
- * `HelpText` annotation when it has one.
- */
-/**
  * Every switch takes an attached value only (`booleanFlag`), which effect/cli's
  * help spells `--x [=boolean]`; list it as the plain switch it reads as.
  */
 const asSwitch = (flags: ReadonlyArray<FlagDoc> | undefined) =>
   flags?.map((flag) => (flag.type === "[=boolean]" ? { ...flag, type: "boolean" } : flag));
 
+/**
+ * Renders a help screen with `effect/cli`'s formatter, then the command's
+ * `HelpText` annotation when it has one.
+ */
 export function formatHelp(
   doc: HelpDoc,
   colors = !colorDisabled() && process.stdout.isTTY === true,
@@ -259,12 +266,9 @@ export async function runProgram(
   options?: { exit?: (code: number) => never },
 ): Promise<void> {
   const exit = options?.exit ?? ((code: number) => process.exit(code));
-  let verbose = false;
+  setInvocation([], rootCommand);
   try {
     const argv = await expandInputJson([...(args ?? process.argv.slice(2))]);
-    verbose = argv
-      .slice(0, argv.includes("--") ? argv.indexOf("--") : undefined)
-      .includes("--verbose");
     setInvocation(argv, rootCommand);
 
     let presented: Presented | undefined;
@@ -303,8 +307,7 @@ export async function runProgram(
         const mode = modeOnLine(argv);
         if (mode) setMode(mode);
         const path = error._tag === "ShowHelp" ? error.commandPath : ["clerk"];
-        const messages =
-          error._tag === "ShowHelp" ? error.errors.map((e) => e.message) : [error.message];
+        const messages = (error._tag === "ShowHelp" ? error.errors : [error]).map(parseMessage);
         throw new CliError(usageMessage(path, messages.join("\n")), {
           code: ERROR_CODE.USAGE_ERROR,
           exitCode: EXIT_CODE.USAGE,
@@ -341,10 +344,22 @@ export async function runProgram(
     // `reportError` is synchronous, so the send makes no progress until the
     // await; the ordering is the point, not overlap.
     const pendingTelemetry = finalizeAndSendTelemetry(telemetryResultForError(error));
-    const exitCode = reportError(error, verbose);
+    const exitCode = reportError(error, invocationVerbose());
     await pendingTelemetry;
     exit(exitCode);
   }
+}
+
+/**
+ * A parse error's text. The CLI's own value parsers already name the flag and
+ * the value, so their message stands alone rather than inside `effect/cli`'s
+ * "Invalid value for flag … Expected:" frame.
+ */
+function parseMessage(error: EffectCliError.CliError): string {
+  return error._tag === "InvalidValue" &&
+    error.expected.startsWith(`Invalid --${error.option} value `)
+    ? error.expected
+    : error.message;
 }
 
 /** A group named without a subcommand: its help is printed, then exit 1. */

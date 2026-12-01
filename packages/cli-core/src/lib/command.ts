@@ -149,12 +149,15 @@ export class ActionFailure {
 
 /** The line being run, set by `runProgram` before it parses. */
 let invocation:
-  | { readonly argv: readonly string[]; readonly root: Command.Command.Any }
+  | { readonly argv: readonly string[]; readonly root: Command.Command.Any; verbose: boolean }
   | undefined;
 
 export function setInvocation(argv: readonly string[], root: Command.Command.Any): void {
-  invocation = { argv, root };
+  invocation = { argv, root, verbose: false };
 }
+
+/** The parsed `--verbose` of the line being run; `false` until a command starts. */
+export const invocationVerbose = (): boolean => invocation?.verbose ?? false;
 
 /**
  * The flags the command line set, by the name the command declares them
@@ -206,6 +209,7 @@ async function beforeAction(
     path,
     invocation ? flagsSet(invocation.root, path.split(" "), invocation.argv) : [],
   );
+  if (invocation) invocation.verbose = globals.verbose;
   setLogLevel(globals.verbose ? "debug" : "info");
   if (globals.mode) setMode(globals.mode);
 

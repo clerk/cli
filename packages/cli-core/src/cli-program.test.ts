@@ -7,7 +7,7 @@ import { CliError, ERROR_CODE, EXIT_CODE, UserAbortError } from "./startup/error
 import { apiFailure, CommandFailure } from "./startup/failure.ts";
 import { telemetryResultForError } from "./startup/telemetry.ts";
 import { captureLog, forceMode } from "./test/lib/effect.ts";
-import { clerk, useIntegrationTestHarness } from "./test/integration/lib/harness.ts";
+import { clerk, http, useIntegrationTestHarness } from "./test/integration/lib/harness.ts";
 
 useIntegrationTestHarness();
 
@@ -83,18 +83,75 @@ test("deploy status exposes wait option", () => {
   expect(flagNames("deploy", "status")).toContain("wait");
 });
 
-describe("integer flags (users list --limit / --offset)", () => {
+// A flag the CLI parses itself reports its own message, once, not wrapped in
+// effect/cli's "Invalid value for flag … Expected:" frame.
+describe("custom-parsed flag values", () => {
   test.each([
-    { label: "--limit 0", args: ["--limit", "0"], expected: /Must be 1-250/ },
-    { label: "--limit 251", args: ["--limit", "251"], expected: /Must be 1-250/ },
-    { label: "--limit=-5", args: ["--limit=-5"], expected: /Must be 1-250/ },
-    { label: "--limit abc", args: ["--limit", "abc"], expected: /Must be an integer/ },
-    { label: "--limit 1.5", args: ["--limit", "1.5"], expected: /Must be an integer/ },
-    { label: "--offset=-1", args: ["--offset=-1"], expected: /Must be >= 0/ },
-  ])("rejects $label with a usage error", async ({ args, expected }) => {
-    const result = await clerk.raw("--mode", "human", "users", "list", ...args);
+    { line: "users list --limit 0", message: 'Invalid --limit value "0". Must be 1-250.' },
+    { line: "users list --limit 251", message: 'Invalid --limit value "251". Must be 1-250.' },
+    { line: "users list --limit -5", message: 'Invalid --limit value "-5". Must be 1-250.' },
+    { line: "users list --limit abc", message: 'Invalid --limit value "abc". Must be an integer.' },
+    { line: "users list --limit 1.5", message: 'Invalid --limit value "1.5". Must be an integer.' },
+    { line: "users list --offset -1", message: 'Invalid --offset value "-1". Must be >= 0.' },
+    {
+      line: "impersonate --expires-in abc",
+      message: 'Invalid --expires-in value "abc". Must be an integer.',
+    },
+    { line: "logs --limit 501", message: 'Invalid --limit value "501". Must be 1-500.' },
+    {
+      line: "migrate import --firebase-rounds abc",
+      message: 'Invalid --firebase-rounds value "abc". Must be an integer.',
+    },
+    {
+      line: "logs --interval abc",
+      message:
+        'Invalid --interval value "abc". Use a number followed by s, m, h, d or w, like 30m, 2h, 7d or 1h30m.',
+    },
+    {
+      line: "logs list --since 0s",
+      message: 'Invalid --since value "0s". The duration must be longer than zero.',
+    },
+    { line: "logs --from nope", message: /error: Invalid --from value "nope"\. / },
+    { line: "logs --to nope", message: /error: Invalid --to value "nope"\. / },
+  ])("$line", async ({ line, message }) => {
+    const argv = line.split(" ");
+    const result = await clerk.raw("--mode", "human", ...argv);
     expect(result.exitCode).toBe(EXIT_CODE.USAGE);
-    expect(result.stderr).toMatch(expected);
+    if (message instanceof RegExp) {
+      expect(result.stderr).toMatch(message);
+      return;
+    }
+    expect(result.stderr).toContain(`error: ${message}\nRun \`clerk `);
+    expect(result.stderr).not.toContain("Expected:");
+  });
+});
+
+describe("a failed API request under --verbose", () => {
+  test.each(["--verbose", "--verbose=true"])(
+    "%s adds the request URL and trace id",
+    async (flag) => {
+      http.stub(
+        async () =>
+          new Response(JSON.stringify({ errors: [{ message: "nope" }], clerk_trace_id: "t1" }), {
+            status: 422,
+          }),
+      );
+      const result = await clerk.raw("--mode", "human", flag, "apps", "list");
+      expect(result.stderr).toContain("URL: ");
+      expect(result.stderr).toContain("Trace: t1");
+    },
+  );
+
+  test.each(["--verbose=false", "--no-verbose"])("%s leaves them out", async (flag) => {
+    http.stub(
+      async () =>
+        new Response(JSON.stringify({ errors: [{ message: "nope" }], clerk_trace_id: "t1" }), {
+          status: 422,
+        }),
+    );
+    const result = await clerk.raw("--mode", "human", flag, "apps", "list");
+    expect(result.stderr).toContain("nope");
+    expect(result.stderr).not.toContain("URL: ");
   });
 });
 
