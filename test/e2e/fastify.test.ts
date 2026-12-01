@@ -1,4 +1,4 @@
-import { describe } from "bun:test";
+import { describe } from "vitest";
 import { createFixtureHarness, runFixtureTests, runServerTests } from "./lib/fixture-test.ts";
 
 describe("fastify", () => {

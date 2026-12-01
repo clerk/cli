@@ -3,9 +3,9 @@
 // 2. Isolated fixture tests: spin up temp directories to exercise specific
 //    failure modes without touching the real repo.
 
-import { test, expect, describe, afterEach } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { resolve } from "node:path";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { checkPatches } from "./check-patches.ts";
 
@@ -21,19 +21,9 @@ test("checkPatches: real repo state has zero failures", async () => {
 // Isolated fixture tests: construct a temp repoRoot with fake package.json,
 // patches/, and node_modules/ trees, then assert specific failure modes.
 describe("isolated fixture tests", () => {
-  const tempDirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of tempDirs) {
-      rmSync(dir, { recursive: true, force: true });
-    }
-    tempDirs.length = 0;
-  });
-
+  // The unit setup gives each file its own TMPDIR and removes it afterwards.
   function makeTempRepo(): string {
-    const dir = mkdtempSync(resolve(tmpdir(), "check-patches-"));
-    tempDirs.push(dir);
-    return dir;
+    return mkdtempSync(resolve(tmpdir(), "check-patches-"));
   }
 
   test("reports drift when declared version mismatches installed version", async () => {

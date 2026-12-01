@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe } from "vitest";
 import { checkBunVersion } from "./check-bun-version.ts";
 
 describe("checkBunVersion", () => {

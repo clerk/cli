@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { renderFormula, computeChecksum, createArchive, parseMajorVersion } from "./homebrew.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -51,8 +51,8 @@ describe("renderFormula", () => {
       },
     });
 
-    expect(result).toStartWith("class Clerk < Formula\n");
-    expect(result).toEndWith("end\n");
+    expect(result.startsWith("class Clerk < Formula\n")).toBe(true);
+    expect(result.endsWith("end\n")).toBe(true);
   });
 
   test("versioned formula uses ClerkATN class name", () => {
@@ -67,7 +67,7 @@ describe("renderFormula", () => {
       major: 1,
     });
 
-    expect(result).toStartWith("class ClerkAT1 < Formula\n");
+    expect(result.startsWith("class ClerkAT1 < Formula\n")).toBe(true);
     expect(result).not.toContain("class Clerk <");
   });
 

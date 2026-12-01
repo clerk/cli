@@ -1,4 +1,4 @@
-import { describe, beforeAll } from "bun:test";
+import { describe, beforeAll } from "vitest";
 import { join } from "node:path";
 import { createFixtureHarness, runFixtureTests, runFileExistsTest } from "./lib/fixture-test.ts";
 

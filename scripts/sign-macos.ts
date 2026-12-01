@@ -20,8 +20,9 @@ export function requireEnvOrFlag(
   flagValue: string | undefined,
   envVar: string,
   label: string,
+  env: Record<string, string | undefined> = process.env,
 ): string {
-  const value = flagValue ?? process.env[envVar];
+  const value = flagValue ?? env[envVar];
   if (!value) {
     throw new Error(`Missing ${label}: pass --${label} or set ${envVar}`);
   }

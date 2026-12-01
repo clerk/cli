@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { randomUUID } from "node:crypto";
 import { cp, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -395,5 +395,5 @@ liveTest(
     if (cleanupError) throw cleanupError;
     if (journeyError) throw journeyError;
   },
-  { timeout: 240_000 },
+  240_000,
 );

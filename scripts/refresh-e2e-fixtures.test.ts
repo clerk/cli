@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdir, mkdtemp, readlink, rm, symlink } from "node:fs/promises";
+import { describe, expect, test } from "vitest";
+import { mkdir, mkdtemp, readlink, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { fixtures } from "../test/e2e/fixtures.manifest.ts";
@@ -29,19 +29,11 @@ describe("react-router fixture scaffold command", () => {
   });
 });
 
+// The unit setup gives each file its own TMPDIR and removes it afterwards, so
+// the temp dirs below need no cleanup.
 describe("normalizeProjectSymlinks", () => {
-  const tempDirs: string[] = [];
-
-  afterEach(async () => {
-    for (const dir of tempDirs) {
-      await rm(dir, { recursive: true, force: true });
-    }
-    tempDirs.length = 0;
-  });
-
   async function makeProject(): Promise<string> {
     const dir = await mkdtemp(join(tmpdir(), "normalize-symlinks-test-"));
-    tempDirs.push(dir);
     await Bun.write(join(dir, "AGENTS.md"), "# agents\n");
     return dir;
   }
@@ -81,14 +73,13 @@ describe("normalizeProjectSymlinks", () => {
   test("drops a link pointing outside the project", async () => {
     const dir = await makeProject();
     const outside = await mkdtemp(join(tmpdir(), "normalize-symlinks-outside-"));
-    tempDirs.push(outside);
     await Bun.write(join(outside, "AGENTS.md"), "# elsewhere\n");
     await symlink(join(outside, "AGENTS.md"), join(dir, "CLAUDE.md"));
 
     const dropped = await normalizeProjectSymlinks(dir);
 
     expect(dropped).toHaveLength(1);
-    expect(dropped[0]).toStartWith("CLAUDE.md -> ");
+    expect(dropped[0]?.startsWith("CLAUDE.md -> ")).toBe(true);
     expect(await Bun.file(join(dir, "CLAUDE.md")).exists()).toBe(false);
   });
 
@@ -118,19 +109,9 @@ describe("normalizeProjectSymlinks", () => {
 });
 
 describe("copyProjectIntoFixture", () => {
-  const tempDirs: string[] = [];
-
-  afterEach(async () => {
-    for (const dir of tempDirs) {
-      await rm(dir, { recursive: true, force: true });
-    }
-    tempDirs.length = 0;
-  });
-
   test("keeps normalized relative symlinks relative in the fixture", async () => {
     // GIVEN a scaffolded project whose absolute link was normalized
     const root = await mkdtemp(join(tmpdir(), "copy-fixture-test-"));
-    tempDirs.push(root);
     const project = join(root, "project");
     const fixture = join(root, "fixture");
     await mkdir(project, { recursive: true });
@@ -147,22 +128,16 @@ describe("copyProjectIntoFixture", () => {
 });
 
 describe("refreshFixtures", () => {
-  const tempDirs: string[] = [];
-
-  afterEach(async () => {
-    for (const dir of tempDirs) {
-      await rm(dir, { recursive: true, force: true });
-    }
-    tempDirs.length = 0;
-  });
-
   test("attempts every requested scaffold before reporting failures", async () => {
     const tmpRoot = await mkdtemp(join(tmpdir(), "refresh-fixtures-test-"));
-    tempDirs.push(tmpRoot);
 
     const attempts: string[] = [];
-    const errorSpy = spyOn(console, "error").mockImplementation(() => {});
-    const logSpy = spyOn(console, "log").mockImplementation(() => {});
+    const errors: unknown[] = [];
+    const logger = {
+      log: () => {},
+      warn: () => {},
+      error: (message: unknown) => errors.push(message),
+    };
     const config = {
       scaffoldCmd: ["fake-scaffold"],
       clerkSdk: "@clerk/react",
@@ -170,32 +145,28 @@ describe("refreshFixtures", () => {
       devCmd: ["fake-dev"],
     } satisfies FixtureConfig;
 
-    try {
-      const result = await refreshFixtures({
-        entries: [
-          ["first", config],
-          ["second", config],
-        ],
-        fixturesDir: join(tmpRoot, "fixtures"),
-        tmpRoot,
-        runScaffold: async (_command, cwd) => {
-          attempts.push(basename(cwd));
-          return {
-            exitCode: 1,
-            stderr: `${basename(cwd)} failed`,
-            stdout: "",
-          };
-        },
-      });
+    const result = await refreshFixtures({
+      entries: [
+        ["first", config],
+        ["second", config],
+      ],
+      fixturesDir: join(tmpRoot, "fixtures"),
+      tmpRoot,
+      logger,
+      runScaffold: async (_command, cwd) => {
+        attempts.push(basename(cwd));
+        return {
+          exitCode: 1,
+          stderr: `${basename(cwd)} failed`,
+          stdout: "",
+        };
+      },
+    });
 
-      expect(attempts).toHaveLength(2);
-      expect(attempts[0]).toStartWith("clerk-fixture-first-");
-      expect(attempts[1]).toStartWith("clerk-fixture-second-");
-      expect(result.failedFixtures).toEqual(["first", "second"]);
-      expect(errorSpy.mock.calls.at(-1)?.[0]).toBe("❌ Fixture refresh failed for: first, second");
-    } finally {
-      errorSpy.mockRestore();
-      logSpy.mockRestore();
-    }
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0]).toMatch(/^clerk-fixture-first-/);
+    expect(attempts[1]).toMatch(/^clerk-fixture-second-/);
+    expect(result.failedFixtures).toEqual(["first", "second"]);
+    expect(errors.at(-1)).toBe("❌ Fixture refresh failed for: first, second");
   });
 });

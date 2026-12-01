@@ -1,4 +1,3 @@
-/// <reference path="../../packages/cli-core/src/globals.d.ts" />
 /**
  * Vitest setup for the e2e project in the root `vitest.config.mts`. Unlike the
  * unit setup it keeps the CLERK_* credentials and API URLs: the fixtures need
