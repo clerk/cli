@@ -1,29 +1,4 @@
-import { type CapturedLogs, setActiveCapture } from "../../startup/log.ts";
 import type { TelemetryCommand } from "../../startup/telemetry.ts";
-
-export function captureLog() {
-  const captured: CapturedLogs = { stdout: [], stderr: [] };
-  return {
-    ...captured,
-    get out(): string {
-      return captured.stdout.join("\n");
-    },
-    get err(): string {
-      return captured.stderr.join("\n");
-    },
-    async run<T>(fn: () => T | Promise<T>): Promise<T> {
-      setActiveCapture(captured);
-      try {
-        return await fn();
-      } finally {
-        setActiveCapture(null);
-      }
-    },
-    teardown(): void {
-      setActiveCapture(null);
-    },
-  };
-}
 
 /**
  * What closed the last frame in captured UI output: the text after its `└`
