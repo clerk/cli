@@ -130,6 +130,11 @@ export function createIndicator(
     frame++;
   };
 
+  // An exit with the spinner still drawing (`process.exit`, an uncaught error)
+  // never reaches `end`. A signal death skips this too: the signal handler
+  // shows the cursor itself.
+  const showCursorOnExit = () => write(SHOW_CURSOR);
+
   const end = (line: string | undefined) => {
     if (timer === undefined) return;
     clearInterval(timer);
@@ -137,6 +142,7 @@ export function createIndicator(
     erase();
     if (line !== undefined) write(`${line}\n`);
     write(SHOW_CURSOR);
+    process.off("exit", showCursorOnExit);
   };
 
   return {
@@ -144,6 +150,7 @@ export function createIndicator(
       if (timer !== undefined) return;
       setText(message);
       write(HIDE_CURSOR);
+      process.on("exit", showCursorOnExit);
       if (options.guide ?? true) write(`${dim(S_BAR)}\n`);
       // The first frame comes on the first tick, so a step that ends at once
       // leaves only its done line.
