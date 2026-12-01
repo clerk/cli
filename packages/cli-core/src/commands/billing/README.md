@@ -25,13 +25,13 @@ clerk enable billing [--for <targets>] [options]
 clerk disable billing [--for <targets>] [options]
 ```
 
-`<targets>` is `orgs` and/or `users`, accepted as space-separated, comma-separated,
-or repeated `--for` flags (matching `clerk config pull --keys`). The singular
+`<targets>` is `orgs` and/or `users`, accepted comma-separated or as repeated
+`--for` flags (matching `clerk config pull --keys`). The singular
 forms `org` and `user` are still accepted as aliases for backward compatibility.
 When omitted, the command targets both:
 
 ```sh
-clerk enable billing --for orgs users
+clerk enable billing --for orgs,users
 clerk enable billing --for orgs,users
 clerk enable billing --for orgs --for users
 clerk enable billing                     # defaults to both
@@ -39,14 +39,14 @@ clerk enable billing                     # defaults to both
 
 ## Options
 
-| Flag              | Description                                                                       |
-| ----------------- | --------------------------------------------------------------------------------- |
-| `--for <targets>` | Targets (`orgs` and/or `users`), separated by spaces or commas. Defaults to both. |
-| `--app <id>`      | Target a specific application                                                     |
-| `--instance <id>` | Target a specific instance (dev, prod)                                            |
-| `--yes`           | Skip the confirmation prompt                                                      |
-| `--dry-run`       | Preview the patch without applying it                                             |
-| `--no-skills`     | Skip the post-enable `clerk-billing` agent skill install (enable only)            |
+| Flag              | Description                                                                     |
+| ----------------- | ------------------------------------------------------------------------------- |
+| `--for <targets>` | Targets (`orgs` and/or `users`), comma-separated or repeated. Defaults to both. |
+| `--app <id>`      | Target a specific application                                                   |
+| `--instance <id>` | Target a specific instance (dev, prod)                                          |
+| `--yes`           | Skip the confirmation prompt                                                    |
+| `--dry-run`       | Preview the patch without applying it                                           |
+| `--no-skills`     | Skip the post-enable `clerk-billing` agent skill install (enable only)          |
 
 ## Agent skill
 
