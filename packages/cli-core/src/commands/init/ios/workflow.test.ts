@@ -266,13 +266,24 @@ test("dirty project changes are visible in the preview and backed up without an 
   for (const backup of backups) expect(backup).toStartWith(".clerk/backups/");
 });
 
+/** Commits a fixture unsigned: a developer's own Git config may require signing, which can fail. */
+const INIT_COMMIT = [
+  "git",
+  "-c",
+  "user.name=t",
+  "-c",
+  "user.email=t@t",
+  "-c",
+  "commit.gpgsign=false",
+  "commit",
+  "--quiet",
+  "-m",
+  "init",
+];
+
 test("clean committed files leave no backups behind, since Git can restore them", async () => {
   const f = await fixture();
-  for (const command of [
-    ["git", "init", "--quiet"],
-    ["git", "add", "-A"],
-    ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "init"],
-  ]) {
+  for (const command of [["git", "init", "--quiet"], ["git", "add", "-A"], INIT_COMMIT]) {
     const git = Bun.spawn(command, { cwd: f.root, stdout: "ignore", stderr: "ignore" });
     expect(await git.exited).toBe(0);
   }
@@ -285,11 +296,7 @@ test("clean committed files leave no backups behind, since Git can restore them"
 test("an ignored file keeps its backup, since Git can't restore it", async () => {
   const f = await fixture();
   await writeFile(join(f.root, ".gitignore"), "MyApp.xcodeproj/project.pbxproj\n");
-  for (const command of [
-    ["git", "init", "--quiet"],
-    ["git", "add", "-A"],
-    ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "init"],
-  ]) {
+  for (const command of [["git", "init", "--quiet"], ["git", "add", "-A"], INIT_COMMIT]) {
     const git = Bun.spawn(command, { cwd: f.root, stdout: "ignore", stderr: "ignore" });
     expect(await git.exited).toBe(0);
   }
@@ -303,7 +310,7 @@ test("a file whose Git status can't be read keeps its backup", async () => {
   for (const command of [
     ["git", "init", "--quiet"],
     ["git", "add", "-A"],
-    ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "init"],
+    INIT_COMMIT,
     // A config git status rejects but git ls-files ignores: the file is tracked, yet whether it
     // was clean is unknown, so its backup must survive.
     ["git", "config", "status.showUntrackedFiles", "bogus"],
