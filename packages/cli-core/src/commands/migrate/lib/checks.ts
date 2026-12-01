@@ -17,7 +17,8 @@
  * add up to the file.
  */
 
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
+import { optionalEnv } from "../../../lib/environment.ts";
 import type { UserSettingsJSON } from "../../../lib/fapi.ts";
 import { isEnabled, isRequired, type AttributeName } from "../../users/interactive/attributes.ts";
 import { splitIdentifiers } from "../import-users.ts";
@@ -1263,9 +1264,14 @@ export const checkImport = Effect.fn("migrate.checkImport")(function* (input: Ch
 
   // Checked against the live count and the importable users alone. The limit
   // is Clerk's own when it reported one; otherwise a development instance
-  // falls back to CLERK_MIGRATE_DEV_USER_LIMIT, then the default.
+  // falls back to CLERK_MIGRATE_DEV_USER_LIMIT, then the default. The
+  // variable is read through the platform environment, as `run` reads it.
   let quota: Quota | undefined;
-  const userLimit = resolveUserLimit(input.maxAllowedUsers, input.instanceType);
+  const userLimit = resolveUserLimit(input.maxAllowedUsers, input.instanceType, {
+    CLERK_MIGRATE_DEV_USER_LIMIT: Option.getOrUndefined(
+      yield* optionalEnv("CLERK_MIGRATE_DEV_USER_LIMIT"),
+    ),
+  });
   if (userLimit) {
     const { limit, source: limitSource } = userLimit;
     // An adopted user is in the instance's count already, and is never

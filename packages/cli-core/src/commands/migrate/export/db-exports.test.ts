@@ -10,16 +10,15 @@
  * MySQL are covered by the manual matrix run recorded in the ticket.
  */
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { beforeEach, describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { toFailure } from "../../../lib/errors.ts";
 import type { MainServices } from "../../../lib/runtime.ts";
-import { _setConfigDir } from "../../../startup/config.ts";
-import { _resetMode } from "../../../startup/mode.ts";
+import { captureLog } from "../../../test/lib/effect.ts";
 import {
   failureOf,
   fakePlatform,
@@ -27,9 +26,8 @@ import {
   type FakePlatformOptions,
 } from "../../../test/lib/platform.ts";
 import type { UserLine } from "../lib/run-store.ts";
-import { useCaptureLog } from "../../../test/lib/stubs.ts";
 import { createDbClient, DbQueryError, type DbClient } from "../lib/db.ts";
-import { driveEffect, realFileSystem } from "../test-helpers.ts";
+import { drive as driveProgram, realFileSystem } from "../test-helpers.ts";
 import {
   buildAuthJsExport,
   buildAuthJsQuery,
@@ -62,27 +60,13 @@ import {
 
 import { transformUsers } from "../lib/transform.ts";
 
-const captured = useCaptureLog();
-
-let workDir: string;
+// Under the file's own temp dir, which the test setup removes with it.
+const workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "clerk-migrate-dbexp-")));
 let counter = 0;
 
-beforeAll(() => {
-  workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "clerk-migrate-dbexp-")));
-});
-
-afterAll(() => {
-  fs.rmSync(workDir, { recursive: true, force: true });
-});
-
+// Every test starts with no runs in the project.
 beforeEach(() => {
   fs.rmSync(path.join(workDir, ".clerk"), { recursive: true, force: true });
-  _setConfigDir(path.join(workDir, "config"));
-});
-
-afterEach(() => {
-  _setConfigDir(undefined);
-  _resetMode();
 });
 
 /**
@@ -93,9 +77,14 @@ const drive = <A, E>(
   program: Effect.Effect<A, E, MainServices>,
   options: FakePlatformOptions = {},
 ) =>
-  driveEffect(
+  driveProgram(
     program,
-    fakePlatform({ fileSystem: realFileSystem(), spawn: notARepo, ...options }).layer,
+    fakePlatform({
+      fileSystem: realFileSystem(),
+      spawn: notARepo,
+      ...options,
+      env: { CLERK_CONFIG_DIR: path.join(workDir, "config"), ...options.env },
+    }).layer,
     { mode: "agent" },
   );
 
@@ -110,10 +99,19 @@ function settle<A, E>(exit: Exit.Exit<A, E>): A {
   throw new Error((toFailure(error) as { message?: string }).message ?? String(error));
 }
 
-const run = async <A, E>(
-  program: Effect.Effect<A, E, MainServices>,
-  options: FakePlatformOptions = {},
-) => settle(await drive(program, options));
+const run = <A, E>(program: Effect.Effect<A, E, MainServices>, options: FakePlatformOptions = {}) =>
+  drive(program, options).pipe(
+    Effect.flatMap((exit) => Effect.try({ try: () => settle(exit), catch: (error) => error })),
+  );
+
+/** Fails the test unless `effect` fails with what `toThrow(expected)` accepts. */
+const rejects = <A, E, R>(effect: Effect.Effect<A, E, R>, expected: RegExp | string | Error) =>
+  Effect.gen(function* () {
+    const error = yield* Effect.flip(effect);
+    expect(() => {
+      throw error;
+    }).toThrow(expected);
+  });
 
 /** The export programs, resolving `--output` and the runs folder against the temp dir. */
 const exportSupabase = (options: DbExportOptions) =>
@@ -150,10 +148,7 @@ function betterAuthDb(pluginColumns: string[], rows: Record<string, unknown>[] =
   });
 }
 
-async function withClient<T, E>(
-  file: string,
-  work: (client: DbClient) => Effect.Effect<T, E>,
-): Promise<T> {
+function withClient<T, E>(file: string, work: (client: DbClient) => Effect.Effect<T, E>) {
   return run(
     Effect.flatMap(createDbClient(file), (client) =>
       work(client).pipe(Effect.ensuring(client.close)),
@@ -162,7 +157,7 @@ async function withClient<T, E>(
 }
 
 describe("looksLikeConnectionString", () => {
-  test.each([
+  it.each([
     ["postgres://u:p@h:5432/db", true],
     ["mysql://u:p@h:3306/db", true],
     ["./db.sqlite", true],
@@ -178,7 +173,7 @@ describe("looksLikeConnectionString", () => {
 });
 
 describe("normalizeConnectionString", () => {
-  test("encodes a password pasted in raw", () => {
+  it("encodes a password pasted in raw", () => {
     const raw = "postgres://postgres:aB#c%92^d@db.example.supabase.co:5432/postgres";
     const normalized = normalizeConnectionString(raw);
 
@@ -187,7 +182,7 @@ describe("normalizeConnectionString", () => {
     expect(new URL(normalized).hostname).toBe("db.example.supabase.co");
   });
 
-  test("encodes an unencoded @ in the password", () => {
+  it("encodes an unencoded @ in the password", () => {
     const normalized = normalizeConnectionString("postgres://u:p@ss@host:5432/db");
 
     expect(decodeURIComponent(new URL(normalized).password)).toBe("p@ss");
@@ -195,18 +190,18 @@ describe("normalizeConnectionString", () => {
   });
 
   // A bare `%` parses as a URL but fails the driver's decode with "URI error".
-  test("encodes a bare % in a password", () => {
+  it("encodes a bare % in a password", () => {
     const normalized = normalizeConnectionString("postgres://u:50%off@host:5432/db");
 
     expect(decodeURIComponent(new URL(normalized).password)).toBe("50%off");
   });
 
-  test("leaves an already-valid string alone", () => {
+  it("leaves an already-valid string alone", () => {
     const encoded = "postgres://u:p%40ss@host:5432/db";
     expect(normalizeConnectionString(encoded)).toBe(encoded);
   });
 
-  test("leaves non-URL forms alone", () => {
+  it("leaves non-URL forms alone", () => {
     expect(normalizeConnectionString("  ./db.sqlite  ")).toBe("./db.sqlite");
   });
 });
@@ -217,44 +212,66 @@ describe("resolveDbUrl", () => {
   const resolve = (options: DbExportOptions, env: Record<string, string>) =>
     run(resolveDbUrl(options, config), { env });
 
-  test("prefers the flag", async () => {
-    const url = await resolve(
-      { dbUrl: "postgres://u:p@h/db" },
-      {
-        AUTHJS_DB_URL: "mysql://u:p@h/db",
-      },
-    );
-    expect(url).toBe("postgres://u:p@h/db");
-  });
+  it.effect("prefers the flag", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const url = yield* resolve(
+        { dbUrl: "postgres://u:p@h/db" },
+        {
+          AUTHJS_DB_URL: "mysql://u:p@h/db",
+        },
+      );
+      expect(url).toBe("postgres://u:p@h/db");
+    }),
+  );
 
-  test("falls back to the environment variable", async () => {
-    expect(await resolve({}, { AUTHJS_DB_URL: "mysql://u:p@h/db" })).toBe("mysql://u:p@h/db");
-  });
+  it.effect("falls back to the environment variable", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      expect(yield* resolve({}, { AUTHJS_DB_URL: "mysql://u:p@h/db" })).toBe("mysql://u:p@h/db");
+    }),
+  );
 
-  test("encodes a raw password passed to the flag", async () => {
-    const url = await resolve({ dbUrl: "postgres://u:p#ss@host:5432/db" }, {});
-    expect(decodeURIComponent(new URL(url).password)).toBe("p#ss");
-  });
+  it.effect("encodes a raw password passed to the flag", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const url = yield* resolve({ dbUrl: "postgres://u:p#ss@host:5432/db" }, {});
+      expect(decodeURIComponent(new URL(url).password)).toBe("p#ss");
+    }),
+  );
 
-  test("rejects a flag that is not a connection string, naming the encoding trap", async () => {
-    await expect(resolve({ dbUrl: "not a url" }, {})).rejects.toThrow(/URL-encode it/);
-  });
+  it.effect("rejects a flag that is not a connection string, naming the encoding trap", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      yield* rejects(resolve({ dbUrl: "not a url" }, {}), /URL-encode it/);
+    }),
+  );
 
-  test("warns and moves on when the environment variable is unusable", async () => {
-    // Tests run in agent mode, so it then hits the cannot-prompt branch.
-    await expect(resolve({}, { AUTHJS_DB_URL: "garbage" })).rejects.toThrow(/cannot prompt here/);
-    expect(captured.err).toContain("AUTHJS_DB_URL is not a valid connection string");
-  });
+  it.effect("warns and moves on when the environment variable is unusable", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      // Tests run in agent mode, so it then hits the cannot-prompt branch.
+      yield* rejects(resolve({}, { AUTHJS_DB_URL: "garbage" }), /cannot prompt here/);
+      expect(captured.err).toContain("AUTHJS_DB_URL is not a valid connection string");
+    }),
+  );
 
-  test("says the variable is set but unusable, rather than asking for it", async () => {
-    await expect(resolve({}, { [config.envVar]: "garbage" })).rejects.toThrow(
-      `${config.envVar} is set, but isn't a connection string`,
-    );
-  });
+  it.effect("says the variable is set but unusable, rather than asking for it", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      yield* rejects(
+        resolve({}, { [config.envVar]: "garbage" }),
+        `${config.envVar} is set, but isn't a connection string`,
+      );
+    }),
+  );
 
-  test("names both the flag and the variable when it cannot prompt", async () => {
-    await expect(resolve({}, {})).rejects.toThrow(/--db-url.*AUTHJS_DB_URL/s);
-  });
+  it.effect("names both the flag and the variable when it cannot prompt", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      yield* rejects(resolve({}, {}), /--db-url.*AUTHJS_DB_URL/s);
+    }),
+  );
 });
 
 describe("authjs export", () => {
@@ -272,127 +289,151 @@ describe("authjs export", () => {
       db.run(`INSERT INTO "${table}" VALUES (?,?,?,?)`, ["aj2", "John Smith", "john@x.dev", null]);
     });
 
-  test("quotes identifiers for the dialect", async () => {
-    const query = await withClient(authJsDb("User"), (client) =>
-      Effect.succeed(buildAuthJsQuery(client, "User")),
-    );
-    expect(query).toContain('"User" u');
-    expect(query).toContain('u."emailVerified" AS "email_verified"');
-  });
+  it.effect("quotes identifiers for the dialect", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const query = yield* withClient(authJsDb("User"), (client) =>
+        Effect.succeed(buildAuthJsQuery(client, "User")),
+      );
+      expect(query).toContain('"User" u');
+      expect(query).toContain('u."emailVerified" AS "email_verified"');
+    }),
+  );
 
   // `@auth/supabase-adapter` keeps its tables in the `next_auth` schema, and an
   // app's own `public.users` must not answer for it.
-  test("on Postgres, reads next_auth.users first, quoting schema and table", async () => {
-    const sql: string[] = [];
-    const client = {
-      dbType: "postgres",
-      quote: (identifier: string) => `"${identifier}"`,
-      placeholder: (position: number) => `$${position}`,
-      close: Effect.void,
-      query: (query: string) => {
-        sql.push(query);
-        if (query.includes('"next_auth"."users"')) {
-          return Effect.succeed([{ id: "aj1", email: "a@x.dev" }]);
-        }
-        return Effect.fail(
-          new DbQueryError({ cause: new Error('relation "public.users" does not exist') }),
-        );
-      },
-    } as unknown as DbClient;
+  it.effect("on Postgres, reads next_auth.users first, quoting schema and table", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const sql: string[] = [];
+      const client = {
+        dbType: "postgres",
+        quote: (identifier: string) => `"${identifier}"`,
+        placeholder: (position: number) => `$${position}`,
+        close: Effect.void,
+        query: (query: string) => {
+          sql.push(query);
+          if (query.includes('"next_auth"."users"')) {
+            return Effect.succeed([{ id: "aj1", email: "a@x.dev" }]);
+          }
+          return Effect.fail(
+            new DbQueryError({ cause: new Error('relation "public.users" does not exist') }),
+          );
+        },
+      } as unknown as DbClient;
 
-    const { rows, table } = await run(fetchAuthJsUsers(client));
+      const { rows, table } = yield* run(fetchAuthJsUsers(client));
 
-    expect(table).toBe("next_auth.users");
-    expect(rows).toHaveLength(1);
-    expect(sql[0]).toContain('FROM "next_auth"."users" u');
-  });
+      expect(table).toBe("next_auth.users");
+      expect(rows).toHaveLength(1);
+      expect(sql[0]).toContain('FROM "next_auth"."users" u');
+    }),
+  );
 
   // Prisma capitalizes the table, Drizzle does not, and Auth.js has no single
   // schema — so the export tries rather than making the user guess.
   // The table is named as it is stored: SQLite matches `User` to a Drizzle
   // `user` table, which then read as "Read 2 rows from User."
-  test.each([["User"], ["user"], ["users"]])(
+  it.effect.each<[string]>([["User"], ["user"], ["users"]])(
     "finds the %s table, by its own name",
-    async (table) => {
-      const { rows, storedName } = await withClient(authJsDb(table), fetchAuthJsUsers);
-      expect(rows).toHaveLength(2);
-      expect(storedName).toBe(table);
-    },
+    ([table]) =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        const { rows, storedName } = yield* withClient(authJsDb(table), fetchAuthJsUsers);
+        expect(rows).toHaveLength(2);
+        expect(storedName).toBe(table);
+      }),
   );
 
   // SQLite reads an unqualified "emailVerified" that matches no column as the
   // string "emailVerified", which would mark every email verified.
-  test("reads a legacy NextAuth table's email_verified, and keeps null unverified", async () => {
-    const file = makeDb((db) => {
-      db.run(
-        `CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, email TEXT, email_verified TEXT)`,
-      );
-      db.run(`INSERT INTO users VALUES (?,?,?,?)`, ["n1", "Nv", "nv@x.dev", null]);
-      db.run(`INSERT INTO users VALUES (?,?,?,?)`, ["n2", "V", "v@x.dev", "2024-01-15"]);
-    });
+  it.effect("reads a legacy NextAuth table's email_verified, and keeps null unverified", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const file = makeDb((db) => {
+        db.run(
+          `CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, email TEXT, email_verified TEXT)`,
+        );
+        db.run(`INSERT INTO users VALUES (?,?,?,?)`, ["n1", "Nv", "nv@x.dev", null]);
+        db.run(`INSERT INTO users VALUES (?,?,?,?)`, ["n2", "V", "v@x.dev", "2024-01-15"]);
+      });
 
-    const { rows, table } = await withClient(file, fetchAuthJsUsers);
+      const { rows, table } = yield* withClient(file, fetchAuthJsUsers);
 
-    expect(table).toBe("users");
-    expect(rows.map((row) => row.email_verified)).toEqual([null, "2024-01-15"]);
-  });
+      expect(table).toBe("users");
+      expect(rows.map((row) => row.email_verified)).toEqual([null, "2024-01-15"]);
+    }),
+  );
 
   // Auth.js's own schemas have no creation time; a legacy NextAuth table does.
-  test("keeps a legacy NextAuth table's created_at, and reads one without it", async () => {
-    const withCreated = makeDb((db) => {
-      db.run(
-        `CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, email TEXT, email_verified TEXT, created_at TEXT)`,
-      );
-      db.run(`INSERT INTO users VALUES (?,?,?,?,?)`, ["n1", "N", "n@x.dev", null, "2021-03-04"]);
-    });
-    const { rows } = await withClient(withCreated, fetchAuthJsUsers);
-    expect(buildAuthJsExport(rows).users[0]).toMatchObject({ created_at: "2021-03-04" });
+  it.effect("keeps a legacy NextAuth table's created_at, and reads one without it", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const withCreated = makeDb((db) => {
+        db.run(
+          `CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, email TEXT, email_verified TEXT, created_at TEXT)`,
+        );
+        db.run(`INSERT INTO users VALUES (?,?,?,?,?)`, ["n1", "N", "n@x.dev", null, "2021-03-04"]);
+      });
+      const { rows } = yield* withClient(withCreated, fetchAuthJsUsers);
+      expect(buildAuthJsExport(rows).users[0]).toMatchObject({ created_at: "2021-03-04" });
 
-    const without = makeDb((db) => {
-      db.run(
-        `CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, email TEXT, email_verified TEXT)`,
-      );
-      db.run(`INSERT INTO users VALUES (?,?,?,?)`, ["n1", "N", "n@x.dev", null]);
-    });
-    const plain = await withClient(without, fetchAuthJsUsers);
-    expect(plain.rows).toHaveLength(1);
-    expect("created_at" in (buildAuthJsExport(plain.rows).users[0] ?? {})).toBe(false);
-  });
+      const without = makeDb((db) => {
+        db.run(
+          `CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, email TEXT, email_verified TEXT)`,
+        );
+        db.run(`INSERT INTO users VALUES (?,?,?,?)`, ["n1", "N", "n@x.dev", null]);
+      });
+      const plain = yield* withClient(without, fetchAuthJsUsers);
+      expect(plain.rows).toHaveLength(1);
+      expect("created_at" in (buildAuthJsExport(plain.rows).users[0] ?? {})).toBe(false);
+    }),
+  );
 
   // Postgres keeps a quoted "User" apart from "user"; SQLite does not, so the
   // plural table stands in for the later candidate here.
-  test("passes over a candidate table without the columns for a later one", async () => {
-    const file = makeDb((db) => {
-      db.run(`CREATE TABLE "User" (id TEXT PRIMARY KEY, handle TEXT)`);
-      db.run(
-        `CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, email TEXT, "emailVerified" TEXT)`,
+  it.effect("passes over a candidate table without the columns for a later one", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const file = makeDb((db) => {
+        db.run(`CREATE TABLE "User" (id TEXT PRIMARY KEY, handle TEXT)`);
+        db.run(
+          `CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, email TEXT, "emailVerified" TEXT)`,
+        );
+        db.run(`INSERT INTO users VALUES (?,?,?,?)`, ["u1", "U", "u@x.dev", null]);
+      });
+
+      const { rows, table } = yield* withClient(file, fetchAuthJsUsers);
+
+      expect(table).toBe("users");
+      expect(rows).toHaveLength(1);
+    }),
+  );
+
+  it.effect("a missing column is an error, not a literal", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const file = makeDb((db) => {
+        db.run(`CREATE TABLE "User" (id TEXT PRIMARY KEY, email TEXT, "emailVerified" TEXT)`);
+        db.run(`INSERT INTO "User" VALUES (?,?,?)`, ["a", "a@x.dev", null]);
+      });
+
+      yield* rejects(withClient(file, fetchAuthJsUsers), /no such column/);
+    }),
+  );
+
+  it.effect("fails clearly when no candidate table exists", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const file = makeDb((db) => db.run(`CREATE TABLE unrelated (id TEXT)`));
+      yield* rejects(
+        withClient(file, fetchAuthJsUsers),
+        /No Auth.js user table found. Tried User, user, users/,
       );
-      db.run(`INSERT INTO users VALUES (?,?,?,?)`, ["u1", "U", "u@x.dev", null]);
-    });
+    }),
+  );
 
-    const { rows, table } = await withClient(file, fetchAuthJsUsers);
-
-    expect(table).toBe("users");
-    expect(rows).toHaveLength(1);
-  });
-
-  test("a missing column is an error, not a literal", async () => {
-    const file = makeDb((db) => {
-      db.run(`CREATE TABLE "User" (id TEXT PRIMARY KEY, email TEXT, "emailVerified" TEXT)`);
-      db.run(`INSERT INTO "User" VALUES (?,?,?)`, ["a", "a@x.dev", null]);
-    });
-
-    await expect(withClient(file, fetchAuthJsUsers)).rejects.toThrow(/no such column/);
-  });
-
-  test("fails clearly when no candidate table exists", async () => {
-    const file = makeDb((db) => db.run(`CREATE TABLE unrelated (id TEXT)`));
-    await expect(withClient(file, fetchAuthJsUsers)).rejects.toThrow(
-      /No Auth.js user table found. Tried User, user, users/,
-    );
-  });
-
-  test("treats email_verified as a nullable timestamp, not a boolean", () => {
+  it("treats email_verified as a nullable timestamp, not a boolean", () => {
     const { users } = buildAuthJsExport([
       { id: "a", email: "a@x.dev", email_verified: "2024-01-15" },
       { id: "b", email: "b@x.dev", email_verified: null },
@@ -402,7 +443,7 @@ describe("authjs export", () => {
   });
 
   // Postgres and MySQL hand back a Date: the epoch is no verification there either.
-  test("a zero-epoch Date exports as unverified", () => {
+  it("a zero-epoch Date exports as unverified", () => {
     const { users } = buildAuthJsExport([
       { id: "a", email: "a@x.dev", email_verified: new Date(0) },
       { id: "b", email: "b@x.dev", email_verified: new Date("2024-01-15T00:00:00Z") },
@@ -411,7 +452,7 @@ describe("authjs export", () => {
     expect(users[1]?.email_verified).toBe("2024-01-15T00:00:00.000Z");
   });
 
-  test("counts coverage", () => {
+  it("counts coverage", () => {
     const { coverage } = buildAuthJsExport([
       { id: "a", email: "a@x.dev", name: "A", email_verified: "2024-01-01" },
       { id: "b" },
@@ -421,16 +462,19 @@ describe("authjs export", () => {
     expect(byLabel["have a verified email"]).toBe(1);
   });
 
-  test("exports end to end and says which table it read", async () => {
-    await exportAuthJs({ dbUrl: authJsDb("User"), output: "authjs.json" });
+  it.effect("exports end to end and says which table it read", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      yield* exportAuthJs({ dbUrl: authJsDb("User"), output: "authjs.json" });
 
-    const written = JSON.parse(fs.readFileSync(path.join(workDir, "authjs.json"), "utf-8"));
-    expect(written).toMatchObject({ clerkMigrate: 1, source: "authjs" });
-    expect(written.users).toHaveLength(2);
-    expect(captured.err).toContain("Read 2 rows from");
-    expect(captured.err).toContain("stores no passwords");
-    expect(captured.err).toContain("Credentials provider");
-  });
+      const written = JSON.parse(fs.readFileSync(path.join(workDir, "authjs.json"), "utf-8"));
+      expect(written).toMatchObject({ clerkMigrate: 1, source: "authjs" });
+      expect(written.users).toHaveLength(2);
+      expect(captured.err).toContain("Read 2 rows from");
+      expect(captured.err).toContain("stores no passwords");
+      expect(captured.err).toContain("Credentials provider");
+    }),
+  );
 });
 
 describe("authjs OAuth accounts", () => {
@@ -456,33 +500,44 @@ describe("authjs OAuth accounts", () => {
       }
     });
 
-  test("reads each user's OAuth providers, once each", async () => {
-    const accounts = await withClient(withAccounts(), (client) =>
-      Effect.flatMap(fetchAuthJsUsers(client), ({ table }) => fetchAuthJsAccounts(client, table)),
-    );
-    expect(Object.fromEntries(accounts ?? [])).toEqual({ aj2: ["github", "google"] });
-  });
-
-  test("reads a legacy NextAuth accounts table", async () => {
-    const file = makeDb((db) => {
-      db.run(
-        `CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, email TEXT, email_verified TEXT)`,
+  it.effect("reads each user's OAuth providers, once each", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const accounts = yield* withClient(withAccounts(), (client) =>
+        Effect.flatMap(fetchAuthJsUsers(client), ({ table }) => fetchAuthJsAccounts(client, table)),
       );
-      db.run(`CREATE TABLE accounts (user_id TEXT, provider_type TEXT, provider_id TEXT)`);
-      db.run(`INSERT INTO accounts VALUES (?,?,?)`, ["n1", "oauth", "github"]);
-    });
-    const accounts = await withClient(file, (client) => fetchAuthJsAccounts(client, "users"));
-    expect(Object.fromEntries(accounts ?? [])).toEqual({ n1: ["github"] });
-  });
+      expect(Object.fromEntries(accounts ?? [])).toEqual({ aj2: ["github", "google"] });
+    }),
+  );
 
-  test("says there is no account table rather than failing", async () => {
-    const file = makeDb((db) => {
-      db.run(
-        `CREATE TABLE "User" (id TEXT PRIMARY KEY, name TEXT, email TEXT, "emailVerified" TEXT)`,
-      );
-    });
-    expect(await withClient(file, (client) => fetchAuthJsAccounts(client, "User"))).toBeUndefined();
-  });
+  it.effect("reads a legacy NextAuth accounts table", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const file = makeDb((db) => {
+        db.run(
+          `CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, email TEXT, email_verified TEXT)`,
+        );
+        db.run(`CREATE TABLE accounts (user_id TEXT, provider_type TEXT, provider_id TEXT)`);
+        db.run(`INSERT INTO accounts VALUES (?,?,?)`, ["n1", "oauth", "github"]);
+      });
+      const accounts = yield* withClient(file, (client) => fetchAuthJsAccounts(client, "users"));
+      expect(Object.fromEntries(accounts ?? [])).toEqual({ n1: ["github"] });
+    }),
+  );
+
+  it.effect("says there is no account table rather than failing", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const file = makeDb((db) => {
+        db.run(
+          `CREATE TABLE "User" (id TEXT PRIMARY KEY, name TEXT, email TEXT, "emailVerified" TEXT)`,
+        );
+      });
+      expect(
+        yield* withClient(file, (client) => fetchAuthJsAccounts(client, "User")),
+      ).toBeUndefined();
+    }),
+  );
 
   const rows = [
     { id: "aj1", email: "jane@x.dev", email_verified: "2024-01-15" },
@@ -492,7 +547,7 @@ describe("authjs OAuth accounts", () => {
 
   // Auth.js leaves an OAuth user's email unverified, and Clerk then neither
   // accepts it as a required email nor links a social sign-in to it.
-  test("counts OAuth users with an unverified email, and keeps it unverified", () => {
+  it("counts OAuth users with an unverified email, and keeps it unverified", () => {
     const result = buildAuthJsExport(rows, () => {}, { accounts });
     expect(result.users[1]).toEqual({ id: "aj2", email: "john@x.dev", providers: ["github"] });
     expect(result.oauthUnverified).toBe(1);
@@ -502,7 +557,7 @@ describe("authjs OAuth accounts", () => {
     ]);
   });
 
-  test("--trust-oauth-emails marks an OAuth user's email verified", () => {
+  it("--trust-oauth-emails marks an OAuth user's email verified", () => {
     const now = "2026-10-20T00:00:00.000Z";
     const result = buildAuthJsExport(rows, () => {}, { accounts, trustOauthEmails: true, now });
     expect(result.users[1]).toMatchObject({ email_verified: now, providers: ["github"] });
@@ -512,52 +567,72 @@ describe("authjs OAuth accounts", () => {
     expect(result.oauthUnverified).toBe(0);
   });
 
-  test("warns how many OAuth users arrive unverified, and how to trust them", async () => {
-    await exportAuthJs({ dbUrl: withAccounts(), output: "oauth.json" });
+  it.effect("warns how many OAuth users arrive unverified, and how to trust them", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      yield* exportAuthJs({ dbUrl: withAccounts(), output: "oauth.json" });
 
-    const written = JSON.parse(fs.readFileSync(path.join(workDir, "oauth.json"), "utf-8"));
-    expect(written.users.find((u: { id: string }) => u.id === "aj2")).toMatchObject({
-      providers: ["github", "google"],
-    });
-    expect(captured.err).toContain("1 user signs in with OAuth and has an unverified email");
-    expect(captured.err).toContain("--trust-oauth-emails");
-  });
+      const written = JSON.parse(fs.readFileSync(path.join(workDir, "oauth.json"), "utf-8"));
+      expect(written.users.find((u: { id: string }) => u.id === "aj2")).toMatchObject({
+        providers: ["github", "google"],
+      });
+      expect(captured.err).toContain("1 user signs in with OAuth and has an unverified email");
+      expect(captured.err).toContain("--trust-oauth-emails");
+    }),
+  );
 
-  test("says which emails it trusted, and the risk", async () => {
-    await exportAuthJs({ dbUrl: withAccounts(), output: "trusted.json", trustOauthEmails: true });
+  it.effect("says which emails it trusted, and the risk", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      yield* exportAuthJs({
+        dbUrl: withAccounts(),
+        output: "trusted.json",
+        trustOauthEmails: true,
+      });
 
-    const written = JSON.parse(fs.readFileSync(path.join(workDir, "trusted.json"), "utf-8"));
-    expect(written.users.find((u: { id: string }) => u.id === "aj2")?.email_verified).toBeString();
-    expect(captured.err).toContain("Marked 1 email verified because the user signs in with OAuth");
-  });
+      const written = JSON.parse(fs.readFileSync(path.join(workDir, "trusted.json"), "utf-8"));
+      expect(written.users.find((u: { id: string }) => u.id === "aj2")?.email_verified).toBeTypeOf(
+        "string",
+      );
+      expect(captured.err).toContain(
+        "Marked 1 email verified because the user signs in with OAuth",
+      );
+    }),
+  );
 
   // SQLite matches `users` to a table stored as `Users`; the account table is
   // found from the candidate that matched, not the stored casing.
-  test("finds the account table beside a user table stored in other casing", async () => {
-    const file = makeDb((db) => {
-      db.run(
-        `CREATE TABLE "Users" (id TEXT PRIMARY KEY, name TEXT, email TEXT, email_verified TEXT)`,
-      );
-      db.run(`INSERT INTO "Users" VALUES (?,?,?,?)`, ["n1", "Ann", "ann@x.dev", null]);
-      db.run(`CREATE TABLE "Accounts" (user_id TEXT, provider_type TEXT, provider_id TEXT)`);
-      db.run(`INSERT INTO "Accounts" VALUES (?,?,?)`, ["n1", "oauth", "github"]);
-    });
+  it.effect("finds the account table beside a user table stored in other casing", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const file = makeDb((db) => {
+        db.run(
+          `CREATE TABLE "Users" (id TEXT PRIMARY KEY, name TEXT, email TEXT, email_verified TEXT)`,
+        );
+        db.run(`INSERT INTO "Users" VALUES (?,?,?,?)`, ["n1", "Ann", "ann@x.dev", null]);
+        db.run(`CREATE TABLE "Accounts" (user_id TEXT, provider_type TEXT, provider_id TEXT)`);
+        db.run(`INSERT INTO "Accounts" VALUES (?,?,?)`, ["n1", "oauth", "github"]);
+      });
 
-    await exportAuthJs({ dbUrl: file, output: "cased.json", trustOauthEmails: true });
+      yield* exportAuthJs({ dbUrl: file, output: "cased.json", trustOauthEmails: true });
 
-    const written = JSON.parse(fs.readFileSync(path.join(workDir, "cased.json"), "utf-8"));
-    expect(written.users[0]).toMatchObject({ providers: ["github"] });
-    // The account table was read, so the flag has someone to trust.
-    expect(written.users[0].email_verified).toBeString();
-    expect(captured.err).toContain("Marked 1 email verified");
-    expect(captured.err).toContain("from Users.");
-    expect(captured.err).not.toContain("No account table");
-  });
+      const written = JSON.parse(fs.readFileSync(path.join(workDir, "cased.json"), "utf-8"));
+      expect(written.users[0]).toMatchObject({ providers: ["github"] });
+      // The account table was read, so the flag has someone to trust.
+      expect(written.users[0].email_verified).toBeTypeOf("string");
+      expect(captured.err).toContain("Marked 1 email verified");
+      expect(captured.err).toContain("from Users.");
+      expect(captured.err).not.toContain("No account table");
+    }),
+  );
 
-  test("warns when there is no account table to read", async () => {
-    await exportAuthJs({ dbUrl: authJsDbWithoutAccounts(), output: "plain.json" });
-    expect(captured.err).toContain("could not tell who signs in with OAuth");
-  });
+  it.effect("warns when there is no account table to read", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      yield* exportAuthJs({ dbUrl: authJsDbWithoutAccounts(), output: "plain.json" });
+      expect(captured.err).toContain("could not tell who signs in with OAuth");
+    }),
+  );
 });
 
 function authJsDbWithoutAccounts(): string {
@@ -576,161 +651,193 @@ const readBetterAuth = (client: DbClient) =>
   );
 
 describe("betterauth export", () => {
-  test("detects only the plugin columns that exist", async () => {
-    const schema = await withClient(betterAuthDb(["username", "banned"]), detectSchema);
-    expect([...schema.plugins].sort()).toEqual(["banned", "username"]);
-  });
+  it.effect("detects only the plugin columns that exist", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const schema = yield* withClient(betterAuthDb(["username", "banned"]), detectSchema);
+      expect([...schema.plugins].sort()).toEqual(["banned", "username"]);
+    }),
+  );
 
-  test("detects nothing on a core-only schema", async () => {
-    const schema = await withClient(betterAuthDb([]), detectSchema);
-    expect(schema.plugins.size).toBe(0);
-  });
+  it.effect("detects nothing on a core-only schema", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const schema = yield* withClient(betterAuthDb([]), detectSchema);
+      expect(schema.plugins.size).toBe(0);
+    }),
+  );
 
-  test("detects every plugin column when all are present", async () => {
-    const schema = await withClient(betterAuthDb([...PLUGIN_COLUMNS]), detectSchema);
-    expect(schema.plugins.size).toBe(PLUGIN_COLUMNS.length);
-  });
+  it.effect("detects every plugin column when all are present", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const schema = yield* withClient(betterAuthDb([...PLUGIN_COLUMNS]), detectSchema);
+      expect(schema.plugins.size).toBe(PLUGIN_COLUMNS.length);
+    }),
+  );
 
   // Selecting a column that is not there fails the whole query, which is why
   // the columns are detected rather than assumed.
-  test("selects only detected columns", async () => {
-    const query = await withClient(betterAuthDb(["username"]), (client) =>
-      Effect.map(detectSchema(client), (schema) => buildBetterAuthQuery(client, schema)),
-    );
-    expect(query).toContain('"username"');
-    expect(query).not.toContain('"twoFactorEnabled"');
-  });
+  it.effect("selects only detected columns", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const query = yield* withClient(betterAuthDb(["username"]), (client) =>
+        Effect.map(detectSchema(client), (schema) => buildBetterAuthQuery(client, schema)),
+      );
+      expect(query).toContain('"username"');
+      expect(query).not.toContain('"twoFactorEnabled"');
+    }),
+  );
 
-  test("the built query actually runs against the schema it was built for", async () => {
-    const file = betterAuthDb(
-      ["username", "role"],
-      [{ id: "u1", email: "a@x.dev", username: "a" }],
-    );
-    const rows = await withClient(file, readBetterAuth);
-    expect(rows).toHaveLength(1);
-  });
+  it.effect("the built query actually runs against the schema it was built for", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const file = betterAuthDb(
+        ["username", "role"],
+        [{ id: "u1", email: "a@x.dev", username: "a" }],
+      );
+      const rows = yield* withClient(file, readBetterAuth);
+      expect(rows).toHaveLength(1);
+    }),
+  );
 
   // A user who only ever signed in with OAuth has no credential account;
   // an INNER JOIN would drop them and silently shrink the export.
-  test("keeps a user with no credential account", async () => {
-    const file = betterAuthDb(
-      [],
-      [
-        { id: "u1", email: "a@x.dev" },
-        { id: "u2", email: "b@x.dev" },
-      ],
-    );
-    const rows = await withClient(file, readBetterAuth);
-    expect(rows).toHaveLength(2);
-  });
+  it.effect("keeps a user with no credential account", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const file = betterAuthDb(
+        [],
+        [
+          { id: "u1", email: "a@x.dev" },
+          { id: "u2", email: "b@x.dev" },
+        ],
+      );
+      const rows = yield* withClient(file, readBetterAuth);
+      expect(rows).toHaveLength(2);
+    }),
+  );
 
   // Better Auth's Drizzle generator writes snake_case unless `camelCase: true`,
   // and `usePlural: true` pluralizes the tables.
-  test.each([
+  it.effect.each([
     ["snake_case columns", "user", "account"],
     ["snake_case columns and plural tables", "users", "accounts"],
-  ])("reads a Drizzle schema with %s", async (_label, userTable, accountTable) => {
-    const file = makeDb((db) => {
-      db.run(
-        `CREATE TABLE "${userTable}" (id TEXT PRIMARY KEY, email TEXT, email_verified INTEGER, name TEXT,
+  ])("reads a Drizzle schema with %s", ([_label, userTable, accountTable]) =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const file = makeDb((db) => {
+        db.run(
+          `CREATE TABLE "${userTable}" (id TEXT PRIMARY KEY, email TEXT, email_verified INTEGER, name TEXT,
          created_at TEXT, updated_at TEXT, ban_expires TEXT, banned INTEGER)`,
-      );
-      db.run(
-        `CREATE TABLE "${accountTable}" (id TEXT, user_id TEXT, provider_id TEXT, password TEXT)`,
-      );
-      db.run(
-        `INSERT INTO "${userTable}" (id, email, email_verified, banned) VALUES ('u1', 'a@x.dev', 1, 1)`,
-      );
-      db.run(`INSERT INTO "${accountTable}" VALUES ('a1', 'u1', 'credential', 'salt:hash')`);
-    });
+        );
+        db.run(
+          `CREATE TABLE "${accountTable}" (id TEXT, user_id TEXT, provider_id TEXT, password TEXT)`,
+        );
+        db.run(
+          `INSERT INTO "${userTable}" (id, email, email_verified, banned) VALUES ('u1', 'a@x.dev', 1, 1)`,
+        );
+        db.run(`INSERT INTO "${accountTable}" VALUES ('a1', 'u1', 'credential', 'salt:hash')`);
+      });
 
-    const { rows, schema } = await withClient(file, (client) =>
-      Effect.gen(function* () {
-        const detected = yield* detectSchema(client);
-        return {
-          rows: yield* client.query(buildBetterAuthQuery(client, detected)),
-          schema: detected,
-        };
-      }),
-    );
+      const { rows, schema } = yield* withClient(file, (client) =>
+        Effect.gen(function* () {
+          const detected = yield* detectSchema(client);
+          return {
+            rows: yield* client.query(buildBetterAuthQuery(client, detected)),
+            schema: detected,
+          };
+        }),
+      );
 
-    expect([...schema.plugins].sort()).toEqual(["banExpires", "banned"]);
-    // Read back under the camelCase names the rest of the export expects.
-    expect(rows).toEqual([
-      expect.objectContaining({
-        id: "u1",
-        emailVerified: 1,
-        banned: 1,
-        password_hash: "salt:hash",
-      }),
-    ]);
-  });
+      expect([...schema.plugins].sort()).toEqual(["banExpires", "banned"]);
+      // Read back under the camelCase names the rest of the export expects.
+      expect(rows).toEqual([
+        expect.objectContaining({
+          id: "u1",
+          emailVerified: 1,
+          banned: 1,
+          password_hash: "salt:hash",
+        }),
+      ]);
+    }),
+  );
 
   // Better Auth maps each model's fields on its own, so the two tables can
   // disagree on casing.
-  test.each([
+  it.effect.each([
     ["snake_case user table, camelCase account table", "snake", "userId", "providerId"],
     ["camelCase user table, snake_case account table", "camel", "user_id", "provider_id"],
-  ])("joins a %s", async (_label, userCase, userId, providerId) => {
-    const [verified, created, updated] =
-      userCase === "snake"
-        ? ["email_verified", "created_at", "updated_at"]
-        : ["emailVerified", "createdAt", "updatedAt"];
-    const file = makeDb((db) => {
-      db.run(
-        `CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, "${verified}" INTEGER, name TEXT,
+  ])("joins a %s", ([_label, userCase, userId, providerId]) =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const [verified, created, updated] =
+        userCase === "snake"
+          ? ["email_verified", "created_at", "updated_at"]
+          : ["emailVerified", "createdAt", "updatedAt"];
+      const file = makeDb((db) => {
+        db.run(
+          `CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, "${verified}" INTEGER, name TEXT,
          "${created}" TEXT, "${updated}" TEXT)`,
-      );
-      db.run(
-        `CREATE TABLE "account" (id TEXT, "${userId}" TEXT, "${providerId}" TEXT, password TEXT)`,
-      );
-      db.run(`INSERT INTO "user" (id, email, "${verified}") VALUES ('u1', 'a@x.dev', 1)`);
-      db.run(`INSERT INTO "account" VALUES ('a1', 'u1', 'credential', 'salt:hash')`);
-    });
+        );
+        db.run(
+          `CREATE TABLE "account" (id TEXT, "${userId}" TEXT, "${providerId}" TEXT, password TEXT)`,
+        );
+        db.run(`INSERT INTO "user" (id, email, "${verified}") VALUES ('u1', 'a@x.dev', 1)`);
+        db.run(`INSERT INTO "account" VALUES ('a1', 'u1', 'credential', 'salt:hash')`);
+      });
 
-    const rows = await withClient(file, readBetterAuth);
+      const rows = yield* withClient(file, readBetterAuth);
 
-    expect(rows).toEqual([
-      expect.objectContaining({ id: "u1", emailVerified: 1, password_hash: "salt:hash" }),
-    ]);
-  });
+      expect(rows).toEqual([
+        expect.objectContaining({ id: "u1", emailVerified: 1, password_hash: "salt:hash" }),
+      ]);
+    }),
+  );
 
   // Each field is mapped on its own, so one table can mix the two casings.
-  test("resolves each column on its own when a table mixes casings", async () => {
-    const file = makeDb((db) => {
-      db.run(
-        `CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, email_verified INTEGER, name TEXT,
-         "createdAt" TEXT, updated_at TEXT)`,
-      );
-      db.run(`CREATE TABLE "account" (id TEXT, user_id TEXT, "providerId" TEXT, password TEXT)`);
-      db.run(`INSERT INTO "user" (id, email, email_verified) VALUES ('u1', 'a@x.dev', 1)`);
-      db.run(`INSERT INTO "account" VALUES ('a1', 'u1', 'credential', 'salt:hash')`);
-    });
+  it.effect("resolves each column on its own when a table mixes casings", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const file = makeDb((db) => {
+        db.run(
+          `CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, email_verified INTEGER, name TEXT,
+           "createdAt" TEXT, updated_at TEXT)`,
+        );
+        db.run(`CREATE TABLE "account" (id TEXT, user_id TEXT, "providerId" TEXT, password TEXT)`);
+        db.run(`INSERT INTO "user" (id, email, email_verified) VALUES ('u1', 'a@x.dev', 1)`);
+        db.run(`INSERT INTO "account" VALUES ('a1', 'u1', 'credential', 'salt:hash')`);
+      });
 
-    const rows = await withClient(file, readBetterAuth);
+      const rows = yield* withClient(file, readBetterAuth);
 
-    expect(rows).toEqual([
-      expect.objectContaining({ id: "u1", emailVerified: 1, password_hash: "salt:hash" }),
-    ]);
-  });
+      expect(rows).toEqual([
+        expect.objectContaining({ id: "u1", emailVerified: 1, password_hash: "salt:hash" }),
+      ]);
+    }),
+  );
 
-  test("passes over a `user` table that is not Better Auth's for the plural one", async () => {
-    const file = makeDb((db) => {
-      db.run(`CREATE TABLE "user" (id TEXT PRIMARY KEY, handle TEXT)`);
-      db.run(
-        `CREATE TABLE "users" (id TEXT PRIMARY KEY, email TEXT, "emailVerified" INTEGER, name TEXT,
-         "createdAt" TEXT, "updatedAt" TEXT)`,
-      );
-      db.run(`CREATE TABLE "accounts" (id TEXT, "userId" TEXT, "providerId" TEXT, password TEXT)`);
-      db.run(`INSERT INTO "users" (id, email) VALUES ('u1', 'a@x.dev')`);
-    });
+  it.effect("passes over a `user` table that is not Better Auth's for the plural one", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const file = makeDb((db) => {
+        db.run(`CREATE TABLE "user" (id TEXT PRIMARY KEY, handle TEXT)`);
+        db.run(
+          `CREATE TABLE "users" (id TEXT PRIMARY KEY, email TEXT, "emailVerified" INTEGER, name TEXT,
+           "createdAt" TEXT, "updatedAt" TEXT)`,
+        );
+        db.run(
+          `CREATE TABLE "accounts" (id TEXT, "userId" TEXT, "providerId" TEXT, password TEXT)`,
+        );
+        db.run(`INSERT INTO "users" (id, email) VALUES ('u1', 'a@x.dev')`);
+      });
 
-    const schema = await withClient(file, detectSchema);
+      const schema = yield* withClient(file, detectSchema);
 
-    expect(schema).toMatchObject({ userTable: "users", accountTable: "accounts" });
-  });
+      expect(schema).toMatchObject({ userTable: "users", accountTable: "accounts" });
+    }),
+  );
 
-  test("exports a user with two matching credential accounts once", () => {
+  it("exports a user with two matching credential accounts once", () => {
     const lines: UserLine[] = [];
     const { users, coverage } = buildBetterAuthExport(
       [
@@ -751,7 +858,7 @@ describe("betterauth export", () => {
 
   // Picking one hash would leave the user unable to sign in with the other;
   // leaving the user out would not migrate them at all.
-  test("exports a user whose credential accounts hold different hashes, without a password", () => {
+  it("exports a user whose credential accounts hold different hashes, without a password", () => {
     const lines: UserLine[] = [];
     const { users, coverage, conflicts } = buildBetterAuthExport(
       [
@@ -776,7 +883,7 @@ describe("betterauth export", () => {
     expect(conflictWarning(conflicts)).toContain("Exported 1 user without a password");
   });
 
-  test("renames camelCase columns onto what the transformer reads", () => {
+  it("renames camelCase columns onto what the transformer reads", () => {
     const { users } = buildBetterAuthExport([
       { id: "u1", emailVerified: 1, phoneNumber: "+1555", createdAt: "2025-01-01" },
     ]);
@@ -788,68 +895,80 @@ describe("betterauth export", () => {
     });
   });
 
-  test("exports end to end and reports the detected plugins", async () => {
-    const file = betterAuthDb(["username"], [{ id: "u1", email: "a@x.dev", username: "ada" }]);
+  it.effect("exports end to end and reports the detected plugins", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const file = betterAuthDb(["username"], [{ id: "u1", email: "a@x.dev", username: "ada" }]);
 
-    await exportBetterAuth({ dbUrl: file, output: "ba.json" });
+      yield* exportBetterAuth({ dbUrl: file, output: "ba.json" });
 
-    expect(captured.err).toContain("Detected plugin columns: username");
-    expect(JSON.parse(fs.readFileSync(path.join(workDir, "ba.json"), "utf-8")).users).toHaveLength(
-      1,
-    );
-  });
+      expect(captured.err).toContain("Detected plugin columns: username");
+      expect(
+        JSON.parse(fs.readFileSync(path.join(workDir, "ba.json"), "utf-8")).users,
+      ).toHaveLength(1);
+    }),
+  );
 
-  test("says so plainly when no plugins are in use", async () => {
-    await exportBetterAuth({ dbUrl: betterAuthDb([]), output: "ba2.json" });
-    expect(captured.err).toContain("No plugin columns detected");
-  });
+  it.effect("says so plainly when no plugins are in use", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      yield* exportBetterAuth({ dbUrl: betterAuthDb([]), output: "ba2.json" });
+      expect(captured.err).toContain("No plugin columns detected");
+    }),
+  );
 });
 
 describe("supabase export", () => {
   // The source splits a display or OAuth name, but only when first_name is
   // empty; coalescing them into first_name here would stop it.
-  test("selects only the metadata's own first_name as first_name", async () => {
-    let sql = "";
-    await run(
-      fetchSupabaseUsers({
-        query: (query: string) => {
-          sql = query;
-          return Effect.succeed([]);
-        },
-      } as unknown as DbClient),
-    );
-    expect(sql).toContain("raw_user_meta_data->>'first_name' AS first_name");
-    expect(sql).not.toContain("display_name");
-  });
+  it.effect("selects only the metadata's own first_name as first_name", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      let sql = "";
+      yield* run(
+        fetchSupabaseUsers({
+          query: (query: string) => {
+            sql = query;
+            return Effect.succeed([]);
+          },
+        } as unknown as DbClient),
+      );
+      expect(sql).toContain("raw_user_meta_data->>'first_name' AS first_name");
+      expect(sql).not.toContain("display_name");
+    }),
+  );
 
   // Without the column, the import would fail an anonymous user as having no
   // identifier rather than skip it.
-  test("carries is_anonymous, so the import skips an anonymous user", async () => {
-    let sql = "";
-    await run(
-      fetchSupabaseUsers({
-        query: (query: string) => {
-          sql = query;
-          return Effect.succeed([]);
-        },
-      } as unknown as DbClient),
-    );
-    expect(sql).toContain("AS is_anonymous");
+  it.effect("carries is_anonymous, so the import skips an anonymous user", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      let sql = "";
+      yield* run(
+        fetchSupabaseUsers({
+          query: (query: string) => {
+            sql = query;
+            return Effect.succeed([]);
+          },
+        } as unknown as DbClient),
+      );
+      expect(sql).toContain("AS is_anonymous");
 
-    const { users } = buildSupabaseExport([{ id: "anon", is_anonymous: true }]);
-    const result = transformUsers(users, "supabase");
-    expect(result.validationFailed).toBe(0);
-    expect(result.transformedData[0]?.skipReason).toContain("anonymous");
-  });
+      const { users } = buildSupabaseExport([{ id: "anon", is_anonymous: true }]);
+      const result = transformUsers(users, "supabase");
+      expect(result.validationFailed).toBe(0);
+      expect(result.transformedData[0]?.skipReason).toContain("anonymous");
+    }),
+  );
 
-  test("serializes timestamps the transformer can parse", () => {
+  it("serializes timestamps the transformer can parse", () => {
     const { users } = buildSupabaseExport([
       { id: "u1", email: "a@x.dev", created_at: new Date("2024-01-01T00:00:00Z") },
     ]);
     expect(users[0]?.created_at).toBe("2024-01-01T00:00:00.000Z");
   });
 
-  test("omits null columns rather than exporting them", () => {
+  it("omits null columns rather than exporting them", () => {
     const { users } = buildSupabaseExport([
       { id: "u1", email: "a@x.dev", phone: null, last_name: null },
     ]);
@@ -857,7 +976,7 @@ describe("supabase export", () => {
     expect("last_name" in (users[0] ?? {})).toBe(false);
   });
 
-  test("counts the password hashes, the reason this reads the database", () => {
+  it("counts the password hashes, the reason this reads the database", () => {
     const { coverage } = buildSupabaseExport([
       { id: "u1", email: "a@x.dev", encrypted_password: "$2b$10$x" },
       { id: "u2", email: "b@x.dev" },
@@ -867,7 +986,7 @@ describe("supabase export", () => {
   });
 
   // The source splits a metadata name into first and last; so does the count.
-  test("counts a first and last name split from the metadata", () => {
+  it("counts a first and last name split from the metadata", () => {
     const { coverage } = buildSupabaseExport([
       { id: "u1", email: "a@x.dev", raw_user_meta_data: { full_name: "Gus Smith" } },
       { id: "u2", email: "b@x.dev", raw_user_meta_data: { name: "Ada" } },
@@ -878,7 +997,7 @@ describe("supabase export", () => {
     expect(byLabel["have a last name"]).toBe(1);
   });
 
-  test("keeps a ban Postgres stores as 'infinity', which JSON would write as null", () => {
+  it("keeps a ban Postgres stores as 'infinity', which JSON would write as null", () => {
     const { users } = buildSupabaseExport([
       { id: "u1", email: "a@x.dev", banned_until: Infinity },
       { id: "u2", email: "b@x.dev", banned_until: -Infinity },
@@ -887,14 +1006,14 @@ describe("supabase export", () => {
     expect(users[1]).not.toHaveProperty("banned_until");
   });
 
-  test("keeps raw_app_meta_data, which the import checks read for providers", () => {
+  it("keeps raw_app_meta_data, which the import checks read for providers", () => {
     const { users } = buildSupabaseExport([
       { id: "u1", email: "a@x.dev", raw_app_meta_data: { providers: ["discord"] } },
     ]);
     expect(users[0]?.raw_app_meta_data).toEqual({ providers: ["discord"] });
   });
 
-  test("records one line per exported user", () => {
+  it("records one line per exported user", () => {
     const lines: UserLine[] = [];
     buildSupabaseExport([{ id: "u1" }, { id: "u2" }], (line) => lines.push(line));
 
@@ -906,14 +1025,14 @@ describe("supabase export", () => {
 describe("a date that holds no real date", () => {
   const invalid = new Date(Number.NaN);
 
-  test("is no verification in an Auth.js export, and does not throw", () => {
+  it("is no verification in an Auth.js export, and does not throw", () => {
     const { users } = buildAuthJsExport([{ id: "aj1", email: "a@x.dev", email_verified: invalid }]);
     expect(users[0]).not.toHaveProperty("email_verified");
   });
 
   // SQLite TEXT can hold these. The import reads them as unverified, so the
   // export neither writes them nor counts them as verified.
-  test.each([["0"], ["not-a-date"], ["1970-01-01T00:00:00.000Z"]])(
+  it.each([["0"], ["not-a-date"], ["1970-01-01T00:00:00.000Z"]])(
     "treats an Auth.js %p as unverified",
     (value) => {
       const { users, coverage } = buildAuthJsExport([
@@ -924,7 +1043,7 @@ describe("a date that holds no real date", () => {
     },
   );
 
-  test('lets --trust-oauth-emails mark an OAuth user whose value was "0"', () => {
+  it('lets --trust-oauth-emails mark an OAuth user whose value was "0"', () => {
     const now = "2026-10-21T00:00:00.000Z";
     const { users, trusted } = buildAuthJsExport(
       [{ id: "aj1", email: "a@x.dev", email_verified: "0" }],
@@ -936,7 +1055,7 @@ describe("a date that holds no real date", () => {
   });
 
   // Counted from what is exported, so coverage agrees with the file.
-  test.each([
+  it.each([
     [
       "supabase",
       () => buildSupabaseExport([{ id: "u1", email: "a@x.dev", email_confirmed_at: invalid }]),
@@ -952,7 +1071,7 @@ describe("a date that holds no real date", () => {
   });
 
   // Supabase skipped the whole row on the throw; Better Auth ended the export.
-  test.each([
+  it.each([
     ["supabase", () => buildSupabaseExport([{ id: "u1", created_at: invalid }]).users],
     ["betterauth", () => buildBetterAuthExport([{ id: "u1", createdAt: invalid }]).users],
   ])("is left out of a %s export, which keeps the user", (_platform, build) => {
@@ -964,35 +1083,40 @@ describe("a date that holds no real date", () => {
 
 describe("connection failures", () => {
   // Supabase is Postgres: anything else would connect and then fail.
-  test.each([["mysql://u:p@127.0.0.1:1/db"], ["./definitely-not-here.sqlite"]])(
+  it.effect.each<[string]>([["mysql://u:p@127.0.0.1:1/db"], ["./definitely-not-here.sqlite"]])(
     "refuses %s before connecting or writing a run",
-    async (dbUrl) => {
-      await expect(exportSupabase({ dbUrl })).rejects.toThrow(
-        /`clerk migrate export supabase` reads a Postgres database/,
-      );
-      expect(fs.existsSync(path.join(workDir, ".clerk"))).toBe(false);
-    },
+    ([dbUrl]) =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        yield* rejects(
+          exportSupabase({ dbUrl }),
+          /`clerk migrate export supabase` reads a Postgres database/,
+        );
+        expect(fs.existsSync(path.join(workDir, ".clerk"))).toBe(false);
+      }),
   );
 
   // Each retry of a refused connect is a fresh prompt, checked the same way.
-  test.each([["mysql://u:p@127.0.0.1:1/db"], ["libsql://db.turso.io"], ["./users.db"]])(
+  it.each([["mysql://u:p@127.0.0.1:1/db"], ["libsql://db.turso.io"], ["./users.db"]])(
     "the prompt refuses %s for Supabase",
     (dbUrl) => {
       expect(dialectRefusal(SUPABASE_DB, dbUrl)).toContain("reads a Postgres database");
     },
   );
 
-  test("the prompt takes a Postgres URL for Supabase", () => {
+  it("the prompt takes a Postgres URL for Supabase", () => {
     expect(dialectRefusal(SUPABASE_DB, "postgresql://u:p@db.x.supabase.co:5432/postgres")).toBe(
       undefined,
     );
   });
 
-  test("the failure never contains the password", async () => {
-    await expect(
-      exportSupabase({ dbUrl: "postgres://user:hunter2@127.0.0.1:1/db" }),
-    ).rejects.toThrow(
-      expect.objectContaining({ message: expect.not.stringContaining("hunter2") }) as Error,
-    );
-  });
+  it.effect("the failure never contains the password", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      yield* rejects(
+        exportSupabase({ dbUrl: "postgres://user:hunter2@127.0.0.1:1/db" }),
+        expect.objectContaining({ message: expect.not.stringContaining("hunter2") }) as Error,
+      );
+    }),
+  );
 });

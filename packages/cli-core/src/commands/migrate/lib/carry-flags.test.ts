@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { carryFlags, undoCommand } from "./carry-flags.ts";
 
 describe("carryFlags", () => {

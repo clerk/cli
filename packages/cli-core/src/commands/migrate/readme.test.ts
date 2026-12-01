@@ -9,7 +9,7 @@
  * be written down — so neither renaming a flag nor adding one passes silently.
  */
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import type { Command } from "commander";
 import { createProgram } from "../../cli-program.ts";
 

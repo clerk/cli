@@ -1,11 +1,9 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest";
 import { Cause, Clock, Effect, Exit } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { toFailure } from "../../../lib/errors.ts";
-import { _setConfigDir } from "../../../startup/config.ts";
 import { EXIT_CODE } from "../../../startup/errors.ts";
 import type { Failure } from "../../../startup/failure.ts";
-import { _resetMode } from "../../../startup/mode.ts";
 import {
   failureOf,
   fakePlatform,
@@ -14,11 +12,9 @@ import {
   type FakePlatformOptions,
   type RecordedRequest,
 } from "../../../test/lib/platform.ts";
-import { useCaptureLog } from "../../../test/lib/stubs.ts";
-import { setAssumeYes } from "../lib/assume-yes.ts";
-import { terminal } from "../lib/terminal.ts";
+import { captureLog } from "../../../test/lib/effect.ts";
 import type { UserLine } from "../lib/run-store.ts";
-import { driveEffect } from "../test-helpers.ts";
+import { drive as driveProgram, assumeYes } from "../test-helpers.ts";
 import {
   type Auth0ExportOptions,
   buildAuth0Export,
@@ -32,23 +28,12 @@ import {
   withoutRedirects,
 } from "./auth0.ts";
 
-const captured = useCaptureLog();
-
 const CWD = "/project";
 const CONFIG_DIR = "/fake-clerk";
 /** Where runs land for the project at `CWD`. */
 const RUNS_DIR = `${CWD}/.clerk/migrate`;
 
 const CREDENTIALS = { domain: "t.auth0.com", clientId: "cid", clientSecret: "csec" };
-
-beforeEach(() => {
-  _setConfigDir(CONFIG_DIR);
-});
-
-afterEach(() => {
-  _setConfigDir(undefined);
-  _resetMode();
-});
 
 const auth0User = (i: number, overrides: Record<string, unknown> = {}) => ({
   user_id: `auth0|a${i}`,
@@ -75,11 +60,15 @@ function fakeAuth0(pages: Record<string, unknown>[][], token: Response | null = 
 
 /** A fake platform outside any git checkout, and a way to run programs on it. */
 function setup(options: FakePlatformOptions = {}) {
-  const platform = fakePlatform({ spawn: notARepo, ...options });
+  const platform = fakePlatform({
+    spawn: notARepo,
+    ...options,
+    env: { CLERK_CONFIG_DIR: CONFIG_DIR, ...options.env },
+  });
   const drive = <A, E>(
-    program: Parameters<typeof driveEffect<A, E>>[0],
+    program: Parameters<typeof driveProgram<A, E>>[0],
     mode: "human" | "agent" = "agent",
-  ) => driveEffect(program, platform.layer, { mode });
+  ) => driveProgram(program, platform.layer, { mode });
   return { platform, drive };
 }
 
@@ -108,7 +97,7 @@ const fetchUsers = (respond: FakePlatformOptions["respond"]) => {
 };
 
 describe("normalizeAuth0Domain", () => {
-  test.each([
+  it.each([
     ["t.auth0.com", "t.auth0.com"],
     ["https://t.auth0.com", "t.auth0.com"],
     ["http://t.auth0.com/", "t.auth0.com"],
@@ -121,14 +110,11 @@ describe("normalizeAuth0Domain", () => {
 // The client secret goes to this host, so anything that could make URL parsing
 // pick a different one is refused.
 describe("isAuth0Domain", () => {
-  test.each(["t.auth0.com", "https://t.auth0.com/", "login.example.com"])(
-    "accepts %s",
-    (domain) => {
-      expect(isAuth0Domain(domain)).toBe(true);
-    },
-  );
+  it.each(["t.auth0.com", "https://t.auth0.com/", "login.example.com"])("accepts %s", (domain) => {
+    expect(isAuth0Domain(domain)).toBe(true);
+  });
 
-  test.each([
+  it.each([
     "t.auth0.com@attacker.example",
     "t.auth0.com/path",
     "t.auth0.com:8443",
@@ -140,114 +126,145 @@ describe("isAuth0Domain", () => {
 });
 
 describe("resolveAuth0Credentials", () => {
-  test("refuses a domain that would send the secret to another host", async () => {
-    const exit = await resolve(
-      {},
-      {
-        AUTH0_DOMAIN: "t.auth0.com@attacker.example",
-        AUTH0_CLIENT_ID: "c",
-        AUTH0_CLIENT_SECRET: "s",
-      },
-    );
-    expect(errorOf(exit).message).toMatch(/is not an Auth0 domain/);
-  });
-
-  test("prefers flags", async () => {
-    const resolved = valueOf(
-      await resolve(
-        { domain: "flag.auth0.com", clientId: "f", clientSecret: "s" },
-        { AUTH0_DOMAIN: "env.auth0.com" },
-      ),
-    );
-    expect(resolved.domain).toBe("flag.auth0.com");
-  });
-
-  test("a blank flag falls back to the environment, trimmed", async () => {
-    const resolved = valueOf(
-      await resolve(
-        { domain: " ", clientId: "  ", clientSecret: "" },
-        { AUTH0_DOMAIN: "env.auth0.com ", AUTH0_CLIENT_ID: "c", AUTH0_CLIENT_SECRET: " s" },
-      ),
-    );
-    expect(resolved).toMatchObject({ domain: "env.auth0.com", clientId: "c", clientSecret: "s" });
-  });
-
-  test("falls back to the environment", async () => {
-    const resolved = valueOf(
-      await resolve(
+  it.effect("refuses a domain that would send the secret to another host", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const exit = yield* resolve(
         {},
         {
-          AUTH0_DOMAIN: "env.auth0.com",
-          AUTH0_CLIENT_ID: "e",
+          AUTH0_DOMAIN: "t.auth0.com@attacker.example",
+          AUTH0_CLIENT_ID: "c",
           AUTH0_CLIENT_SECRET: "s",
         },
-      ),
-    );
-    expect(resolved).toEqual({ domain: "env.auth0.com", clientId: "e", clientSecret: "s" });
-  });
+      );
+      expect(errorOf(exit).message).toMatch(/is not an Auth0 domain/);
+    }),
+  );
 
-  test("normalizes a domain that came with a scheme", async () => {
-    const resolved = valueOf(
-      await resolve({ domain: "https://t.auth0.com/", clientId: "c", clientSecret: "s" }),
-    );
-    expect(resolved.domain).toBe("t.auth0.com");
-  });
+  it.effect("prefers flags", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const resolved = valueOf(
+        yield* resolve(
+          { domain: "flag.auth0.com", clientId: "f", clientSecret: "s" },
+          { AUTH0_DOMAIN: "env.auth0.com" },
+        ),
+      );
+      expect(resolved.domain).toBe("flag.auth0.com");
+    }),
+  );
+
+  it.effect("a blank flag falls back to the environment, trimmed", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const resolved = valueOf(
+        yield* resolve(
+          { domain: " ", clientId: "  ", clientSecret: "" },
+          { AUTH0_DOMAIN: "env.auth0.com ", AUTH0_CLIENT_ID: "c", AUTH0_CLIENT_SECRET: " s" },
+        ),
+      );
+      expect(resolved).toMatchObject({ domain: "env.auth0.com", clientId: "c", clientSecret: "s" });
+    }),
+  );
+
+  it.effect("falls back to the environment", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const resolved = valueOf(
+        yield* resolve(
+          {},
+          {
+            AUTH0_DOMAIN: "env.auth0.com",
+            AUTH0_CLIENT_ID: "e",
+            AUTH0_CLIENT_SECRET: "s",
+          },
+        ),
+      );
+      expect(resolved).toEqual({ domain: "env.auth0.com", clientId: "e", clientSecret: "s" });
+    }),
+  );
+
+  it.effect("normalizes a domain that came with a scheme", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const resolved = valueOf(
+        yield* resolve({ domain: "https://t.auth0.com/", clientId: "c", clientSecret: "s" }),
+      );
+      expect(resolved.domain).toBe("t.auth0.com");
+    }),
+  );
 
   // `-y` is "do not prompt", at a terminal too.
-  test("does not ask for missing credentials under -y", async () => {
-    setAssumeYes(true);
-    try {
-      const exit = await resolve({}, {}, "human");
+  it.effect("does not ask for missing credentials under -y", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      yield* assumeYes();
+      const exit = yield* resolve({}, {}, "human");
       expect(errorOf(exit).message).toMatch(/cannot prompt here/);
-    } finally {
-      setAssumeYes(false);
-    }
-  });
+    }),
+  );
 
-  test("asks for whichever credentials are missing at a terminal", async () => {
-    const { drive, platform } = setup({ texts: ["cid"], passwords: [" csec "] });
-    const resolved = valueOf(
-      await drive(resolveAuth0Credentials({ domain: "https://t.auth0.com" }), "human"),
-    );
-    expect(resolved).toEqual(CREDENTIALS);
-    expect(platform.prompted).toEqual([
-      "Machine-to-machine client ID",
-      "Machine-to-machine client secret",
-    ]);
-    expect(captured.err).toContain("Auth0 needs a machine-to-machine application with the");
-  });
+  it.effect("asks for whichever credentials are missing at a terminal", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { drive, platform } = setup({ texts: ["cid"], passwords: [" csec "] });
+      const resolved = valueOf(
+        yield* drive(resolveAuth0Credentials({ domain: "https://t.auth0.com" }), "human"),
+      );
+      expect(resolved).toEqual(CREDENTIALS);
+      expect(platform.prompted).toEqual([
+        "Machine-to-machine client ID",
+        "Machine-to-machine client secret",
+      ]);
+      expect(captured.err).toContain("Auth0 needs a machine-to-machine application with the");
+    }),
+  );
 
-  test("asks for a credential whose variable is set but empty", async () => {
-    const { drive, platform } = setup({
-      env: { AUTH0_DOMAIN: "", AUTH0_CLIENT_ID: "cid", AUTH0_CLIENT_SECRET: "csec" },
-      texts: ["t.auth0.com"],
-    });
-    const resolved = valueOf(await drive(resolveAuth0Credentials({}), "human"));
-    expect(resolved).toEqual(CREDENTIALS);
-    expect(platform.prompted).toEqual(["Auth0 tenant domain (e.g. my-tenant.us.auth0.com)"]);
-  });
+  it.effect("asks for a credential whose variable is set but empty", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { drive, platform } = setup({
+        env: { AUTH0_DOMAIN: "", AUTH0_CLIENT_ID: "cid", AUTH0_CLIENT_SECRET: "csec" },
+        texts: ["t.auth0.com"],
+      });
+      const resolved = valueOf(yield* drive(resolveAuth0Credentials({}), "human"));
+      expect(resolved).toEqual(CREDENTIALS);
+      expect(platform.prompted).toEqual(["Auth0 tenant domain (e.g. my-tenant.us.auth0.com)"]);
+    }),
+  );
 
-  test("names a credential whose variable is set but empty as missing", async () => {
-    const exit = await resolve(
-      {},
-      { AUTH0_DOMAIN: "t.auth0.com", AUTH0_CLIENT_ID: "", AUTH0_CLIENT_SECRET: "s" },
-    );
-    expect(errorOf(exit).message).toMatch(/Missing: --client-id \(or AUTH0_CLIENT_ID\)\./);
-  });
+  it.effect("names a credential whose variable is set but empty as missing", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const exit = yield* resolve(
+        {},
+        { AUTH0_DOMAIN: "t.auth0.com", AUTH0_CLIENT_ID: "", AUTH0_CLIENT_SECRET: "s" },
+      );
+      expect(errorOf(exit).message).toMatch(/Missing: --client-id \(or AUTH0_CLIENT_ID\)\./);
+    }),
+  );
 
   // Agent mode is the signal there is nobody to ask.
-  test("names every missing credential at once rather than one at a time", async () => {
-    const exit = await resolve({});
-    expect(errorOf(exit).message).toMatch(
-      /--domain \(or AUTH0_DOMAIN\), --client-id \(or AUTH0_CLIENT_ID\), --client-secret \(or AUTH0_CLIENT_SECRET\)/,
-    );
-    expect(errorOf(exit).exitCode).toBe(EXIT_CODE.USAGE);
-  });
+  it.effect("names every missing credential at once rather than one at a time", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const exit = yield* resolve({});
+      expect(errorOf(exit).message).toMatch(
+        /--domain \(or AUTH0_DOMAIN\), --client-id \(or AUTH0_CLIENT_ID\), --client-secret \(or AUTH0_CLIENT_SECRET\)/,
+      );
+      expect(errorOf(exit).exitCode).toBe(EXIT_CODE.USAGE);
+    }),
+  );
 
-  test("names only what is actually missing", async () => {
-    const exit = await resolve({ domain: "t.auth0.com", clientId: "c" });
-    expect(errorOf(exit).message).toMatch(/Missing: --client-secret \(or AUTH0_CLIENT_SECRET\)\./);
-  });
+  it.effect("names only what is actually missing", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const exit = yield* resolve({ domain: "t.auth0.com", clientId: "c" });
+      expect(errorOf(exit).message).toMatch(
+        /Missing: --client-secret \(or AUTH0_CLIENT_SECRET\)\./,
+      );
+    }),
+  );
 });
 
 describe("fetchAuth0Token", () => {
@@ -256,285 +273,355 @@ describe("fetchAuth0Token", () => {
     return { requests: platform.requests, exit: drive(fetchAuth0Token(CREDENTIALS)) };
   };
 
-  test("exchanges client credentials for the Management API audience", async () => {
-    const { requests, exit } = token();
+  it.effect("exchanges client credentials for the Management API audience", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { requests, exit } = token();
 
-    expect(valueOf(await exit)).toBe("tok");
-    expect(requests[0]?.url).toBe("https://t.auth0.com/oauth/token");
-    expect(requests[0]?.headers["content-type"]).toBe("application/json");
-    expect(JSON.parse(requests[0]?.body ?? "")).toEqual({
-      grant_type: "client_credentials",
-      client_id: "cid",
-      client_secret: "csec",
-      audience: "https://t.auth0.com/api/v2/",
-    });
-  });
+      expect(valueOf(yield* exit)).toBe("tok");
+      expect(requests[0]?.url).toBe("https://t.auth0.com/oauth/token");
+      expect(requests[0]?.headers["content-type"]).toBe("application/json");
+      expect(JSON.parse(requests[0]?.body ?? "")).toEqual({
+        grant_type: "client_credentials",
+        client_id: "cid",
+        client_secret: "csec",
+        audience: "https://t.auth0.com/api/v2/",
+      });
+    }),
+  );
 
-  test("explains a rejection instead of surfacing a raw status", async () => {
-    const { exit } = token(
-      new Response(JSON.stringify({ error_description: "Wrong client secret" }), { status: 401 }),
-    );
+  it.effect("explains a rejection instead of surfacing a raw status", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { exit } = token(
+        new Response(JSON.stringify({ error_description: "Wrong client secret" }), { status: 401 }),
+      );
 
-    expect(errorOf(await exit).message).toMatch(
-      /Auth0 rejected the credentials \(401\): Wrong client secret/,
-    );
-  });
+      expect(errorOf(yield* exit).message).toMatch(
+        /Auth0 rejected the credentials \(401\): Wrong client secret/,
+      );
+    }),
+  );
 
   // An outage is not a bad credential: no re-prompt, and exit 1, not 2.
-  test("a 5xx is an outage, not a rejected credential", async () => {
-    const error = errorOf(await token(new Response("{}", { status: 503 })).exit);
-    expect(error.message).toContain("Auth0 did not issue a token (503)");
-    expect(error.exitCode).not.toBe(EXIT_CODE.USAGE);
-  });
+  it.effect("a 5xx is an outage, not a rejected credential", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const error = errorOf(yield* token(new Response("{}", { status: 503 })).exit);
+      expect(error.message).toContain("Auth0 did not issue a token (503)");
+      expect(error.exitCode).not.toBe(EXIT_CODE.USAGE);
+    }),
+  );
 
-  test("does not follow a redirect with the client secret", async () => {
-    const { exit } = token(
-      new Response(null, { status: 307, headers: { location: "https://elsewhere.example/" } }),
-    );
-    expect(errorOf(await exit).message).toMatch(/did not issue a token \(307\)/);
-  });
+  it.effect("does not follow a redirect with the client secret", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { exit } = token(
+        new Response(null, { status: 307, headers: { location: "https://elsewhere.example/" } }),
+      );
+      expect(errorOf(yield* exit).message).toMatch(/did not issue a token \(307\)/);
+    }),
+  );
 
-  test("mentions the read:users scope, the usual cause", async () => {
-    const { exit } = token(new Response("{}", { status: 403 }));
-    expect(errorOf(await exit).message).toMatch(/read:users/);
-  });
+  it.effect("mentions the read:users scope, the usual cause", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { exit } = token(new Response("{}", { status: 403 }));
+      expect(errorOf(yield* exit).message).toMatch(/read:users/);
+    }),
+  );
 
-  test("refuses a token granted without read:users, so the credentials are asked for again", async () => {
-    const error = errorOf(
-      await token(jsonResponse({ access_token: "tok", scope: "read:clients" })).exit,
-    );
-    expect(error.message).toContain("without the `read:users` scope");
-    expect(error.exitCode).toBe(EXIT_CODE.USAGE);
-  });
+  it.effect(
+    "refuses a token granted without read:users, so the credentials are asked for again",
+    () =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        const error = errorOf(
+          yield* token(jsonResponse({ access_token: "tok", scope: "read:clients" })).exit,
+        );
+        expect(error.message).toContain("without the `read:users` scope");
+        expect(error.exitCode).toBe(EXIT_CODE.USAGE);
+      }),
+  );
 
-  test("takes a token whose scope includes read:users", async () => {
-    const { exit } = token(jsonResponse({ access_token: "tok", scope: "read:clients read:users" }));
-    expect(valueOf(await exit)).toBe("tok");
-  });
+  it.effect("takes a token whose scope includes read:users", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { exit } = token(
+        jsonResponse({ access_token: "tok", scope: "read:clients read:users" }),
+      );
+      expect(valueOf(yield* exit)).toBe("tok");
+    }),
+  );
 
-  test("names the tenant's own domain when the credentials are rejected", async () => {
-    const { exit } = token(new Response("{}", { status: 401 }));
-    expect(errorOf(await exit).message).toMatch(/not a custom domain/);
-  });
+  it.effect("names the tenant's own domain when the credentials are rejected", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { exit } = token(new Response("{}", { status: 401 }));
+      expect(errorOf(yield* exit).message).toMatch(/not a custom domain/);
+    }),
+  );
 
-  test("fails when a 200 carries no token", async () => {
-    const error = errorOf(await token(jsonResponse({})).exit);
-    expect(error.kind).toBe("cli");
-    expect(error.exitCode).toBe(EXIT_CODE.USAGE);
-  });
+  it.effect("fails when a 200 carries no token", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const error = errorOf(yield* token(jsonResponse({})).exit);
+      expect(error.kind).toBe("cli");
+      expect(error.exitCode).toBe(EXIT_CODE.USAGE);
+    }),
+  );
 });
 
 // A followed 307/308 would resend the client secret or bearer token.
 describe("withoutRedirects", () => {
-  test("sends with fetch's redirect mode set to manual", () => {
-    const init = Effect.runSync(
-      withoutRedirects(
+  it.effect("sends with fetch's redirect mode set to manual", () =>
+    Effect.gen(function* () {
+      const init = yield* withoutRedirects(
         Effect.gen(function* () {
           return yield* FetchHttpClient.RequestInit;
         }),
-      ),
-    );
-    expect(init.redirect).toBe("manual");
-  });
+      );
+      expect(init.redirect).toBe("manual");
+    }),
+  );
 });
 
 describe("fetchAllAuth0Users", () => {
-  test("pages until a short page arrives", async () => {
-    const { requests, result } = fetchUsers(
-      fakeAuth0([
-        Array.from({ length: 100 }, (_, i) => auth0User(i)),
-        Array.from({ length: 4 }, (_, i) => auth0User(100 + i)),
-      ]),
-    );
+  it.effect("pages until a short page arrives", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { requests, result } = fetchUsers(
+        fakeAuth0([
+          Array.from({ length: 100 }, (_, i) => auth0User(i)),
+          Array.from({ length: 4 }, (_, i) => auth0User(100 + i)),
+        ]),
+      );
 
-    const { users: all, truncated } = valueOf(await result);
+      const { users: all, truncated } = valueOf(yield* result);
 
-    expect(all).toHaveLength(104);
-    expect(truncated).toBe(false);
-    expect(requests[0]?.url).toContain("page=0");
-    expect(requests[1]?.url).toContain("page=1");
-    expect(requests).toHaveLength(2);
-  });
+      expect(all).toHaveLength(104);
+      expect(truncated).toBe(false);
+      expect(requests[0]?.url).toContain("page=0");
+      expect(requests[1]?.url).toContain("page=1");
+      expect(requests).toHaveLength(2);
+    }),
+  );
 
   // Offset pages: paging past a short one would skip the records after it.
   // The export says it is short instead of passing for complete.
-  test("a short page before the total ends it, and says the export is short", async () => {
-    const { requests, result } = fetchUsers(
-      fakeAuth0([
-        Array.from({ length: 100 }, (_, i) => auth0User(i)),
-        Array.from({ length: 50 }, (_, i) => auth0User(100 + i)),
-        Array.from({ length: 30 }, (_, i) => auth0User(150 + i)),
-      ]),
-    );
+  it.effect("a short page before the total ends it, and says the export is short", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { requests, result } = fetchUsers(
+        fakeAuth0([
+          Array.from({ length: 100 }, (_, i) => auth0User(i)),
+          Array.from({ length: 50 }, (_, i) => auth0User(100 + i)),
+          Array.from({ length: 30 }, (_, i) => auth0User(150 + i)),
+        ]),
+      );
 
-    const { users: all, truncated } = valueOf(await result);
+      const { users: all, truncated } = valueOf(yield* result);
 
-    expect(all).toHaveLength(150);
-    expect(truncated).toBe(true);
-    expect(requests).toHaveLength(2);
-    expect(captured.err).toContain("Auth0 reported 180 users but returned 150");
-  });
+      expect(all).toHaveLength(150);
+      expect(truncated).toBe(true);
+      expect(requests).toHaveLength(2);
+      expect(captured.err).toContain("Auth0 reported 180 users but returned 150");
+    }),
+  );
 
-  test("backs off on a 429, honouring Retry-After, and carries on", async () => {
-    let calls = 0;
-    const { platform, drive } = setup({
-      respond: () => {
-        calls++;
-        if (calls === 1) {
-          return new Response("Too Many Requests", {
-            status: 429,
-            headers: { "retry-after": "1" },
-          });
-        }
-        return jsonResponse({ users: [auth0User(0)], total: 1 });
-      },
-    });
+  it.effect("backs off on a 429, honouring Retry-After, and carries on", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      let calls = 0;
+      const { platform, drive } = setup({
+        respond: () => {
+          calls++;
+          if (calls === 1) {
+            return new Response("Too Many Requests", {
+              status: 429,
+              headers: { "retry-after": "1" },
+            });
+          }
+          return jsonResponse({ users: [auth0User(0)], total: 1 });
+        },
+      });
 
-    const { users: all, elapsed } = valueOf(
-      await drive(
-        Effect.gen(function* () {
-          const started = yield* Clock.currentTimeMillis;
-          const result = yield* fetchAllAuth0Users({ credentials: CREDENTIALS, token: "tok" });
-          return { ...result, elapsed: (yield* Clock.currentTimeMillis) - started };
-        }),
-      ),
-    );
+      const { users: all, elapsed } = valueOf(
+        yield* drive(
+          Effect.gen(function* () {
+            const started = yield* Clock.currentTimeMillis;
+            const result = yield* fetchAllAuth0Users({ credentials: CREDENTIALS, token: "tok" });
+            return { ...result, elapsed: (yield* Clock.currentTimeMillis) - started };
+          }),
+        ),
+      );
 
-    expect(all).toHaveLength(1);
-    expect(platform.requests).toHaveLength(2);
-    expect(elapsed).toBeGreaterThanOrEqual(1000);
-  });
+      expect(all).toHaveLength(1);
+      expect(platform.requests).toHaveLength(2);
+      expect(elapsed).toBeGreaterThanOrEqual(1000);
+    }),
+  );
 
-  test("gives up after repeated 429s, saying nothing was exported", async () => {
-    const { result } = fetchUsers(() => new Response("Too Many Requests", { status: 429 }));
-    const error = errorOf(await result);
-    expect(error.message).toMatch(
-      /Auth0 kept rate-limiting the Management API \(429, \d+ retries\)/,
-    );
-    expect(error.exitCode).toBe(EXIT_CODE.GENERAL);
-  });
+  it.effect("gives up after repeated 429s, saying nothing was exported", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { result } = fetchUsers(() => new Response("Too Many Requests", { status: 429 }));
+      const error = errorOf(yield* result);
+      expect(error.message).toMatch(
+        /Auth0 kept rate-limiting the Management API \(429, \d+ retries\)/,
+      );
+      expect(error.exitCode).toBe(EXIT_CODE.GENERAL);
+    }),
+  );
 
   // A sign-up mid-export can shift a page and repeat a user.
-  test("asks for a stable order, and exports a repeated user once", async () => {
-    const { requests, result } = fetchUsers(
-      fakeAuth0([
-        Array.from({ length: 100 }, (_, i) => auth0User(i)),
-        [auth0User(99), auth0User(100)],
-      ]),
-    );
+  it.effect("asks for a stable order, and exports a repeated user once", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { requests, result } = fetchUsers(
+        fakeAuth0([
+          Array.from({ length: 100 }, (_, i) => auth0User(i)),
+          [auth0User(99), auth0User(100)],
+        ]),
+      );
 
-    const { users: all } = valueOf(await result);
+      const { users: all } = valueOf(yield* result);
 
-    expect(requests[0]?.url).toContain("sort=created_at%3A1");
-    expect(requests[0]?.headers.authorization).toBe("Bearer tok");
-    expect(all.map((user) => user.user_id).filter((id) => id === "auth0|a99")).toHaveLength(1);
-    expect(all).toHaveLength(101);
-  });
+      expect(requests[0]?.url).toContain("sort=created_at%3A1");
+      expect(requests[0]?.headers.authorization).toBe("Bearer tok");
+      expect(all.map((user) => user.user_id).filter((id) => id === "auth0|a99")).toHaveLength(1);
+      expect(all).toHaveLength(101);
+    }),
+  );
 
   // Offset 1000 is past what this endpoint serves.
-  test("never asks for a page past offset 1000", async () => {
-    const { requests, result } = fetchUsers(
-      fakeAuth0(
-        Array.from({ length: 12 }, (_, page) =>
-          Array.from({ length: 100 }, (_, i) => auth0User(page * 100 + i)),
+  it.effect("never asks for a page past offset 1000", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { requests, result } = fetchUsers(
+        fakeAuth0(
+          Array.from({ length: 12 }, (_, page) =>
+            Array.from({ length: 100 }, (_, i) => auth0User(page * 100 + i)),
+          ),
         ),
-      ),
-    );
+      );
 
-    valueOf(await result);
+      valueOf(yield* result);
 
-    expect(requests).toHaveLength(10);
-    expect(requests.at(-1)?.url).toContain("page=9");
-  });
+      expect(requests).toHaveLength(10);
+      expect(requests.at(-1)?.url).toContain("page=9");
+    }),
+  );
 
-  test("ends on a short page when Auth0 sends no total", async () => {
-    const pages = [Array.from({ length: 100 }, (_, i) => auth0User(i)), [auth0User(100)]];
-    let page = 0;
-    const { requests, result } = fetchUsers(() => jsonResponse({ users: pages[page++] ?? [] }));
+  it.effect("ends on a short page when Auth0 sends no total", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const pages = [Array.from({ length: 100 }, (_, i) => auth0User(i)), [auth0User(100)]];
+      let page = 0;
+      const { requests, result } = fetchUsers(() => jsonResponse({ users: pages[page++] ?? [] }));
 
-    const { users: all } = valueOf(await result);
+      const { users: all } = valueOf(yield* result);
 
-    expect(all).toHaveLength(101);
-    expect(requests).toHaveLength(2);
-  });
+      expect(all).toHaveLength(101);
+      expect(requests).toHaveLength(2);
+    }),
+  );
 
-  test("asks for totals and the documented page size", async () => {
-    const { requests, result } = fetchUsers(fakeAuth0([[]]));
-    valueOf(await result);
-    expect(requests[0]?.url).toContain("per_page=100");
-    expect(requests[0]?.url).toContain("include_totals=true");
-  });
+  it.effect("asks for totals and the documented page size", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { requests, result } = fetchUsers(fakeAuth0([[]]));
+      valueOf(yield* result);
+      expect(requests[0]?.url).toContain("per_page=100");
+      expect(requests[0]?.url).toContain("include_totals=true");
+    }),
+  );
 
   // Auth0 caps offset pagination at 1000. Returning the first thousand quietly
   // would read as "that is everyone".
-  test("stops at Auth0's 1000-record ceiling and says so", async () => {
-    const { result } = fetchUsers(
-      fakeAuth0(
-        Array.from({ length: 12 }, (_, page) =>
-          Array.from({ length: 100 }, (_, i) => auth0User(page * 100 + i)),
+  it.effect("stops at Auth0's 1000-record ceiling and says so", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { result } = fetchUsers(
+        fakeAuth0(
+          Array.from({ length: 12 }, (_, page) =>
+            Array.from({ length: 100 }, (_, i) => auth0User(page * 100 + i)),
+          ),
         ),
-      ),
-    );
+      );
 
-    const { users: all, truncated } = valueOf(await result);
+      const { users: all, truncated } = valueOf(yield* result);
 
-    expect(all).toHaveLength(1000);
-    expect(truncated).toBe(true);
-    expect(captured.err).toContain("only pages through the first 1000 users");
-    expect(captured.err).toContain("bulk user export job");
-  });
+      expect(all).toHaveLength(1000);
+      expect(truncated).toBe(true);
+      expect(captured.err).toContain("only pages through the first 1000 users");
+      expect(captured.err).toContain("bulk user export job");
+    }),
+  );
 
   // Auth0 reports a larger tenant's total as 1000, so 1000 of 1000 cannot be
   // told apart from 1000 of 50,000.
-  test("a total of exactly 1000 may hide more, and says so", async () => {
-    const { result } = fetchUsers(
-      fakeAuth0(
-        Array.from({ length: 10 }, (_, page) =>
-          Array.from({ length: 100 }, (_, i) => auth0User(page * 100 + i)),
+  it.effect("a total of exactly 1000 may hide more, and says so", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { result } = fetchUsers(
+        fakeAuth0(
+          Array.from({ length: 10 }, (_, page) =>
+            Array.from({ length: 100 }, (_, i) => auth0User(page * 100 + i)),
+          ),
         ),
-      ),
-    );
+      );
 
-    const { users: all, truncated } = valueOf(await result);
+      const { users: all, truncated } = valueOf(yield* result);
 
-    expect(all).toHaveLength(1000);
-    expect(truncated).toBe(true);
-    expect(captured.err).toContain("so there may be more");
-  });
+      expect(all).toHaveLength(1000);
+      expect(truncated).toBe(true);
+      expect(captured.err).toContain("so there may be more");
+    }),
+  );
 
-  test("does not follow a redirect with the bearer token", async () => {
-    const { result } = fetchUsers(
-      () =>
-        new Response(null, { status: 302, headers: { location: "https://elsewhere.example/" } }),
-    );
+  it.effect("does not follow a redirect with the bearer token", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { result } = fetchUsers(
+        () =>
+          new Response(null, { status: 302, headers: { location: "https://elsewhere.example/" } }),
+      );
 
-    expect(errorOf(await result).message).toMatch(/Auth0 returned 302 listing users/);
-  });
+      expect(errorOf(yield* result).message).toMatch(/Auth0 returned 302 listing users/);
+    }),
+  );
 
   // As `response.json()` does: the parse error itself, as an unexpected failure.
-  test("a user listing that is not JSON fails as the parse", async () => {
-    const { result } = fetchUsers((request) =>
-      request.url.includes("/oauth/token")
-        ? jsonResponse({ access_token: "tok" })
-        : new Response("<html>", { status: 200 }),
-    );
+  it.effect("a user listing that is not JSON fails as the parse", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { result } = fetchUsers((request) =>
+        request.url.includes("/oauth/token")
+          ? jsonResponse({ access_token: "tok" })
+          : new Response("<html>", { status: 200 }),
+      );
 
-    const exit = await result;
-    if (Exit.isSuccess(exit)) throw new Error("expected a failure");
-    const defect = Cause.squash(exit.cause);
-    expect(defect).toBeInstanceOf(SyntaxError);
-    expect((defect as Error).message).toBe("JSON Parse error: Unrecognized token '<'");
-  });
+      const exit = yield* result;
+      if (Exit.isSuccess(exit)) throw new Error("expected a failure");
+      const defect = Cause.squash(exit.cause);
+      expect(defect).toBeInstanceOf(SyntaxError);
+      expect((defect as Error).message).toBe("JSON Parse error: Unrecognized token '<'");
+    }),
+  );
 
-  test("raises a clear error on a failed page request", async () => {
-    const { result } = fetchUsers(() => new Response("nope", { status: 500 }));
+  it.effect("raises a clear error on a failed page request", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { result } = fetchUsers(() => new Response("nope", { status: 500 }));
 
-    expect(errorOf(await result).message).toMatch(/Auth0 returned 500 listing users/);
-  });
+      expect(errorOf(yield* result).message).toMatch(/Auth0 returned 500 listing users/);
+    }),
+  );
 });
 
 describe("mapAuth0UserToExport", () => {
-  test("keeps the fields the auth0 transformer maps from", () => {
+  it("keeps the fields the auth0 transformer maps from", () => {
     expect(
       mapAuth0UserToExport(auth0User(0, { phone_number: "+1555", created_at: "2025-01-01" })),
     ).toEqual({
@@ -549,7 +636,7 @@ describe("mapAuth0UserToExport", () => {
   });
 
   // Dropping a false flag would import an unconfirmed address as verified.
-  test.each([
+  it.each([
     ["email_verified", false],
     ["phone_verified", false],
   ])("keeps %s when it is %p", (field, value) => {
@@ -557,7 +644,7 @@ describe("mapAuth0UserToExport", () => {
     expect(mapped[field]).toBe(value);
   });
 
-  test("drops tenant internals the import has no use for", () => {
+  it("drops tenant internals the import has no use for", () => {
     const mapped = mapAuth0UserToExport(
       auth0User(0, {
         identities: [{ provider: "auth0" }],
@@ -571,16 +658,16 @@ describe("mapAuth0UserToExport", () => {
     }
   });
 
-  test("keeps blocked only when it is true", () => {
+  it("keeps blocked only when it is true", () => {
     expect(mapAuth0UserToExport(auth0User(0, { blocked: true })).blocked).toBe(true);
     expect("blocked" in mapAuth0UserToExport(auth0User(0, { blocked: false }))).toBe(false);
   });
 
-  test("keeps name", () => {
+  it("keeps name", () => {
     expect(mapAuth0UserToExport(auth0User(0, { name: "Ada Lovelace" })).name).toBe("Ada Lovelace");
   });
 
-  test("omits empty metadata", () => {
+  it("omits empty metadata", () => {
     const mapped = mapAuth0UserToExport(
       auth0User(0, { user_metadata: {}, app_metadata: { plan: "pro" } }),
     );
@@ -590,7 +677,7 @@ describe("mapAuth0UserToExport", () => {
 });
 
 describe("buildAuth0Export", () => {
-  test("counts coverage and records each user", () => {
+  it("counts coverage and records each user", () => {
     const lines: UserLine[] = [];
     const { users, coverage } = buildAuth0Export(
       [auth0User(0), auth0User(1, { given_name: undefined })],
@@ -607,7 +694,7 @@ describe("buildAuth0Export", () => {
 
   // Import splits a plain `name`, so coverage counts it the same way, and
   // drops the email Auth0 fills `name` with for database users.
-  test("counts the names import would split from `name`", () => {
+  it("counts the names import would split from `name`", () => {
     const bare = { given_name: undefined, family_name: undefined };
     const { coverage } = buildAuth0Export([
       auth0User(0, { ...bare, name: "Ada Abbott" }),
@@ -643,79 +730,93 @@ function setupExport(pages: Record<string, unknown>[][]) {
 }
 
 describe("exportAuth0", () => {
-  test("writes the default path and reports coverage", async () => {
-    const { run, onlyExportFile } = setupExport([[auth0User(0)], []]);
+  it.effect("writes the default path and reports coverage", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { run, onlyExportFile } = setupExport([[auth0User(0)], []]);
 
-    valueOf(await run({}, "human"));
+      valueOf(yield* run({}, "human"));
 
-    expect(onlyExportFile()).toMatchObject({ source: "auth0" });
-    expect(onlyExportFile().users[0]?.user_id).toBe("auth0|a0");
-    expect(captured.err).toContain("Field coverage");
-  });
+      expect(onlyExportFile()).toMatchObject({ source: "auth0" });
+      expect(onlyExportFile().users[0]?.user_id).toBe("auth0|a0");
+      expect(captured.err).toContain("Field coverage");
+    }),
+  );
 
-  test("names the command that consumes the file", async () => {
-    const { run } = setupExport([[auth0User(0)], []]);
-    valueOf(await run({ output: "exports/mine.json" }, "human"));
-    expect(captured.err).toMatch(/clerk migrate import \d{8}-\d{6}-[0-9a-f]{4}/);
-  });
+  it.effect("names the command that consumes the file", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { run } = setupExport([[auth0User(0)], []]);
+      valueOf(yield* run({ output: "exports/mine.json" }, "human"));
+      expect(captured.err).toMatch(/clerk migrate import \d{8}-\d{6}-[0-9a-f]{4}/);
+    }),
+  );
 
   // `--json` only decides what goes to stdout: a human terminal still gets the
   // frame and spinners on stderr.
-  test("--json at a human terminal still draws the frame", async () => {
-    const { run } = setupExport([[auth0User(0)], []]);
+  it.effect("--json at a human terminal still draws the frame", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { run } = setupExport([[auth0User(0)], []]);
 
-    valueOf(await run({ json: true }, "human"));
+      valueOf(yield* run({ json: true }, "human"));
 
-    expect(captured.err).toContain("Exporting users from Auth0");
-    expect(JSON.parse(captured.out)).toMatchObject({ users: 1 });
-  });
+      expect(captured.err).toContain("Exporting users from Auth0");
+      expect(JSON.parse(captured.out)).toMatchObject({ users: 1 });
+    }),
+  );
 
-  test("--output controls the destination", async () => {
-    const { run, platform } = setupExport([[auth0User(0)], []]);
+  it.effect("--output controls the destination", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { run, platform } = setupExport([[auth0User(0)], []]);
 
-    valueOf(await run({ output: "tenant.json" }));
+      valueOf(yield* run({ output: "tenant.json" }));
 
-    expect(platform.files[`${CWD}/tenant.json`]).toBeDefined();
-  });
+      expect(platform.files[`${CWD}/tenant.json`]).toBeDefined();
+    }),
+  );
 
   // Auth0 only releases hashes through a support request; finding that out
   // after the import means nobody can sign in.
-  test("says plainly that password hashes are not in the file", async () => {
-    const { run } = setupExport([[auth0User(0)], []]);
-    valueOf(await run({}));
-    expect(captured.err).toContain("does not return password hashes");
-  });
+  it.effect("says plainly that password hashes are not in the file", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { run } = setupExport([[auth0User(0)], []]);
+      valueOf(yield* run({}));
+      expect(captured.err).toContain("does not return password hashes");
+    }),
+  );
 
-  test("asks for the credentials again when Auth0 rejects them", async () => {
-    let tokens = 0;
-    const { platform, drive } = setup({
-      texts: ["t.auth0.com", "cid"],
-      passwords: ["csec"],
-      respond: (request) => {
-        if (request.url.includes("/oauth/token")) {
-          tokens++;
-          return tokens === 1
-            ? new Response("{}", { status: 401 })
-            : jsonResponse({ access_token: "tok" });
-        }
-        return jsonResponse({ users: [auth0User(0)], total: 1 });
-      },
-    });
+  it.effect("asks for the credentials again when Auth0 rejects them", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      let tokens = 0;
+      const { platform, drive } = setup({
+        texts: ["t.auth0.com", "cid"],
+        passwords: ["csec"],
+        respond: (request) => {
+          if (request.url.includes("/oauth/token")) {
+            tokens++;
+            return tokens === 1
+              ? new Response("{}", { status: 401 })
+              : jsonResponse({ access_token: "tok" });
+          }
+          return jsonResponse({ users: [auth0User(0)], total: 1 });
+        },
+      });
 
-    // The re-ask needs a terminal to read, which a test run has none of.
-    const realTerminal = terminal.available;
-    terminal.available = () => true;
-    const exit = await drive(
-      exportAuth0Program({ ...CREDENTIALS, clientSecret: "wrong", cwd: CWD }),
-      "human",
-    ).finally(() => {
-      terminal.available = realTerminal;
-    });
+      // The re-ask needs a terminal to read: the fake platform's stdin is one.
+      const exit = yield* drive(
+        exportAuth0Program({ ...CREDENTIALS, clientSecret: "wrong", cwd: CWD }),
+        "human",
+      );
 
-    valueOf(exit);
-    expect(tokens).toBe(2);
-    expect(captured.err).toContain("Auth0 rejected the credentials (401)");
-    const sent = platform.requests.filter((r) => r.url.includes("/oauth/token"));
-    expect(JSON.parse(sent[1]?.body ?? "").client_secret).toBe("csec");
-  });
+      valueOf(exit);
+      expect(tokens).toBe(2);
+      expect(captured.err).toContain("Auth0 rejected the credentials (401)");
+      const sent = platform.requests.filter((r) => r.url.includes("/oauth/token"));
+      expect(JSON.parse(sent[1]?.body ?? "").client_secret).toBe("csec");
+    }),
+  );
 });

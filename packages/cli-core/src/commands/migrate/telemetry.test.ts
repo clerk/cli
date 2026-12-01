@@ -1,35 +1,43 @@
-import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
-import * as telemetry from "../../startup/telemetry.ts";
-import { runCommandEffect } from "../../test/lib/command.ts";
-import { fakePlatform } from "../../test/lib/platform.ts";
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, Layer } from "effect";
+import { Telemetry } from "../../lib/telemetry.ts";
 import { exportPlatformKeys } from "./export/registry.ts";
 import { sourceKeys } from "./sources/registry.ts";
 import { recordMigrateSource } from "./telemetry.ts";
 
+/** Runs `recordMigrateSource` and returns the sources it set on telemetry. */
 const record = (...args: Parameters<typeof recordMigrateSource>) =>
-  runCommandEffect(recordMigrateSource(...args), fakePlatform().layer, "human");
+  Effect.gen(function* () {
+    const sources: string[] = [];
+    yield* recordMigrateSource(...args).pipe(
+      Effect.provide(
+        Layer.mock(Telemetry, {
+          setMigrateSource: (source: string) => Effect.sync(() => void sources.push(source)),
+        }),
+      ),
+    );
+    return sources;
+  });
 
 describe("recordMigrateSource", () => {
-  const setSource = spyOn(telemetry, "setTelemetryMigrateSource");
-  afterEach(() => setSource.mockClear());
-  afterAll(() => setSource.mockRestore());
-
   // Read from the registries, so a new built-in reports itself, not `custom`.
-  test.each([...new Set([...sourceKeys(), ...exportPlatformKeys()])])(
+  it.effect.each([...new Set([...sourceKeys(), ...exportPlatformKeys()])])(
     "reports the built-in %s by name",
-    async (key) => {
-      await record(key);
-      expect(setSource).toHaveBeenCalledWith(key);
-    },
+    (key) =>
+      Effect.gen(function* () {
+        expect(yield* record(key)).toEqual([key]);
+      }),
   );
 
-  test("reports a source someone wrote as custom, whatever its key", async () => {
-    await record("auth0", { custom: true });
-    expect(setSource).toHaveBeenCalledWith("custom");
-  });
+  it.effect("reports a source someone wrote as custom, whatever its key", () =>
+    Effect.gen(function* () {
+      expect(yield* record("auth0", { custom: true })).toEqual(["custom"]);
+    }),
+  );
 
-  test("reports a key this CLI doesn't ship as custom", async () => {
-    await record("okta");
-    expect(setSource).toHaveBeenCalledWith("custom");
-  });
+  it.effect("reports a key this CLI doesn't ship as custom", () =>
+    Effect.gen(function* () {
+      expect(yield* record("okta")).toEqual(["custom"]);
+    }),
+  );
 });

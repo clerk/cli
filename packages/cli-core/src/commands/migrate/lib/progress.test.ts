@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { formatProgress, formatRemaining, progressDisplay } from "./progress.ts";
 
 describe("formatRemaining", () => {
@@ -8,7 +8,7 @@ describe("formatRemaining", () => {
     [900_000, "~15m"],
     [500_000, "~8m 20s"],
     [7_500_000, "~2h 5m"],
-  ])("%p ms -> %p", (ms, expected) => {
+  ])("%p ms -> %o", (ms, expected) => {
     expect(formatRemaining(ms)).toBe(expected);
   });
 });
@@ -60,7 +60,7 @@ describe("formatProgress", () => {
       counts: { done: 999, ok: 999, failed: 0 },
       elapsedMs: 0,
     });
-    expect(bar).toEndWith(" 99%");
+    expect(bar).toMatch(/ 99%$/);
     expect(bar).toContain("░");
   });
 });
