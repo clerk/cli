@@ -7,6 +7,7 @@ import {
   captureUi,
   forceMode,
   testMainLayer,
+  yieldToMacrotasks,
 } from "../../test/lib/effect.ts";
 import {
   failureOf,
@@ -227,9 +228,6 @@ const serverError = () =>
     status: 500,
   });
 
-/** Real time for the fake HTTP client's promises to settle between clock ticks. */
-const settle = Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 0)));
-
 /**
  * Run `clerk deploy status` over a fake platform, advancing the test clock a
  * second at a time until it finishes, or interrupting it once the scenario's
@@ -260,7 +258,7 @@ const runStatus = Effect.fn("runStatus")(function* (scenario: Scenario = {}) {
         yield* Fiber.interrupt(fiber);
         break;
       }
-      yield* settle;
+      yield* yieldToMacrotasks;
       yield* TestClock.adjust(1000);
     }
     return yield* Fiber.join(fiber);

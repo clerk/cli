@@ -6,7 +6,10 @@
  * report or error, what was requested, and the production id in the profile.
  */
 
+import { it } from "@effect/vitest";
+import { Effect } from "effect";
 import { describe, expect, test } from "vitest";
+import { preserveExitCode } from "../lib/effect.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { _setCliPrefix } from "../../lib/cli-invocation.ts";
@@ -298,95 +301,94 @@ describe("creating or resuming production", () => {
 // The commands the report hands the agent, run one after another as given:
 // create, save Google with the entry's own command, verify, print the keys.
 describe("the whole handoff", () => {
-  test("goes from create to complete and prints exactly the two keys", async () => {
-    await linkDevelopmentOnly();
-    stubPlatformApi({
-      domainStatus: () =>
-        json({
-          status: "complete",
-          dns: { status: "complete", required: true },
-          ssl: { status: "complete", required: true },
-          mail: { status: "complete", required: true },
-        }),
-    });
+  it.live("goes from create to complete and prints exactly the two keys", () =>
+    Effect.gen(function* () {
+      yield* preserveExitCode;
+      yield* Effect.promise(async () => {
+        await linkDevelopmentOnly();
+        stubPlatformApi({
+          domainStatus: () =>
+            json({
+              status: "complete",
+              dns: { status: "complete", required: true },
+              ssl: { status: "complete", required: true },
+              mail: { status: "complete", required: true },
+            }),
+        });
 
-    const created = await deploy("--domain", "example.com");
-    expect(created.exitCode).toBe(0);
-    const report = JSON.parse(created.stdout);
-    expect(report.state).toBe("oauth_pending");
-    const entry = report.oauth.setup.find(
-      (candidate: { provider: string }) => candidate.provider === "google",
-    );
+        const created = await deploy("--domain", "example.com");
+        expect(created.exitCode).toBe(0);
+        const report = JSON.parse(created.stdout);
+        expect(report.state).toBe("oauth_pending");
+        const entry = report.oauth.setup.find(
+          (candidate: { provider: string }) => candidate.provider === "google",
+        );
 
-    // What the agent and user do: the payload in a file outside the project,
-    // the placeholders replaced with the real (here fake) values. The
-    // harness's filesystem stops at its temp dir, so the file goes under it.
-    const dir = await mkdtemp(join(h.tempDir, "clerk-oauth-"));
-    const file = join(dir, "google.json");
-    await Bun.write(
-      file,
-      JSON.stringify(entry.payload)
-        .replace("<client_id>", "pr536-fake.apps.googleusercontent.com")
-        .replace("<client_secret>", "pr536-fake-oauth-secret"),
-    );
-    const [binary, ...args] = (entry.command as string).split(" ");
-    expect(binary).toBe("clerk");
-    let saved: CLIResult;
-    try {
-      saved = await clerk.raw(
-        "--mode",
-        "agent",
-        ...args.map((arg) => (arg === "<file>" ? file : arg)),
-      );
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-    expect(saved.exitCode).toBe(0);
+        // What the agent and user do: the payload in a file outside the project,
+        // the placeholders replaced with the real (here fake) values. The
+        // harness's filesystem stops at its temp dir, so the file goes under it.
+        const dir = await mkdtemp(join(h.tempDir, "clerk-oauth-"));
+        const file = join(dir, "google.json");
+        await Bun.write(
+          file,
+          JSON.stringify(entry.payload)
+            .replace("<client_id>", "pr536-fake.apps.googleusercontent.com")
+            .replace("<client_secret>", "pr536-fake-oauth-secret"),
+        );
+        const [binary, ...args] = (entry.command as string).split(" ");
+        expect(binary).toBe("clerk");
+        let saved: CLIResult;
+        try {
+          saved = await clerk.raw(
+            "--mode",
+            "agent",
+            ...args.map((arg) => (arg === "<file>" ? file : arg)),
+          );
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+        expect(saved.exitCode).toBe(0);
 
-    const exitCodeBefore = process.exitCode;
-    let status: CLIResult;
-    try {
-      status = await clerk.raw("--mode", "agent", "deploy", "status");
-    } finally {
-      process.exitCode = exitCodeBefore;
-    }
-    expect(JSON.parse(status.stdout).state).toBe("complete");
+        const status = await clerk.raw("--mode", "agent", "deploy", "status");
+        expect(JSON.parse(status.stdout).state).toBe("complete");
 
-    const pulled = await clerk.raw(
-      "--mode",
-      "agent",
-      "env",
-      "pull",
-      "--instance",
-      "ins_prod",
-      "--print",
-    );
-    expect(pulled.exitCode).toBe(0);
-    const lines = pulled.stdout.trim().split("\n");
-    expect(lines.map((line) => line.split("=")[0])).toEqual([
-      "CLERK_PUBLISHABLE_KEY",
-      "CLERK_SECRET_KEY",
-    ]);
-    expect(lines).toContain(`CLERK_SECRET_KEY=${MOCK_APP.instances[1]!.secret_key}`);
-    expect(
-      await Promise.all(
-        [".env", ".env.local", ".env.production"].map((name) =>
-          Bun.file(join(h.tempDir, name)).exists(),
-        ),
-      ),
-    ).toEqual([false, false, false]);
-    // Only `--print`'s stdout carries a key, by design.
-    const everythingElse = [
-      created.stdout,
-      created.stderr,
-      saved.stdout,
-      saved.stderr,
-      status.stdout,
-      status.stderr,
-      pulled.stderr,
-    ].join("\n");
-    expect(everythingElse).not.toMatch(/sk_(live|test)_|pr536-fake-oauth-secret/);
-  });
+        const pulled = await clerk.raw(
+          "--mode",
+          "agent",
+          "env",
+          "pull",
+          "--instance",
+          "ins_prod",
+          "--print",
+        );
+        expect(pulled.exitCode).toBe(0);
+        const lines = pulled.stdout.trim().split("\n");
+        expect(lines.map((line) => line.split("=")[0])).toEqual([
+          "CLERK_PUBLISHABLE_KEY",
+          "CLERK_SECRET_KEY",
+        ]);
+        expect(lines).toContain(`CLERK_SECRET_KEY=${MOCK_APP.instances[1]!.secret_key}`);
+        expect(
+          await Promise.all(
+            [".env", ".env.local", ".env.production"].map((name) =>
+              Bun.file(join(h.tempDir, name)).exists(),
+            ),
+          ),
+        ).toEqual([false, false, false]);
+        // Only `--print`'s stdout carries a key, by design.
+        const everythingElse = [
+          created.stdout,
+          created.stderr,
+          saved.stdout,
+          saved.stderr,
+          status.stdout,
+          status.stderr,
+          pulled.stderr,
+        ].join("\n");
+        expect(everythingElse).not.toMatch(/sk_(live|test)_|pr536-fake-oauth-secret/);
+      });
+    }),
+  );
 });
 
 describe("a deploy that is complete on Clerk's side", () => {

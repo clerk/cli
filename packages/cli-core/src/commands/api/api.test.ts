@@ -13,7 +13,13 @@ import {
   LINKED_PROFILE,
   PLAPI_URL,
 } from "../../test/lib/api.ts";
-import { captureLog, captureTelemetry, captureUi, runCommand } from "../../test/lib/effect.ts";
+import {
+  captureLog,
+  captureTelemetry,
+  captureUi,
+  runCommand,
+  preserveExitCode,
+} from "../../test/lib/effect.ts";
 import {
   asCliFailure,
   failureOf,
@@ -75,20 +81,11 @@ const onPlatform = (platform: NodeJS.Platform) =>
   );
 
 /**
- * A failed request sets `process.exitCode` (`Telemetry.softFail`), the soft
- * exit the global handler reads; put it back when the test ends.
+ * The `log.*` and `ui.*` output of a test. A failed request also sets
+ * `process.exitCode` (`Telemetry.softFail`), which is put back.
  */
-const restoreExitCode = Effect.acquireRelease(
-  Effect.sync(() => process.exitCode),
-  (code) =>
-    Effect.sync(() => {
-      process.exitCode = code ?? 0;
-    }),
-);
-
-/** The `log.*` and `ui.*` output of a test. */
 const output = Effect.gen(function* () {
-  yield* restoreExitCode;
+  yield* preserveExitCode;
   const ui = yield* captureUi;
   const captured = yield* captureLog;
   return { captured, ui };

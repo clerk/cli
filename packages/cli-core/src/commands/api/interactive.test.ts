@@ -11,7 +11,13 @@ import {
   MINIMAL_SPEC,
 } from "../../test/lib/api.ts";
 import { OPENAPI_SPEC_URLS } from "../../startup/constants.ts";
-import { captureLog, captureTelemetry, captureUi, runCommand } from "../../test/lib/effect.ts";
+import {
+  captureLog,
+  captureTelemetry,
+  captureUi,
+  runCommand,
+  preserveExitCode,
+} from "../../test/lib/effect.ts";
 import { failureOf, jsonResponse, type RecordedRequest } from "../../test/lib/platform.ts";
 import type { EndpointInfo } from "./catalog.ts";
 import { apiProgram } from "./api.ts";
@@ -81,13 +87,7 @@ function setup(
  * back when the test ends.
  */
 const output = Effect.gen(function* () {
-  yield* Effect.acquireRelease(
-    Effect.sync(() => process.exitCode),
-    (code) =>
-      Effect.sync(() => {
-        process.exitCode = code ?? 0;
-      }),
-  );
+  yield* preserveExitCode;
   yield* captureUi;
   return yield* captureLog;
 });

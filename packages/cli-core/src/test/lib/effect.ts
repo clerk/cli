@@ -4,7 +4,10 @@
  * sink, the log level and the forced mode in module state, because they run
  * before Effect loads. Each fixture here sets one of them for the scope it runs
  * in and puts it back in a finalizer, so a test never resets global state by
- * hand. `it.effect` and `it.live` run every test in its own scope:
+ * hand. The exception is {@link captureTelemetry}, which is test-scoped: vitest
+ * undoes its env and fetch stubs after the test, not when the scope closes, so
+ * yield it once, in the test itself. `it.effect` and `it.live` run every test in
+ * its own scope:
  *
  * ```ts
  * it.effect("prints the email", () =>
@@ -172,6 +175,28 @@ export const runCommand = <A, E>(
   mode: Mode = "human",
 ) => Effect.exit(program).pipe(Effect.provide(testMainLayer(platform, mode)));
 
+/**
+ * Puts `process.exitCode` back when the scope closes. Yield it before running
+ * code that sets it (a soft exit).
+ */
+export const preserveExitCode: Effect.Effect<void, never, Scope.Scope> = Effect.acquireRelease(
+  Effect.sync(() => process.exitCode),
+  (previous) =>
+    Effect.sync(() => {
+      // Not `undefined`: Bun ignores that assignment and keeps the later
+      // number. 0 classifies exactly as unset does.
+      process.exitCode = previous ?? EXIT_CODE.SUCCESS;
+    }),
+).pipe(Effect.asVoid);
+
+/**
+ * Lets queued macrotasks run, so a fake's pending promises settle. Real time,
+ * which the test clock does not drive.
+ */
+export const yieldToMacrotasks: Effect.Effect<void> = Effect.promise(
+  () => new Promise<void>((resolve) => setTimeout(resolve, 0)),
+);
+
 /** Where {@link captureTelemetry} points telemetry; nothing else may answer on it. */
 const TELEMETRY_CAPTURE_URL = "https://capture.invalid/v1/event";
 
@@ -255,19 +280,10 @@ export const captureTelemetry = (
         return new Response("{}");
       });
     });
-    yield* Effect.acquireRelease(
-      Effect.sync(() => {
-        const previous = process.exitCode;
-        // Not `undefined`: Bun ignores that assignment and keeps the previous
-        // number. 0 classifies exactly as unset does.
-        process.exitCode = EXIT_CODE.SUCCESS;
-        return previous;
-      }),
-      (previous) =>
-        Effect.sync(() => {
-          process.exitCode = previous ?? EXIT_CODE.SUCCESS;
-        }),
-    );
+    yield* preserveExitCode;
+    yield* Effect.sync(() => {
+      process.exitCode = EXIT_CODE.SUCCESS;
+    });
     // Past the grace run, which sends nothing.
     yield* Effect.promise(() => markTelemetryNoticeShown());
     startCommandTelemetry(fakeTelemetryCommand(command));
