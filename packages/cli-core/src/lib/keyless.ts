@@ -13,6 +13,23 @@ const BREADCRUMB_FILE = "keyless.json";
 const CREATE_TIMEOUT_MS = 15_000;
 
 /**
+ * Attribution written to `applications.from_source` for apps `clerk init`
+ * creates. Data reads it as `from_source` to count CLI onboarding. Automated
+ * runs (agent evals, CI) should set `CLERK_ACCOUNTLESS_SOURCE` (e.g. `clerk-eval`)
+ * to keep their apps out of those metrics. It is an env var rather than a flag so
+ * an agent following the public setup prompt never sees it. The backend accepts
+ * any value matching `^[a-z0-9._-]{1,36}$` and rejects anything else with a 422.
+ */
+const DEFAULT_ACCOUNTLESS_SOURCE = "cli";
+
+function accountlessSource(): string {
+  const override = process.env.CLERK_ACCOUNTLESS_SOURCE?.trim();
+  if (!override) return DEFAULT_ACCOUNTLESS_SOURCE;
+  log.debug(`bapi: accountless source=${override} (from CLERK_ACCOUNTLESS_SOURCE)`);
+  return override;
+}
+
+/**
  * Where a Clerk SDK in keyless mode writes the app it created:
  * `{ publishableKey, secretKey, claimUrl, apiKeysUrl }`.
  */
@@ -60,7 +77,7 @@ export async function createAccountlessApp(
     ...(framework && { "Clerk-Framework": framework }),
   };
 
-  const body = new URLSearchParams({ source: "cli", ...(template && { template }) });
+  const body = new URLSearchParams({ source: accountlessSource(), ...(template && { template }) });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CREATE_TIMEOUT_MS);
 
