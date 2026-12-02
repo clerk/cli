@@ -209,23 +209,6 @@ function reportOtherInstalls(others: Target[], channel: string): void {
   log.info(`Run ${cyan("clerk update --all")} to update them too.`);
 }
 
-/** Hint for invalidating the current shell's command-hash cache after update. */
-function hashHint(): string | null {
-  // Windows native shells (cmd.exe, PowerShell) don't cache command paths.
-  // On Windows, $SHELL is typically unset, so nothing below would match anyway —
-  // but return early to be explicit.
-  if (process.platform === "win32") return null;
-  const shell = (process.env.SHELL ?? "").toLowerCase();
-  if (shell.endsWith("/fish") || process.env.FISH_VERSION) return null; // auto-rehashes
-  // pwsh can run on Linux/macOS via $SHELL=/usr/bin/pwsh; no command-hash cache.
-  if (shell.endsWith("/pwsh")) return null;
-  if (shell.endsWith("/tcsh") || shell.endsWith("/csh")) {
-    return "If `clerk` still points to the old binary, run `rehash` or open a new shell.";
-  }
-  // bash, zsh, sh, dash, ksh all support `hash -r`.
-  return "If `clerk` still points to the old binary, run `hash -r` or open a new shell.";
-}
-
 /**
  * Detect invocation via a package runner (npx/bunx). The binary lives in a
  * runner cache (e.g. `~/.npm/_npx/<hash>/...`) not on PATH, so `ownerOfBinary`
@@ -436,14 +419,6 @@ export async function update(options: UpdateOptions): Promise<void> {
     }
   } else {
     reportOtherInstalls(others, channel);
-  }
-
-  // Homebrew upgrades in place behind the same `bin/clerk` symlink, so the
-  // shell's cached path stays valid and the hint would only be noise.
-  const hint = results.some((r) => r.ok && r.target.owner !== "homebrew") ? hashHint() : null;
-  if (hint) {
-    log.blank();
-    log.info(hint);
   }
 
   if (isHuman()) {

@@ -43,8 +43,7 @@ export function isHomebrewPath(execPath: string): boolean {
  * entries) are collapsed; first occurrence wins so PATH order is preserved.
  *
  * Shell-agnostic: reads `process.env.PATH` directly, no `which`/`where`
- * subshell. Post-update command-hash invalidation (`hash -r`, `rehash`) is
- * the caller's responsibility.
+ * subshell.
  *
  * Platform handling:
  *   POSIX: iterates PATH as-is; filters to regular files with the X bit set.
