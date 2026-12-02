@@ -498,7 +498,7 @@ won't link accounts by email unless the app sets
 lets whoever holds it claim the account. Importing with `--reserve-unverified`
 also lets their social sign-in link, as Clerk links a provider-verified
 sign-in to a [reserved](#verified-vs-unverified-identifiers) email. That flag
-is opt-in for its own reason: a reserved address works for sign-in though
+is opt-in because a reserved address works for sign-in though
 nobody proved the user owns it. Without an account table, the export
 says it could not tell who signs in with OAuth.
 
