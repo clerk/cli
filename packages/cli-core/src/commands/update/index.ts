@@ -38,7 +38,7 @@ export type UpdateOptions = {
 type Target = {
   /** Path as it appears on PATH (shown to the user). */
   displayPath: string;
-  /** Underlying binary after asdf-shim resolution; equal to displayPath for non-shim targets. */
+  /** Underlying binary after symlink and asdf-shim resolution. */
   resolvedPath: string;
   owner: Installer | null;
 };
