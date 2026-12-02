@@ -444,6 +444,9 @@ export async function readCsv(
   return new Promise((resolve, reject) => {
     const users: Record<string, unknown>[] = [];
     fs.createReadStream(filePath)
+      // pipe() doesn't forward read errors (a directory, a revoked
+      // permission), so the file stream rejects on its own.
+      .on("error", reject)
       // Excel's "CSV UTF-8" starts with a BOM, which would otherwise become
       // part of the first header and hide that column from every row.
       .pipe(

@@ -661,6 +661,17 @@ describe("exportWorkOs", () => {
     expect(captured.err).not.toContain("does not return password hashes");
   });
 
+  // A directory passes the existence check, then fails when the stream reads it.
+  test("--password-hashes rejects an unreadable path instead of crashing", async () => {
+    fs.mkdirSync(path.join(workDir, "not-a-file.csv"), { recursive: true });
+    stubWorkOs([[workosUser(0)]]);
+    const error = await exportWorkOs({ apiKey: API_KEY, passwordHashes: "not-a-file.csv" }).catch(
+      (caught: unknown) => caught,
+    );
+    expect((error as NodeJS.ErrnoException).code).toBe("EISDIR");
+    expect(requests).toHaveLength(0);
+  });
+
   test("--password-hashes fails on a missing file before calling WorkOS", async () => {
     stubWorkOs([[workosUser(0)]]);
     const error = await exportWorkOs({ apiKey: API_KEY, passwordHashes: "nope.csv" }).catch(

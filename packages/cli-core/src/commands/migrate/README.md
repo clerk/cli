@@ -758,7 +758,8 @@ resets it. The checks count these users, the same as Better Auth's.
 - `$firebase-scrypt$`: not converted yet.
 - `$pbkdf2$` sha256 whose key isn't 32 bytes, the only length `pbkdf2_sha256`
   derives.
-- `$pbkdf2$` sha512 over 420,000 iterations, `pbkdf2_sha512_hex`'s cap.
+- `$pbkdf2$` sha512 over 420,000 iterations, or with a key shorter than 16
+  bytes: `pbkdf2_sha512_hex`'s limits.
 - bcrypt outside cost 4 to 15, and any other prefix.
 
 ### `clerk migrate import`
