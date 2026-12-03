@@ -1,5 +1,41 @@
 # clerk
 
+## 4.5.0
+
+### Minor Changes
+
+- Add `CLERK_ACCOUNTLESS_SOURCE` to set the source `clerk init` records on the accountless applications it creates, so automated runs such as agent evals can tag their applications (for example `clerk-eval`). Unset, init records `cli` as before. ([#654](https://github.com/clerk/cli/pull/654)) by [@manovotny](https://github.com/manovotny)
+
+- Add `clerk agents mcp check [url]`, which reports whether your MCP server is set up for Clerk: the URL is registered as an MCP server, the audience claim and client registration are on, and its protected resource metadata is reachable and names the server and your instance. Each check is reported as pass or fail, and the command exits non-zero when one fails. A URL that isn't registered on the instance is refused with `mcp_server_not_registered`; with no URL and only legacy Dashboard registrations, it names them and says to mark one with `clerk agents mcp configure <url>`. It takes `--app`, `--instance` and `--json`, prints JSON in agent mode, changes nothing and sends no MCP request to the server. ([#646](https://github.com/clerk/cli/pull/646)) by [@wyattjoh](https://github.com/wyattjoh)
+
+- Add `clerk agents mcp configure <url>`, which registers your own MCP server with Clerk: it adds the URL as an OAuth resource on the instance and, for the instance's first MCP server (legacy Dashboard registrations count as existing servers), turns on the audience claim and client ID metadata documents. Its setup prompt tells coding agents to protect the server with `mcpAuth` (Express, Hono and Cloudflare Workers) or `withClerkMcpAuth` (Next.js) from `@clerk/mcp-tools`. URLs with dot segments or characters the URL parser would rewrite are refused. It takes `--app`, `--instance`, `--json`, `--dry-run` and `--yes`, warns and asks before turning on those instance-wide settings (agent mode and `--yes` skip the prompt), prints JSON in agent mode, and never changes dynamic client registration, PKCE or consent. `clerk mcp` is unchanged. ([#646](https://github.com/clerk/cli/pull/646)) by [@wyattjoh](https://github.com/wyattjoh)
+
+- Show request body fields in `clerk api ls <path>`. When the filter is an endpoint path, such as `clerk api ls /users` or `clerk api ls /platform/applications --platform`, each endpoint at that path with a request body lists its fields with their types, a `required` marker and a short description (or `(no fields)` when the body declares none), so you can build a valid request without a trial call. Keyword filters and endpoints without a body print as before. ([#646](https://github.com/clerk/cli/pull/646)) by [@wyattjoh](https://github.com/wyattjoh)
+
+- Make `clerk link` claim the application a signed-out `clerk init` created and link the folder to it, and make `clerk deploy` and `clerk deploy status` say how to link a folder that runs on an unclaimed application. If the claim fails with an error that keeps the claim token, or the workspace is managed by an integration, `clerk link` now stops with the error and says whether to rerun it or link another app with `--app`, instead of offering apps that can't include the claimed one. If the folder's publishable key belongs to a different application, `clerk link` and `clerk auth login` claim the application but leave the folder unlinked and its env files unchanged, and say which file holds the other key. ([#600](https://github.com/clerk/cli/pull/600)) by [@shane-kercheval](https://github.com/shane-kercheval)
+
+  - `clerk auth login`'s claim-failure messages now say why the claim failed and what to do, and `clerk init`, `clerk migrate` and `clerk doctor` print them too when they sign you in.
+
+- Skip installing agent skills in `clerk init` when the agent running it already has them, from the Clerk plugin or an earlier install, and install only the ones it's missing. `--no-skills` still skips the step entirely. ([#657](https://github.com/clerk/cli/pull/657)) by [@manovotny](https://github.com/manovotny)
+
+- `clerk init` and `clerk doctor` now warn when an existing Clerk native registration's App ID Prefix differs from the Apple team the iOS or macOS app is signed by, as happens after moving the app to another team. Setup still uses the registered prefix. If that prefix differs from the App ID's actual prefix in Apple Developer, passkeys and password AutoFill fail until the registration matches. The warning says how to fix it: look up the Bundle ID in Apple Developer, select the owning team in Xcode if needed, and copy the App ID's prefix into the registration in the Clerk Dashboard if it differs, or, for an iOS App ID that really uses a legacy prefix, pass `--app-id-prefix` with that prefix to confirm it. `clerk doctor` now accepts `--app-id-prefix` for that, its production check no longer treats a mismatched prefix as confirmed, and a production registration that differs from the release build's signing team is reported: as a `Production App ID Prefix` warning, or, when it also conflicts with the prefix carried over from development, under `Production native registration`. `clerk init --json` reports the warning in `identity.warnings` and as an `app-id-prefix-review` item in `handoff.remaining`; `clerk doctor` reports it as an `App ID Prefix` check. ([#638](https://github.com/clerk/cli/pull/638)) by [@seanperez29](https://github.com/seanperez29)
+
+### Patch Changes
+
+- Stop adding a duplicate `.clerk/` line to `.gitignore` when the folder is already ignored under an equivalent pattern such as `/.clerk/`, `.clerk`, or `.clerk/*`. ([#595](https://github.com/clerk/cli/pull/595)) by [@manovotny](https://github.com/manovotny)
+
+- Keep the trailing newline on files that `clerk init` edits, so they no longer show "No newline at end of file" in `git diff`. ([#599](https://github.com/clerk/cli/pull/599)) by [@manovotny](https://github.com/manovotny)
+
+- `clerk init` now treats a project with `.ts` or `.tsx` source files as TypeScript before `tsconfig.json` exists, so it updates an existing `app/layout.tsx` and writes `.ts`/`.tsx` files instead of skipping the layout and writing `.js`/`.jsx`. ([#590](https://github.com/clerk/cli/pull/590)) by [@djgould](https://github.com/djgould)
+
+- Create the entitlements file inside the app's synchronized folder (for example `MyApp/MyApp.entitlements`), as Xcode does, when `clerk init` adds Associated Domains or Sign in with Apple to an iOS or macOS app that has none, so Xcode's navigator shows it. This covers apps from Xcode 16 and later templates, `project.xcproj` projects, and `clerk init --starter` apps; projects without a synchronized folder still get the file next to the `.xcodeproj`. ([#622](https://github.com/clerk/cli/pull/622)) by [@seanperez29](https://github.com/seanperez29)
+
+- Stop `clerk init` from setting up an existing iOS or macOS app against the linked Clerk application when the app's `Clerk.configure` publishable key belongs to a different application. With `--json` it reports an `input-required` status that names each mismatched configuration and the key's application, with the `--relink` command when relinking would fix every configuration, and the result now includes a `configuredKeys` field saying, for each configuration, whether its key was checked. ([#639](https://github.com/clerk/cli/pull/639)) by [@seanperez29](https://github.com/seanperez29)
+
+- Wait for Xcode to finish resolving packages when `clerk init` sets up an iOS or macOS app that's open in Xcode, and say Xcode is still resolving instead of pointing to network access. ([#624](https://github.com/clerk/cli/pull/624)) by [@seanperez29](https://github.com/seanperez29)
+
+- Deprecate `--end-user-only` on `clerk logs list` and `clerk logs get`. The Backend API now ignores it, so it filters nothing. Passing it still works and prints a warning. ([#644](https://github.com/clerk/cli/pull/644)) by [@BrandonRomano](https://github.com/BrandonRomano)
+
 ## 4.4.0
 
 ### Minor Changes
