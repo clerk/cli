@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import type { Program } from "../../cli-program.ts";
 import { isAgent, isHuman } from "../../mode.ts";
 import { green, cyan, yellow, dim } from "../../lib/color.ts";
@@ -195,6 +196,15 @@ function whyCantUpdate(target: Target, channel: string): string | null {
 
 function formatTarget(target: Target): string {
   return `${target.displayPath} ${dim(`(${target.owner ?? "unknown"})`)}`;
+}
+
+/** The shell's command-path cache reset, or null when the shell keeps none. */
+export function rehashCommand(): string | null {
+  if (process.platform === "win32") return null;
+  const shell = (process.env.SHELL ?? "").toLowerCase();
+  // fish rehashes on its own; pwsh has no command-path cache.
+  if (shell.endsWith("/fish") || process.env.FISH_VERSION || shell.endsWith("/pwsh")) return null;
+  return shell.endsWith("/tcsh") || shell.endsWith("/csh") ? "rehash" : "hash -r";
 }
 
 function reportOtherInstalls(others: Target[], channel: string): void {
@@ -422,6 +432,18 @@ export async function update(options: UpdateOptions): Promise<void> {
     }
   } else {
     reportOtherInstalls(others, channel);
+  }
+
+  // Installers upgrade in place, so the PATH entry the shell cached normally
+  // survives. It doesn't when that entry sat inside a versioned folder the
+  // upgrade removed (e.g. `Cellar/clerk/<old>/bin` on PATH ahead of
+  // `/opt/homebrew/bin`), and the shell then fails with "no such file".
+  const gone = results.filter((r) => r.ok && !existsSync(r.target.displayPath));
+  const rehash = gone.length > 0 ? rehashCommand() : null;
+  if (rehash) {
+    log.blank();
+    for (const r of gone) log.warn(`${r.target.displayPath} no longer exists after the update.`);
+    log.info(`Run \`${rehash}\` or open a new shell so \`clerk\` finds the new install.`);
   }
 
   if (isHuman()) {
