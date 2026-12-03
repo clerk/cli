@@ -101,8 +101,6 @@ const emailKey = (email: unknown) =>
  */
 async function readWorkOsPasswordHashes(file: string): Promise<Map<string, string>> {
   const resolved = resolveImportFilePath(file);
-  const fail = (message: string) =>
-    new CliError(message, { code: ERROR_CODE.USAGE_ERROR, docsUrl: DOCS_URL });
   if (!fs.existsSync(resolved)) {
     throw new CliError(`No password hash file at ${resolved}.`, {
       code: ERROR_CODE.FILE_NOT_FOUND,
@@ -115,11 +113,15 @@ async function readWorkOsPasswordHashes(file: string): Promise<Map<string, strin
     rows = await readCsv(resolved);
   } catch (error) {
     // fs and csv-parser messages name the file or the fault, never a row.
-    throw fail(`Couldn't read the password hash file at ${resolved}: ${(error as Error).message}`);
+    throwUsageError(
+      `Couldn't read the password hash file at ${resolved}: ${(error as Error).message}`,
+      DOCS_URL,
+    );
   }
   if (rows[0] && !("email" in rows[0] && "password_hash" in rows[0])) {
-    throw fail(
+    throwUsageError(
       `${resolved} needs an email and a password_hash column, as in the CSV WorkOS support sends.`,
+      DOCS_URL,
     );
   }
 
@@ -130,8 +132,9 @@ async function readWorkOsPasswordHashes(file: string): Promise<Map<string, strin
     if (!email || !hash) continue;
     const previous = hashes.get(email);
     if (previous !== undefined && previous !== hash) {
-      throw fail(
+      throwUsageError(
         `${resolved} has two different password hashes for ${email}. Ask WorkOS support for a fresh CSV from the environment the API key belongs to.`,
+        DOCS_URL,
       );
     }
     hashes.set(email, hash);
@@ -546,9 +549,9 @@ export function buildWorkOsExport(
       // The CSV has no user ID, so an email two users share can't say whose
       // hash it is.
       if (matched.has(key)) {
-        throw new CliError(
+        throwUsageError(
           `Two WorkOS users have the email ${key}, so the password hash CSV can't say which one its hash belongs to.`,
-          { code: ERROR_CODE.USAGE_ERROR, docsUrl: DOCS_URL },
+          DOCS_URL,
         );
       }
       matched.add(key);
@@ -618,12 +621,16 @@ export async function exportWorkOs(options: ExportWorkOsOptions): Promise<void> 
         )
       : undefined;
 
-    const run = await startExportRun(options, { platform: "workos" });
+    // Built before the run starts, so a CSV that can't be matched (two users
+    // sharing an email) fails without leaving a half-written run behind.
+    const lines: UserLine[] = [];
     const {
       users: exported,
       coverage,
       unmatchedHashes,
-    } = buildWorkOsExport(users, run.append, providers?.identities, hashes);
+    } = buildWorkOsExport(users, (line) => lines.push(line), providers?.identities, hashes);
+    const run = await startExportRun(options, { platform: "workos" });
+    for (const line of lines) run.append(line);
     finishExport({
       run,
       options,

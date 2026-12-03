@@ -709,7 +709,24 @@ describe("exportWorkOs", () => {
     );
     expect(error).toBeInstanceOf(CliError);
     expect((error as CliError).message).toContain(message);
+    expect((error as CliError).exitCode).toBe(EXIT_CODE.USAGE);
     expect(requests).toHaveLength(0);
+  });
+
+  test("--password-hashes stops before starting a run when two users share a hashed email", async () => {
+    const runsDir = path.join(workDir, ".clerk", "migrate");
+    const runsBefore = fs.existsSync(runsDir) ? fs.readdirSync(runsDir).length : 0;
+    stubWorkOs([[workosUser(0, { email: "a0@x.dev" }), workosUser(1, { email: "A0@x.dev" })]]);
+    fs.writeFileSync(path.join(workDir, "shared.csv"), "email,password_hash\na0@x.dev,$2b$10$x\n");
+
+    const error = await exportWorkOs({ apiKey: API_KEY, passwordHashes: "shared.csv" }).catch(
+      (caught: unknown) => caught,
+    );
+
+    expect((error as CliError).exitCode).toBe(EXIT_CODE.USAGE);
+    expect((error as CliError).message).toContain("Two WorkOS users have the email a0@x.dev");
+    const runsAfter = fs.existsSync(runsDir) ? fs.readdirSync(runsDir).length : 0;
+    expect(runsAfter).toBe(runsBefore);
   });
 
   test("--password-hashes keeps one hash for a repeated identical row", async () => {
