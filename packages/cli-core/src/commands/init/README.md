@@ -106,7 +106,7 @@ When running in agent mode (`--mode agent`, `CLERK_MODE=agent`, a recognized age
 13. Prints a summary of created, modified, and skipped files with recommendations
 14. **Authenticated mode**: pulls development instance API keys via `clerk env pull`
 15. **Accountless mode** (unauthenticated runs whose resolved strategy in step 2 is accountless — an unauthenticated human-mode rerun on an existing project resolves to the authenticated flow instead): mints an accountless application and prints instructions for development without API keys and how to connect a Clerk account later — unless an unclaimed accountless app already exists for this project (see [Re-running init on an already-accountless project](#re-running-init-on-an-already-accountless-project)), in which case the existing keys are kept and reported instead
-16. Optionally installs Clerk agent skills (a fixed default set, plus framework-specific skills) via the project's package runner (see [Agent skills install](#agent-skills-install))
+16. Optionally installs Clerk agent skills (a fixed default set, plus framework-specific skills) via the project's package runner, skipping any the agent running init already has (see [Agent skills install](#agent-skills-install))
 
 ## Framework Detection
 
@@ -325,6 +325,7 @@ After scaffolding (and after env keys are pulled or accountless instructions are
 
 - **Human mode**: prompts `Install agent skills? (...)` defaulting to yes. Pass `--no-skills` to suppress the prompt entirely, or `-y/--yes` to accept it without confirmation. When more than one runner is available, a second prompt picks which one to use (the project's package manager wins by default).
 - **Agent mode**: skills are installed non-interactively with `-y -g` flags (no prompt shown). Pass `--no-skills` to skip entirely.
+- **Either mode**: init skips skills the running agent already has (see [Skills the agent already has](#skills-the-agent-already-has)).
 
 `clerk init` installs a fixed default set from [`clerk/skills`](https://github.com/clerk/skills): `clerk-cli`, `clerk-setup`, `clerk-custom-ui`, `clerk-backend-api`, `clerk-orgs`, `clerk-testing`, and `clerk-webhooks`.
 
@@ -344,6 +345,24 @@ The detected framework dependency adds one more skill on top:
 Express and Fastify projects don't get a framework-specific skill — `clerk-backend-api` (now a default) already covers their needs.
 
 These skills version independently of the CLI, so no pin is applied.
+
+### Skills the agent already has
+
+Before installing, init checks which of these skills the agent running it already loads, and installs only the rest. That agent is the one `skills add -y -g` installs into, along with the agents that read the shared `~/.agents/skills` folder. Init identifies the running agent from the environment variables that agent sets on commands: Claude Code, Codex, Cursor, Gemini CLI, OpenCode, or Cline.
+
+A skill counts as present when the agent would load it from either source:
+
+- **A skills folder the agent reads**, as `<name>/SKILL.md`. That's the agent's global folder (for example `~/.claude/skills`, where an earlier `clerk init` links them) or its project folder (`.claude/skills` for Claude Code, `.agents/skills` for the others). Claude Code reads its project folder, project plugins, and project settings from the folder its session started in, which can differ from where init runs, so init checks that folder: the working directory of the `CLAUDE_PID` process, read from `/proc` or with `lsof`.
+- **A Claude Code plugin** (Claude Code only), as `skills/<name>/SKILL.md` inside the plugin. Init reads `plugins/installed_plugins.json` in the Claude config folder (`CLAUDE_CONFIG_DIR`, or `~/.claude`), where both `claude plugin install` and the `plugins` CLI record installs, so the Clerk plugin counts from any marketplace. Claude Code loads plugins only when a session starts, so a plugin counts when all of these hold:
+  - It has user scope, or project scope for the session's folder. Claude Code doesn't load a project plugin when started in a subfolder or another folder.
+  - `enabledPlugins` enables it, checking the session folder's `.claude/settings.local.json`, then its `.claude/settings.json`, then the user's `settings.json`.
+  - Its `installedAt` and the settings files that decide `enabledPlugins` for it all predate the Claude Code session (the `CLAUDE_PID` process, read with `ps`).
+
+  Claude Code doesn't load a plugin installed or enabled earlier in the same session, such as by the setup prompt. Init installs the standalone skills instead, which Claude Code picks up mid-session when its skills folder existed at startup.
+
+When every skill is present, init prints `Skipping agent skills: <agent> already has all <n> Clerk skills (from <where>).` and doesn't run the `skills` CLI. When some skills are present, init lists them and installs the missing skills. `--no-skills` still skips the step entirely.
+
+Anything init can't confirm counts as missing, and init installs as before: an agent it doesn't recognize, a plugin registry it can't read, a plugin with no recorded enabled state, or a session start, session folder, or install time it can't read. A duplicate skill is a smaller problem than an agent without one. Implementation lives in [`skills-detect.ts`](./skills-detect.ts).
 
 ### Failure handling
 
