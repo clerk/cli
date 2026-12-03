@@ -92,12 +92,17 @@ const emailKey = (email: unknown) =>
  * Reads the CSV WorkOS support sends, keyed by email.
  *
  * A CSV parser rather than a split on commas: WorkOS warns that some hashes
- * contain commas. Rows without an email or a hash are skipped.
+ * contain commas. Rows without an email or a hash are skipped: a blank hash
+ * is a user without a password.
  *
- * @throws CliError when the file is missing, before any request is sent.
+ * @throws CliError before any request is sent, when the file is missing or
+ *   unreadable, lacks the `email` or `password_hash` column, or gives one
+ *   email two different hashes (CSVs from two environments, joined).
  */
 async function readWorkOsPasswordHashes(file: string): Promise<Map<string, string>> {
   const resolved = resolveImportFilePath(file);
+  const fail = (message: string) =>
+    new CliError(message, { code: ERROR_CODE.USAGE_ERROR, docsUrl: DOCS_URL });
   if (!fs.existsSync(resolved)) {
     throw new CliError(`No password hash file at ${resolved}.`, {
       code: ERROR_CODE.FILE_NOT_FOUND,
@@ -105,13 +110,31 @@ async function readWorkOsPasswordHashes(file: string): Promise<Map<string, strin
     });
   }
 
+  let rows: Record<string, unknown>[];
+  try {
+    rows = await readCsv(resolved);
+  } catch (error) {
+    // fs and csv-parser messages name the file or the fault, never a row.
+    throw fail(`Couldn't read the password hash file at ${resolved}: ${(error as Error).message}`);
+  }
+  if (rows[0] && !("email" in rows[0] && "password_hash" in rows[0])) {
+    throw fail(
+      `${resolved} needs an email and a password_hash column, as in the CSV WorkOS support sends.`,
+    );
+  }
+
   const hashes = new Map<string, string>();
-  // ponytail: a repeated email keeps its last hash; WorkOS emails are unique
-  // per environment, so this only matters for a CSV spanning environments.
-  for (const row of await readCsv(resolved)) {
+  for (const row of rows) {
     const email = emailKey(row.email);
     const hash = String(row.password_hash ?? "").trim();
-    if (email && hash) hashes.set(email, hash);
+    if (!email || !hash) continue;
+    const previous = hashes.get(email);
+    if (previous !== undefined && previous !== hash) {
+      throw fail(
+        `${resolved} has two different password hashes for ${email}. Ask WorkOS support for a fresh CSV from the environment the API key belongs to.`,
+      );
+    }
+    hashes.set(email, hash);
   }
   return hashes;
 }
@@ -497,7 +520,7 @@ export function mapWorkOsUserToExport(
 export type WorkOsExportResult = {
   users: Record<string, unknown>[];
   coverage: { label: string; count: number }[];
-  /** CSV rows whose email matched no WorkOS user. */
+  /** Distinct CSV emails that matched no WorkOS user. */
   unmatchedHashes: number;
 };
 
@@ -513,12 +536,25 @@ export function buildWorkOsExport(
 ): WorkOsExportResult {
   const exported: Record<string, unknown>[] = [];
   const counts = { email: 0, firstName: 0, lastName: 0, metadata: 0, password: 0 };
+  const matched = new Set<string>();
 
   for (const user of users) {
     const userId = String(user.id ?? "");
+    const key = emailKey(user.email);
+    const hash = hashes?.get(key);
+    if (hash) {
+      // The CSV has no user ID, so an email two users share can't say whose
+      // hash it is.
+      if (matched.has(key)) {
+        throw new CliError(
+          `Two WorkOS users have the email ${key}, so the password hash CSV can't say which one its hash belongs to.`,
+          { code: ERROR_CODE.USAGE_ERROR, docsUrl: DOCS_URL },
+        );
+      }
+      matched.add(key);
+    }
     try {
       const mapped = mapWorkOsUserToExport(user, identities?.get(userId));
-      const hash = hashes?.get(emailKey(user.email));
       if (hash) mapped.password_hash = hash;
       exported.push(mapped);
 
@@ -548,8 +584,7 @@ export function buildWorkOsExport(
         count: counts.password,
       },
     ],
-    // WorkOS emails are unique per environment, so each match is one user.
-    unmatchedHashes: hashes ? hashes.size - counts.password : 0,
+    unmatchedHashes: hashes ? hashes.size - matched.size : 0,
   };
 }
 
@@ -601,7 +636,7 @@ export async function exportWorkOs(options: ExportWorkOsOptions): Promise<void> 
 
     if (unmatchedHashes > 0) {
       log.warn(
-        `${plural(unmatchedHashes, "row")} in ${options.passwordHashes} matched no WorkOS user by email, so the export left those hashes out. Check that the CSV is from the same WorkOS environment as the API key.`,
+        `${plural(unmatchedHashes, "email")} in ${options.passwordHashes} matched no WorkOS user, so the export left those hashes out. Check that the CSV is from the same WorkOS environment as the API key.`,
       );
     }
 

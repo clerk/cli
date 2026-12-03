@@ -375,6 +375,19 @@ describe("detectWorkOsHash", () => {
       `pbkdf2_sha512_hex$210000$${salt.toString("hex")}$${key(64).toString("hex")}`,
       "pbkdf2_sha512_hex",
     ],
+    // clerk_go's limits, at the edge.
+    [
+      "sha256 at 2,000,000 iterations",
+      `$pbkdf2$i=2000000,d=sha256$${b64(salt)}$${b64(key(32))}`,
+      `pbkdf2_sha256$2000000$${salt.toString("base64")}$${key(32).toString("base64")}`,
+      "pbkdf2_sha256",
+    ],
+    [
+      "sha512 at 420,000 iterations with a 1,024-byte salt and key",
+      `$pbkdf2$i=420000,d=sha512$${b64(key(1024))}$${b64(key(1024))}`,
+      `pbkdf2_sha512_hex$420000$${key(1024).toString("hex")}$${key(1024).toString("hex")}`,
+      "pbkdf2_sha512_hex",
+    ],
   ])("rewrites pbkdf2 %s into Clerk's layout", (_, hash, password, hasher) => {
     expect<unknown>(detectWorkOsHash(hash)).toEqual({ password, passwordHasher: hasher });
   });
@@ -394,6 +407,20 @@ describe("detectWorkOsHash", () => {
       `$pbkdf2$i=500000,d=sha512$${b64(salt)}$${b64(key(64))}`,
     ],
     ["pbkdf2 sha512 with an 8-byte key", `$pbkdf2$i=210000,d=sha512$${b64(salt)}$${b64(key(8))}`],
+    [
+      "pbkdf2 sha256 over 2,000,000 iterations",
+      `$pbkdf2$i=2000001,d=sha256$${b64(salt)}$${b64(key(32))}`,
+    ],
+    [
+      "pbkdf2 sha512 with a 1,025-byte salt",
+      `$pbkdf2$i=210000,d=sha512$${b64(key(1025))}$${b64(key(64))}`,
+    ],
+    [
+      "pbkdf2 sha512 with a 1,025-byte key",
+      `$pbkdf2$i=210000,d=sha512$${b64(salt)}$${b64(key(1025))}`,
+    ],
+    // One base64 character decodes to no bytes.
+    ["pbkdf2 sha512 with an empty salt", `$pbkdf2$i=210000,d=sha512$A$${b64(key(64))}`],
     ["pbkdf2 without iterations", `$pbkdf2$d=sha256$${b64(salt)}$${b64(key(32))}`],
     ["pbkdf2 with an unknown digest", `$pbkdf2$i=1000,d=md5$${b64(salt)}$${b64(key(16))}`],
     // WorkOS re-hashes these into $bcrypt-pbkdf2-sha1$ at import.

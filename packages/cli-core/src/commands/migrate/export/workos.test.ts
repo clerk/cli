@@ -551,6 +551,18 @@ describe("buildWorkOsExport", () => {
     expect(unmatchedHashes).toBe(1);
   });
 
+  // The CSV has no user ID, so a shared email can't say whose hash it is.
+  test("refuses an email two WorkOS users share when the CSV has its hash", () => {
+    const build = () =>
+      buildWorkOsExport(
+        [workosUser(0, { email: "A0@x.dev" }), workosUser(1, { email: "a0@x.dev" })],
+        undefined,
+        undefined,
+        new Map([["a0@x.dev", "$2b$10$hash0"]]),
+      );
+    expect(build).toThrow("Two WorkOS users have the email a0@x.dev");
+  });
+
   // Providers get their own block: a coverage row means "N of M users have
   // this field", and a provider count can exceed M.
   test("keeps providers out of the coverage table", () => {
@@ -657,19 +669,58 @@ describe("exportWorkOs", () => {
     expect(written[0]?.password_hash).toBe("$pbkdf2$i=600000,d=sha256$c2FsdA$a2V5");
     expect("password_hash" in (written[1] ?? {})).toBe(false);
     expect(captured.err).toContain("1/2 have a password hash");
-    expect(captured.err).toContain("1 row in hashes.csv matched no WorkOS user");
+    expect(captured.err).toContain("1 email in hashes.csv matched no WorkOS user");
     expect(captured.err).not.toContain("does not return password hashes");
   });
 
-  // A directory passes the existence check, then fails when the stream reads it.
-  test("--password-hashes rejects an unreadable path instead of crashing", async () => {
-    fs.mkdirSync(path.join(workDir, "not-a-file.csv"), { recursive: true });
+  // Excel's "CSV UTF-8" adds a BOM, and Excel quotes every header.
+  test("--password-hashes reads a CSV that starts with a BOM", async () => {
     stubWorkOs([[workosUser(0)]]);
-    const error = await exportWorkOs({ apiKey: API_KEY, passwordHashes: "not-a-file.csv" }).catch(
+    fs.writeFileSync(
+      path.join(workDir, "bom.csv"),
+      '﻿"email","password_hash"\n"a0@x.dev","$2b$10$hash0"\n',
+    );
+
+    await exportWorkOs({ apiKey: API_KEY, output: "bom.json", passwordHashes: "bom.csv" });
+
+    const written = JSON.parse(fs.readFileSync(path.join(workDir, "bom.json"), "utf-8")) as {
+      users: Record<string, unknown>[];
+    };
+    expect(written.users[0]?.password_hash).toBe("$2b$10$hash0");
+  });
+
+  // Each fails as an input error, before any request: a directory passes the
+  // existence check, then fails when the stream reads it.
+  test.each([
+    ["an unreadable path", "dir.csv", undefined, "Couldn't read the password hash file"],
+    ["a CSV without the columns", "cols.csv", "mail,hash\na0@x.dev,x\n", "needs an email and"],
+    [
+      "two hashes for one email",
+      "dupes.csv",
+      "email,password_hash\na0@x.dev,$2b$10$one\nA0@x.dev,$2b$10$two\n",
+      "two different password hashes for a0@x.dev",
+    ],
+  ])("--password-hashes rejects %s", async (_, file, contents, message) => {
+    if (contents === undefined) fs.mkdirSync(path.join(workDir, file), { recursive: true });
+    else fs.writeFileSync(path.join(workDir, file), contents);
+    stubWorkOs([[workosUser(0)]]);
+    const error = await exportWorkOs({ apiKey: API_KEY, passwordHashes: file }).catch(
       (caught: unknown) => caught,
     );
-    expect((error as NodeJS.ErrnoException).code).toBe("EISDIR");
+    expect(error).toBeInstanceOf(CliError);
+    expect((error as CliError).message).toContain(message);
     expect(requests).toHaveLength(0);
+  });
+
+  test("--password-hashes keeps one hash for a repeated identical row", async () => {
+    stubWorkOs([[workosUser(0)]]);
+    fs.writeFileSync(
+      path.join(workDir, "same.csv"),
+      "email,password_hash\na0@x.dev,$2b$10$one\nA0@x.dev,$2b$10$one\n",
+    );
+    await exportWorkOs({ apiKey: API_KEY, output: "same.json", passwordHashes: "same.csv" });
+    expect(captured.err).toContain("1/1 have a password hash");
+    expect(captured.err).not.toContain("matched no WorkOS user");
   });
 
   test("--password-hashes fails on a missing file before calling WorkOS", async () => {

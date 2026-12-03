@@ -720,20 +720,27 @@ API user with the same email, ignoring case.
 clerk migrate export workos --password-hashes ./workos-password-hashes.csv
 ```
 
-- The file is read before any request, so a wrong path fails without calling
-  WorkOS.
+- Use a fresh CSV from the environment the API key belongs to. It has no user
+  ID or environment column, so the email is the only link.
+- The file is read before any request, so a bad file fails without calling
+  WorkOS: a wrong path, one with no `email` or `password_hash` column, or one
+  that gives an email two different hashes. Identical repeated rows count once.
 - It is parsed as CSV, not split on commas: WorkOS warns that some hashes
-  contain them.
-- Rows whose email matches no WorkOS user are counted in a warning and left
-  out. That usually means the CSV is from another WorkOS environment.
+  contain them. A leading BOM, as Excel writes, is stripped first.
+- Emails that match no WorkOS user are counted in a warning and left out.
+  That usually means the CSV is from another WorkOS environment. Two WorkOS
+  users sharing an email the CSV has a hash for stop the export.
 - The coverage row becomes `have a password hash`, counting the users the CSV
   matched.
 
 The flag is on the export, not the import, because an import run is matched
 by the export file's sha256 (see [Re-running](#re-running)). A CSV passed at
 import time would leave that match unchanged, and a re-run would say
-"Already imported". The hashes land in `export.json` inside the gitignored run
-folder, as Better Auth's do.
+"Already imported". By default the hashes land in `export.json` inside the
+gitignored run folder, as Better Auth's do; `--output` writes them wherever it
+points. Keep the CSV and the export out of source control: both hold
+credentials, and the export keeps every hash, including formats the import
+later drops, such as a `$firebase-scrypt$` hash that carries its signer key.
 
 The `workos` source then names the hasher per user from the hash prefix:
 

@@ -53,17 +53,28 @@ export function detectWorkOsHash(hash: string):
   const salt = Buffer.from(rawSalt, "base64");
   const key = Buffer.from(rawKey, "base64");
 
-  // clerk_go's limits (pkg/hash): pbkdf2_sha256 derives exactly 32 bytes, and
-  // pbkdf2_sha512_hex takes at most 420,000 iterations and at least a 16-byte key.
+  // clerk_go's limits (pkg/hash): pbkdf2_sha256 derives exactly 32 bytes in at
+  // most 2,000,000 iterations; pbkdf2_sha512_hex takes at most 420,000, a
+  // 1 to 1,024-byte salt, and a 16 to 1,024-byte key. Past them, the user
+  // create fails rather than dropping the password.
+  const iterationCount = Number(iterations);
   switch (params.get("d")) {
     case "sha256":
-      if (key.length !== 32) return undefined;
+      if (key.length !== 32 || iterationCount > 2_000_000) return undefined;
       return {
         password: `pbkdf2_sha256$${iterations}$${salt.toString("base64")}$${key.toString("base64")}`,
         passwordHasher: "pbkdf2_sha256",
       };
     case "sha512":
-      if (Number(iterations) > 420_000 || key.length < 16) return undefined;
+      if (
+        iterationCount > 420_000 ||
+        salt.length < 1 ||
+        salt.length > 1024 ||
+        key.length < 16 ||
+        key.length > 1024
+      ) {
+        return undefined;
+      }
       return {
         password: `pbkdf2_sha512_hex$${iterations}$${salt.toString("hex")}$${key.toString("hex")}`,
         passwordHasher: "pbkdf2_sha512_hex",
