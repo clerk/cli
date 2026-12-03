@@ -19,7 +19,7 @@ clerk update [options]
 ## Behavior
 
 1. Fetches the latest version for the given channel from the npm registry
-2. Walks `PATH` to find every `clerk` binary. For asdf shims (bash scripts, not symlinks), resolves through `asdf which <name>` so the underlying installer is visible. The **primary target** is the install that owns `process.execPath` (the binary the user just invoked). If the running binary can't be matched against any enumerated install, falls back to the first PATH entry.
+2. Walks `PATH` to find every `clerk` binary. For asdf shims (bash scripts, not symlinks), resolves through `asdf which <name>` so the underlying installer is visible. The **primary target** is the install that owns `process.execPath` (the binary the user just invoked). If the running binary can't be matched against any enumerated install, falls back to the first PATH entry. Output names each install by its PATH entry (e.g. `/opt/homebrew/bin/clerk`); installer matching uses the symlink-resolved binary (e.g. `/opt/homebrew/Cellar/clerk/<version>/bin/clerk`).
 3. Determines which installer owns the primary target via `ownerOfBinary()`:
    - Known installer (npm/bun/pnpm/yarn) → installs via that PM
    - Homebrew → runs `brew upgrade clerk` after confirmation (stable channel only; refuses on `canary` since there is no canary tap). After the brew command succeeds, verifies the installed version matches the npm registry's `latest`; fails loudly if the tap is stale.

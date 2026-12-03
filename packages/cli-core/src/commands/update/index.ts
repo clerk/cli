@@ -44,7 +44,7 @@ type Target = {
   owner: Installer | null;
 };
 
-async function resolveTargets(
+export async function resolveTargets(
   runningPath: string,
   installDirs: Awaited<ReturnType<typeof getInstallerPackageDirs>>,
 ): Promise<{ primary: Target; others: Target[] }> {
