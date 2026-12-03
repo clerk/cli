@@ -359,15 +359,16 @@ export async function exportAuthJs(
     if (!accounts && users.length > 0) {
       log.warn(
         `No account table beside ${tableName}, so the export could not tell who signs in with OAuth. ` +
-          "Auth.js leaves an OAuth user's email unverified, and Clerk won't link a social sign-in to an unverified email.",
+          "Auth.js leaves an OAuth user's email unverified, and Clerk won't link a social sign-in to an unverified email unless you import it with --reserve-unverified.",
       );
     }
     if (oauthUnverified > 0) {
       log.warn(
         `${oauthUnverified} user${oauthUnverified === 1 ? " signs" : "s sign"} in with OAuth and ${oauthUnverified === 1 ? "has" : "have"} an unverified email, ` +
-          "as Auth.js leaves it. An instance that requires an email rejects them, and on one that doesn't, Clerk won't link " +
-          "their social sign-in to the imported user, so it creates a second one. If every provider you use verifies " +
-          "addresses, export again with --trust-oauth-emails to mark them verified.",
+          "as Auth.js leaves it. Imported as unverified, they're rejected by an instance that requires an email, and on one " +
+          "that doesn't, Clerk won't link their social sign-in to the imported user, so it creates a second one. If every " +
+          "provider you use verifies addresses, export again with --trust-oauth-emails to mark them verified, or import " +
+          "with --reserve-unverified to reserve them.",
       );
     }
     if (trusted > 0) {

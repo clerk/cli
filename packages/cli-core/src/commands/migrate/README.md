@@ -495,7 +495,11 @@ app uses verifies addresses, `--trust-oauth-emails` marks them verified, with
 the export time as the verification date. It is opt-in because Auth.js itself
 won't link accounts by email unless the app sets
 `allowDangerousEmailAccountLinking`: a provider that never verified an address
-lets whoever holds it claim the account. Without an account table, the export
+lets whoever holds it claim the account. Importing with `--reserve-unverified`
+also lets their social sign-in link, as Clerk links a provider-verified
+sign-in to a [reserved](#verified-vs-unverified-identifiers) email. That flag
+is opt-in because a reserved address works for sign-in though
+nobody proved the user owns it. Without an account table, the export
 says it could not tell who signs in with OAuth.
 
 **`betterauth` reads its schema before it queries.** It finds the tables
@@ -1450,6 +1454,13 @@ user, and becomes verified the first time the user signs in with a code or
 link sent to it. That is how most auth platforms treat an unconfirmed address, but it lets the user
 sign in with one nobody proved they own, so it is opt-in. `-y`, `--json`, and
 agent mode never ask, and keep them unverified without the flag.
+
+Clerk links a social sign-in to a reserved email. When the provider returns it
+as verified, Clerk also signs the user out of their existing sessions, and a
+user imported with a password must reset it before signing in with it again.
+When the provider doesn't verify the address, Clerk asks the user to verify it
+before linking. See
+[account linking](https://clerk.com/docs/guides/configure/auth-strategies/social-connections/account-linking#reserved-email-address).
 
 A run records its choice (`reserveUnverified` in `run.json`), and a continued
 run reuses it without asking, so every user of one run is created the same way.
