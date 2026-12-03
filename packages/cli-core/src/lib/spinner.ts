@@ -18,12 +18,16 @@ const logUiOutput = new Writable({
     callback();
   },
 });
-// Clack wraps spinner frames at `output.columns`, defaulting to 80 when it's
-// missing. Wrapping at 80 in a wider terminal breaks its redraw: it sizes the
-// erase from the bare message but draws "◒  " + message + up to 3 dots, so a
-// message within 6 columns of the width wraps and frames leave their first
-// line behind.
-Object.defineProperty(logUiOutput, "columns", { get: () => process.stderr.columns });
+// Clack hard-wraps spinner frames at `output.columns` (80 when missing), read
+// once when the spinner starts. If the terminal is narrower than that width,
+// or shrinks below it mid-spin, the terminal re-wraps each frame onto rows
+// clack never erases. Capping at 80 keeps frames inside any terminal at least
+// 80 wide; narrower terminals get their real width.
+// A resize below 80 can still stack frames; AIE-2174 tracks patching clack to
+// reread the width each frame.
+Object.defineProperty(logUiOutput, "columns", {
+  get: () => Math.min(process.stderr.columns ?? 80, 80),
+});
 
 function getOutput() {
   return getUiOutput() ?? logUiOutput;

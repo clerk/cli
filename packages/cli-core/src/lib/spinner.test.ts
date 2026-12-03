@@ -239,12 +239,17 @@ test("withSpinner starts, runs fn, and stops with success message", async () => 
   expect(spinnerCalls[1]?.message).toBe("Loading");
 });
 
-test("spinner output reports the real stderr width so clack wraps frames correctly", async () => {
+test.each([
+  [173, 80],
+  [80, 80],
+  [60, 60],
+  [undefined, 80],
+])("spinner output wraps at min(stderr width, 80): %p -> %p", async (stderrColumns, expected) => {
   const saved = Object.getOwnPropertyDescriptor(process.stderr, "columns");
-  Object.defineProperty(process.stderr, "columns", { value: 173, configurable: true });
+  Object.defineProperty(process.stderr, "columns", { value: stderrColumns, configurable: true });
   try {
     await captureStderrAsync(() => withSpinner("Loading...", async () => undefined));
-    expect(lastSpinnerOutput?.columns).toBe(173);
+    expect(lastSpinnerOutput?.columns).toBe(expected);
   } finally {
     if (saved) Object.defineProperty(process.stderr, "columns", saved);
     else delete (process.stderr as { columns?: number }).columns;
