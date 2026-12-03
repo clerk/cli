@@ -187,3 +187,23 @@ export function detectStandardHasher(hash: string): "bcrypt" | "argon2id" | "arg
   if (/^\$2[aby]\$(0[4-9]|1[0-5])\$[./A-Za-z0-9]{53}$/.test(hash)) return "bcrypt";
   return argon2Variant(hash);
 }
+
+/**
+ * Sets the password and hasher `detect` names for `user.password`. A hash it
+ * can't name is dropped and flagged rather than rejected: the user is
+ * imported without a password and can still sign in another way, or reset it.
+ */
+export function applyDetectedHash(
+  user: Record<string, unknown>,
+  detect: (hash: string) => { password: string; passwordHasher: string } | undefined,
+): void {
+  if (typeof user.password !== "string" || !user.password) return;
+  const detected = detect(user.password);
+  if (detected) {
+    user.password = detected.password;
+    user.passwordHasher = detected.passwordHasher;
+  } else {
+    delete user.password;
+    user.passwordDropped = true;
+  }
+}

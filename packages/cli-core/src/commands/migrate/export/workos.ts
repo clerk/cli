@@ -21,7 +21,6 @@
  */
 
 import fs from "node:fs";
-import path from "node:path";
 import { ApiError, CliError, ERROR_CODE, EXIT_CODE, throwUsageError } from "../../../lib/errors.ts";
 import { loggedFetch } from "../../../lib/fetch.ts";
 import { dim } from "../../../lib/color.ts";
@@ -37,7 +36,7 @@ import { throwApiFailure, withInputRetry } from "../lib/input-retry.ts";
 import { RateLimitExceededError, retryOn429 } from "../lib/retry.ts";
 import { createApiScheduler } from "../lib/scheduler.ts";
 import { plural } from "../lib/plural.ts";
-import { readCsv } from "../lib/transform.ts";
+import { readCsv, resolveImportFilePath } from "../lib/transform.ts";
 import { finishExport, startExportRun, type ExportSection } from "./shared.ts";
 
 const API_BASE = "https://api.workos.com/user_management";
@@ -97,8 +96,8 @@ const emailKey = (email: unknown) =>
  *
  * @throws CliError when the file is missing, before any request is sent.
  */
-export async function readWorkOsPasswordHashes(file: string): Promise<Map<string, string>> {
-  const resolved = path.resolve(process.cwd(), file);
+async function readWorkOsPasswordHashes(file: string): Promise<Map<string, string>> {
+  const resolved = resolveImportFilePath(file);
   if (!fs.existsSync(resolved)) {
     throw new CliError(`No password hash file at ${resolved}.`, {
       code: ERROR_CODE.FILE_NOT_FOUND,
@@ -456,7 +455,7 @@ export function buildIdentityReport(
 
 /**
  * Keeps the fields the `workos` transformer maps from, plus `identities` when
- * they were fetched and `password_hash` when the support CSV had one.
+ * they were fetched.
  *
  * A copy rather than the raw record: WorkOS also returns `locale`,
  * `profile_picture_url`, `last_sign_in_at`, and `updated_at`, which the import
@@ -467,7 +466,6 @@ export function buildIdentityReport(
 export function mapWorkOsUserToExport(
   user: WorkOsUser,
   identities?: WorkOsIdentity[],
-  passwordHash?: string,
 ): Record<string, unknown> {
   const exported: Record<string, unknown> = {};
 
@@ -493,8 +491,6 @@ export function mapWorkOsUserToExport(
 
   if (identities && identities.length > 0) exported.identities = identities;
 
-  if (passwordHash) exported.password_hash = passwordHash;
-
   return exported;
 }
 
@@ -517,15 +513,13 @@ export function buildWorkOsExport(
 ): WorkOsExportResult {
   const exported: Record<string, unknown>[] = [];
   const counts = { email: 0, firstName: 0, lastName: 0, metadata: 0, password: 0 };
-  const matched = new Set<string>();
 
   for (const user of users) {
     const userId = String(user.id ?? "");
     try {
-      const key = emailKey(user.email);
-      const hash = hashes?.get(key);
-      if (hash) matched.add(key);
-      const mapped = mapWorkOsUserToExport(user, identities?.get(userId), hash);
+      const mapped = mapWorkOsUserToExport(user, identities?.get(userId));
+      const hash = hashes?.get(emailKey(user.email));
+      if (hash) mapped.password_hash = hash;
       exported.push(mapped);
 
       if (mapped.email) counts.email++;
@@ -554,7 +548,8 @@ export function buildWorkOsExport(
         count: counts.password,
       },
     ],
-    unmatchedHashes: hashes ? hashes.size - matched.size : 0,
+    // WorkOS emails are unique per environment, so each match is one user.
+    unmatchedHashes: hashes ? hashes.size - counts.password : 0,
   };
 }
 

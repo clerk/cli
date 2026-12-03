@@ -737,16 +737,17 @@ folder, as Better Auth's do.
 
 The `workos` source then names the hasher per user from the hash prefix:
 
-| WorkOS prefix                             | `passwordHasher`                                                |
-| ----------------------------------------- | --------------------------------------------------------------- |
-| `$2a$`, `$2b$`, `$2y$` (cost 4 to 15)     | `bcrypt`                                                        |
-| `$argon2id$`, `$argon2i$` (`v=19`)        | `argon2id`, `argon2i`                                           |
-| `$pbkdf2$` (`d=sha256`, `sha512`, `sha1`) | `pbkdf2_sha256`, `pbkdf2_sha512_hex`, `pbkdf2_sha1`, re-encoded |
+| WorkOS prefix                         | `passwordHasher`                                 |
+| ------------------------------------- | ------------------------------------------------ |
+| `$2a$`, `$2b$`, `$2y$` (cost 4 to 15) | `bcrypt`                                         |
+| `$argon2id$`, `$argon2i$` (`v=19`)    | `argon2id`, `argon2i`                            |
+| `$pbkdf2$` (`d=sha256`, `sha512`)     | `pbkdf2_sha256`, `pbkdf2_sha512_hex`, re-encoded |
 
 Passwords set in WorkOS, at signup or reset, are bcrypt at cost 10, so the
 first row covers most users. bcrypt and argon2 go to Clerk unchanged.
 `$pbkdf2$` is rewritten into the matching Clerk layout: padded base64 for
-`pbkdf2_sha256`, hex for the others.
+`pbkdf2_sha256`, hex for `pbkdf2_sha512_hex`. WorkOS re-hashes sha1 pbkdf2
+into `$bcrypt-pbkdf2-sha1$` at import, so a plain sha1 `$pbkdf2$` doesn't come.
 
 Anything else is dropped, and that user is imported without a password and
 resets it. The checks count these users, the same as Better Auth's.
@@ -1353,7 +1354,10 @@ export default {
     // full_name is left unmapped: postTransform splits it below.
   },
   carries: {
-    passwords: { level: "yes", note: "bcrypt hashes from the pw_bcrypt column." },
+    passwords: {
+      level: "yes",
+      note: "bcrypt hashes from the pw_bcrypt column.",
+    },
     mfa: { level: "no", note: "Not exported." },
     metadata: { level: "no", note: "Not exported." },
   },

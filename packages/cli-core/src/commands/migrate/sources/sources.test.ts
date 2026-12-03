@@ -348,12 +348,12 @@ describe("detectWorkOsHash", () => {
   const key = (bytes: number) => Buffer.alloc(bytes, 7);
   const wrapped = b64(Buffer.from(BCRYPT));
 
-  test.each([
-    ["bcrypt", BCRYPT, "bcrypt"],
-    ["argon2id", ARGON2ID, "argon2id"],
-    ["argon2i", ARGON2ID.replace("argon2id", "argon2i"), "argon2i"],
-  ])("sends %s unchanged", (_, hash, hasher) => {
-    expect<unknown>(detectWorkOsHash(hash)).toEqual({ password: hash, passwordHasher: hasher });
+  // detectStandardHasher's own tests cover argon2 and bcrypt's cost limits.
+  test("sends bcrypt unchanged", () => {
+    expect<unknown>(detectWorkOsHash(BCRYPT)).toEqual({
+      password: BCRYPT,
+      passwordHasher: "bcrypt",
+    });
   });
 
   test.each([
@@ -374,12 +374,6 @@ describe("detectWorkOsHash", () => {
       `$pbkdf2$i=210000,d=sha512$${b64(salt)}$${b64(key(64))}`,
       `pbkdf2_sha512_hex$210000$${salt.toString("hex")}$${key(64).toString("hex")}`,
       "pbkdf2_sha512_hex",
-    ],
-    [
-      "sha1",
-      `$pbkdf2$i=1000,d=sha1$${b64(salt)}$${b64(key(20))}`,
-      `pbkdf2_sha1$1000$${salt.toString("hex")}$${key(20).toString("hex")}$20`,
-      "pbkdf2_sha1",
     ],
   ])("rewrites pbkdf2 %s into Clerk's layout", (_, hash, password, hasher) => {
     expect<unknown>(detectWorkOsHash(hash)).toEqual({ password, passwordHasher: hasher });
@@ -402,7 +396,8 @@ describe("detectWorkOsHash", () => {
     ["pbkdf2 sha512 with an 8-byte key", `$pbkdf2$i=210000,d=sha512$${b64(salt)}$${b64(key(8))}`],
     ["pbkdf2 without iterations", `$pbkdf2$d=sha256$${b64(salt)}$${b64(key(32))}`],
     ["pbkdf2 with an unknown digest", `$pbkdf2$i=1000,d=md5$${b64(salt)}$${b64(key(16))}`],
-    ["bcrypt over Clerk's cost cap", BCRYPT.replace("$10$", "$31$")],
+    // WorkOS re-hashes these into $bcrypt-pbkdf2-sha1$ at import.
+    ["pbkdf2 sha1", `$pbkdf2$i=1000,d=sha1$${b64(salt)}$${b64(key(20))}`],
     ["plain SSHA", "{SSHA}c29tZWhhc2hzb21lc2FsdA=="],
   ])("drops %s", (_, hash) => {
     expect(detectWorkOsHash(hash)).toBeUndefined();

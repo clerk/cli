@@ -1,5 +1,5 @@
-import type { PASSWORD_HASHERS, SourceEntry } from "../types.ts";
-import { detectStandardHasher, routeByVerification } from "./shared.ts";
+import type { SourceEntry } from "../types.ts";
+import { applyDetectedHash, detectStandardHasher, routeByVerification } from "./shared.ts";
 
 /**
  * WorkOS → Clerk transformer.
@@ -20,14 +20,6 @@ import { detectStandardHasher, routeByVerification } from "./shared.ts";
  * those fields have nothing to come from.
  */
 
-type PasswordHasher = (typeof PASSWORD_HASHERS)[number];
-
-// clerk_go's limits (pkg/hash): pbkdf2_sha256 derives exactly 32 bytes, and
-// pbkdf2_sha512_hex takes at most 420,000 iterations and at least a 16-byte key.
-const PBKDF2_SHA256_KEY_BYTES = 32;
-const PBKDF2_SHA512_MAX_ITERATIONS = 420_000;
-const PBKDF2_SHA512_MIN_KEY_BYTES = 16;
-
 /**
  * Names the Clerk hasher for one hash from a WorkOS export, rewriting it into
  * that hasher's layout where WorkOS's PHC string differs.
@@ -39,11 +31,15 @@ const PBKDF2_SHA512_MIN_KEY_BYTES = 16;
  * @returns `undefined` for a hash Clerk can't verify: argon2d,
  *   firebase-scrypt, pbkdf2 outside clerk_go's limits, and the formats that
  *   wait on clerk_go's `_workos` hashers (`$bcrypt-pbkdf2-*$`,
- *   `$bcrypt-ssha*$`, `$scrypt$`).
+ *   `$bcrypt-ssha*$`, `$scrypt$`). WorkOS re-hashes sha1 pbkdf2 into
+ *   `$bcrypt-pbkdf2-sha1$` at import, so a plain sha1 `$pbkdf2$` never comes.
  */
-export function detectWorkOsHash(
-  hash: string,
-): { password: string; passwordHasher: PasswordHasher } | undefined {
+export function detectWorkOsHash(hash: string):
+  | {
+      password: string;
+      passwordHasher: "bcrypt" | "argon2id" | "argon2i" | "pbkdf2_sha256" | "pbkdf2_sha512_hex";
+    }
+  | undefined {
   const standard = detectStandardHasher(hash);
   if (standard) return { password: hash, passwordHasher: standard };
 
@@ -57,26 +53,20 @@ export function detectWorkOsHash(
   const salt = Buffer.from(rawSalt, "base64");
   const key = Buffer.from(rawKey, "base64");
 
+  // clerk_go's limits (pkg/hash): pbkdf2_sha256 derives exactly 32 bytes, and
+  // pbkdf2_sha512_hex takes at most 420,000 iterations and at least a 16-byte key.
   switch (params.get("d")) {
     case "sha256":
-      if (key.length !== PBKDF2_SHA256_KEY_BYTES) return undefined;
+      if (key.length !== 32) return undefined;
       return {
         password: `pbkdf2_sha256$${iterations}$${salt.toString("base64")}$${key.toString("base64")}`,
         passwordHasher: "pbkdf2_sha256",
       };
     case "sha512":
-      if (Number(iterations) > PBKDF2_SHA512_MAX_ITERATIONS) return undefined;
-      if (key.length < PBKDF2_SHA512_MIN_KEY_BYTES) return undefined;
+      if (Number(iterations) > 420_000 || key.length < 16) return undefined;
       return {
         password: `pbkdf2_sha512_hex$${iterations}$${salt.toString("hex")}$${key.toString("hex")}`,
         passwordHasher: "pbkdf2_sha512_hex",
-      };
-    case "sha1":
-      // WorkOS re-hashes sha1 with bcrypt at import, so this is only a
-      // fallback. The fifth segment is the key length; clerk_go assumes 32.
-      return {
-        password: `pbkdf2_sha1$${iterations}$${salt.toString("hex")}$${key.toString("hex")}$${key.length}`,
-        passwordHasher: "pbkdf2_sha1",
       };
     default:
       return undefined;
@@ -115,18 +105,7 @@ const workosSource = {
   },
   postTransform: (user) => {
     routeByVerification(user, "email", "emailVerified", "boolean");
-
-    if (typeof user.password === "string" && user.password) {
-      const detected = detectWorkOsHash(user.password);
-      if (detected) {
-        user.password = detected.password;
-        user.passwordHasher = detected.passwordHasher;
-      } else {
-        // Imported without it rather than rejected: the user resets instead.
-        delete user.password;
-        user.passwordDropped = true;
-      }
-    }
+    applyDetectedHash(user, detectWorkOsHash);
 
     if (user.workosExternalId) {
       const metadata =
