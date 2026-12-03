@@ -359,6 +359,9 @@ export async function update(options: UpdateOptions): Promise<void> {
   for (const t of toUpdate) {
     // `owner` is non-null here because whyCantUpdate returned null for it.
     const owner = t.owner as Installer;
+    // The primary's Target line printed above; name each --all install too, so
+    // a slow or interrupted install still shows which path it was changing.
+    if (t !== primary) log.info(`  Target:  ${formatTarget(t)}`);
     try {
       await withSpinner(
         // Path stays out of the spinner: it's on the Target line already, and
