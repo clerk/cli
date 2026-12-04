@@ -37,6 +37,7 @@ import { RateLimitExceededError, retryOn429 } from "../lib/retry.ts";
 import { createApiScheduler } from "../lib/scheduler.ts";
 import { plural } from "../lib/plural.ts";
 import { readCsv, resolveImportFilePath } from "../lib/transform.ts";
+import { detectWorkOsHash } from "../sources/workos.ts";
 import { finishExport, startExportRun, type ExportSection } from "./shared.ts";
 
 const API_BASE = "https://api.workos.com/user_management";
@@ -525,6 +526,8 @@ export type WorkOsExportResult = {
   coverage: { label: string; count: number }[];
   /** Distinct CSV emails that matched no WorkOS user. */
   unmatchedHashes: number;
+  /** Matched hashes in a format Clerk can't verify, so those users reset. */
+  unverifiableHashes: number;
 };
 
 /**
@@ -538,7 +541,7 @@ export function buildWorkOsExport(
   hashes?: Map<string, string>,
 ): WorkOsExportResult {
   const exported: Record<string, unknown>[] = [];
-  const counts = { email: 0, firstName: 0, lastName: 0, metadata: 0, password: 0 };
+  const counts = { email: 0, firstName: 0, lastName: 0, metadata: 0, password: 0, unverifiable: 0 };
   const matched = new Set<string>();
 
   for (const user of users) {
@@ -565,7 +568,9 @@ export function buildWorkOsExport(
       if (mapped.first_name) counts.firstName++;
       if (mapped.last_name) counts.lastName++;
       if (mapped.metadata) counts.metadata++;
-      if (mapped.password_hash) counts.password++;
+      // Only hashes the import keeps: one it drops still means a reset.
+      if (hash && detectWorkOsHash(hash)) counts.password++;
+      else if (hash) counts.unverifiable++;
 
       record({ sourceId: userId, status: "exported" });
     } catch (error) {
@@ -588,6 +593,7 @@ export function buildWorkOsExport(
       },
     ],
     unmatchedHashes: hashes ? hashes.size - matched.size : 0,
+    unverifiableHashes: counts.unverifiable,
   };
 }
 
@@ -628,6 +634,7 @@ export async function exportWorkOs(options: ExportWorkOsOptions): Promise<void> 
       users: exported,
       coverage,
       unmatchedHashes,
+      unverifiableHashes,
     } = buildWorkOsExport(users, (line) => lines.push(line), providers?.identities, hashes);
     const run = await startExportRun(options, { platform: "workos" });
     for (const line of lines) run.append(line);
@@ -644,6 +651,12 @@ export async function exportWorkOs(options: ExportWorkOsOptions): Promise<void> 
     if (unmatchedHashes > 0) {
       log.warn(
         `${plural(unmatchedHashes, "email")} in ${options.passwordHashes} matched no WorkOS user, so the export left those hashes out. Check that the CSV is from the same WorkOS environment as the API key.`,
+      );
+    }
+
+    if (unverifiableHashes > 0) {
+      log.warn(
+        `Clerk can't verify the hash format of ${plural(unverifiableHashes, "user")} in ${options.passwordHashes}, so the coverage row leaves them out. They import without a password and reset it.`,
       );
     }
 

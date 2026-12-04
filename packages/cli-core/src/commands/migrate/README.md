@@ -722,19 +722,21 @@ clerk migrate export workos --password-hashes ./workos-password-hashes.csv
 
 - Use a fresh CSV from the environment the API key belongs to. It has no user
   ID or environment column, so the email is the only link.
-- The file is read before any request, so a bad file fails without calling
-  WorkOS: a wrong path, one with no `email` or `password_hash` column, or one
-  that gives an email two different hashes. Identical repeated rows count once.
-- It is parsed as CSV, not split on commas: WorkOS warns that some hashes
-  contain them. A leading BOM, as Excel writes, is stripped first.
-- Emails that match no WorkOS user are counted in a warning and left out.
-  That usually means the CSV is from another WorkOS environment. Two WorkOS
-  users sharing an email the CSV has a hash for stop the export.
-- The coverage row becomes `have a password hash`, counting the users the CSV
-  matched.
+- The CLI reads the file before any request, so a bad file fails without
+  calling WorkOS: a wrong path, one with no `email` or `password_hash` column,
+  or one that gives an email two different hashes. Identical repeated rows count once.
+- The CLI parses it as CSV rather than splitting on commas: WorkOS warns that
+  some hashes contain them. It strips a leading BOM, as Excel writes, first.
+- A warning counts emails that match no WorkOS user, and the export leaves
+  those hashes out. That usually means the CSV is from another WorkOS
+  environment. Two WorkOS users sharing an email the CSV has a hash for stop
+  the export.
+- The coverage row becomes `have a password hash`, counting only the matched
+  users whose hash the import keeps. A warning counts the matched users whose
+  format Clerk can't verify yet.
 
-The flag is on the export, not the import, because an import run is matched
-by the export file's sha256 (see [Re-running](#re-running)). A CSV passed at
+The flag is on the export, not the import, because an import run matches
+on the export file's sha256 (see [Re-running](#re-running)). A CSV passed at
 import time would leave that match unchanged, and a re-run would say
 "Already imported". By default the hashes land in `export.json` inside the
 gitignored run folder, as Better Auth's do; `--output` writes them wherever it
@@ -752,11 +754,12 @@ The `workos` source then names the hasher per user from the hash prefix:
 
 Passwords set in WorkOS, at signup or reset, are bcrypt at cost 10, so the
 first row covers most users. bcrypt and argon2 go to Clerk unchanged.
-`$pbkdf2$` is rewritten into the matching Clerk layout: padded base64 for
-`pbkdf2_sha256`, hex for `pbkdf2_sha512_hex`. WorkOS re-hashes sha1 pbkdf2
-into `$bcrypt-pbkdf2-sha1$` at import, so a plain sha1 `$pbkdf2$` doesn't come.
+The source rewrites `$pbkdf2$` into the matching Clerk layout: padded base64
+for `pbkdf2_sha256`, hex for `pbkdf2_sha512_hex`. WorkOS re-hashes sha1 pbkdf2
+into `$bcrypt-pbkdf2-sha1$` at import, so a plain sha1 `$pbkdf2$` never shows
+up in the CSV.
 
-Anything else is dropped, and that user is imported without a password and
+The source drops anything else, so that user imports without a password and
 resets it. The checks count these users, the same as Better Auth's.
 
 - `$bcrypt-pbkdf2-sha1$`, `$bcrypt-pbkdf2-sha256$`, `$bcrypt-ssha$`,

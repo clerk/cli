@@ -26,6 +26,8 @@ import {
 const captured = useCaptureLog();
 
 const API_KEY = "sk_test";
+// A digest the `workos` source keeps, so the coverage row counts it.
+const BCRYPT = `$2b$10$${"a".repeat(53)}`;
 
 let workDir: string;
 let originalCwd: string;
@@ -535,7 +537,7 @@ describe("buildWorkOsExport", () => {
 
   test("merges CSV hashes by email, ignoring case, and counts the leftovers", () => {
     const hashes = new Map([
-      ["a0@x.dev", "$2b$10$hash0"],
+      ["a0@x.dev", BCRYPT],
       ["gone@x.dev", "$2b$10$gone"],
     ]);
     const { users, coverage, unmatchedHashes } = buildWorkOsExport(
@@ -545,10 +547,28 @@ describe("buildWorkOsExport", () => {
       hashes,
     );
 
-    expect(users[0]?.password_hash).toBe("$2b$10$hash0");
+    expect(users[0]?.password_hash).toBe(BCRYPT);
     expect("password_hash" in (users[1] ?? {})).toBe(false);
     expect(coverage.at(-1)).toEqual({ label: "have a password hash", count: 1 });
     expect(unmatchedHashes).toBe(1);
+  });
+
+  // 300/300 followed by 300 resets would hide the gap the row is there to show.
+  test("counts only hashes Clerk can verify, and reports the rest", () => {
+    const hashes = new Map([
+      ["a0@x.dev", BCRYPT],
+      ["a1@x.dev", "$bcrypt-ssha$v=1$c2FsdA$aGFzaA"],
+    ]);
+    const { users, coverage, unverifiableHashes } = buildWorkOsExport(
+      [workosUser(0), workosUser(1)],
+      undefined,
+      undefined,
+      hashes,
+    );
+
+    expect(users[1]?.password_hash).toBe("$bcrypt-ssha$v=1$c2FsdA$aGFzaA");
+    expect(coverage.at(-1)).toEqual({ label: "have a password hash", count: 1 });
+    expect(unverifiableHashes).toBe(1);
   });
 
   // The CSV has no user ID, so a shared email can't say whose hash it is.
@@ -668,7 +688,9 @@ describe("exportWorkOs", () => {
     ).users;
     expect(written[0]?.password_hash).toBe("$pbkdf2$i=600000,d=sha256$c2FsdA$a2V5");
     expect("password_hash" in (written[1] ?? {})).toBe(false);
-    expect(captured.err).toContain("1/2 have a password hash");
+    // The 3-byte key is short of pbkdf2_sha256's 32, so the import drops it.
+    expect(captured.err).toContain("0/2 have a password hash");
+    expect(captured.err).toContain("Clerk can't verify the hash format of 1 user in hashes.csv");
     expect(captured.err).toContain("1 email in hashes.csv matched no WorkOS user");
     expect(captured.err).not.toContain("does not return password hashes");
   });
@@ -733,11 +755,12 @@ describe("exportWorkOs", () => {
     stubWorkOs([[workosUser(0)]]);
     fs.writeFileSync(
       path.join(workDir, "same.csv"),
-      "email,password_hash\na0@x.dev,$2b$10$one\nA0@x.dev,$2b$10$one\n",
+      `email,password_hash\na0@x.dev,${BCRYPT}\nA0@x.dev,${BCRYPT}\n`,
     );
     await exportWorkOs({ apiKey: API_KEY, output: "same.json", passwordHashes: "same.csv" });
     expect(captured.err).toContain("1/1 have a password hash");
     expect(captured.err).not.toContain("matched no WorkOS user");
+    expect(captured.err).not.toContain("Clerk can't verify the hash format");
   });
 
   test("--password-hashes fails on a missing file before calling WorkOS", async () => {
