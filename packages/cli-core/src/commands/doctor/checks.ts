@@ -531,12 +531,6 @@ async function findBackendDir(cwd: string): Promise<string | null> {
   return findPackageDir(cwd, BACKEND_PACKAGE);
 }
 
-/** Whether the project's package.json lists any `@clerk/*` JavaScript SDK. */
-async function hasClerkJsDependency(cwd: string): Promise<boolean> {
-  const deps = await readDeps(cwd);
-  return !!deps && Object.keys(deps).some((dep) => dep.startsWith("@clerk/"));
-}
-
 export async function checkJwtKey(): Promise<CheckResult> {
   const check = defineCheck(CHECK_NAME.jwtKey);
   const cwd = process.cwd();
@@ -557,8 +551,10 @@ export async function checkJwtKey(): Promise<CheckResult> {
   const keyLabel = names.join(", ");
   const removeKey = `remove ${keyLabel} so tokens are verified through the JWKS with your secret key`;
   const backendDir = await findBackendDir(cwd);
-  if (!backendDir && !(await hasClerkJsDependency(cwd))) {
-    return check.pass("Skipped (no Clerk JavaScript SDK found)");
+  // Without a package.json this isn't a JavaScript project (Go, Python, ...),
+  // so `@clerk/backend` is not what verifies its tokens.
+  if (!backendDir && (await readDeps(cwd)) === null) {
+    return check.pass("Skipped (no package.json found)");
   }
   const version = backendDir ? await readPackageVersion(backendDir) : null;
   const parsed = version ? semver.parse(version) : null;
@@ -586,7 +582,7 @@ export async function checkJwtKey(): Promise<CheckResult> {
   const upgrade =
     min === undefined
       ? "Upgrade to a Clerk SDK built on `@clerk/backend` 3.36.0+ (Core 3) or 2.35.0+ (Core 2)"
-      : `Upgrade \`@clerk/backend\` (or your Clerk framework SDK) to ${min}+`;
+      : `Upgrade \`@clerk/backend\` to ${min}+ (directly or through your Clerk framework SDK)`;
   return check.warn(
     `\`@clerk/backend\` ${version} can't verify tokens from 3072-bit signing keys with ${keyLabel}`,
     { detail: JWT_KEY_DETAIL, remedy: `${upgrade}, or ${removeKey}.` },

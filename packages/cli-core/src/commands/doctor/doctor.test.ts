@@ -1227,13 +1227,23 @@ describe("checkJwtKey", () => {
     expect(result.message).toContain("CLERK_JWT_KEY, NUXT_PUBLIC_CLERK_JWT_KEY");
   });
 
-  test("passes as skipped for a project without a Clerk JavaScript SDK", async () => {
+  test("passes as skipped for a project without a package.json", async () => {
+    await Bun.write(join(tempDir, ".env"), `CLERK_JWT_KEY="${PEM}"\n`);
+    const result = await checkJwtKey();
+    expectCheck(result, { name: "Pinned JWT key", status: "pass", message: "no package.json" });
+  });
+
+  test("warns for a JavaScript project whose package.json lists no @clerk/* SDK", async () => {
+    await Bun.write(
+      join(tempDir, "package.json"),
+      JSON.stringify({ dependencies: { "@acme/auth": "1.0.0" } }),
+    );
     await Bun.write(join(tempDir, ".env"), `CLERK_JWT_KEY="${PEM}"\n`);
     const result = await checkJwtKey();
     expectCheck(result, {
       name: "Pinned JWT key",
-      status: "pass",
-      message: "no Clerk JavaScript SDK",
+      status: "warn",
+      message: "could not be determined",
     });
   });
 
