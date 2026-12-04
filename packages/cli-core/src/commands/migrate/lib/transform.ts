@@ -9,6 +9,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { Transform } from "node:stream";
 import csvParser from "csv-parser";
 import { CliError, ERROR_CODE, throwUsageError } from "../../../lib/errors.ts";
 import { CUSTOM_SOURCES_URL } from "../sources/load-custom.ts";
@@ -437,18 +438,29 @@ export function transformUsers(
  *
  * @param headers - Column names, for a CSV with no header row.
  */
-async function readCsv(filePath: string, headers?: string[]): Promise<Record<string, unknown>[]> {
+export async function readCsv(
+  filePath: string,
+  headers?: string[],
+): Promise<Record<string, unknown>[]> {
   return new Promise((resolve, reject) => {
     const users: Record<string, unknown>[] = [];
+    // Excel's "CSV UTF-8" starts with a BOM. Stripped after parsing, it
+    // leaves a quoted first header as `"email"`, quotes and all, so it goes
+    // before the parser sees it.
+    let first = true;
+    const stripBom = new Transform({
+      transform(chunk: Buffer, _encoding, done) {
+        const bom = first && chunk[0] === 0xef && chunk[1] === 0xbb && chunk[2] === 0xbf;
+        first = false;
+        done(null, bom ? chunk.subarray(3) : chunk);
+      },
+    });
     fs.createReadStream(filePath)
-      // Excel's "CSV UTF-8" starts with a BOM, which would otherwise become
-      // part of the first header and hide that column from every row.
-      .pipe(
-        csvParser({
-          ...(headers ? { headers } : {}),
-          mapHeaders: ({ header }) => header.replace(/^\uFEFF/, ""),
-        }),
-      )
+      // pipe() doesn't forward read errors (a directory, a revoked
+      // permission), so the file stream rejects on its own.
+      .on("error", reject)
+      .pipe(stripBom)
+      .pipe(csvParser(headers ? { headers } : {}))
       .on("data", (row: Record<string, unknown>) => users.push(row))
       .on("error", reject)
       .on("end", () => resolve(users));

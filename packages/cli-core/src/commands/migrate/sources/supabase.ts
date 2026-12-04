@@ -1,5 +1,11 @@
 import type { SourceEntry } from "../types.ts";
-import { detectStandardHasher, isNullish, routeByVerification, toIsoDate } from "./shared.ts";
+import {
+  applyDetectedHash,
+  detectStandardHasher,
+  isNullish,
+  routeByVerification,
+  toIsoDate,
+} from "./shared.ts";
 
 /**
  * Supabase Auth → Clerk transformer.
@@ -82,15 +88,10 @@ const supabaseSource = {
 
     // Supabase accepts bcrypt and argon2 hashes on import, so `bcrypt` (the
     // default it hashes with) is only right for most users, not all.
-    if (typeof user.password === "string" && user.password) {
-      const hasher = detectStandardHasher(user.password);
-      if (hasher) {
-        user.passwordHasher = hasher;
-      } else {
-        delete user.password;
-        user.passwordDropped = true;
-      }
-    }
+    applyDetectedHash(user, (hash) => {
+      const passwordHasher = detectStandardHasher(hash);
+      return passwordHasher ? { password: hash, passwordHasher } : undefined;
+    });
 
     // `export supabase` selects this for the provider checks, which read the
     // raw rows; Clerk has no place for it, so it isn't a field "Clerk won't store".
