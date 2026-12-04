@@ -1,15 +1,17 @@
-import { test, expect, beforeEach, afterEach } from "bun:test";
-import { join } from "node:path";
-import { mkdtemp, rm, mkdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { describe, expect, test } from "bun:test";
+import { failureOf } from "../../../test/lib/platform.ts";
+import {
+  findAction,
+  PROJECT,
+  planInProject,
+  runInProject,
+} from "../../../test/lib/scaffold-platform.ts";
 import { astro } from "./astro.ts";
 import type { FileAction, ProjectContext } from "./types.ts";
 
-let tempDir: string;
-
 function makeCtx(overrides?: Partial<ProjectContext>): ProjectContext {
   return {
-    cwd: tempDir,
+    cwd: PROJECT,
     framework: {
       dep: "astro",
       name: "Astro",
@@ -27,39 +29,175 @@ function makeCtx(overrides?: Partial<ProjectContext>): ProjectContext {
   };
 }
 
-function findAction(actions: FileAction[], path: string): FileAction {
-  const action = actions.find((a) => a.path === path);
-  if (!action) {
-    const paths = actions.map((a) => a.path).join(", ");
-    throw new Error(`No action found for path "${path}". Available: ${paths}`);
-  }
-  return action;
-}
+/** The plan for `ctx` over a project holding `files`. */
+const plan = async (ctx: ProjectContext, files: Record<string, string> = {}) =>
+  planInProject(astro.scaffold(ctx), files);
 
-beforeEach(async () => {
-  tempDir = await mkdtemp(join(tmpdir(), "clerk-astro-"));
-});
+const authPage = (component: "SignIn" | "SignUp") => `---
+import { ${component} } from "@clerk/astro/components";
+---
 
-afterEach(async () => {
-  await rm(tempDir, { recursive: true, force: true });
-});
+<div style="display:flex;min-height:100vh;align-items:center;justify-content:center">
+  <${component} />
+</div>
+`;
 
-test("scaffolds all actions for a fresh Astro project", async () => {
-  await Bun.write(
-    join(tempDir, "astro.config.mjs"),
-    `import { defineConfig } from "astro/config";
+const PAGES_AND_VARS: FileAction[] = [
+  {
+    path: "src/pages/sign-in.astro",
+    type: "create",
+    content: authPage("SignIn"),
+    description: "Create sign-in page with <SignIn /> component",
+  },
+  {
+    path: "src/pages/sign-up.astro",
+    type: "create",
+    content: authPage("SignUp"),
+    description: "Create sign-up page with <SignUp /> component",
+  },
+  {
+    path: ".env",
+    type: "modify",
+    content: "PUBLIC_CLERK_SIGN_IN_URL=/sign-in\nPUBLIC_CLERK_SIGN_UP_URL=/sign-up\n",
+    description: "Add sign-in/sign-up route env vars",
+  },
+];
+
+const SSR_STEP =
+  "Ensure your Astro config has `output: 'server'` and an SSR adapter (e.g., @astrojs/node)";
+
+describe("the whole plan", () => {
+  test("a bootstrap adds the integration, SSR output, middleware, and header", async () => {
+    expect(
+      await plan(makeCtx({ isBootstrap: true }), {
+        "astro.config.mjs": `import { defineConfig } from "astro/config";
 
 export default defineConfig({
   integrations: [],
 });
 `,
-  );
+        "src/layouts/Layout.astro": `---
+---
 
-  const plan = await astro.scaffold(makeCtx());
+<html lang="en">
+\t<body>
+\t\t<slot />
+\t</body>
+</html>
+`,
+      }),
+    ).toEqual({
+      actions: [
+        {
+          path: "astro.config.mjs",
+          type: "modify",
+          content: `import clerk from "@clerk/astro";
+import { defineConfig } from "astro/config";
 
-  expect(plan.actions).toHaveLength(5);
+export default defineConfig({
+  output: "server",
+  integrations: [clerk(), ],
+});
+`,
+          description: "Add clerk() to integrations, import, and enable SSR output",
+        },
+        {
+          path: "src/middleware.ts",
+          type: "create",
+          content: `import { clerkMiddleware } from "@clerk/astro/server";
 
-  const config = findAction(plan.actions, "astro.config.mjs");
+export const onRequest = clerkMiddleware();
+`,
+          description: "Create Clerk middleware with onRequest export",
+        },
+        {
+          path: "src/layouts/Layout.astro",
+          type: "modify",
+          content: `---
+import { Show, SignInButton, SignUpButton, UserButton } from "@clerk/astro/components";
+---
+
+<html lang="en">
+\t<body>
+\t\t<header style="display: flex; height: 64px; align-items: center; justify-content: flex-end; gap: 16px; border-bottom: 1px solid #e5e7eb; padding: 0 16px;">
+\t\t  <Show when="signed-out">
+\t\t    <SignInButton />
+\t\t    <SignUpButton />
+\t\t  </Show>
+\t\t  <Show when="signed-in">
+\t\t    <UserButton />
+\t\t  </Show>
+\t\t</header>
+
+\t\t<slot />
+\t</body>
+</html>
+`,
+          description: "Add auth header with Clerk components to layout",
+        },
+        ...PAGES_AND_VARS,
+      ],
+      postInstructions: [SSR_STEP],
+    });
+  });
+
+  test("an i18n project keeps its middleware and is told about locale pages", async () => {
+    expect(
+      await plan(makeCtx(), {
+        "astro.config.mjs": `import { defineConfig } from "astro/config";
+import react from "@astrojs/react";
+
+export default defineConfig({
+  integrations: [react()],
+  i18n: { defaultLocale: "en", locales: ["en", "fr"] },
+});
+`,
+        "src/middleware.ts": "export const onRequest = (_context, next) => next();\n",
+      }),
+    ).toEqual({
+      actions: [
+        {
+          path: "astro.config.mjs",
+          type: "modify",
+          content: `import clerk from "@clerk/astro";
+import { defineConfig } from "astro/config";
+import react from "@astrojs/react";
+
+export default defineConfig({
+  integrations: [clerk(), react()],
+  i18n: { defaultLocale: "en", locales: ["en", "fr"] },
+});
+`,
+          description: "Add clerk() to integrations and import",
+        },
+        {
+          type: "skip",
+          path: "src/middleware.ts",
+          skipReason: "Existing middleware found — add clerkMiddleware() manually",
+        },
+        ...PAGES_AND_VARS,
+      ],
+      postInstructions: [
+        SSR_STEP,
+        "Your project uses i18n routing — create sign-in/sign-up pages in each locale folder (e.g., src/pages/en/sign-in.astro)",
+      ],
+    });
+  });
+});
+
+test("scaffolds all actions for a fresh Astro project", async () => {
+  const result = await plan(makeCtx(), {
+    "astro.config.mjs": `import { defineConfig } from "astro/config";
+
+export default defineConfig({
+  integrations: [],
+});
+`,
+  });
+
+  expect(result.actions).toHaveLength(5);
+
+  const config = findAction(result.actions, "astro.config.mjs");
   expect(config.type).toBe("modify");
   if (config.type === "modify") {
     expect(config.content).toContain("clerk");
@@ -67,23 +205,23 @@ export default defineConfig({
     expect(config.content.endsWith("\n")).toBe(true);
   }
 
-  const mw = findAction(plan.actions, "src/middleware.ts");
+  const mw = findAction(result.actions, "src/middleware.ts");
   expect(mw.type).toBe("create");
   if (mw.type === "create") {
     expect(mw.content).toContain("clerkMiddleware");
     expect(mw.content).toContain("onRequest");
   }
 
-  const signIn = findAction(plan.actions, "src/pages/sign-in.astro");
+  const signIn = findAction(result.actions, "src/pages/sign-in.astro");
   expect(signIn.type).toBe("create");
   if (signIn.type === "create") {
     expect(signIn.content).toContain("SignIn");
   }
 
-  const signUp = findAction(plan.actions, "src/pages/sign-up.astro");
+  const signUp = findAction(result.actions, "src/pages/sign-up.astro");
   expect(signUp.type).toBe("create");
 
-  const env = findAction(plan.actions, ".env");
+  const env = findAction(result.actions, ".env");
   expect(env.type).toBe("modify");
   if (env.type === "modify") {
     expect(env.content).toContain("PUBLIC_CLERK_SIGN_IN_URL=/sign-in");
@@ -91,130 +229,102 @@ export default defineConfig({
   }
 
   // Always includes SSR adapter post-instruction
-  expect(plan.postInstructions.some((i) => i.includes("output: 'server'"))).toBe(true);
+  expect(result.postInstructions.some((i) => i.includes("output: 'server'"))).toBe(true);
 });
 
 test("skips config when @clerk/astro already present", async () => {
-  await Bun.write(
-    join(tempDir, "astro.config.mjs"),
-    `import { defineConfig } from "astro/config";
+  const result = await plan(makeCtx(), {
+    "astro.config.mjs": `import { defineConfig } from "astro/config";
 import clerk from "@clerk/astro";
 
 export default defineConfig({
   integrations: [clerk()],
 });
 `,
-  );
+  });
 
-  const plan = await astro.scaffold(makeCtx());
-
-  expect(findAction(plan.actions, "astro.config.mjs")).toMatchObject({
+  expect(findAction(result.actions, "astro.config.mjs")).toMatchObject({
     type: "skip",
     skipReason: "Already has @clerk/astro integration",
   });
 });
 
 test("skips config when no config file found", async () => {
-  const plan = await astro.scaffold(makeCtx());
+  const result = await plan(makeCtx());
 
-  expect(findAction(plan.actions, "astro.config.mjs")).toMatchObject({
+  expect(findAction(result.actions, "astro.config.mjs")).toMatchObject({
     type: "skip",
   });
-  const action = findAction(plan.actions, "astro.config.mjs");
+  const action = findAction(result.actions, "astro.config.mjs");
   if (action.type === "skip") {
     expect(action.skipReason).toContain("No Astro config file found");
   }
 });
 
 test("skips middleware when already has Clerk", async () => {
-  await Bun.write(
-    join(tempDir, "astro.config.mjs"),
-    `import { defineConfig } from "astro/config";
+  const result = await plan(makeCtx(), {
+    "astro.config.mjs": `import { defineConfig } from "astro/config";
 export default defineConfig({ integrations: [] });
 `,
-  );
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/middleware.ts"),
-    `import { clerkMiddleware } from "@clerk/astro/server";
+    "src/middleware.ts": `import { clerkMiddleware } from "@clerk/astro/server";
 export const onRequest = clerkMiddleware();
 `,
-  );
+  });
 
-  const plan = await astro.scaffold(makeCtx());
-
-  expect(findAction(plan.actions, "src/middleware.ts")).toMatchObject({
+  expect(findAction(result.actions, "src/middleware.ts")).toMatchObject({
     type: "skip",
     skipReason: "Already has Clerk middleware",
   });
 });
 
 test("skips middleware when existing non-Clerk middleware found", async () => {
-  await Bun.write(
-    join(tempDir, "astro.config.mjs"),
-    `import { defineConfig } from "astro/config";
+  const result = await plan(makeCtx(), {
+    "astro.config.mjs": `import { defineConfig } from "astro/config";
 export default defineConfig({ integrations: [] });
 `,
-  );
-  await mkdir(join(tempDir, "src"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/middleware.ts"),
-    `export const onRequest = (context, next) => {
+    "src/middleware.ts": `export const onRequest = (context, next) => {
   return next();
 };
 `,
-  );
+  });
 
-  const plan = await astro.scaffold(makeCtx());
-
-  expect(findAction(plan.actions, "src/middleware.ts")).toMatchObject({
+  expect(findAction(result.actions, "src/middleware.ts")).toMatchObject({
     type: "skip",
     skipReason: "Existing middleware found — add clerkMiddleware() manually",
   });
 });
 
 test("skips auth page when it already exists", async () => {
-  await Bun.write(
-    join(tempDir, "astro.config.mjs"),
-    `import { defineConfig } from "astro/config";
+  const result = await plan(makeCtx(), {
+    "astro.config.mjs": `import { defineConfig } from "astro/config";
 export default defineConfig({ integrations: [] });
 `,
-  );
-  await mkdir(join(tempDir, "src/pages"), { recursive: true });
-  await Bun.write(join(tempDir, "src/pages/sign-in.astro"), "---\n---\n<div>existing</div>");
+    "src/pages/sign-in.astro": "---\n---\n<div>existing</div>",
+  });
 
-  const plan = await astro.scaffold(makeCtx());
-
-  expect(findAction(plan.actions, "src/pages/sign-in.astro")).toMatchObject({
+  expect(findAction(result.actions, "src/pages/sign-in.astro")).toMatchObject({
     type: "skip",
     skipReason: "Sign-in page already exists",
   });
 });
 
 test("skips env vars when already set", async () => {
-  await Bun.write(
-    join(tempDir, "astro.config.mjs"),
-    `import { defineConfig } from "astro/config";
+  const result = await plan(makeCtx(), {
+    "astro.config.mjs": `import { defineConfig } from "astro/config";
 export default defineConfig({ integrations: [] });
 `,
-  );
-  await Bun.write(
-    join(tempDir, ".env"),
-    `PUBLIC_CLERK_SIGN_IN_URL=/sign-in\nPUBLIC_CLERK_SIGN_UP_URL=/sign-up\n`,
-  );
+    ".env": `PUBLIC_CLERK_SIGN_IN_URL=/sign-in\nPUBLIC_CLERK_SIGN_UP_URL=/sign-up\n`,
+  });
 
-  const plan = await astro.scaffold(makeCtx());
-
-  expect(findAction(plan.actions, ".env")).toMatchObject({
+  expect(findAction(result.actions, ".env")).toMatchObject({
     type: "skip",
     skipReason: "Sign-in/sign-up route vars already set",
   });
 });
 
 test("adds i18n post-instruction when i18n config detected", async () => {
-  await Bun.write(
-    join(tempDir, "astro.config.mjs"),
-    `import { defineConfig } from "astro/config";
+  const result = await plan(makeCtx(), {
+    "astro.config.mjs": `import { defineConfig } from "astro/config";
 
 export default defineConfig({
   integrations: [],
@@ -224,41 +334,31 @@ export default defineConfig({
   },
 });
 `,
-  );
+  });
 
-  const plan = await astro.scaffold(makeCtx());
-
-  expect(plan.postInstructions.some((i) => i.includes("locale"))).toBe(true);
+  expect(result.postInstructions.some((i) => i.includes("locale"))).toBe(true);
 });
 
 test("no i18n post-instruction without i18n config", async () => {
-  await Bun.write(
-    join(tempDir, "astro.config.mjs"),
-    `import { defineConfig } from "astro/config";
+  const result = await plan(makeCtx(), {
+    "astro.config.mjs": `import { defineConfig } from "astro/config";
 
 export default defineConfig({
   integrations: [],
 });
 `,
-  );
-
-  const plan = await astro.scaffold(makeCtx());
+  });
 
   // The only post-instruction should be about SSR, not i18n
-  expect(plan.postInstructions.some((i) => i.includes("locale"))).toBe(false);
+  expect(result.postInstructions.some((i) => i.includes("locale"))).toBe(false);
 });
 
 test("adds auth header in layout during bootstrap", async () => {
-  await Bun.write(
-    join(tempDir, "astro.config.mjs"),
-    `import { defineConfig } from "astro/config";
+  const result = await plan(makeCtx({ isBootstrap: true, deps: { tailwindcss: "4.0.0" } }), {
+    "astro.config.mjs": `import { defineConfig } from "astro/config";
 export default defineConfig({ integrations: [] });
 `,
-  );
-  await mkdir(join(tempDir, "src/layouts"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/layouts/Layout.astro"),
-    `---
+    "src/layouts/Layout.astro": `---
 ---
 
 <html lang="en">
@@ -267,10 +367,8 @@ export default defineConfig({ integrations: [] });
 \t</body>
 </html>
 `,
-  );
-
-  const plan = await astro.scaffold(makeCtx({ isBootstrap: true, deps: { tailwindcss: "4.0.0" } }));
-  const layout = findAction(plan.actions, "src/layouts/Layout.astro");
+  });
+  const layout = findAction(result.actions, "src/layouts/Layout.astro");
 
   expect(layout.type).toBe("modify");
   if (layout.type !== "modify") throw new Error("Expected modify action");
@@ -288,40 +386,28 @@ export default defineConfig({ integrations: [] });
 });
 
 test("does not add auth header for non-bootstrap init", async () => {
-  await Bun.write(
-    join(tempDir, "astro.config.mjs"),
-    `import { defineConfig } from "astro/config";
+  const result = await plan(makeCtx(), {
+    "astro.config.mjs": `import { defineConfig } from "astro/config";
 export default defineConfig({ integrations: [] });
 `,
-  );
-  await mkdir(join(tempDir, "src/layouts"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/layouts/Layout.astro"),
-    `<html lang="en">
+    "src/layouts/Layout.astro": `<html lang="en">
 \t<body>
 \t\t<slot />
 \t</body>
 </html>
 `,
-  );
+  });
 
-  const plan = await astro.scaffold(makeCtx());
-
-  const layoutAction = plan.actions.find((a) => a.path === "src/layouts/Layout.astro");
+  const layoutAction = result.actions.find((a) => a.path === "src/layouts/Layout.astro");
   expect(layoutAction).toBeUndefined();
 });
 
 test("uses plain styles for auth header in Astro when no Tailwind", async () => {
-  await Bun.write(
-    join(tempDir, "astro.config.mjs"),
-    `import { defineConfig } from "astro/config";
+  const result = await plan(makeCtx({ isBootstrap: true, deps: {} }), {
+    "astro.config.mjs": `import { defineConfig } from "astro/config";
 export default defineConfig({ integrations: [] });
 `,
-  );
-  await mkdir(join(tempDir, "src/layouts"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "src/layouts/Layout.astro"),
-    `---
+    "src/layouts/Layout.astro": `---
 ---
 
 <html lang="en">
@@ -330,10 +416,8 @@ export default defineConfig({ integrations: [] });
 \t</body>
 </html>
 `,
-  );
-
-  const plan = await astro.scaffold(makeCtx({ isBootstrap: true, deps: {} }));
-  const layout = findAction(plan.actions, "src/layouts/Layout.astro");
+  });
+  const layout = findAction(result.actions, "src/layouts/Layout.astro");
 
   expect(layout.type).toBe("modify");
   if (layout.type !== "modify") throw new Error("Expected modify action");
@@ -343,14 +427,31 @@ export default defineConfig({ integrations: [] });
 });
 
 test("uses .js extension when typescript is false", async () => {
-  await Bun.write(
-    join(tempDir, "astro.config.mjs"),
-    `import { defineConfig } from "astro/config";
+  const result = await plan(makeCtx({ typescript: false }), {
+    "astro.config.mjs": `import { defineConfig } from "astro/config";
 export default defineConfig({ integrations: [] });
 `,
-  );
+  });
 
-  const plan = await astro.scaffold(makeCtx({ typescript: false }));
-
-  findAction(plan.actions, "src/middleware.js");
+  findAction(result.actions, "src/middleware.js");
 });
+
+test.each(["astro.config.mjs", "src/middleware.ts", "src/layouts/Layout.astro"])(
+  "an unreadable %s fails the plan with the file's error",
+  async (path) => {
+    const exit = await runInProject(
+      astro.scaffold(makeCtx({ isBootstrap: true })),
+      {
+        "astro.config.mjs": "export default defineConfig({});\n",
+        "src/middleware.ts": "export const onRequest = () => {};\n",
+        "src/layouts/Layout.astro": "<slot />\n",
+      },
+      { unreadable: [path] },
+    );
+
+    expect(failureOf(exit)).toMatchObject({
+      _tag: "ProjectFileError",
+      path: `${PROJECT}/${path}`,
+    });
+  },
+);

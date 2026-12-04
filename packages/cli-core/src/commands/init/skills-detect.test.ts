@@ -3,14 +3,33 @@ import { mkdir, mkdtemp, rm, symlink, utimes } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as BunChildProcessSpawner from "@effect/platform-bun/BunChildProcessSpawner";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
+import * as BunPath from "@effect/platform-bun/BunPath";
+import { Effect, Layer, Option } from "effect";
+import { Log } from "../../lib/log.ts";
 import { useCaptureLog } from "../../test/lib/stubs.ts";
 import {
   claudeSessionFolderFromPid,
   claudeSessionStartFromPid,
+  type DetectOptions,
   detectSkillsHost,
   findExistingSkills,
   parseElapsed,
 } from "./skills-detect.ts";
+
+// Detection reads real folders and runs `ps`/`lsof`: what's on disk is the behaviour under test.
+const live = Layer.mergeAll(
+  BunFileSystem.layer,
+  BunChildProcessSpawner.layer.pipe(
+    Layer.provide(Layer.mergeAll(BunFileSystem.layer, BunPath.layer)),
+  ),
+  Log.layer,
+);
+const run = async <A>(effect: Effect.Effect<A, never, Layer.Success<typeof live>>): Promise<A> =>
+  Effect.runPromise(effect.pipe(Effect.provide(live)));
+const detect = async (skills: readonly string[], options: DetectOptions) =>
+  Option.getOrUndefined(await run(findExistingSkills(skills, options)));
 
 const SKILLS = ["clerk-cli", "clerk-setup", "clerk-nextjs-patterns"];
 const CLAUDE = { CLAUDECODE: "1" };
@@ -96,12 +115,12 @@ describe("findExistingSkills", () => {
   }
 
   const find = (env: Record<string, string> = CLAUDE, sessionFolder: string | null = cwd) =>
-    findExistingSkills(SKILLS, {
+    detect(SKILLS, {
       cwd,
       env,
       home,
-      claudeSessionStart: () => SESSION_START,
-      claudeSessionFolder: () => sessionFolder ?? undefined,
+      claudeSessionStart: () => Effect.succeed(SESSION_START),
+      claudeSessionFolder: () => Effect.succeed(sessionFolder ?? undefined),
     });
 
   test("returns undefined when the agent running init isn't recognized", async () => {
@@ -281,11 +300,12 @@ describe("findExistingSkills", () => {
 
   test("doesn't count a plugin when the session start or install time is unknown", async () => {
     await installPlugin(SKILLS);
-    const unknownStart = await findExistingSkills(SKILLS, {
+    const unknownStart = await detect(SKILLS, {
       cwd,
       env: CLAUDE,
       home,
-      claudeSessionStart: () => undefined,
+      claudeSessionStart: () => Effect.succeed(undefined),
+      claudeSessionFolder: () => Effect.succeed(cwd),
     });
     expect(unknownStart?.missing).toEqual(SKILLS);
     await installPlugin(SKILLS, { install: { installedAt: undefined } });
@@ -309,8 +329,8 @@ describe("parseElapsed", () => {
 });
 
 describe("claudeSessionStartFromPid", () => {
-  test("reads the start of the CLAUDE_PID process", () => {
-    const start = claudeSessionStartFromPid({ CLAUDE_PID: String(process.pid) });
+  test("reads the start of the CLAUDE_PID process", async () => {
+    const start = await run(claudeSessionStartFromPid({ CLAUDE_PID: String(process.pid) }));
     if (process.platform === "win32") return expect(start).toBeUndefined();
     expect(start).toBeLessThanOrEqual(Date.now());
     expect(start).toBeGreaterThan(Date.now() - 10 * 60_000);
@@ -321,19 +341,19 @@ describe("claudeSessionStartFromPid", () => {
     [{ CLAUDE_PID: "" }],
     [{ CLAUDE_PID: "12; rm -rf /" }],
     [{ CLAUDE_PID: "999999999" }],
-  ])("returns undefined for %o", (env) => {
-    expect(claudeSessionStartFromPid(env)).toBeUndefined();
+  ])("returns undefined for %o", async (env) => {
+    expect(await run(claudeSessionStartFromPid(env))).toBeUndefined();
   });
 });
 
 describe("claudeSessionFolderFromPid", () => {
-  test("reads the working directory of the CLAUDE_PID process", () => {
-    const folder = claudeSessionFolderFromPid({ CLAUDE_PID: String(process.pid) });
+  test("reads the working directory of the CLAUDE_PID process", async () => {
+    const folder = await run(claudeSessionFolderFromPid({ CLAUDE_PID: String(process.pid) }));
     if (process.platform === "win32") return expect(folder).toBeUndefined();
     expect(folder).toBe(realpathSync(process.cwd()));
   });
 
-  test.each([[{}], [{ CLAUDE_PID: "not-a-pid" }]])("returns undefined for %o", (env) => {
-    expect(claudeSessionFolderFromPid(env)).toBeUndefined();
+  test.each([[{}], [{ CLAUDE_PID: "not-a-pid" }]])("returns undefined for %o", async (env) => {
+    expect(await run(claudeSessionFolderFromPid(env))).toBeUndefined();
   });
 });

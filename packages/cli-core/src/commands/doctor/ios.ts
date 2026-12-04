@@ -1,25 +1,26 @@
+import { Effect, Result } from "effect";
 import { doctor } from "../init/ios/doctor.ts";
-import { CLERK_SWIFT_MINIMUM_VERSION, canSetUpXcode } from "../init/ios/coordinator.ts";
-import type { Dependencies } from "../init/ios/workflow.ts";
-import { errorMessage } from "../../lib/errors.ts";
-import { interruptSignal } from "../../lib/signals.ts";
-import type { CheckResult, DoctorContext, DoctorOptions } from "./types.ts";
+import { CLERK_SWIFT_MINIMUM_VERSION } from "../init/ios/coordinator.ts";
+import { Xcode } from "../init/ios/xcode.ts";
+import { HostCapability } from "../../lib/host-execution.ts";
+import { failureMessage } from "../../lib/errors.ts";
+import type { ResolvedProfile } from "../../lib/config.ts";
+import type { CheckResult, DoctorOptions } from "./types.ts";
 
 const NAME = "Xcode project";
 
 /** Read-only checks for a native Apple app: Xcode project, packages, capabilities, registration. */
-export async function runIOSDoctorChecks(
-  ctx: DoctorContext,
+export const runIOSDoctorChecks = Effect.fn("doctor.ios")(function* (
+  profile: ResolvedProfile | undefined,
   options: Pick<
     DoctorOptions,
     "xcodeProject" | "xcodeTarget" | "xcodeConfiguration" | "appIdPrefix"
   > & {
     root?: string;
   },
-  dependencies: Dependencies = {},
-): Promise<CheckResult[]> {
+) {
   // Same rule as init: without a usable Xcode, init took the manual (env file) path.
-  if (!canSetUpXcode())
+  if (!(yield* (yield* HostCapability).xcode))
     return [
       {
         name: NAME,
@@ -27,9 +28,7 @@ export async function runIOSDoctorChecks(
         message: "Checking an Xcode project needs Xcode on macOS.",
         remedy: "Run clerk doctor on a Mac with Xcode installed.",
       },
-    ];
-  const signal = interruptSignal();
-  const profile = await ctx.getProfile();
+    ] satisfies CheckResult[];
   const setup = {
     root: options.root ?? process.cwd(),
     project: options.xcodeProject,
@@ -38,36 +37,31 @@ export async function runIOSDoctorChecks(
     products: "core" as const,
     minimumVersion: CLERK_SWIFT_MINIMUM_VERSION,
     inspectOnly: true,
-    signal,
     remote: profile
       ? { applicationId: profile.profile.appId, appIdPrefix: options.appIdPrefix?.trim() }
       : undefined,
   };
-  let report: Awaited<ReturnType<typeof doctor>>;
   let remoteError: unknown;
-  try {
-    try {
-      report = await doctor(setup, dependencies);
-    } catch (error) {
-      signal.throwIfAborted();
-      if (!setup.remote) throw error;
+  const report = yield* doctor(setup).pipe(
+    Effect.catch((error) => {
+      if (!setup.remote) return Effect.fail(error);
       // Keep the local checks when Clerk can't be reached or the account lacks access.
       remoteError = error;
-      report = await doctor({ ...setup, remote: undefined }, dependencies);
-    }
-  } catch (error) {
-    signal.throwIfAborted();
+      return doctor({ ...setup, remote: undefined });
+    }),
+    Effect.result,
+  );
+  if (Result.isFailure(report))
     return [
       {
         name: NAME,
         status: "fail",
-        message: `The Xcode project could not be inspected: ${errorMessage(error)}`,
+        message: `The Xcode project could not be inspected: ${failureMessage(report.failure)}`,
         remedy:
           "Run from the folder with your .xcodeproj, or pass --xcode-project and --xcode-target.",
       },
-    ];
-  }
-  const results: CheckResult[] = report.checks.map((check) => ({
+    ] satisfies CheckResult[];
+  const results: CheckResult[] = report.success.checks.map((check) => ({
     ...check,
     remedy:
       check.status === "pass"
@@ -78,8 +72,8 @@ export async function runIOSDoctorChecks(
     results.push({
       name: "Clerk native settings",
       status: "warn",
-      message: `Clerk settings could not be checked: ${errorMessage(remoteError)}`,
+      message: `Clerk settings could not be checked: ${failureMessage(remoteError)}`,
       remedy: "Check your Clerk login and application access, then rerun clerk doctor.",
     });
   return results;
-}
+}, Effect.provide(Xcode.layer));

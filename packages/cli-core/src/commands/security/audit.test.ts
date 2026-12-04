@@ -1,101 +1,116 @@
-import { test, expect, describe, beforeEach, afterEach, mock } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { _setConfigDir, setProfile } from "../../lib/config.ts";
-import { useCaptureLog, credentialStoreStubs, gitStubs, stubFetch } from "../../test/lib/stubs.ts";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Exit } from "effect";
+import { _setConfigDir, type Profile } from "../../startup/config.ts";
+import { _resetMode } from "../../startup/mode.ts";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import {
+  failureOf,
+  fakePlatform,
+  jsonResponse,
+  notARepo,
+  type RecordedRequest,
+} from "../../test/lib/platform.ts";
+import { captureUi, useCaptureLog } from "../../test/lib/stubs.ts";
+import { securityAuditProgram } from "./audit.ts";
 import { INSECURE_CONFIG, INSECURE_OAUTH_CONFIG } from "./fixtures.ts";
 import type { AuditOptions, AuditReport } from "./types.ts";
 
-mock.module("../../lib/credential-store.ts", () => credentialStoreStubs);
-mock.module("../../lib/git.ts", () => gitStubs);
-let outroSteps: readonly string[] = [];
-mock.module("../../lib/spinner.ts", () => ({
-  intro: () => {},
-  outro: (steps: readonly string[]) => {
-    outroSteps = steps;
-  },
-  pausedOutro: () => {},
-  bar: () => {},
-  withGutter: async (
-    _title: string,
-    fn: (controls: { setNextSteps: (steps: readonly string[]) => void }) => Promise<unknown>,
-  ) => fn({ setNextSteps: () => {} }),
-  withSpinner: async (_msg: string, fn: () => Promise<unknown>) => fn(),
-}));
+const CONFIG_DIR = "/fake-clerk";
+const CONFIG_PATH = `${CONFIG_DIR}/config.json`;
+const CWD = "/project";
 
 const MOCK_APP = {
   application_id: "app_1",
   name: "My App",
   instances: [
-    { instance_id: "ins_dev", environment_type: "development" },
-    { instance_id: "ins_prod", environment_type: "production" },
+    { instance_id: "ins_dev", environment_type: "development", publishable_key: "pk_test_dev" },
+    { instance_id: "ins_prod", environment_type: "production", publishable_key: "pk_live_prod" },
   ],
 };
 
+const LINKED: Profile = {
+  workspaceId: "org_1",
+  appId: "app_1",
+  instances: { development: "ins_dev", production: "ins_prod" },
+};
+
+interface RunOptions {
+  readonly linked?: boolean;
+  readonly config?: Record<string, unknown>;
+  readonly mode?: "human" | "agent";
+  readonly env?: Record<string, string>;
+}
+
+const respondWith =
+  (config: Record<string, unknown>) =>
+  (request: RecordedRequest): Response | undefined => {
+    const { pathname } = new URL(request.url);
+    if (pathname.endsWith("/config")) return jsonResponse(config);
+    if (pathname === "/v1/platform/applications/app_1") return jsonResponse(MOCK_APP);
+    return undefined;
+  };
+
+async function run(
+  options: AuditOptions = {},
+  { linked = false, config = INSECURE_CONFIG, mode = "human", env = {} }: RunOptions = {},
+) {
+  const platform = fakePlatform({
+    env: {
+      CLERK_PLATFORM_API_KEY: "test_key",
+      CLERK_PLATFORM_API_URL: "https://test-api.clerk.com",
+      ...env,
+    },
+    files: { [CONFIG_PATH]: JSON.stringify({ profiles: linked ? { [CWD]: LINKED } : {} }) },
+    respond: respondWith(config),
+    spawn: notARepo,
+  });
+  const exit = await runCommandEffect(
+    securityAuditProgram({ ...options, cwd: CWD }),
+    platform.layer,
+    mode,
+  );
+  return { exit, requests: platform.requests };
+}
+
+const messageOf = <A, E>(exit: Exit.Exit<A, E>) =>
+  (failureOf(exit) as { message?: string } | undefined)?.message;
+
 describe("security audit", () => {
-  const originalEnv = { ...process.env };
-  const originalFetch = globalThis.fetch;
-  let tempDir: string;
   const captured = useCaptureLog();
-
-  function serve(config: Record<string, unknown>) {
-    stubFetch(async (input) => {
-      const url = input.toString();
-      if (url.includes("/config")) return new Response(JSON.stringify(config), { status: 200 });
-      if (url.includes("/v1/platform/applications/app_1")) {
-        return new Response(JSON.stringify(MOCK_APP), { status: 200 });
-      }
-      throw new Error(`Unexpected fetch: ${url}`);
-    });
-  }
-
-  async function link() {
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev", production: "ins_prod" },
-    });
-  }
-
-  async function run(options: AuditOptions = {}) {
-    const { securityAudit } = await import("./audit.ts");
-    return securityAudit(options);
-  }
+  let uiCapture: ReturnType<typeof captureUi>;
 
   function report(): AuditReport {
     return JSON.parse(captured.out) as AuditReport;
   }
 
-  beforeEach(async () => {
-    tempDir = await mkdtemp(join(tmpdir(), "clerk-security-audit-test-"));
-    _setConfigDir(tempDir);
-    process.env.CLERK_PLATFORM_API_KEY = "test_key";
-    process.env.CLERK_PLATFORM_API_URL = "https://test-api.clerk.com";
-    process.env.CLERK_MODE = "human";
-    delete process.env.CLERK_SECRET_KEY;
-    serve(INSECURE_CONFIG);
+  beforeEach(() => {
+    _setConfigDir(CONFIG_DIR);
+    uiCapture = captureUi();
+    uiCapture.install();
   });
 
-  afterEach(async () => {
+  afterEach(() => {
+    uiCapture.teardown();
     _setConfigDir(undefined);
-    process.env = { ...originalEnv };
-    globalThis.fetch = originalFetch;
-    await rm(tempDir, { recursive: true, force: true });
+    _resetMode();
   });
 
   test("errors when no profile is linked", async () => {
-    await expect(run()).rejects.toThrow("No Clerk project linked");
+    const { exit } = await run();
+    expect(failureOf(exit)).toMatchObject({ _tag: "NotLinkedError" });
+    expect(messageOf(exit)).toContain("No Clerk project linked");
   });
 
   test("refuses an accountless target", async () => {
-    process.env.CLERK_SECRET_KEY = "sk_test_local";
-    await expect(run()).rejects.toThrow("claimed application");
+    const { exit, requests } = await run({}, { env: { CLERK_SECRET_KEY: "sk_test_local" } });
+    expect(failureOf(exit)).toMatchObject({ _tag: "ClaimRequiredError" });
+    expect(messageOf(exit)).toContain("claimed application");
+    expect(requests).toHaveLength(0);
   });
 
   test("emits the JSON envelope with --json", async () => {
-    await link();
-    await run({ json: true });
+    const { exit } = await run({ json: true }, { linked: true });
+    expect(Exit.isSuccess(exit)).toBe(true);
 
     const parsed = report();
     expect(parsed.instance).toEqual({
@@ -130,9 +145,7 @@ describe("security audit", () => {
   });
 
   test("agent mode forces JSON, rewrites docs URLs, and adds --yes to the fix command", async () => {
-    process.env.CLERK_MODE = "agent";
-    await link();
-    await run();
+    await run({}, { linked: true, mode: "agent" });
 
     const parsed = report();
     expect(parsed.fixCommand).toEndWith(" --yes");
@@ -141,8 +154,7 @@ describe("security audit", () => {
   });
 
   test("orders findings by severity then status", async () => {
-    await link();
-    await run({ json: true });
+    await run({ json: true }, { linked: true });
     const statuses = report().findings.map((f) => `${f.severity}:${f.status}`);
     const firstRecommended = statuses.findIndex((s) => s.startsWith("recommended"));
     expect(statuses.slice(0, firstRecommended).every((s) => s.startsWith("critical"))).toBe(true);
@@ -153,14 +165,13 @@ describe("security audit", () => {
   });
 
   test("the --all hint names the decision checks it leaves out", async () => {
-    await link();
-    await run();
-    expect(outroSteps[0]).toContain("add `--factors` and `--strategy` to include `mfa` and");
+    await run({}, { linked: true });
+    expect(uiCapture.out).toContain("Next steps");
+    expect(uiCapture.out).toContain("add `--factors` and `--strategy` to include `mfa` and");
   });
 
   test("renders a grouped human report", async () => {
-    await link();
-    await run();
+    await run({}, { linked: true });
     expect(captured.err).toContain("Grade F");
     expect(captured.err).toContain("Critical");
     expect(captured.err).toContain("Brute-force lockout");
@@ -168,24 +179,22 @@ describe("security audit", () => {
     expect(captured.err).toContain("blocked:");
     expect(captured.err).toContain("Disabled");
     expect(captured.err).toContain("(asks --factors)");
-    expect(captured.err).toContain("blocked:");
     expect(captured.out).toBe("");
   });
 
   test("resolves the environment type for a literal instance id", async () => {
-    serve(INSECURE_OAUTH_CONFIG);
-    await link();
-    await run({ json: true, instance: "ins_prod" });
+    await run(
+      { json: true, instance: "ins_prod" },
+      { linked: true, config: INSECURE_OAUTH_CONFIG },
+    );
     const parsed = report();
     expect(parsed.instance.environmentType).toBe("production");
     expect(parsed.findings.some((f) => f.id === "oauth-custom-credentials")).toBe(true);
   });
 
   test("rejects a literal instance id the application does not own", async () => {
-    await link();
-    await expect(run({ json: true, instance: "ins_other" })).rejects.toThrow(
-      "does not belong to application app_1",
-    );
+    const { exit } = await run({ json: true, instance: "ins_other" }, { linked: true });
+    expect(messageOf(exit)).toContain("does not belong to application app_1");
   });
 
   test("targets an app directly with --app", async () => {

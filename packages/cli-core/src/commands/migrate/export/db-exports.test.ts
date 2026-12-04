@@ -10,31 +10,46 @@
  * MySQL are covered by the manual matrix run recorded in the ticket.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { Effect, Exit } from "effect";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { toFailure } from "../../../lib/errors.ts";
+import type { MainServices } from "../../../lib/runtime.ts";
+import { _setConfigDir } from "../../../startup/config.ts";
+import { _resetMode } from "../../../startup/mode.ts";
+import {
+  failureOf,
+  fakePlatform,
+  notARepo,
+  type FakePlatformOptions,
+} from "../../../test/lib/platform.ts";
 import type { UserLine } from "../lib/run-store.ts";
 import { useCaptureLog } from "../../../test/lib/stubs.ts";
-import { createDbClient, type DbClient } from "../lib/db.ts";
+import { createDbClient, DbQueryError, type DbClient } from "../lib/db.ts";
+import { driveEffect, realFileSystem } from "../test-helpers.ts";
 import {
   buildAuthJsExport,
   buildAuthJsQuery,
-  exportAuthJs,
+  exportAuthJsProgram,
   fetchAuthJsAccounts,
   fetchAuthJsUsers,
+  type AuthJsDbExportOptions,
 } from "./authjs.ts";
 import {
   buildBetterAuthExport,
   buildBetterAuthQuery,
+  conflictWarning,
   detectSchema,
-  exportBetterAuth,
+  exportBetterAuthProgram,
   PLUGIN_COLUMNS,
 } from "./betterauth.ts";
+import type { DbExportOptions } from "./db-options.ts";
 import {
   buildSupabaseExport,
-  exportSupabase,
+  exportSupabaseProgram,
   fetchSupabaseUsers,
   SUPABASE_DB,
 } from "./supabase.ts";
@@ -50,23 +65,63 @@ import { transformUsers } from "../lib/transform.ts";
 const captured = useCaptureLog();
 
 let workDir: string;
-let originalCwd: string;
 let counter = 0;
 
 beforeAll(() => {
-  originalCwd = process.cwd();
   workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "clerk-migrate-dbexp-")));
-  process.chdir(workDir);
 });
 
 afterAll(() => {
-  process.chdir(originalCwd);
   fs.rmSync(workDir, { recursive: true, force: true });
 });
 
 beforeEach(() => {
   fs.rmSync(path.join(workDir, ".clerk"), { recursive: true, force: true });
+  _setConfigDir(path.join(workDir, "config"));
 });
+
+afterEach(() => {
+  _setConfigDir(undefined);
+  _resetMode();
+});
+
+/**
+ * Runs `program` on the real disk, outside any git checkout, in agent mode
+ * (the tests have no terminal to prompt on).
+ */
+const drive = <A, E>(
+  program: Effect.Effect<A, E, MainServices>,
+  options: FakePlatformOptions = {},
+) =>
+  driveEffect(
+    program,
+    fakePlatform({ fileSystem: realFileSystem(), spawn: notARepo, ...options }).layer,
+    { mode: "agent" },
+  );
+
+/**
+ * The value of a settled program, or a throw: the driver's own error for a
+ * query failure, else what the global handler would print.
+ */
+function settle<A, E>(exit: Exit.Exit<A, E>): A {
+  if (Exit.isSuccess(exit)) return exit.value;
+  const error = failureOf(exit);
+  if (error instanceof DbQueryError) throw error.cause;
+  throw new Error((toFailure(error) as { message?: string }).message ?? String(error));
+}
+
+const run = async <A, E>(
+  program: Effect.Effect<A, E, MainServices>,
+  options: FakePlatformOptions = {},
+) => settle(await drive(program, options));
+
+/** The export programs, resolving `--output` and the runs folder against the temp dir. */
+const exportSupabase = (options: DbExportOptions) =>
+  run(exportSupabaseProgram({ ...options, cwd: workDir }));
+const exportAuthJs = (options: AuthJsDbExportOptions) =>
+  run(exportAuthJsProgram({ ...options, cwd: workDir }));
+const exportBetterAuth = (options: DbExportOptions) =>
+  run(exportBetterAuthProgram({ ...options, cwd: workDir }));
 
 /** Builds a fresh SQLite file so each test starts from a known schema. */
 function makeDb(build: (db: Database) => void): string {
@@ -95,13 +150,15 @@ function betterAuthDb(pluginColumns: string[], rows: Record<string, unknown>[] =
   });
 }
 
-async function withClient<T>(file: string, work: (client: DbClient) => Promise<T>): Promise<T> {
-  const client = await createDbClient(file);
-  try {
-    return await work(client);
-  } finally {
-    await client.close();
-  }
+async function withClient<T, E>(
+  file: string,
+  work: (client: DbClient) => Effect.Effect<T, E>,
+): Promise<T> {
+  return run(
+    Effect.flatMap(createDbClient(file), (client) =>
+      work(client).pipe(Effect.ensuring(client.close)),
+    ),
+  );
 }
 
 describe("looksLikeConnectionString", () => {
@@ -157,44 +214,46 @@ describe("normalizeConnectionString", () => {
 describe("resolveDbUrl", () => {
   const config = { platform: "authjs" as const, envVar: "AUTHJS_DB_URL", prompt: "url" };
 
+  const resolve = (options: DbExportOptions, env: Record<string, string>) =>
+    run(resolveDbUrl(options, config), { env });
+
   test("prefers the flag", async () => {
-    const url = await resolveDbUrl({ dbUrl: "postgres://u:p@h/db" }, config, {
-      AUTHJS_DB_URL: "mysql://u:p@h/db",
-    });
+    const url = await resolve(
+      { dbUrl: "postgres://u:p@h/db" },
+      {
+        AUTHJS_DB_URL: "mysql://u:p@h/db",
+      },
+    );
     expect(url).toBe("postgres://u:p@h/db");
   });
 
   test("falls back to the environment variable", async () => {
-    expect(await resolveDbUrl({}, config, { AUTHJS_DB_URL: "mysql://u:p@h/db" })).toBe(
-      "mysql://u:p@h/db",
-    );
+    expect(await resolve({}, { AUTHJS_DB_URL: "mysql://u:p@h/db" })).toBe("mysql://u:p@h/db");
   });
 
   test("encodes a raw password passed to the flag", async () => {
-    const url = await resolveDbUrl({ dbUrl: "postgres://u:p#ss@host:5432/db" }, config, {});
+    const url = await resolve({ dbUrl: "postgres://u:p#ss@host:5432/db" }, {});
     expect(decodeURIComponent(new URL(url).password)).toBe("p#ss");
   });
 
   test("rejects a flag that is not a connection string, naming the encoding trap", async () => {
-    await expect(resolveDbUrl({ dbUrl: "not a url" }, config, {})).rejects.toThrow(/URL-encode it/);
+    await expect(resolve({ dbUrl: "not a url" }, {})).rejects.toThrow(/URL-encode it/);
   });
 
   test("warns and moves on when the environment variable is unusable", async () => {
-    // Tests run non-TTY, so it then hits the agent-mode branch.
-    await expect(resolveDbUrl({}, config, { AUTHJS_DB_URL: "garbage" })).rejects.toThrow(
-      /cannot prompt here/,
-    );
+    // Tests run in agent mode, so it then hits the cannot-prompt branch.
+    await expect(resolve({}, { AUTHJS_DB_URL: "garbage" })).rejects.toThrow(/cannot prompt here/);
     expect(captured.err).toContain("AUTHJS_DB_URL is not a valid connection string");
   });
 
   test("says the variable is set but unusable, rather than asking for it", async () => {
-    await expect(resolveDbUrl({}, config, { [config.envVar]: "garbage" })).rejects.toThrow(
+    await expect(resolve({}, { [config.envVar]: "garbage" })).rejects.toThrow(
       `${config.envVar} is set, but isn't a connection string`,
     );
   });
 
   test("names both the flag and the variable when it cannot prompt", async () => {
-    await expect(resolveDbUrl({}, config, {})).rejects.toThrow(/--db-url.*AUTHJS_DB_URL/s);
+    await expect(resolve({}, {})).rejects.toThrow(/--db-url.*AUTHJS_DB_URL/s);
   });
 });
 
@@ -214,10 +273,11 @@ describe("authjs export", () => {
     });
 
   test("quotes identifiers for the dialect", async () => {
-    await withClient(authJsDb("User"), async (client) => {
-      expect(buildAuthJsQuery(client, "User")).toContain('"User" u');
-      expect(buildAuthJsQuery(client, "User")).toContain('u."emailVerified" AS "email_verified"');
-    });
+    const query = await withClient(authJsDb("User"), (client) =>
+      Effect.succeed(buildAuthJsQuery(client, "User")),
+    );
+    expect(query).toContain('"User" u');
+    expect(query).toContain('u."emailVerified" AS "email_verified"');
   });
 
   // `@auth/supabase-adapter` keeps its tables in the `next_auth` schema, and an
@@ -228,15 +288,19 @@ describe("authjs export", () => {
       dbType: "postgres",
       quote: (identifier: string) => `"${identifier}"`,
       placeholder: (position: number) => `$${position}`,
-      close: async () => {},
-      query: async (query: string) => {
+      close: Effect.void,
+      query: (query: string) => {
         sql.push(query);
-        if (query.includes('"next_auth"."users"')) return [{ id: "aj1", email: "a@x.dev" }];
-        throw new Error('relation "public.users" does not exist');
+        if (query.includes('"next_auth"."users"')) {
+          return Effect.succeed([{ id: "aj1", email: "a@x.dev" }]);
+        }
+        return Effect.fail(
+          new DbQueryError({ cause: new Error('relation "public.users" does not exist') }),
+        );
       },
     } as unknown as DbClient;
 
-    const { rows, table } = await fetchAuthJsUsers(client);
+    const { rows, table } = await run(fetchAuthJsUsers(client));
 
     expect(table).toBe("next_auth.users");
     expect(rows).toHaveLength(1);
@@ -393,8 +457,8 @@ describe("authjs OAuth accounts", () => {
     });
 
   test("reads each user's OAuth providers, once each", async () => {
-    const accounts = await withClient(withAccounts(), async (client) =>
-      fetchAuthJsAccounts(client, (await fetchAuthJsUsers(client)).table),
+    const accounts = await withClient(withAccounts(), (client) =>
+      Effect.flatMap(fetchAuthJsUsers(client), ({ table }) => fetchAuthJsAccounts(client, table)),
     );
     expect(Object.fromEntries(accounts ?? [])).toEqual({ aj2: ["github", "google"] });
   });
@@ -407,7 +471,7 @@ describe("authjs OAuth accounts", () => {
       db.run(`CREATE TABLE accounts (user_id TEXT, provider_type TEXT, provider_id TEXT)`);
       db.run(`INSERT INTO accounts VALUES (?,?,?)`, ["n1", "oauth", "github"]);
     });
-    const accounts = await withClient(file, async (client) => fetchAuthJsAccounts(client, "users"));
+    const accounts = await withClient(file, (client) => fetchAuthJsAccounts(client, "users"));
     expect(Object.fromEntries(accounts ?? [])).toEqual({ n1: ["github"] });
   });
 
@@ -417,9 +481,7 @@ describe("authjs OAuth accounts", () => {
         `CREATE TABLE "User" (id TEXT PRIMARY KEY, name TEXT, email TEXT, "emailVerified" TEXT)`,
       );
     });
-    expect(
-      await withClient(file, async (client) => fetchAuthJsAccounts(client, "User")),
-    ).toBeUndefined();
+    expect(await withClient(file, (client) => fetchAuthJsAccounts(client, "User"))).toBeUndefined();
   });
 
   const rows = [
@@ -507,33 +569,36 @@ function authJsDbWithoutAccounts(): string {
   });
 }
 
+/** Detects the schema, then runs the query built for it. */
+const readBetterAuth = (client: DbClient) =>
+  Effect.flatMap(detectSchema(client), (schema) =>
+    client.query(buildBetterAuthQuery(client, schema)),
+  );
+
 describe("betterauth export", () => {
   test("detects only the plugin columns that exist", async () => {
-    await withClient(betterAuthDb(["username", "banned"]), async (client) => {
-      expect([...(await detectSchema(client)).plugins].sort()).toEqual(["banned", "username"]);
-    });
+    const schema = await withClient(betterAuthDb(["username", "banned"]), detectSchema);
+    expect([...schema.plugins].sort()).toEqual(["banned", "username"]);
   });
 
   test("detects nothing on a core-only schema", async () => {
-    await withClient(betterAuthDb([]), async (client) => {
-      expect((await detectSchema(client)).plugins.size).toBe(0);
-    });
+    const schema = await withClient(betterAuthDb([]), detectSchema);
+    expect(schema.plugins.size).toBe(0);
   });
 
   test("detects every plugin column when all are present", async () => {
-    await withClient(betterAuthDb([...PLUGIN_COLUMNS]), async (client) => {
-      expect((await detectSchema(client)).plugins.size).toBe(PLUGIN_COLUMNS.length);
-    });
+    const schema = await withClient(betterAuthDb([...PLUGIN_COLUMNS]), detectSchema);
+    expect(schema.plugins.size).toBe(PLUGIN_COLUMNS.length);
   });
 
   // Selecting a column that is not there fails the whole query, which is why
   // the columns are detected rather than assumed.
   test("selects only detected columns", async () => {
-    await withClient(betterAuthDb(["username"]), async (client) => {
-      const query = buildBetterAuthQuery(client, await detectSchema(client));
-      expect(query).toContain('"username"');
-      expect(query).not.toContain('"twoFactorEnabled"');
-    });
+    const query = await withClient(betterAuthDb(["username"]), (client) =>
+      Effect.map(detectSchema(client), (schema) => buildBetterAuthQuery(client, schema)),
+    );
+    expect(query).toContain('"username"');
+    expect(query).not.toContain('"twoFactorEnabled"');
   });
 
   test("the built query actually runs against the schema it was built for", async () => {
@@ -541,9 +606,7 @@ describe("betterauth export", () => {
       ["username", "role"],
       [{ id: "u1", email: "a@x.dev", username: "a" }],
     );
-    const rows = await withClient(file, async (client) =>
-      client.query(buildBetterAuthQuery(client, await detectSchema(client))),
-    );
+    const rows = await withClient(file, readBetterAuth);
     expect(rows).toHaveLength(1);
   });
 
@@ -557,9 +620,7 @@ describe("betterauth export", () => {
         { id: "u2", email: "b@x.dev" },
       ],
     );
-    const rows = await withClient(file, async (client) =>
-      client.query(buildBetterAuthQuery(client, await detectSchema(client))),
-    );
+    const rows = await withClient(file, readBetterAuth);
     expect(rows).toHaveLength(2);
   });
 
@@ -583,10 +644,15 @@ describe("betterauth export", () => {
       db.run(`INSERT INTO "${accountTable}" VALUES ('a1', 'u1', 'credential', 'salt:hash')`);
     });
 
-    const { rows, schema } = await withClient(file, async (client) => {
-      const detected = await detectSchema(client);
-      return { rows: await client.query(buildBetterAuthQuery(client, detected)), schema: detected };
-    });
+    const { rows, schema } = await withClient(file, (client) =>
+      Effect.gen(function* () {
+        const detected = yield* detectSchema(client);
+        return {
+          rows: yield* client.query(buildBetterAuthQuery(client, detected)),
+          schema: detected,
+        };
+      }),
+    );
 
     expect([...schema.plugins].sort()).toEqual(["banExpires", "banned"]);
     // Read back under the camelCase names the rest of the export expects.
@@ -622,9 +688,7 @@ describe("betterauth export", () => {
       db.run(`INSERT INTO "account" VALUES ('a1', 'u1', 'credential', 'salt:hash')`);
     });
 
-    const rows = await withClient(file, async (client) =>
-      client.query(buildBetterAuthQuery(client, await detectSchema(client))),
-    );
+    const rows = await withClient(file, readBetterAuth);
 
     expect(rows).toEqual([
       expect.objectContaining({ id: "u1", emailVerified: 1, password_hash: "salt:hash" }),
@@ -643,9 +707,7 @@ describe("betterauth export", () => {
       db.run(`INSERT INTO "account" VALUES ('a1', 'u1', 'credential', 'salt:hash')`);
     });
 
-    const rows = await withClient(file, async (client) =>
-      client.query(buildBetterAuthQuery(client, await detectSchema(client))),
-    );
+    const rows = await withClient(file, readBetterAuth);
 
     expect(rows).toEqual([
       expect.objectContaining({ id: "u1", emailVerified: 1, password_hash: "salt:hash" }),
@@ -663,7 +725,7 @@ describe("betterauth export", () => {
       db.run(`INSERT INTO "users" (id, email) VALUES ('u1', 'a@x.dev')`);
     });
 
-    const schema = await withClient(file, async (client) => detectSchema(client));
+    const schema = await withClient(file, detectSchema);
 
     expect(schema).toMatchObject({ userTable: "users", accountTable: "accounts" });
   });
@@ -691,7 +753,7 @@ describe("betterauth export", () => {
   // leaving the user out would not migrate them at all.
   test("exports a user whose credential accounts hold different hashes, without a password", () => {
     const lines: UserLine[] = [];
-    const { users, coverage } = buildBetterAuthExport(
+    const { users, coverage, conflicts } = buildBetterAuthExport(
       [
         { id: "u1", email: "a@x.dev", password_hash: "salt:one" },
         { id: "u1", email: "a@x.dev", password_hash: "salt:two" },
@@ -710,7 +772,8 @@ describe("betterauth export", () => {
         reason: expect.stringContaining("2 credential accounts with different password hashes"),
       }),
     ]);
-    expect(captured.err).toContain("Exported 1 user without a password");
+    expect(conflicts).toBe(1);
+    expect(conflictWarning(conflicts)).toContain("Exported 1 user without a password");
   });
 
   test("renames camelCase columns onto what the transformer reads", () => {
@@ -747,12 +810,14 @@ describe("supabase export", () => {
   // empty; coalescing them into first_name here would stop it.
   test("selects only the metadata's own first_name as first_name", async () => {
     let sql = "";
-    await fetchSupabaseUsers({
-      query: async (query: string) => {
-        sql = query;
-        return [];
-      },
-    } as unknown as DbClient);
+    await run(
+      fetchSupabaseUsers({
+        query: (query: string) => {
+          sql = query;
+          return Effect.succeed([]);
+        },
+      } as unknown as DbClient),
+    );
     expect(sql).toContain("raw_user_meta_data->>'first_name' AS first_name");
     expect(sql).not.toContain("display_name");
   });
@@ -761,12 +826,14 @@ describe("supabase export", () => {
   // identifier rather than skip it.
   test("carries is_anonymous, so the import skips an anonymous user", async () => {
     let sql = "";
-    await fetchSupabaseUsers({
-      query: async (query: string) => {
-        sql = query;
-        return [];
-      },
-    } as unknown as DbClient);
+    await run(
+      fetchSupabaseUsers({
+        query: (query: string) => {
+          sql = query;
+          return Effect.succeed([]);
+        },
+      } as unknown as DbClient),
+    );
     expect(sql).toContain("AS is_anonymous");
 
     const { users } = buildSupabaseExport([{ id: "anon", is_anonymous: true }]);

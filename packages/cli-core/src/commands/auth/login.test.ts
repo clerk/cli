@@ -1,1244 +1,1555 @@
-import { test, expect, describe, afterEach, beforeEach, mock, spyOn } from "bun:test";
-import { AuthError, CliError, ERROR_CODE, PlapiError, UserAbortError } from "../../lib/errors.ts";
-import { useCaptureLog, credentialStoreStubs, configStubs } from "../../test/lib/stubs.ts";
-import type { AutoclaimResult } from "../../lib/autoclaim.ts";
-import type { Application } from "../../lib/plapi.ts";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { Effect, Exit, Fiber, Option } from "effect";
+import { TestClock } from "effect/testing";
+import {
+  captureUi,
+  fakeTelemetryCommand,
+  frameClose,
+  useCaptureLog,
+} from "../../test/lib/stubs.ts";
+import {
+  fakePlatform,
+  type FakePlatformOptions,
+  jsonResponse,
+  type ProcessResult,
+  type RecordedRequest,
+  SESSION_KEYCHAIN_KEY,
+  type SpawnedCommand,
+  storedSession,
+  failureOf,
+  isClaim,
+  isRevoke,
+  unansweredUntilAborted,
+} from "../../test/lib/platform.ts";
+import { _resetMode, setMode } from "../../startup/mode.ts";
+import { AUTH_TIMEOUT_MS, DEFAULT_FIRST_APPLICATION_NAME } from "../../startup/constants.ts";
+import { ERROR_CODE, EXIT_CODE, UserAbortError } from "../../startup/errors.ts";
+import { UserAbortError as TaggedUserAbortError, toFailure } from "../../lib/errors.ts";
+import { setLogLevel } from "../../startup/log.ts";
+import type { TextOptions } from "../../lib/prompts.ts";
+import { makeMainLayer } from "../../lib/runtime.ts";
+import { _resetInterruptState, beginInterrupt } from "../../startup/signals.ts";
+import { intro, outro } from "../../startup/spinner.ts";
+import {
+  currentTelemetryStage,
+  setTelemetryStage,
+  startCommandTelemetry,
+  type TelemetryStage,
+} from "../../startup/telemetry.ts";
+import { authLoginProgram, type LoginOptions, PASTE_REDIRECT_PROMPT } from "./login.ts";
 
-const actualConstants = await import("../../lib/constants.ts");
-const actualEnvironment = await import("../../lib/environment.ts");
-const { parseCallback } = await import("../../lib/auth-server.ts");
+const CONFIG_DIR = "/clerk";
+const CONFIG_PATH = `${CONFIG_DIR}/config.json`;
+const CREDENTIALS_PATH = `${CONFIG_DIR}/credentials`;
+const OAUTH_BASE = "https://clerk.oauth.test";
+const AUTHORIZE_URL = `${OAUTH_BASE}/oauth/authorize`;
+const TOKEN_URL = `${OAUTH_BASE}/oauth/token`;
+const USERINFO_URL = `${OAUTH_BASE}/oauth/userinfo`;
+const APPLICATIONS_URL = "https://plapi.test/v1/platform/applications";
 
-const mockGetValidToken = mock();
-const mockStoreToken = mock();
-const mockCreateOAuthSession = mock();
-const mockGetAuth = mock();
-const mockSetAuth = mock();
-const mockResolveProfile = mock();
-const mockExchangeCodeForToken = mock();
-const mockFetchUserInfo = mock();
-const mockRevokeToken = mock();
-const mockGetStoredSession = mock();
-const mockStartAuthServer = mock();
-const mockIsHuman = mock();
-const mockConfirm = mock();
-const mockText = mock();
-const mockOpenBrowser = mock();
-const mockEnsureFirstApplication = mock<() => Promise<void>>(() => Promise.resolve());
+const ENV = {
+  CLERK_CONFIG_DIR: CONFIG_DIR,
+  CLERK_OAUTH_BASE_URL: OAUTH_BASE,
+  CLERK_OAUTH_CLIENT_ID: "client_cli",
+  CLERK_OAUTH_SCOPES: "profile email",
+  CLERK_PLATFORM_API_URL: "https://plapi.test",
+};
 
-mock.module("../../lib/credential-store.ts", () => ({
-  ...credentialStoreStubs,
-  getValidToken: (...args: unknown[]) => mockGetValidToken(...args),
-  storeToken: (...args: unknown[]) => mockStoreToken(...args),
-  createOAuthSession: (...args: unknown[]) => mockCreateOAuthSession(...args),
-  getStoredSession: (...args: unknown[]) => mockGetStoredSession(...args),
-}));
+const SIGNED_IN_CONFIG = JSON.stringify({
+  profiles: {},
+  auth: { production: { userId: "user_old" } },
+});
 
-mock.module("../../lib/config.ts", () => ({
-  ...configStubs,
-  getAuth: (...args: unknown[]) => mockGetAuth(...args),
-  setAuth: (...args: unknown[]) => mockSetAuth(...args),
-  resolveProfile: (...args: unknown[]) => mockResolveProfile(...args),
-}));
+const TOKEN_RESPONSE = {
+  access_token: "oat_new",
+  token_type: "Bearer",
+  expires_in: 3600,
+  refresh_token: "ort_new",
+};
 
-mock.module("../../lib/token-exchange.ts", () => ({
-  exchangeCodeForToken: (...args: unknown[]) => mockExchangeCodeForToken(...args),
-  fetchUserInfo: (...args: unknown[]) => mockFetchUserInfo(...args),
-  revokeToken: (...args: unknown[]) => mockRevokeToken(...args),
-}));
+const isPost = (url: string) => (request: RecordedRequest) =>
+  request.method === "POST" && request.url === url;
+const isTokenRequest = isPost(TOKEN_URL);
+const isListApplications = (request: RecordedRequest) =>
+  request.method === "GET" && request.url === APPLICATIONS_URL;
+const isCreateApplication = isPost(APPLICATIONS_URL);
+const isRefresh = (request: RecordedRequest) =>
+  isTokenRequest(request) &&
+  new URLSearchParams(request.body).get("grant_type") === "refresh_token";
 
-mock.module("../../lib/environment.ts", () => ({
-  ...actualEnvironment,
-  getOAuthConfig: () => ({
-    clientId: "test-client-id",
-    scopes: "profile email",
-    authorizeUrl: "https://test.example.com/oauth/authorize",
-    tokenUrl: "https://test.example.com/oauth/token",
-    userinfoUrl: "https://test.example.com/oauth/userinfo",
-  }),
-}));
+/**
+ * A stored session for `oat_old`, valid under `TestClock` unless overridden.
+ */
+const session = (fields: { refreshToken?: string; expiresAt?: number } = {}) =>
+  JSON.stringify({
+    accessToken: "oat_old",
+    refreshToken: fields.refreshToken ?? "ort_test",
+    expiresAt: fields.expiresAt ?? 3_600_000,
+    tokenType: "Bearer",
+  });
 
-mock.module("../../lib/constants.ts", () => ({
-  ...actualConstants,
-  CALLBACK_PATH: "/callback",
-  AUTH_TIMEOUT_MS: 120000,
-  CLERK_CLIENT_CLI: "cli",
-}));
+/**
+ * The OAuth instance: mints `TOKEN_RESPONSE`, identifies each access token's
+ * user, and accepts every revocation. The Platform API lists one existing
+ * application, so first-application setup has nothing to create.
+ */
+function oauthServer(request: RecordedRequest): Response | undefined {
+  if (isTokenRequest(request)) return jsonResponse(TOKEN_RESPONSE);
+  if (isRevoke(request)) return new Response(null, { status: 200 });
+  if (request.url === USERINFO_URL) {
+    const user =
+      request.headers.authorization === "Bearer oat_new"
+        ? { sub: "user_new", email: "new@example.com" }
+        : { sub: "user_old", email: "old@example.com" };
+    return jsonResponse(user);
+  }
+  if (isListApplications(request)) {
+    return jsonResponse([{ application_id: "app_existing", instances: [] }]);
+  }
+  return undefined;
+}
 
-mock.module("../../lib/pkce.ts", () => ({
-  generateCodeVerifier: () => "test-code-verifier",
-  generateCodeChallenge: () => "test-code-challenge",
-  generateState: () => "test-state-value",
-}));
+/**
+ * A browser that records the authorize URL it was asked to open. `git` is
+ * answered as outside a repository.
+ */
+function browser(launch: ProcessResult = {}) {
+  const seen: { url?: URL } = {};
+  let opened!: (url: URL) => void;
+  const launched = new Promise<URL>((resolve) => {
+    opened = resolve;
+  });
+  const spawn = ({ command, args }: SpawnedCommand): ProcessResult => {
+    if (command === "git") return { exitCode: 128 };
+    // Every launcher is handed the URL, whether or not it is installed.
+    seen.url ??= new URL(args.at(-1)!);
+    opened(seen.url);
+    return launch;
+  };
+  return { spawn, launched, seen };
+}
 
-mock.module("../../lib/auth-server.ts", () => ({
-  startAuthServer: (...args: unknown[]) => mockStartAuthServer(...args),
-  parseCallback,
-}));
+/**
+ * The project directory every login is run in, through `cwd`.
+ */
+const PROJECT = "/project";
+const BREADCRUMB_PATH = `${PROJECT}/.clerk/keyless.json`;
+const DEV_INSTANCE = {
+  instance_id: "ins_dev_claimed",
+  environment_type: "development",
+  publishable_key: "pk_test_claimed",
+};
 
-mock.module("../../mode.ts", () => ({
-  isHuman: (...args: unknown[]) => mockIsHuman(...args),
-  isAgent: () => !mockIsHuman(),
-  getMode: () => (mockIsHuman() ? "human" : "agent"),
-  setMode: () => {},
-}));
+const PROD_INSTANCE = {
+  instance_id: "ins_prod_claimed",
+  environment_type: "production",
+  publishable_key: "pk_live_claimed",
+};
 
-mock.module("../../lib/prompts.ts", () => ({
-  confirm: (...args: unknown[]) => mockConfirm(...args),
-  text: (...args: unknown[]) => mockText(...args),
-  password: async () => "",
-  editor: async () => "",
-}));
+const CLAIMED_APP = {
+  application_id: "app_claimed",
+  name: "bad-agent",
+  instances: [DEV_INSTANCE],
+};
 
-mock.module("../../lib/open.ts", () => ({
-  openBrowser: (...args: unknown[]) => mockOpenBrowser(...args),
-}));
+interface Scenario extends FakePlatformOptions {
+  readonly mode?: "human" | "agent";
+  readonly options?: LoginOptions;
+  readonly launch?: ProcessResult;
+  /**
+   * Start in a keyless project, and answer its claim with this response.
+   */
+  readonly claim?: () => Response;
+  /**
+   * What happens once the browser opened, given the authorize URL. Defaults
+   * to the user approving, which redirects back with `code_1`.
+   */
+  readonly drive?: (
+    authorize: URL,
+    login: Fiber.Fiber<unknown, unknown>,
+    platform: ReturnType<typeof fakePlatform>,
+  ) => Effect.Effect<void>;
+}
 
-mock.module("../../lib/first-application.ts", () => ({
-  ensureFirstApplication: () => mockEnsureFirstApplication(),
-}));
+/**
+ * Redirect the browser to the callback with `params`.
+ */
+const redirect = (
+  authorize: URL,
+  platform: ReturnType<typeof fakePlatform>,
+  params: Record<string, string>,
+) =>
+  Effect.promise(async () => {
+    const callback = new URL(authorize.searchParams.get("redirect_uri")!);
+    for (const [key, value] of Object.entries(params)) callback.searchParams.set(key, value);
+    return platform.deliver(new Request(callback.href));
+  });
 
-const mockAttemptAutoclaim = mock(
-  async (_cwd: string, _options: { checkKeys: boolean }): Promise<AutoclaimResult> => ({
-    status: "not_keyless",
-  }),
-);
+const approve: NonNullable<Scenario["drive"]> = (authorize, _, platform) =>
+  Effect.asVoid(
+    redirect(authorize, platform, { code: "code_1", state: authorize.searchParams.get("state")! }),
+  );
 
-// The real warning texts, so these tests pin what `clerk auth login` prints.
-const actualAutoclaim = await import("../../lib/autoclaim.ts");
-mock.module("../../lib/autoclaim.ts", () => ({
-  ...actualAutoclaim,
-  attemptAutoclaim: (cwd: string, options: { checkKeys: boolean }) =>
-    mockAttemptAutoclaim(cwd, options),
-}));
+/**
+ * Run the login program over a fake platform. Once the browser opens, the
+ * scenario's `drive` plays the user's part.
+ */
+async function login(scenario: Scenario = {}) {
+  const {
+    mode = "human",
+    options,
+    launch,
+    claim,
+    drive = approve,
+    respond = oauthServer,
+    files,
+    ...platformOptions
+  } = scenario;
+  const opener = browser(launch);
+  const platform = fakePlatform({
+    env: ENV,
+    // The paste-back prompt only appears on an interactive stdin. Off unless a
+    // scenario asks, so the loopback is the only way the code arrives.
+    stdinIsTerminal: false,
+    files: {
+      ...(claim && {
+        [BREADCRUMB_PATH]: JSON.stringify({ claimToken: "claim_1", createdAt: "2026-10-15" }),
+      }),
+      ...files,
+    },
+    respond: (request) => (claim && isClaim(request) ? claim() : respond(request)),
+    spawn: opener.spawn,
+    ...platformOptions,
+  });
 
-const { setLogLevel } = await import("../../lib/log.ts");
-const telemetryMod = await import("../../lib/telemetry.ts");
-const { login } = await import("./login.ts");
+  setMode(mode);
+  const exit = await Effect.runPromiseExit(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(authLoginProgram({ cwd: PROJECT, ...options }));
+      const authorize = yield* Effect.race(
+        Effect.map(
+          Effect.promise(() => opener.launched),
+          (url) => Option.some(url),
+        ),
+        Effect.as(Fiber.await(fiber), Option.none<URL>()),
+      );
+      if (Option.isSome(authorize)) yield* drive(authorize.value, fiber, platform);
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(makeMainLayer(platform.layer))),
+  );
 
-describe("login", () => {
-  let consoleSpy: ReturnType<typeof spyOn>;
-  let consoleErrorSpy: ReturnType<typeof spyOn>;
+  return { exit, platform, authorizeUrl: opener.seen.url };
+}
+
+/**
+ * What the global handler reports for a failed run.
+ */
+const reportedFailureOf = (exit: Exit.Exit<unknown, unknown>) => toFailure(failureOf(exit));
+
+const tokenRequestOf = (platform: ReturnType<typeof fakePlatform>) => {
+  const [request] = platform.requests.filter(isTokenRequest);
+  return Object.fromEntries(new URLSearchParams(request?.body));
+};
+
+const readConfig = (platform: ReturnType<typeof fakePlatform>) =>
+  JSON.parse(platform.files[CONFIG_PATH] ?? "null") as unknown;
+
+describe("auth login (Effect)", () => {
   const captured = useCaptureLog();
-  const origSpawn = Bun.spawn;
-  const origStdinIsTTY = process.stdin.isTTY;
-
-  // The claim's failure advice depends on it; a developer's own must not decide these tests.
-  const originalApiKey = process.env.CLERK_PLATFORM_API_KEY;
+  let uiCapture: ReturnType<typeof captureUi>;
 
   beforeEach(() => {
-    delete process.env.CLERK_PLATFORM_API_KEY;
-    consoleSpy = spyOn(console, "log").mockImplementation(() => {});
-    // The paste-back prompt only appears on an interactive stdin. Pin it off
-    // so the suite doesn't change behaviour when run from a terminal.
-    process.stdin.isTTY = false;
-    // Also set after each test; here too, so the first test doesn't run without it.
-    mockOpenBrowser.mockResolvedValue({ ok: true, launcher: "test" });
+    uiCapture = captureUi();
+    uiCapture.install();
   });
 
   afterEach(() => {
-    if (originalApiKey === undefined) delete process.env.CLERK_PLATFORM_API_KEY;
-    else process.env.CLERK_PLATFORM_API_KEY = originalApiKey;
-    mockGetValidToken.mockReset();
-    mockStoreToken.mockReset();
-    mockCreateOAuthSession.mockReset();
-    mockGetAuth.mockReset();
-    mockSetAuth.mockReset();
-    mockResolveProfile.mockReset();
-    mockExchangeCodeForToken.mockReset();
-    mockFetchUserInfo.mockReset();
-    mockRevokeToken.mockReset();
-    mockGetStoredSession.mockReset();
-    mockStartAuthServer.mockReset();
-    mockIsHuman.mockReset();
-    mockConfirm.mockReset();
-    mockText.mockReset();
-    process.stdin.isTTY = origStdinIsTTY;
-    mockOpenBrowser.mockReset();
-    mockEnsureFirstApplication.mockReset();
-    mockEnsureFirstApplication.mockResolvedValue(undefined);
-    mockAttemptAutoclaim.mockReset();
-    mockAttemptAutoclaim.mockResolvedValue({ status: "not_keyless" });
-    mockIsHuman.mockReturnValue(false);
-    mockOpenBrowser.mockResolvedValue({ ok: true, launcher: "test" });
-    mockRevokeToken.mockResolvedValue("revoked");
-    mockGetStoredSession.mockResolvedValue(null);
+    uiCapture.teardown();
+    _resetMode();
     setLogLevel("info");
-    consoleSpy?.mockRestore();
-    consoleErrorSpy?.mockRestore();
-    try {
-      (Bun as any).spawn = origSpawn;
-    } catch {
-      // Bun.spawn may not be writable
-    }
   });
 
-  function runLogin(options?: Parameters<typeof login>[0]) {
-    return login(options);
-  }
+  describe("a fresh login", () => {
+    test("signs in through the browser, stores the session, and records the account", async () => {
+      const { exit, platform } = await login();
 
-  function mockBunSpawn() {
-    try {
-      (Bun as any).spawn = mock(() => ({ exited: Promise.resolve(0) }));
-    } catch {
-      // Bun.spawn may not be writable on some runtimes
-    }
-  }
-
-  interface OAuthFlowOverrides {
-    code?: string;
-    tokens?: { accessToken: string; refreshToken: string; expiresAt: number };
-    /** Pass null when the test wires mockFetchUserInfo itself (e.g. resolveOnce chains). */
-    user?: { userId: string; email: string } | null;
-  }
-
-  /** Arrange every mock a successful OAuth flow needs; returns the auth server stub. */
-  function mockOAuthSuccess(overrides: OAuthFlowOverrides = {}) {
-    const {
-      code = "fresh-auth-code",
-      tokens = {
-        accessToken: "new-access-token",
-        refreshToken: "new-refresh-token",
-        expiresAt: 123,
-      },
-      user = { userId: "user_new", email: "new@example.com" },
-    } = overrides;
-
-    mockBunSpawn();
-    const server = {
-      port: 54321,
-      waitForCallback: mock().mockResolvedValue({ code }),
-      stop: mock(),
-    };
-    mockStartAuthServer.mockReturnValue(server);
-    mockExchangeCodeForToken.mockResolvedValue({
-      access_token: tokens.accessToken,
-      token_type: "Bearer",
-      expires_in: 3600,
-      refresh_token: tokens.refreshToken,
-    });
-    mockCreateOAuthSession.mockReturnValue({
-      accessToken: tokens.accessToken,
-      refreshToken: tokens.refreshToken,
-      expiresAt: tokens.expiresAt,
-      tokenType: "Bearer",
-    });
-    mockStoreToken.mockResolvedValue(undefined);
-    mockSetAuth.mockResolvedValue(undefined);
-    if (user) mockFetchUserInfo.mockResolvedValue(user);
-    return server;
-  }
-
-  test("returns early when already authenticated with valid token", async () => {
-    mockGetValidToken.mockResolvedValue("existing-token");
-    mockGetAuth.mockResolvedValue({ userId: "user_123" });
-    mockFetchUserInfo.mockResolvedValue({
-      userId: "user_123",
-      email: "existing@example.com",
+      expect(exit).toStrictEqual(Exit.succeed({ userId: "user_new", email: "new@example.com" }));
+      expect(JSON.parse(platform.keychain[SESSION_KEYCHAIN_KEY]!)).toStrictEqual({
+        accessToken: "oat_new",
+        refreshToken: "ort_new",
+        // The fake platform's TestClock starts at 0.
+        expiresAt: 3_600_000,
+        tokenType: "Bearer",
+      });
+      expect(readConfig(platform)).toStrictEqual({
+        profiles: {},
+        auth: { production: { userId: "user_new" } },
+      });
+      expect(captured.err).toContain("Logged in as new@example.com");
+      expect(uiCapture.out).toContain("Signing in");
+      expect(frameClose(uiCapture.out)).toBe("Next steps");
     });
 
-    const result = await runLogin();
+    // OIDC only returns `email` under the `email` scope.
+    test("signs in when the userinfo response has no email", async () => {
+      const { exit, platform } = await login({
+        respond: (request) =>
+          request.url === USERINFO_URL ? jsonResponse({ sub: "user_new" }) : oauthServer(request),
+      });
 
-    expect(result).toEqual({ userId: "user_123", email: "existing@example.com" });
-    expect(captured.err).toContain("Logged in as existing@example.com");
-    expect(mockStartAuthServer).not.toHaveBeenCalled();
-  });
-
-  test("performs fresh login when no token exists", async () => {
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-
-    const result = await runLogin();
-
-    expect(result).toEqual({ userId: "user_new", email: "new@example.com" });
-    expect(mockStartAuthServer).toHaveBeenCalledWith("test-state-value");
-    expect(mockExchangeCodeForToken).toHaveBeenCalledWith({
-      code: "fresh-auth-code",
-      codeVerifier: "test-code-verifier",
-      redirectUri: "http://127.0.0.1:54321/callback",
-    });
-    expect(mockCreateOAuthSession).toHaveBeenCalledWith({
-      access_token: "new-access-token",
-      token_type: "Bearer",
-      expires_in: 3600,
-      refresh_token: "new-refresh-token",
-    });
-    expect(mockStoreToken).toHaveBeenCalledWith({
-      accessToken: "new-access-token",
-      refreshToken: "new-refresh-token",
-      expiresAt: 123,
-      tokenType: "Bearer",
-    });
-    expect(mockSetAuth).toHaveBeenCalledWith({ userId: "user_new" });
-    expect(captured.err).toContain("Logged in as new@example.com");
-  });
-
-  test("re-authenticates when existing token is expired", async () => {
-    mockGetValidToken.mockRejectedValue(new AuthError({ reason: "session_expired" }));
-    mockGetAuth.mockResolvedValue({ userId: "user_old" });
-    mockFetchUserInfo.mockResolvedValueOnce({
-      userId: "user_refreshed",
-      email: "refreshed@example.com",
-    });
-    mockOAuthSuccess({
-      code: "refresh-code",
-      tokens: {
-        accessToken: "refreshed-token",
-        refreshToken: "refreshed-refresh-token",
-        expiresAt: 456,
-      },
-      user: null,
+      expect(exit).toStrictEqual(Exit.succeed({ userId: "user_new", email: undefined }));
+      expect(readConfig(platform)).toStrictEqual({
+        profiles: {},
+        auth: { production: { userId: "user_new" } },
+      });
+      expect(captured.err).toContain("Logged in as user_new");
     });
 
-    const result = await runLogin();
+    test("prints the banner frame, the waiting message, and the next steps", async () => {
+      await login();
 
-    expect(result).toEqual({ userId: "user_refreshed", email: "refreshed@example.com" });
-    expect(mockStartAuthServer).toHaveBeenCalled();
-    expect(mockStoreToken).toHaveBeenCalledWith({
-      accessToken: "refreshed-token",
-      refreshToken: "refreshed-refresh-token",
-      expiresAt: 456,
-      tokenType: "Bearer",
+      const output = uiCapture.out + captured.err;
+      expect(output).toContain("Signing in");
+      expect(output).toContain("Waiting for authentication (timeout in 15m)...");
+      expect(output).toContain("Run `clerk link` to connect");
+    });
+
+    test("authorize URL includes clerk_client=cli so dashboard recognizes CLI sign-up", async () => {
+      const { authorizeUrl } = await login();
+
+      expect(authorizeUrl?.origin + authorizeUrl!.pathname).toBe(AUTHORIZE_URL);
+      expect(authorizeUrl?.searchParams.get("clerk_client")).toBe("cli");
+      expect(authorizeUrl?.searchParams.get("response_type")).toBe("code");
+      expect(authorizeUrl?.searchParams.get("client_id")).toBe("client_cli");
+      expect(authorizeUrl?.searchParams.get("scope")).toBe("profile email");
+    });
+
+    test("always prints the authorize URL as a manual fallback, even when the browser opens", async () => {
+      const { authorizeUrl } = await login();
+
+      expect(captured.err).toContain("If it doesn't open, use this URL");
+      expect(captured.err).toContain(authorizeUrl!.toString());
+      expect(captured.err).not.toContain("Could not open your browser automatically");
+    });
+
+    test("warns when the browser cannot be opened, pointing at the printed URL", async () => {
+      // No launcher is installed; the user opens the printed URL themselves.
+      const { exit, authorizeUrl } = await login({ launch: { notFound: true } });
+
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(captured.err).toContain(authorizeUrl!.toString());
+      expect(captured.err).toContain("Could not open your browser automatically");
+      expect(captured.err).toContain("(no-launcher)");
+    });
+
+    test("calls first-application setup after a successful OAuth flow", async () => {
+      const { platform } = await login({ options: { showNextSteps: false } });
+
+      const listed = platform.requests.findIndex(isListApplications);
+      expect(listed).toBeGreaterThan(platform.requests.findIndex(isTokenRequest));
+      expect(platform.requests[listed]?.headers.authorization).toBe("Bearer oat_new");
+    });
+
+    test("suppresses login's next steps when the caller asks", async () => {
+      await login({ options: { showNextSteps: false } });
+
+      const output = uiCapture.out + captured.err;
+      expect(output).toContain("Done");
+      expect(output).not.toContain("Next steps");
+    });
+
+    test("--verbose shows the oauth, auth-server, credentials, and config lines", async () => {
+      setLogLevel("debug");
+
+      await login();
+
+      expect(captured.err).toContain("auth-server: listening on 127.0.0.1:49152 for /callback");
+      expect(captured.err).toContain(`oauth: POST ${TOKEN_URL}`);
+      expect(captured.err).toContain(`oauth: GET ${USERINFO_URL}`);
+      expect(captured.err).toContain(`config: writing ${CONFIG_PATH}`);
+    });
+
+    test("a session stored by Session.persist keeps the encoding earlier versions read", async () => {
+      const { platform } = await login();
+
+      expect(JSON.parse(platform.keychain[SESSION_KEYCHAIN_KEY]!)).toStrictEqual({
+        accessToken: "oat_new",
+        refreshToken: "ort_new",
+        expiresAt: 3_600_000,
+        tokenType: "Bearer",
+      });
     });
   });
 
-  test("stops auth server and throws when callback fails", async () => {
-    mockGetValidToken.mockResolvedValue(null);
-    mockBunSpawn();
+  describe("first-application setup", () => {
+    const FIRST_APP_WARNING =
+      "Could not set up a default application. Run `clerk apps create` to create one.";
 
-    const mockServer = {
-      port: 54321,
-      waitForCallback: mock().mockRejectedValue(
-        new Error("Authentication timed out. Please try again."),
-      ),
-      stop: mock(),
-    };
-    mockStartAuthServer.mockReturnValue(mockServer);
+    /**
+     * The Platform API answering the list with `listed` and the create with
+     * `created`.
+     */
+    const platformApi =
+      (listed: Response, created = jsonResponse({ application_id: "app_first" })) =>
+      (request: RecordedRequest) => {
+        if (isListApplications(request)) return listed;
+        if (isCreateApplication(request)) return created;
+        return oauthServer(request);
+      };
 
-    await expect(runLogin()).rejects.toThrow("Authentication timed out");
-    expect(mockServer.stop).toHaveBeenCalled();
+    test("creates the default application when the account has none", async () => {
+      const { exit, platform } = await login({ respond: platformApi(jsonResponse([])) });
+
+      expect(Exit.isSuccess(exit)).toBe(true);
+      const creates = platform.requests.filter(isCreateApplication);
+      expect(creates.map((request) => JSON.parse(request.body))).toStrictEqual([
+        { name: DEFAULT_FIRST_APPLICATION_NAME, from_source: "cli" },
+      ]);
+      expect(captured.err).not.toContain(FIRST_APP_WARNING);
+    });
+
+    test("creates nothing when the account already has applications", async () => {
+      const { platform } = await login();
+
+      expect(platform.requests.filter(isListApplications)).toHaveLength(1);
+      expect(platform.requests.filter(isCreateApplication)).toHaveLength(0);
+      expect(captured.err).not.toContain(FIRST_APP_WARNING);
+    });
+
+    test.each([
+      ["listing", platformApi(new Response("down", { status: 503 }))],
+      ["creating", platformApi(jsonResponse([]), new Response("down", { status: 503 }))],
+    ])("warns without failing the login when %s fails", async (_, respond) => {
+      const { exit } = await login({ respond });
+
+      expect(exit).toStrictEqual(Exit.succeed({ userId: "user_new", email: "new@example.com" }));
+      expect(captured.err).toContain(FIRST_APP_WARNING);
+      expect(captured.err).toContain("Logged in as new@example.com");
+    });
+
+    test("a failed listing creates nothing", async () => {
+      const { platform } = await login({
+        respond: platformApi(new Response("down", { status: 503 })),
+      });
+
+      expect(platform.requests.filter(isCreateApplication)).toHaveLength(0);
+    });
+
+    test("--verbose shows the ensure-first-app and plapi lines", async () => {
+      setLogLevel("debug");
+
+      await login({ respond: platformApi(jsonResponse([])) });
+
+      expect(captured.err).toContain(`plapi: GET ${APPLICATIONS_URL}`);
+      expect(captured.err).toContain(`plapi: POST ${APPLICATIONS_URL}`);
+      expect(captured.err).toContain("ensure-first-app: created app_first");
+    });
+
+    test("--verbose says why nothing was created when applications exist", async () => {
+      setLogLevel("debug");
+
+      await login();
+
+      expect(captured.err).toContain("ensure-first-app: user has 1 application(s), skipping");
+    });
+
+    test("--verbose explains a failure", async () => {
+      setLogLevel("debug");
+
+      await login({ respond: platformApi(new Response("down", { status: 503 })) });
+
+      expect(captured.err).toContain("ensure-first-app: failed (non-fatal): down");
+    });
+  });
+
+  // Each pinned to the section it conforms to.
+  describe("protocol conformance", () => {
+    test("RFC 7636 §4.5: the token request carries the code verifier", async () => {
+      const { platform } = await login();
+
+      expect(tokenRequestOf(platform)).toMatchObject({
+        grant_type: "authorization_code",
+        code: "code_1",
+        code_verifier: expect.stringMatching(/^[A-Za-z0-9._~-]{43,128}$/),
+      });
+    });
+
+    test("RFC 7636 §7.2, RFC 9700 §2.1.1: the challenge is S256 of the verifier, never plain", async () => {
+      const { platform, authorizeUrl } = await login();
+
+      const verifier = tokenRequestOf(platform).code_verifier!;
+      expect(authorizeUrl?.searchParams.get("code_challenge_method")).toBe("S256");
+      expect(authorizeUrl?.searchParams.get("code_challenge")).toBe(
+        createHash("sha256").update(verifier).digest("base64url"),
+      );
+    });
+
+    test("RFC 6749 §4.1.3: the token request's redirect_uri is identical to the authorize request's", async () => {
+      const { platform, authorizeUrl } = await login();
+
+      expect(tokenRequestOf(platform).redirect_uri).toBe(
+        authorizeUrl!.searchParams.get("redirect_uri")!,
+      );
+    });
+
+    test("RFC 6749 §4.1.3: the token request sends client_id", async () => {
+      const { platform } = await login();
+
+      expect(tokenRequestOf(platform).client_id).toBe("client_cli");
+    });
+
+    test("RFC 8252 §7.3: the redirect uses the loopback IP literal and the bound port", async () => {
+      const { platform, authorizeUrl } = await login();
+
+      expect(platform.servers).toMatchObject([{ hostname: "127.0.0.1", port: 49152 }]);
+      expect(authorizeUrl?.searchParams.get("redirect_uri")).toBe(
+        "http://127.0.0.1:49152/callback",
+      );
+    });
+
+    test("the code verifier never appears in output, --verbose included", async () => {
+      setLogLevel("debug");
+
+      const { platform } = await login();
+
+      const verifier = tokenRequestOf(platform).code_verifier!;
+      expect(verifier).toBeTruthy();
+      expect(captured.err + captured.out + uiCapture.out).not.toContain(verifier);
+    });
+  });
+
+  describe("when the browser flow fails", () => {
+    test("a mismatched state fails with the CSRF error and stops the server", async () => {
+      const { exit, platform } = await login({
+        drive: (authorize, _, platform) =>
+          Effect.asVoid(redirect(authorize, platform, { code: "code_1", state: "forged" })),
+      });
+
+      expect(reportedFailureOf(exit)).toMatchObject({
+        code: ERROR_CODE.OAUTH_STATE_MISMATCH,
+        message: "Invalid state parameter. Possible CSRF attack.",
+      });
+      expect(platform.servers).toMatchObject([{ stopped: true }]);
+      expect(platform.requests.filter(isTokenRequest)).toHaveLength(0);
+      // The frame is left open for the error that follows.
+      expect(uiCapture.out).toContain("Signing in");
+      expect(frameClose(uiCapture.out)).toBeUndefined();
+    });
+
+    test("a provider error fails with the provider's description", async () => {
+      const { exit } = await login({
+        drive: (authorize, _, platform) =>
+          Effect.asVoid(
+            redirect(authorize, platform, {
+              error: "access_denied",
+              error_description: "The user denied access",
+              state: authorize.searchParams.get("state")!,
+            }),
+          ),
+      });
+
+      expect(reportedFailureOf(exit)).toMatchObject({
+        code: ERROR_CODE.OAUTH_PROVIDER_ERROR,
+        message: "OAuth error: The user denied access",
+      });
+    });
+
+    test("the wait times out on the Effect clock without real waiting", async () => {
+      const { exit, platform } = await login({
+        drive: () => TestClock.adjust(AUTH_TIMEOUT_MS),
+      });
+
+      expect(reportedFailureOf(exit)).toMatchObject({
+        code: ERROR_CODE.AUTH_TIMEOUT,
+        message: expect.stringContaining("Authentication timed out."),
+      });
+      expect(platform.servers).toMatchObject([{ stopped: true }]);
+    });
+
+    test("a refused code exchange reads as a token exchange failure", async () => {
+      const { exit } = await login({
+        respond: (request) =>
+          isTokenRequest(request)
+            ? new Response('{"errors":[{"message":"invalid_grant"}]}', { status: 400 })
+            : oauthServer(request),
+      });
+
+      const failure = reportedFailureOf(exit);
+      expect(failure).toMatchObject({ kind: "api", status: 400, context: "Token exchange failed" });
+    });
+
+    test("a refused userinfo request reads as failing to fetch user info", async () => {
+      const { exit } = await login({
+        respond: (request) =>
+          request.url === USERINFO_URL
+            ? new Response("unauthorized", { status: 401 })
+            : oauthServer(request),
+      });
+
+      expect(reportedFailureOf(exit)).toMatchObject({
+        status: 401,
+        context: "Failed to fetch user info",
+      });
+    });
+
+    test("Ctrl-C while waiting leaves the frame open, stops the server, and keeps the stored session", async () => {
+      const { exit, platform } = await login({
+        // A stored session without a config account is not reused, so the
+        // OAuth flow runs; it must survive being abandoned.
+        keychain: { [SESSION_KEYCHAIN_KEY]: storedSession("oat_kept") },
+        drive: (_, fiber) => Effect.asVoid(Fiber.interrupt(fiber)),
+      });
+
+      expect(Exit.hasInterrupts(exit)).toBe(true);
+      expect(uiCapture.out).toContain("Signing in");
+      expect(frameClose(uiCapture.out)).toBeUndefined();
+      expect(platform.servers).toMatchObject([{ stopped: true }]);
+      expect(platform.keychain).toStrictEqual({
+        [SESSION_KEYCHAIN_KEY]: storedSession("oat_kept"),
+      });
+      expect(platform.requests).toHaveLength(0);
+    });
   });
 
   describe("paste-back sign-in", () => {
-    const PASTED_URL = "http://127.0.0.1:54321/callback?code=pasted-code&state=test-state-value";
-
-    /** A prompt nobody types into: it stays open until its signal aborts. */
-    function idlePrompt(config: { signal: AbortSignal }) {
-      return new Promise<string>((_resolve, reject) => {
-        config.signal.addEventListener("abort", () => reject(new UserAbortError()), {
-          once: true,
-        });
+    /**
+     * Sign in on another device: the loopback never hears back, and the paste
+     * prompt is answered with `paste` of the redirect the browser landed on.
+     * Every question the prompt is asked with is kept in `asked`.
+     */
+    function pasting(paste: (redirectTo: URL) => string = (redirectTo) => redirectTo.href) {
+      const asked: TextOptions[] = [];
+      let opened!: (authorize: URL) => void;
+      const authorize = new Promise<URL>((resolve) => {
+        opened = resolve;
       });
+      const scenario: Scenario = {
+        stdinIsTerminal: true,
+        drive: (url) =>
+          Effect.sync(() => {
+            opened(url);
+          }),
+        text: async (options) => {
+          asked.push(options);
+          const url = await authorize;
+          const redirectTo = new URL(url.searchParams.get("redirect_uri")!);
+          redirectTo.searchParams.set("code", "code_pasted");
+          redirectTo.searchParams.set("state", url.searchParams.get("state")!);
+          return paste(redirectTo);
+        },
+      };
+      return { scenario, asked };
     }
 
-    /** The validator login hands the paste prompt, captured from the first call. */
-    async function captureValidator() {
-      mockText.mockImplementation(idlePrompt);
-      await runLogin();
-      return mockText.mock.calls[0]![0].validate as (value: string) => string | undefined;
+    /**
+     * A login whose paste prompt nobody types into, so the loopback redirect
+     * wins. Resolves with the run, the validator login handed the prompt, the
+     * state it checks against, and the prompt's abort signal.
+     */
+    async function unpasted() {
+      let signal: AbortSignal | undefined;
+      const asked: TextOptions[] = [];
+      const run = await login({
+        stdinIsTerminal: true,
+        text: async (options, aborted) => {
+          asked.push(options);
+          signal = aborted;
+          return unansweredUntilAborted(aborted);
+        },
+      });
+      return {
+        ...run,
+        validate: asked[0]!.validate!,
+        state: run.authorizeUrl!.searchParams.get("state")!,
+        signal,
+      };
     }
 
-    beforeEach(() => {
-      mockIsHuman.mockReturnValue(true);
-      process.stdin.isTTY = true;
-      mockGetValidToken.mockResolvedValue(null);
+    afterEach(() => {
+      _resetInterruptState();
     });
 
     test("signs in with a pasted redirect URL when the loopback never fires", async () => {
-      const server = mockOAuthSuccess();
-      server.waitForCallback.mockReturnValue(new Promise(() => {}));
-      mockText.mockResolvedValue(PASTED_URL);
+      const { scenario, asked } = pasting();
 
-      const result = await runLogin();
+      const { exit, platform } = await login(scenario);
 
-      expect(result).toEqual({ userId: "user_new", email: "new@example.com" });
-      // The token exchange must quote the loopback redirect URI the authorize
+      expect(exit).toStrictEqual(Exit.succeed({ userId: "user_new", email: "new@example.com" }));
+      expect(asked.map((options) => options.message)).toStrictEqual([PASTE_REDIRECT_PROMPT]);
+      // The token request quotes the loopback redirect URI the authorize
       // request used, even though the code arrived by paste.
-      expect(mockExchangeCodeForToken).toHaveBeenCalledWith({
-        code: "pasted-code",
-        codeVerifier: "test-code-verifier",
-        redirectUri: "http://127.0.0.1:54321/callback",
-      });
-      expect(server.stop).toHaveBeenCalled();
+      const { redirect_uri, code } = tokenRequestOf(platform);
+      expect(code).toBe("code_pasted");
+      expect(redirect_uri).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+      expect(platform.servers).toMatchObject([{ stopped: true }]);
+    });
+
+    // The race carries on after the paste wins; a loopback wait left open
+    // would pin the human-wait counter, and every later Ctrl-C would report
+    // a clean exit.
+    test("ends the loopback wait when the paste wins", async () => {
+      await login(pasting().scenario);
+
+      expect(beginInterrupt()).toBe(EXIT_CODE.SIGINT);
     });
 
     test("closes the paste prompt when the loopback redirect wins", async () => {
-      mockOAuthSuccess();
-      mockText.mockImplementation(idlePrompt);
+      const { exit, platform, signal } = await unpasted();
 
-      await runLogin();
-
-      const { signal } = mockText.mock.calls[0]![0] as { signal: AbortSignal };
-      expect(signal.aborted).toBe(true);
-      expect(mockExchangeCodeForToken).toHaveBeenCalledWith(
-        expect.objectContaining({ code: "fresh-auth-code" }),
-      );
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(tokenRequestOf(platform).code).toBe("code_1");
+      expect(signal?.aborted).toBe(true);
     });
 
     test("fails the login when the pasted URL carries an OAuth error", async () => {
-      const server = mockOAuthSuccess();
-      server.waitForCallback.mockReturnValue(new Promise(() => {}));
-      mockText.mockResolvedValue(
-        "http://127.0.0.1:54321/callback?error=access_denied&error_description=User+denied+access",
-      );
-
-      await expect(runLogin()).rejects.toMatchObject({
-        code: ERROR_CODE.OAUTH_PROVIDER_ERROR,
+      const { scenario } = pasting((redirectTo) => {
+        redirectTo.searchParams.delete("code");
+        redirectTo.searchParams.set("error", "access_denied");
+        redirectTo.searchParams.set("error_description", "User denied access");
+        return redirectTo.href;
       });
-      expect(mockExchangeCodeForToken).not.toHaveBeenCalled();
-      expect(server.stop).toHaveBeenCalled();
+
+      const { exit, platform } = await login(scenario);
+
+      expect(reportedFailureOf(exit)).toMatchObject({
+        code: ERROR_CODE.OAUTH_PROVIDER_ERROR,
+        message: "OAuth error: User denied access",
+      });
+      expect(platform.requests.filter(isTokenRequest)).toHaveLength(0);
+      expect(platform.servers).toMatchObject([{ stopped: true }]);
+    });
+
+    test("cancelling the paste prompt abandons the login and stops the server", async () => {
+      const { exit, platform } = await login({
+        stdinIsTerminal: true,
+        drive: () => Effect.void,
+        text: () => Promise.reject(new UserAbortError()),
+      });
+
+      expect(Exit.findErrorOption(exit)).toStrictEqual(Option.some(new TaggedUserAbortError()));
+      expect(platform.servers).toMatchObject([{ stopped: true }]);
+      expect(platform.requests.filter(isTokenRequest)).toHaveLength(0);
     });
 
     test("does not offer the paste prompt when stdin is not a terminal", async () => {
-      process.stdin.isTTY = false;
-      mockOAuthSuccess();
+      const { exit, platform } = await login({ stdinIsTerminal: false });
 
-      await runLogin();
-
-      expect(mockText).not.toHaveBeenCalled();
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(platform.prompted).not.toContain(PASTE_REDIRECT_PROMPT);
     });
 
     test("does not offer the paste prompt in agent mode", async () => {
-      mockIsHuman.mockReturnValue(false);
-      mockOAuthSuccess();
+      const { exit, platform } = await login({ mode: "agent", stdinIsTerminal: true });
 
-      await runLogin();
-
-      expect(mockText).not.toHaveBeenCalled();
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(platform.prompted).not.toContain(PASTE_REDIRECT_PROMPT);
     });
 
     test("accepts a matching redirect URL", async () => {
-      mockOAuthSuccess();
-      const validate = await captureValidator();
+      const { validate, state } = await unpasted();
 
-      expect(validate(PASTED_URL)).toBeUndefined();
+      expect(validate(`http://127.0.0.1:54321/callback?code=c&state=${state}`)).toBeUndefined();
     });
 
     // A denied consent is a real answer, not a typo: let it through so the
     // login fails the same way it does on the loopback path.
     test("lets a redirect carrying an OAuth error through to end the login", async () => {
-      mockOAuthSuccess();
-      const validate = await captureValidator();
+      const { validate } = await unpasted();
 
       expect(validate("http://127.0.0.1:54321/callback?error=access_denied")).toBeUndefined();
     });
 
     test.each([
-      ["not a URL", "pasted-code", "full URL"],
+      ["not a URL", () => "code_pasted", "full URL"],
       [
         "a redirect from another sign-in attempt",
-        "http://127.0.0.1:54321/callback?code=other-code&state=other-state",
+        () => "http://127.0.0.1:54321/callback?code=c&state=other",
         "different sign-in attempt",
       ],
       [
         "a URL without a code",
-        "http://127.0.0.1:54321/callback?state=test-state-value",
+        (state: string) => `http://127.0.0.1:54321/callback?state=${state}`,
         "no authorization code",
       ],
     ])("re-prompts on %s", async (_label, input, message) => {
-      mockOAuthSuccess();
-      const validate = await captureValidator();
+      const { validate, state } = await unpasted();
 
-      expect(validate(input)).toContain(message);
+      expect(validate(input(state))).toContain(message);
     });
-  });
-
-  test("proceeds with login when token exists but no auth config", async () => {
-    mockGetValidToken.mockResolvedValue("orphan-token");
-    mockGetAuth.mockResolvedValue(undefined);
-    mockOAuthSuccess({ user: { userId: "user_brand_new", email: "brandnew@example.com" } });
-
-    const result = await runLogin();
-
-    expect(result).toEqual({ userId: "user_brand_new", email: "brandnew@example.com" });
-    expect(mockStartAuthServer).toHaveBeenCalled();
-  });
-
-  test("in agent mode, returns early without prompting when already authenticated", async () => {
-    mockIsHuman.mockReturnValue(false);
-    mockGetValidToken.mockResolvedValue("existing-token");
-    mockGetAuth.mockResolvedValue({ userId: "user_123" });
-    mockFetchUserInfo.mockResolvedValue({
-      userId: "user_123",
-      email: "agent@example.com",
-    });
-
-    const result = await runLogin();
-
-    expect(result).toEqual({ userId: "user_123", email: "agent@example.com" });
-    expect(captured.err).toContain("Logged in as agent@example.com");
-    expect(mockConfirm).not.toHaveBeenCalled();
-    expect(mockStartAuthServer).not.toHaveBeenCalled();
-  });
-
-  test("in human mode, prompts and runs OAuth when user accepts re-auth", async () => {
-    mockIsHuman.mockReturnValue(true);
-    mockGetValidToken.mockResolvedValue("existing-token");
-    mockGetAuth.mockResolvedValue({ userId: "user_123" });
-    mockFetchUserInfo
-      .mockResolvedValueOnce({ userId: "user_123", email: "old@example.com" })
-      .mockResolvedValueOnce({ userId: "user_new", email: "new@example.com" });
-    mockConfirm.mockResolvedValue(true);
-    mockOAuthSuccess({ code: "reauth-code", user: null });
-
-    const result = await runLogin();
-
-    expect(mockConfirm).toHaveBeenCalledWith({
-      message: "You're already logged in as old@example.com. Re-authenticate?",
-      default: false,
-    });
-    expect(result).toEqual({ userId: "user_new", email: "new@example.com" });
-    expect(mockStartAuthServer).toHaveBeenCalled();
-  });
-
-  test("in human mode, skips prompt and runs OAuth when yes is true", async () => {
-    mockIsHuman.mockReturnValue(true);
-    mockGetValidToken.mockResolvedValue("existing-token");
-    mockGetAuth.mockResolvedValue({ userId: "user_123" });
-    mockFetchUserInfo
-      .mockResolvedValueOnce({ userId: "user_123", email: "old@example.com" })
-      .mockResolvedValueOnce({ userId: "user_new", email: "new@example.com" });
-    mockOAuthSuccess({ code: "reauth-code", user: null });
-
-    const result = await runLogin({ yes: true });
-
-    expect(mockConfirm).not.toHaveBeenCalled();
-    expect(mockStartAuthServer).toHaveBeenCalled();
-    expect(result).toEqual({ userId: "user_new", email: "new@example.com" });
-  });
-
-  /**
-   * Wires getStoredSession/storeToken as a single stateful store, so that
-   * storing the new session changes what a subsequent read returns. A stateless
-   * mock cannot distinguish "captured the outgoing session" from "captured the
-   * one we just created", which is the refactor these tests exist to catch.
-   */
-  function useStatefulCredentialStore(initial: Record<string, unknown> | null) {
-    let stored = initial;
-    mockGetStoredSession.mockImplementation(async () => stored);
-    mockStoreToken.mockImplementation(async (session: unknown) => {
-      stored = session as Record<string, unknown>;
-    });
-    return {
-      current: () => stored,
-    };
-  }
-
-  const OLD_SESSION = {
-    accessToken: "old-access-token",
-    refreshToken: "old-refresh-token",
-    expiresAt: Date.now() + 60_000,
-    tokenType: "Bearer",
-  };
-
-  test("revokes the superseded grant after re-authenticating", async () => {
-    mockIsHuman.mockReturnValue(true);
-    mockGetValidToken.mockResolvedValue("existing-token");
-    mockGetAuth.mockResolvedValue({ userId: "user_123" });
-    useStatefulCredentialStore(OLD_SESSION);
-    mockFetchUserInfo
-      .mockResolvedValueOnce({ userId: "user_123", email: "old@example.com" })
-      .mockResolvedValueOnce({ userId: "user_new", email: "new@example.com" });
-    mockConfirm.mockResolvedValue(true);
-    mockOAuthSuccess({ code: "reauth-code", user: null });
-
-    await runLogin();
-
-    // The OLD refresh token, not the newly minted one. With a stateful store
-    // this fails if the capture moves below the token exchange.
-    expect(mockRevokeToken).toHaveBeenCalledWith("old-refresh-token", "refresh_token");
-    // The replacement must be stored before the old grant is torn down.
-    expect(mockStoreToken.mock.invocationCallOrder[0]!).toBeLessThan(
-      mockRevokeToken.mock.invocationCallOrder[0]!,
-    );
-    // …and the capture must happen before the store, or it reads the new one.
-    expect(mockGetStoredSession.mock.invocationCallOrder.at(-1)!).toBeLessThan(
-      mockStoreToken.mock.invocationCallOrder[0]!,
-    );
-  });
-
-  test("revokes the outgoing grant even when the session pre-check fails", async () => {
-    mockIsHuman.mockReturnValue(true);
-    // A live session exists in the store, but the pre-flight probe blows up.
-    // getExistingSession swallows it, so `existingSession` is null — the old
-    // grant must still be revoked rather than orphaned.
-    mockGetValidToken.mockRejectedValue(new Error("network unreachable"));
-    mockGetAuth.mockResolvedValue({ userId: "user_123" });
-    useStatefulCredentialStore(OLD_SESSION);
-    mockFetchUserInfo.mockResolvedValue({ userId: "user_new", email: "new@example.com" });
-    mockOAuthSuccess({ code: "reauth-code", user: null });
-
-    await runLogin();
-
-    expect(mockRevokeToken).toHaveBeenCalledWith("old-refresh-token", "refresh_token");
-  });
-
-  test("warns when the superseded grant could not be revoked", async () => {
-    mockIsHuman.mockReturnValue(true);
-    mockGetValidToken.mockResolvedValue("existing-token");
-    mockGetAuth.mockResolvedValue({ userId: "user_123" });
-    useStatefulCredentialStore(OLD_SESSION);
-    mockFetchUserInfo
-      .mockResolvedValueOnce({ userId: "user_123", email: "old@example.com" })
-      .mockResolvedValueOnce({ userId: "user_new", email: "new@example.com" });
-    mockConfirm.mockResolvedValue(true);
-    mockRevokeToken.mockResolvedValue("failed");
-    mockOAuthSuccess({ code: "reauth-code", user: null });
-
-    await runLogin();
-
-    expect(captured.err).toContain("could not be revoked");
-  });
-
-  test("does not revoke anything when logging in without an existing session", async () => {
-    mockIsHuman.mockReturnValue(true);
-    mockGetValidToken.mockResolvedValue(null);
-    mockGetAuth.mockResolvedValue(null);
-    useStatefulCredentialStore(null);
-    mockFetchUserInfo.mockResolvedValue({ userId: "user_123", email: "new@example.com" });
-    mockOAuthSuccess({ code: "fresh-code", user: null });
-
-    await runLogin();
-
-    expect(mockRevokeToken).not.toHaveBeenCalled();
-  });
-
-  test("leaves the existing session intact when the browser flow fails", async () => {
-    mockIsHuman.mockReturnValue(true);
-    mockGetValidToken.mockResolvedValue("existing-token");
-    mockGetAuth.mockResolvedValue({ userId: "user_123" });
-    mockGetStoredSession.mockResolvedValue({
-      accessToken: "old-access-token",
-      refreshToken: "old-refresh-token",
-      expiresAt: Date.now() + 60_000,
-      tokenType: "Bearer",
-    });
-    mockFetchUserInfo.mockResolvedValueOnce({ userId: "user_123", email: "old@example.com" });
-    mockConfirm.mockResolvedValue(true);
-    mockStartAuthServer.mockReturnValue({
-      port: 3000,
-      waitForCallback: () => Promise.reject(new Error("Authentication timed out.")),
-      stop: () => {},
-    });
-
-    await expect(runLogin()).rejects.toThrow("Authentication timed out.");
-    expect(mockRevokeToken).not.toHaveBeenCalled();
-  });
-
-  test("in human mode, throws UserAbortError when user declines re-auth", async () => {
-    mockIsHuman.mockReturnValue(true);
-    mockGetValidToken.mockResolvedValue("existing-token");
-    mockGetAuth.mockResolvedValue({ userId: "user_123" });
-    mockFetchUserInfo.mockResolvedValue({
-      userId: "user_123",
-      email: "current@example.com",
-    });
-    mockConfirm.mockResolvedValue(false);
-
-    await expect(runLogin()).rejects.toThrow("User aborted");
-    expect(mockConfirm).toHaveBeenCalled();
-    expect(mockStartAuthServer).not.toHaveBeenCalled();
-  });
-
-  test("shows linked app with name and id in next steps when linked", async () => {
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-    mockResolveProfile.mockResolvedValue({
-      path: "/some/path",
-      profile: {
-        workspaceId: "ws_123",
-        appId: "app_abc123",
-        appName: "My App",
-        instances: { development: "ins_dev" },
-      },
-      resolvedVia: "remote",
-    });
-
-    await runLogin();
-
-    expect(captured.err).toContain("Linked to `My App` (app_abc123)");
-  });
-
-  test("shows linked app with only id when appName is missing", async () => {
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-    mockResolveProfile.mockResolvedValue({
-      path: "/some/path",
-      profile: {
-        workspaceId: "ws_123",
-        appId: "app_abc123",
-        instances: { development: "ins_dev" },
-      },
-      resolvedVia: "remote",
-    });
-
-    await runLogin();
-
-    expect(captured.err).toContain("Linked to `app_abc123`");
-  });
-
-  test("prints where the claimed app now lives in the Dashboard", async () => {
-    // First time this app has a home in an account; nothing else in the flow
-    // says where it is, so the claim line has to.
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-    mockResolveProfile.mockResolvedValue(undefined);
-    mockAttemptAutoclaim.mockResolvedValue({
-      status: "claimed",
-      linked: true,
-      envPulled: true,
-      app: {
-        application_id: "app_claimed",
-        name: "bad-agent",
-        instances: [
-          {
-            instance_id: "ins_dev_claimed",
-            environment_type: "development",
-            publishable_key: "pk_test_claimed",
-          },
-        ],
-      },
-    });
-
-    await runLogin();
-
-    expect(captured.err).toContain("Claimed and linked application: `bad-agent`");
-    // The URL sits on its own indented line so the sentence fits the frame.
-    expect(captured.err).toMatch(
-      /Your app now lives in your Clerk account:\n[^\n]*? {2}https:\/\/dashboard\.clerk\.com\/apps\/app_claimed\/instances\/ins_dev_claimed/,
-    );
-  });
-
-  test("warns, links nothing, and exits 0 when the folder's key belongs to another app", async () => {
-    // Human mode: only it prints the next steps.
-    mockIsHuman.mockReturnValue(true);
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-    mockResolveProfile.mockResolvedValue(undefined);
-    const exitCodeBefore = process.exitCode;
-    mockAttemptAutoclaim.mockResolvedValue({
-      status: "keys_mismatch",
-      sources: [".env.local"],
-      app: {
-        application_id: "app_claimed",
-        name: "bad-agent",
-        instances: [
-          {
-            instance_id: "ins_dev_claimed",
-            environment_type: "development",
-            publishable_key: "pk_test_claimed",
-          },
-        ],
-      } as Application,
-    });
-
-    await runLogin();
-
-    expect(captured.err).toContain(
-      "Claimed application `bad-agent` (app_claimed) into your account, but .env.local holds a publishable key for a different application, " +
-        "so this folder wasn't linked and its keys weren't changed. " +
-        "Run `clerk link --app <app_id>` with the application this folder should use.",
-    );
-    expect(captured.err).not.toContain("Claimed and linked application");
-    // The next step repeats the warning's advice: if a person ran a bare `clerk link`, picked the
-    // claimed app in the picker and then ran `clerk env pull`, its keys would overwrite the other app's.
-    const advice = "Run `clerk link --app <app_id>` with the application this folder should use";
-    expect(captured.err.split(advice).length - 1).toBe(2);
-    expect(captured.err).not.toContain("Run `clerk link` to connect your Clerk application");
-    expect(captured.err).not.toContain("clerk env pull");
-    expect(process.exitCode).toBe(exitCodeBefore);
-  });
-
-  test("clerk init's sign-in call claims without the key check", async () => {
-    // `clerk init` calls exactly this (pinned in commands/init/index.test.ts and strategy.test.ts).
-    mockGetValidToken.mockResolvedValue("existing-token");
-    mockGetAuth.mockResolvedValue({ userId: "user_123" });
-    mockFetchUserInfo.mockResolvedValue({ userId: "user_123", email: "existing@example.com" });
-
-    await runLogin({ showNextSteps: false });
-
-    expect(mockAttemptAutoclaim).toHaveBeenCalledWith(process.cwd(), { checkKeys: false });
-  });
-
-  test("checkClaimKeys turns the key check on, as the clerk auth login command does", async () => {
-    mockGetValidToken.mockResolvedValue("existing-token");
-    mockGetAuth.mockResolvedValue({ userId: "user_123" });
-    mockFetchUserInfo.mockResolvedValue({ userId: "user_123", email: "existing@example.com" });
-
-    await runLogin({ checkClaimKeys: true });
-
-    expect(mockAttemptAutoclaim).toHaveBeenCalledWith(process.cwd(), { checkKeys: true });
-  });
-
-  test("a claim that didn't link the folder says so and points at clerk link", async () => {
-    mockIsHuman.mockReturnValue(true);
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-    mockResolveProfile.mockResolvedValue(undefined);
-    mockAttemptAutoclaim.mockResolvedValue({
-      status: "claimed",
-      linked: false,
-      linkError: "the application has no development instance",
-      envPulled: false,
-      app: { application_id: "app_claimed", name: "bad-agent", instances: [] },
-    });
-
-    await runLogin();
-
-    expect(captured.err).toContain("Claimed application: `bad-agent`");
-    expect(captured.err).not.toContain("Claimed and linked application");
-    expect(captured.err).toContain(
-      "This folder wasn't linked: the application has no development instance. Run `clerk link` to finish setup.",
-    );
-    expect(captured.err).toContain("Run `clerk link` to connect your Clerk application");
-  });
-
-  test("claim: false signs in without claiming, for clerk link to claim itself", async () => {
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-
-    await runLogin({ showNextSteps: false, claim: false });
-
-    expect(mockAttemptAutoclaim).not.toHaveBeenCalled();
-    expect(captured.err).not.toContain("Claimed and linked application");
-  });
-
-  test("claim: false also skips the claim when an agent reuses a session", async () => {
-    mockGetValidToken.mockResolvedValue("existing-token");
-    mockGetAuth.mockResolvedValue({ userId: "user_123" });
-    mockFetchUserInfo.mockResolvedValue({ userId: "user_123", email: "existing@example.com" });
-
-    await runLogin({ claim: false });
-
-    expect(mockAttemptAutoclaim).not.toHaveBeenCalled();
-  });
-
-  test("links to the development instance even when production is listed first", async () => {
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-    mockResolveProfile.mockResolvedValue(undefined);
-    mockAttemptAutoclaim.mockResolvedValue({
-      status: "claimed",
-      linked: true,
-      envPulled: true,
-      app: {
-        application_id: "app_claimed",
-        name: "bad-agent",
-        instances: [
-          {
-            instance_id: "ins_prod_claimed",
-            environment_type: "production",
-            publishable_key: "pk_live_claimed",
-          },
-          {
-            instance_id: "ins_dev_claimed",
-            environment_type: "development",
-            publishable_key: "pk_test_claimed",
-          },
-        ],
-      },
-    });
-
-    await runLogin();
-
-    expect(captured.err).toContain(
-      "https://dashboard.clerk.com/apps/app_claimed/instances/ins_dev_claimed",
-    );
-    expect(captured.err).not.toContain("ins_prod_claimed");
-  });
-
-  test("a claim response without instances still reports the claim and does not throw", async () => {
-    // The Dashboard line is a nice-to-have; a missing array in API JSON must
-    // not turn a claim that already succeeded server-side into a failed login.
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-    mockResolveProfile.mockResolvedValue(undefined);
-    mockAttemptAutoclaim.mockResolvedValue({
-      status: "claimed",
-      linked: true,
-      envPulled: true,
-      // Deliberately shaped like API JSON that dropped the array.
-      app: { application_id: "app_claimed", name: "bad-agent" } as Application,
-    });
-
-    await runLogin();
-
-    expect(captured.err).toContain("Claimed and linked application: `bad-agent`");
-    expect(captured.err).not.toContain("Your app now lives");
-  });
-
-  test("shows default next steps when not linked", async () => {
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-    mockResolveProfile.mockResolvedValue(undefined);
-
-    await runLogin();
-
-    expect(captured.err).not.toContain("Linked to");
-  });
-
-  test("authorize URL includes clerk_client=cli so dashboard recognizes CLI sign-up", async () => {
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-
-    await runLogin({ showNextSteps: false });
-
-    expect(mockOpenBrowser).toHaveBeenCalledTimes(1);
-    const urlString = mockOpenBrowser.mock.calls[0]?.[0] as string;
-    const parsed = new URL(urlString);
-    expect(parsed.searchParams.get("clerk_client")).toBe("cli");
-  });
-
-  test("always prints the authorize URL as a manual fallback, even when the browser opens", async () => {
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-    mockOpenBrowser.mockResolvedValue({ ok: true, launcher: "open" });
-
-    await runLogin({ showNextSteps: false });
-
-    expect(captured.err).toContain("https://test.example.com/oauth/authorize");
-    expect(captured.err).toContain("If it doesn't open, use this URL");
-  });
-
-  test("warns when the browser cannot be opened, pointing at the printed URL", async () => {
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-    mockOpenBrowser.mockResolvedValue({ ok: false, reason: "no-launcher" });
-
-    await runLogin({ showNextSteps: false });
-
-    expect(captured.err).toContain("https://test.example.com/oauth/authorize");
-    expect(captured.err).toContain("Could not open your browser automatically");
-  });
-
-  test("does not emit the PKCE code verifier through debug logging", async () => {
-    setLogLevel("debug");
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-
-    await runLogin({ showNextSteps: false });
-
-    // The authorize URL (containing state + code_challenge) is printed on
-    // purpose as the manual fallback. The code verifier is the secret that
-    // makes possession of that URL useless to an attacker — it must never
-    // appear in any output.
-    expect(captured.err).not.toContain("test-code-verifier");
-  });
-
-  test("calls ensureFirstApplication after a successful OAuth flow", async () => {
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-
-    await runLogin({ showNextSteps: false });
-
-    expect(mockEnsureFirstApplication).toHaveBeenCalledTimes(1);
-  });
-
-  test("explains a managed-workspace claim rejection with the provider named by the API", async () => {
-    mockGetValidToken.mockResolvedValue("existing-token");
-    mockGetAuth.mockResolvedValue({ userId: "user_123" });
-    mockFetchUserInfo.mockResolvedValue({ userId: "user_123", email: "existing@example.com" });
-    mockAttemptAutoclaim.mockResolvedValue({
-      status: "managed_workspace",
-      error: new PlapiError(403, "{}"),
-      longMessage:
-        "The target application cannot be claimed into the current workspace. Select a different workspace and try again.",
-    });
-
-    await runLogin();
-
-    expect(captured.err).toContain(
-      "Unable to claim - The target application cannot be claimed into the current workspace. Select a different workspace and try again.",
-    );
-    expect(captured.err).not.toContain("claim the application there");
-    expect(captured.err).not.toContain("does not have an active organization");
-  });
-
-  test("a temporary claim failure gives the same advice as clerk link, and the --app next step", async () => {
-    mockIsHuman.mockReturnValue(true);
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-    mockResolveProfile.mockResolvedValue(undefined);
-    mockAttemptAutoclaim.mockResolvedValue({
-      status: "failed",
-      error: new PlapiError(503, "Service Unavailable"),
-    });
-
-    await runLogin();
-
-    expect(captured.err).toContain(
-      "Couldn't claim the application `clerk init` created because of a temporary error. " +
-        "Rerun `clerk link` to retry, or run `clerk link --app <app_id>` to link a different application.",
-    );
-    expect(captured.err).not.toContain("retried on your next `clerk auth login`");
-    expect(captured.err).toContain("Run `clerk auth login` again to retry auto-claim");
-    expect(captured.err).toContain(
-      "Run `clerk link --app <app_id>` to link a different application",
-    );
-    expect(captured.err).not.toContain("Run `clerk link` to connect your application manually");
-  });
-
-  test("a 4xx claim failure says Clerk rejected the claim, and the next steps offer no retry", async () => {
-    // Human mode: only it prints the next steps.
-    mockIsHuman.mockReturnValue(true);
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-    mockResolveProfile.mockResolvedValue(undefined);
-    mockAttemptAutoclaim.mockResolvedValue({
-      status: "failed",
-      error: new PlapiError(
-        400,
-        JSON.stringify({
-          errors: [{ code: "form_param_invalid", message: "Invalid claim token" }],
-        }),
-      ),
-    });
-
-    await runLogin();
-
-    expect(captured.err).toContain(
-      "Clerk rejected the claim of the application `clerk init` created. " +
-        "Run `clerk link --app <app_id>` with the application this folder should use. " +
-        "Clerk's reason (400): Invalid claim token",
-    );
-    expect(captured.err).not.toContain("temporary error");
-    // The next step; the warning above words the --app advice differently.
-    expect(captured.err).toContain(
-      "Run `clerk link --app <app_id>` to link a different application",
-    );
-    expect(captured.err).not.toContain("Run `clerk auth login` again to retry auto-claim");
-  });
-
-  test("a 401 claim failure says to sign in again, with no --app advice in the warning or next steps", async () => {
-    mockIsHuman.mockReturnValue(true);
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-    mockResolveProfile.mockResolvedValue(undefined);
-    mockAttemptAutoclaim.mockResolvedValue({
-      status: "failed",
-      error: new PlapiError(401, "Unauthorized"),
-    });
-
-    await runLogin();
-
-    expect(captured.err).toContain(
-      "Clerk rejected the saved sign-in while claiming the application `clerk init` created. " +
-        "Run `clerk auth login` to sign in again, then rerun `clerk link`.",
-    );
-    expect(captured.err).toContain("Run `clerk auth login` to sign in again");
-    expect(captured.err).not.toContain("--app");
-  });
-
-  test("a 401 with CLERK_PLATFORM_API_KEY set says to fix or unset the key, not to sign in", async () => {
-    const original = process.env.CLERK_PLATFORM_API_KEY;
-    process.env.CLERK_PLATFORM_API_KEY = "ak_test";
-    mockIsHuman.mockReturnValue(true);
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-    mockResolveProfile.mockResolvedValue(undefined);
-    mockAttemptAutoclaim.mockResolvedValue({
-      status: "failed",
-      error: new PlapiError(401, "Unauthorized"),
-    });
-
-    try {
-      await runLogin();
-    } finally {
-      if (original === undefined) delete process.env.CLERK_PLATFORM_API_KEY;
-      else process.env.CLERK_PLATFORM_API_KEY = original;
-    }
-
-    expect(captured.err).toContain(
-      "Clerk rejected `CLERK_PLATFORM_API_KEY` while claiming the application `clerk init` created. " +
-        "Fix or unset it, then rerun `clerk link`.",
-    );
-    expect(captured.err).toContain(
-      "Fix or unset `CLERK_PLATFORM_API_KEY`, then run `clerk link` to claim the application",
-    );
-    expect(captured.err).not.toContain("sign in again");
-  });
-
-  test("a CLI error with CLERK_PLATFORM_API_KEY set warns with its own message, and the next step is the key", async () => {
-    process.env.CLERK_PLATFORM_API_KEY = "sk_test_wrong_kind";
-    mockIsHuman.mockReturnValue(true);
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-    mockResolveProfile.mockResolvedValue(undefined);
-    mockAttemptAutoclaim.mockResolvedValue({
-      status: "failed",
-      error: new CliError("Expected a Platform API key (ak_...), found a secret key (sk_...).", {
-        code: ERROR_CODE.INVALID_KEY_FORMAT,
-      }),
-    });
-
-    await runLogin();
-
-    expect(captured.err).toContain(
-      "Expected a Platform API key (ak_...), found a secret key (sk_...).",
-    );
-    expect(captured.err).not.toContain("temporary error");
-    expect(captured.err).not.toContain("Run `clerk auth login` again to retry auto-claim");
-    expect(captured.err).toContain(
-      "Fix or unset `CLERK_PLATFORM_API_KEY`, then run `clerk link` to claim the application",
-    );
-    expect(captured.err).not.toContain("clerk link --app");
-  });
-
-  test("a CLI error without CLERK_PLATFORM_API_KEY set shows no next steps beyond its message", async () => {
-    mockIsHuman.mockReturnValue(true);
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-    mockResolveProfile.mockResolvedValue(undefined);
-    mockAttemptAutoclaim.mockResolvedValue({
-      status: "failed",
-      error: new CliError(
-        "Expected a secret key starting with `sk_` in .env, found something else.",
-        {
-          code: ERROR_CODE.INVALID_KEY_FORMAT,
-        },
-      ),
-    });
-
-    await runLogin();
-
-    expect(captured.err).toContain("found something else.");
-    expect(captured.err).not.toContain("Next steps");
-    expect(captured.err).not.toContain("clerk link --app");
-  });
-
-  test("an expired session during the claim gives the sign-in advice", async () => {
-    mockGetValidToken.mockResolvedValue("existing-token");
-    mockGetAuth.mockResolvedValue({ userId: "user_123" });
-    mockFetchUserInfo.mockResolvedValue({ userId: "user_123", email: "existing@example.com" });
-    mockAttemptAutoclaim.mockResolvedValue({
-      status: "failed",
-      error: new AuthError({ reason: "session_expired" }),
-    });
-
-    await runLogin();
-
-    expect(captured.err).toContain(
-      "Run `clerk auth login` to sign in again, then rerun `clerk link`.",
-    );
-    expect(captured.err).not.toContain("temporary error");
-  });
-
-  test("falls back to a generic provider when the managed-workspace rejection has no long message", async () => {
-    mockGetValidToken.mockResolvedValue("existing-token");
-    mockGetAuth.mockResolvedValue({ userId: "user_123" });
-    mockFetchUserInfo.mockResolvedValue({ userId: "user_123", email: "existing@example.com" });
-    mockAttemptAutoclaim.mockResolvedValue({
-      status: "managed_workspace",
-      longMessage: null,
-      error: new PlapiError(403, "{}"),
-    });
-
-    await runLogin();
-
-    expect(captured.err).toContain(
-      "Unable to claim - this workspace is managed by an integration provider.",
-    );
-  });
-
-  test("does not call ensureFirstApplication when existing session is reused", async () => {
-    mockGetValidToken.mockResolvedValue("existing-token");
-    mockGetAuth.mockResolvedValue({ userId: "user_123" });
-    mockFetchUserInfo.mockResolvedValue({
-      userId: "user_123",
-      email: "existing@example.com",
-    });
-
-    await runLogin();
-
-    expect(mockEnsureFirstApplication).not.toHaveBeenCalled();
-  });
-
-  test("suppresses auth next-steps when requested", async () => {
-    mockGetValidToken.mockResolvedValue(null);
-    mockOAuthSuccess();
-    consoleErrorSpy = spyOn(console, "error").mockImplementation(() => {});
-
-    await runLogin({ showNextSteps: false });
-
-    expect(captured.err).not.toContain("Next steps:");
   });
 
   describe("telemetry stages", () => {
-    let stageSpy: ReturnType<typeof spyOn> | undefined;
-    let callerStageSpy: ReturnType<typeof spyOn> | undefined;
+    // Each test starts a run, so the stage read afterwards is the one its event would carry.
+    beforeEach(() => startCommandTelemetry(fakeTelemetryCommand("auth login")));
 
-    afterEach(() => {
-      stageSpy?.mockRestore();
-      callerStageSpy?.mockRestore();
-      stageSpy = undefined;
-      callerStageSpy = undefined;
-    });
+    test("a completed login waits at awaiting_callback and ends at done", async () => {
+      const waitingAt: Array<TelemetryStage | null> = [];
 
-    function trackStages() {
-      const spy = spyOn(telemetryMod, "setTelemetryStage");
-      stageSpy = spy;
-      return { calls: () => spy.mock.calls.map((call) => call[0]) };
-    }
+      await login({
+        drive: (authorize, fiber, platform) => {
+          waitingAt.push(currentTelemetryStage());
+          return approve(authorize, fiber, platform);
+        },
+      });
 
-    test("a completed login reports the terminal stage", async () => {
-      mockGetValidToken.mockResolvedValue(null);
-      mockOAuthSuccess();
-      const stages = trackStages();
-
-      await runLogin();
-
-      expect(stages.calls().at(-1)).toBe("done");
+      expect(waitingAt).toStrictEqual(["awaiting_callback"]);
+      expect(currentTelemetryStage()).toBe("done");
     });
 
     // The browser wait is where the flow is known to lose people; a run that
     // stops there must be attributable to that step and no other.
     test("a login abandoned during the browser wait stops at awaiting_callback", async () => {
-      mockGetValidToken.mockResolvedValue(null);
-      mockBunSpawn();
-      mockStartAuthServer.mockReturnValue({
-        port: 54321,
-        waitForCallback: mock().mockRejectedValue(new Error("Authentication timed out.")),
-        stop: mock(),
+      await login({ drive: (_, fiber) => Effect.asVoid(Fiber.interrupt(fiber)) });
+
+      expect(currentTelemetryStage()).toBe("awaiting_callback");
+    });
+
+    test("a failure exchanging the code stops at token_exchange", async () => {
+      await login({
+        respond: (request) =>
+          isTokenRequest(request) ? new Response("down", { status: 503 }) : oauthServer(request),
       });
-      const stages = trackStages();
 
-      await expect(runLogin()).rejects.toThrow("Authentication timed out");
+      expect(currentTelemetryStage()).toBe("token_exchange");
+    });
 
-      expect(stages.calls().at(-1)).toBe("awaiting_callback");
+    test("a failure persisting the token stops at store", async () => {
+      const { exit } = await login({
+        // No keychain, and the credentials file cannot be written either.
+        keychainUnavailable: true,
+        unwritable: [`${CONFIG_DIR}/credentials`],
+      });
+
+      expect(reportedFailureOf(exit)?.message).toContain("PermissionDenied");
+      expect(currentTelemetryStage()).toBe("store");
     });
 
     // `init` and `link` invoke login mid-flow; a clean return must hand the
     // caller's stage back instead of leaving the outer command at "done".
     test("a nested login hands the caller's stage back on success", async () => {
-      mockGetValidToken.mockResolvedValue(null);
-      mockOAuthSuccess();
-      callerStageSpy = spyOn(telemetryMod, "currentTelemetryStage").mockReturnValue("link");
-      const stages = trackStages();
+      setTelemetryStage("link");
 
-      await runLogin({ showNextSteps: false });
+      await login({ options: { showNextSteps: false } });
 
-      expect(stages.calls().at(-1)).toBe("link");
+      expect(currentTelemetryStage()).toBe("link");
     });
 
-    test("a failure persisting the token stops at store", async () => {
-      mockGetValidToken.mockResolvedValue(null);
-      mockOAuthSuccess();
-      mockStoreToken.mockRejectedValue(new Error("keychain unavailable"));
-      const stages = trackStages();
+    test("a nested login that fails keeps its own stage", async () => {
+      setTelemetryStage("link");
 
-      await expect(runLogin()).rejects.toThrow("keychain unavailable");
+      await login({ drive: () => TestClock.adjust(AUTH_TIMEOUT_MS) });
 
-      expect(stages.calls().at(-1)).toBe("store");
+      expect(currentTelemetryStage()).toBe("awaiting_callback");
+    });
+  });
+
+  test("a login inside an open frame draws its own nested frame, whose close ends both", async () => {
+    setMode("human");
+    intro("Linking");
+    try {
+      await login({ options: { showNextSteps: false } });
+    } finally {
+      await outro();
+    }
+
+    const out = Bun.stripANSI(uiCapture.out);
+    expect(out.match(/^┌ {2}.*$/gm)).toStrictEqual(["┌  Linking", "┌  Signing in"]);
+    expect(out.match(/^└ {2}.*$/gm)).toStrictEqual(["└  Done"]);
+    expect(captured.err).toContain("Logged in as new@example.com");
+  });
+
+  describe("after signing in", () => {
+    const claimed = (app: unknown) => () => jsonResponse(app);
+    const refused =
+      (status: number, body = "") =>
+      () =>
+        new Response(body, { status });
+    const managedWorkspace = (longMessage?: string) =>
+      refused(
+        403,
+        JSON.stringify({
+          errors: [
+            {
+              code: "accountless_application_managed_workspace",
+              message: "managed",
+              ...(longMessage && { long_message: longMessage }),
+            },
+          ],
+        }),
+      );
+
+    /**
+     * The OAuth instance, plus PLAPI serving the claimed app's keys to the
+     * env pull that follows a claim.
+     */
+    const withClaimedKeys = (request: RecordedRequest) =>
+      request.url.startsWith(`${APPLICATIONS_URL}/app_claimed?`)
+        ? jsonResponse({
+            ...CLAIMED_APP,
+            instances: [{ ...DEV_INSTANCE, secret_key: "sk_test_claimed" }],
+          })
+        : oauthServer(request);
+
+    const nextSteps = () => uiCapture.out + captured.err;
+
+    test("claims the keyless app, links it, and pulls its env vars", async () => {
+      const { exit, platform } = await login({
+        claim: claimed(CLAIMED_APP),
+        respond: withClaimedKeys,
+      });
+
+      expect(Exit.isSuccess(exit)).toBe(true);
+      const [claim] = platform.requests.filter(isClaim);
+      expect(claim?.headers.authorization).toBe("Bearer oat_new");
+      expect(JSON.parse(claim!.body)).toMatchObject({ token: "claim_1" });
+      expect(platform.files[BREADCRUMB_PATH]).toBeUndefined();
+      expect(readConfig(platform)).toMatchObject({
+        profiles: { [PROJECT]: { appId: "app_claimed", appName: "bad-agent" } },
+      });
+      expect(platform.files[`${PROJECT}/.env.local`]).toContain("CLERK_SECRET_KEY=sk_test_claimed");
+      expect(captured.err).toContain("Claimed and linked application: `bad-agent`");
+      expect(nextSteps()).toContain("Run `clerk doctor` to verify your setup");
+      expect(nextSteps()).not.toContain("Run `clerk env pull` to refresh");
     });
 
-    test("a failure exchanging the code stops at token_exchange", async () => {
-      mockGetValidToken.mockResolvedValue(null);
-      mockOAuthSuccess();
-      mockExchangeCodeForToken.mockRejectedValue(new Error("exchange failed"));
-      const stages = trackStages();
+    test("the env pull draws its own frame nested in the sign-in frame", async () => {
+      await login({ claim: claimed(CLAIMED_APP), respond: withClaimedKeys });
 
-      await expect(runLogin()).rejects.toThrow("exchange failed");
-
-      expect(stages.calls().at(-1)).toBe("token_exchange");
+      const out = Bun.stripANSI(uiCapture.out);
+      expect(out.match(/^┌ {2}.*$/gm)).toStrictEqual([
+        "┌  Signing in",
+        "┌  Pulling environment variables",
+      ]);
+      expect(out.match(/^└ {2}.*$/gm)).toStrictEqual(["└  Done", "└  Next steps"]);
     });
+
+    test("claims in the cwd it is given, not the process's working directory", async () => {
+      const { platform } = await login({
+        files: {
+          [`${process.cwd()}/.clerk/keyless.json`]: JSON.stringify({
+            claimToken: "claim_elsewhere",
+            createdAt: "2026-10-15",
+          }),
+        },
+      });
+
+      expect(platform.requests.filter(isClaim)).toEqual([]);
+      expect(nextSteps()).toContain("Run `clerk link` to connect");
+    });
+
+    test("prints where the claimed app now lives in the Dashboard", async () => {
+      await login({ claim: claimed(CLAIMED_APP) });
+
+      expect(captured.err).toContain("Claimed and linked application: `bad-agent`");
+      expect(captured.err).toMatch(
+        /Your app now lives in your Clerk account:\n[^\n]*? {2}https:\/\/dashboard\.clerk\.com\/apps\/app_claimed\/instances\/ins_dev_claimed/,
+      );
+    });
+
+    test("links to the development instance even when production is listed first", async () => {
+      await login({
+        claim: claimed({ ...CLAIMED_APP, instances: [PROD_INSTANCE, DEV_INSTANCE] }),
+      });
+
+      expect(captured.err).toContain(
+        "https://dashboard.clerk.com/apps/app_claimed/instances/ins_dev_claimed",
+      );
+      expect(captured.err).not.toContain("ins_prod_claimed");
+    });
+
+    test("a claim response without instances says the folder wasn't linked, points at clerk link, and does not fail", async () => {
+      const { exit } = await login({
+        // Deliberately shaped like API JSON that dropped the array.
+        claim: claimed({ application_id: "app_claimed", name: "bad-agent" }),
+      });
+
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(captured.err).toContain("Claimed application: `bad-agent`");
+      expect(captured.err).not.toContain("Claimed and linked application");
+      expect(captured.err).not.toContain("Your app now lives");
+      expect(captured.err).toContain(
+        "This folder wasn't linked: the application has no development instance. Run `clerk link` to finish setup.",
+      );
+      expect(nextSteps()).toContain("Run `clerk link` to connect your Clerk application");
+    });
+
+    test("a failed env pull still signs in, with the reason under --verbose", async () => {
+      setLogLevel("debug");
+
+      const { exit } = await login({ claim: claimed(CLAIMED_APP) });
+
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(captured.err).toContain("Auto env pull failed: ");
+      expect(nextSteps()).toContain("Run `clerk env pull` to refresh your environment variables");
+    });
+
+    test.each([
+      [
+        "an invalid claim token",
+        refused(404, "Not Found"),
+        "Claim token is no longer valid - the application may have been claimed from the dashboard.",
+        "Run `clerk link` to connect your Clerk application",
+      ],
+      [
+        "no active organization",
+        refused(403, "Forbidden"),
+        "Unable to claim - your account does not have an active organization.",
+        "Run `clerk link` to connect your Clerk application",
+      ],
+      [
+        "a transient failure",
+        refused(500, "Internal Server Error"),
+        "Couldn't claim the application `clerk init` created because of a temporary error. " +
+          "Rerun `clerk link` to retry, or run `clerk link --app <app_id>` to link a different application.",
+        "Run `clerk auth login` again to retry auto-claim",
+      ],
+    ])("%s warns and closes with matching next steps", async (_, claim, warning, step) => {
+      const { exit } = await login({ claim });
+
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(captured.err).toContain(warning);
+      expect(nextSteps()).toContain(step);
+    });
+
+    test("explains a managed-workspace claim rejection with the provider named by the API", async () => {
+      await login({
+        claim: managedWorkspace(
+          "The target application cannot be claimed into the current workspace. Select a different workspace and try again.",
+        ),
+      });
+
+      expect(captured.err).toContain(
+        "Unable to claim - The target application cannot be claimed into the current workspace. Select a different workspace and try again.",
+      );
+      expect(nextSteps()).toContain("Select a different workspace in the Clerk Dashboard");
+    });
+
+    test("falls back to a generic provider when the managed-workspace rejection has no long message", async () => {
+      await login({ claim: managedWorkspace() });
+
+      expect(captured.err).toContain(
+        "Unable to claim - this workspace is managed by an integration provider.",
+      );
+    });
+
+    const FOREIGN_KEY = {
+      [`${PROJECT}/.env.local`]: "CLERK_PUBLISHABLE_KEY=pk_test_other\n",
+    };
+    const MISMATCH_ADVICE =
+      "Run `clerk link --app <app_id>` with the application this folder should use";
+
+    test("warns, links nothing, and exits 0 when the folder's key belongs to another app", async () => {
+      const { exit, platform } = await login({
+        claim: claimed(CLAIMED_APP),
+        files: FOREIGN_KEY,
+        options: { checkClaimKeys: true },
+      });
+
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(captured.err).toContain(
+        "Claimed application `bad-agent` (app_claimed) into your account, but .env.local holds a publishable key for a different application, " +
+          "so this folder wasn't linked and its keys weren't changed. " +
+          "Run `clerk link --app <app_id>` with the application this folder should use.",
+      );
+      expect(captured.err).not.toContain("Claimed and linked application");
+      // The next step repeats the warning's advice: if a person ran a bare `clerk link`, picked the
+      // claimed app in the picker and then ran `clerk env pull`, its keys would overwrite the other app's.
+      expect(nextSteps().split(MISMATCH_ADVICE).length - 1).toBe(2);
+      expect(nextSteps()).not.toContain("Run `clerk link` to connect your Clerk application");
+      expect(nextSteps()).not.toContain("clerk env pull");
+      expect(readConfig(platform)).toMatchObject({ profiles: {} });
+      expect(platform.files[`${PROJECT}/.env.local`]).toBe("CLERK_PUBLISHABLE_KEY=pk_test_other\n");
+    });
+
+    test("clerk init's sign-in call claims without the key check", async () => {
+      const { platform } = await login({
+        claim: claimed(CLAIMED_APP),
+        files: FOREIGN_KEY,
+        options: { showNextSteps: false },
+      });
+
+      expect(captured.err).toContain("Claimed and linked application: `bad-agent`");
+      expect(readConfig(platform)).toMatchObject({
+        profiles: { [PROJECT]: { appId: "app_claimed" } },
+      });
+    });
+
+    test("a claim that didn't link the folder says so and points at clerk link", async () => {
+      const { exit } = await login({
+        claim: claimed({ ...CLAIMED_APP, instances: [PROD_INSTANCE] }),
+      });
+
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(captured.err).toContain("Claimed application: `bad-agent`");
+      expect(captured.err).not.toContain("Claimed and linked application");
+      expect(captured.err).toContain(
+        "This folder wasn't linked: the application has no development instance. Run `clerk link` to finish setup.",
+      );
+      expect(nextSteps()).toContain("Run `clerk link` to connect your Clerk application");
+    });
+
+    test("claim: false signs in without claiming, for clerk link to claim itself", async () => {
+      const { platform } = await login({
+        claim: claimed(CLAIMED_APP),
+        options: { showNextSteps: false, claim: false },
+      });
+
+      expect(platform.requests.filter(isClaim)).toStrictEqual([]);
+      expect(platform.files[BREADCRUMB_PATH]).toBeDefined();
+      expect(captured.err).not.toContain("Claimed and linked application");
+    });
+
+    test("a temporary claim failure gives the same advice as clerk link, and the --app next step", async () => {
+      await login({ claim: refused(503, "Service Unavailable") });
+
+      expect(captured.err).toContain(
+        "Couldn't claim the application `clerk init` created because of a temporary error. " +
+          "Rerun `clerk link` to retry, or run `clerk link --app <app_id>` to link a different application.",
+      );
+      expect(captured.err).not.toContain("retried on your next `clerk auth login`");
+      expect(nextSteps()).toContain("Run `clerk auth login` again to retry auto-claim");
+      expect(nextSteps()).toContain(
+        "Run `clerk link --app <app_id>` to link a different application",
+      );
+      expect(nextSteps()).not.toContain("Run `clerk link` to connect your application manually");
+    });
+
+    test("a 4xx claim failure says Clerk rejected the claim, and the next steps offer no retry", async () => {
+      await login({
+        claim: refused(
+          400,
+          JSON.stringify({
+            errors: [{ code: "form_param_invalid", message: "Invalid claim token" }],
+          }),
+        ),
+      });
+
+      expect(captured.err).toContain(
+        "Clerk rejected the claim of the application `clerk init` created. " +
+          "Run `clerk link --app <app_id>` with the application this folder should use. " +
+          "Clerk's reason (400): Invalid claim token",
+      );
+      expect(captured.err).not.toContain("temporary error");
+      // The next step; the warning above words the --app advice differently.
+      expect(nextSteps()).toContain(
+        "Run `clerk link --app <app_id>` to link a different application",
+      );
+      expect(nextSteps()).not.toContain("Run `clerk auth login` again to retry auto-claim");
+    });
+
+    test("a 401 claim failure says to sign in again, with no --app advice in the warning or next steps", async () => {
+      await login({ claim: refused(401, "Unauthorized") });
+
+      expect(captured.err).toContain(
+        "Clerk rejected the saved sign-in while claiming the application `clerk init` created. " +
+          "Run `clerk auth login` to sign in again, then rerun `clerk link`.",
+      );
+      expect(nextSteps()).toContain("Run `clerk auth login` to sign in again");
+      expect(nextSteps()).not.toContain("--app");
+    });
+
+    test("a 401 with CLERK_PLATFORM_API_KEY set says to fix or unset the key, not to sign in", async () => {
+      await login({
+        claim: refused(401, "Unauthorized"),
+        env: { ...ENV, CLERK_PLATFORM_API_KEY: "ak_test" },
+      });
+
+      expect(captured.err).toContain(
+        "Clerk rejected `CLERK_PLATFORM_API_KEY` while claiming the application `clerk init` created. " +
+          "Fix or unset it, then rerun `clerk link`.",
+      );
+      expect(nextSteps()).toContain(
+        "Fix or unset `CLERK_PLATFORM_API_KEY`, then run `clerk link` to claim the application",
+      );
+      expect(nextSteps()).not.toContain("sign in again");
+    });
+
+    test("a CLI error with CLERK_PLATFORM_API_KEY set warns with its own message, and the next step is the key", async () => {
+      const { platform } = await login({
+        claim: claimed(CLAIMED_APP),
+        env: { ...ENV, CLERK_PLATFORM_API_KEY: "sk_test_wrong_kind" },
+      });
+
+      expect(platform.requests.filter(isClaim)).toStrictEqual([]);
+      expect(captured.err).toContain("sk_");
+      expect(captured.err).not.toContain("temporary error");
+      expect(nextSteps()).not.toContain("Run `clerk auth login` again to retry auto-claim");
+      expect(nextSteps()).toContain(
+        "Fix or unset `CLERK_PLATFORM_API_KEY`, then run `clerk link` to claim the application",
+      );
+      expect(nextSteps()).not.toContain("clerk link --app");
+    });
+
+    /**
+     * The OAuth instance minting a session that has already expired, so the
+     * first Platform API request after sign-in refreshes it and gets
+     * `refreshed` back.
+     */
+    const expiringSession =
+      (refreshed: () => Response) =>
+      (request: RecordedRequest): Response | undefined => {
+        if (isRefresh(request)) return refreshed();
+        if (isTokenRequest(request)) return jsonResponse({ ...TOKEN_RESPONSE, expires_in: 0 });
+        return oauthServer(request);
+      };
+
+    test("a CLI error without CLERK_PLATFORM_API_KEY set shows no next steps beyond its message", async () => {
+      const { platform } = await login({
+        claim: claimed(CLAIMED_APP),
+        respond: expiringSession(() =>
+          jsonResponse({ access_token: "oat_refreshed", token_type: "Bearer", expires_in: 3600 }),
+        ),
+      });
+
+      expect(platform.requests.filter(isClaim)).toStrictEqual([]);
+      expect(captured.err).toContain(
+        "Authentication response did not include a refresh token. Run `clerk auth login` to re-authenticate",
+      );
+      expect(captured.err).not.toContain("temporary error");
+      expect(nextSteps()).not.toContain("Next steps");
+      expect(nextSteps()).not.toContain("clerk link --app");
+    });
+
+    test("an expired session during the claim gives the sign-in advice", async () => {
+      const { platform } = await login({
+        claim: claimed(CLAIMED_APP),
+        // A refused refresh reads as an expired session.
+        respond: expiringSession(() => jsonResponse({ error: "invalid_client" }, 401)),
+      });
+
+      expect(platform.requests.filter(isClaim)).toStrictEqual([]);
+      expect(captured.err).toContain(
+        "Run `clerk auth login` to sign in again, then rerun `clerk link`.",
+      );
+      expect(captured.err).not.toContain("temporary error");
+      expect(nextSteps()).toContain("Run `clerk auth login` to sign in again");
+    });
+
+    test("an unreadable credentials file during the claim gives the temporary advice", async () => {
+      // The keychain refuses the new session, so it lands in a credentials file the claim can't read.
+      const { platform } = await login({
+        claim: claimed(CLAIMED_APP),
+        keychainUnavailable: true,
+        unreadable: [CREDENTIALS_PATH],
+      });
+
+      expect(platform.requests.filter(isClaim)).toStrictEqual([]);
+      expect(captured.err).toContain(
+        "Couldn't claim the application `clerk init` created because of a temporary error.",
+      );
+      expect(nextSteps()).toContain("Run `clerk auth login` again to retry auto-claim");
+    });
+
+    test.each([
+      ["with name and id", { appName: "My App" }, "Linked to `My App` (app_abc123)"],
+      ["with only an id", {}, "Linked to `app_abc123`"],
+    ])("shows the linked app %s in the next steps", async (_, extra, expected) => {
+      await login({
+        files: {
+          [CONFIG_PATH]: JSON.stringify({
+            profiles: {
+              [PROJECT]: {
+                workspaceId: "ws_123",
+                appId: "app_abc123",
+                instances: { development: "ins_dev" },
+                ...extra,
+              },
+            },
+          }),
+        },
+      });
+
+      expect(captured.err).toContain(expected);
+    });
+
+    test("shows the default next steps when not linked", async () => {
+      await login();
+
+      expect(captured.err).not.toContain("Linked to");
+    });
+  });
+
+  describe("with a stored session", () => {
+    const signedIn = {
+      files: { [CONFIG_PATH]: SIGNED_IN_CONFIG },
+      keychain: { [SESSION_KEYCHAIN_KEY]: storedSession("oat_old") },
+    };
+
+    test("in agent mode, returns early without prompting or signing in again", async () => {
+      const { exit, platform } = await login({ ...signedIn, mode: "agent" });
+
+      expect(exit).toStrictEqual(Exit.succeed({ userId: "user_old", email: "old@example.com" }));
+      expect(captured.err).toContain("Logged in as old@example.com");
+      expect(platform.prompted).toStrictEqual([]);
+      expect(platform.servers).toStrictEqual([]);
+      expect(platform.requests.filter(isRevoke)).toStrictEqual([]);
+    });
+
+    test("in agent mode, the early return still claims a keyless app", async () => {
+      const { exit, platform } = await login({
+        ...signedIn,
+        mode: "agent",
+        claim: () => jsonResponse(CLAIMED_APP),
+      });
+
+      expect(Exit.isSuccess(exit)).toBe(true);
+      const [claim] = platform.requests.filter(isClaim);
+      expect(claim?.headers.authorization).toBe("Bearer oat_old");
+      expect(captured.err).toContain("Claimed and linked application: `bad-agent`");
+    });
+
+    test("in agent mode, checkClaimKeys turns the key check on, as the clerk auth login command does", async () => {
+      const { platform } = await login({
+        ...signedIn,
+        mode: "agent",
+        claim: () => jsonResponse(CLAIMED_APP),
+        files: {
+          ...signedIn.files,
+          [`${PROJECT}/.env.local`]: "CLERK_PUBLISHABLE_KEY=pk_test_other\n",
+        },
+        options: { checkClaimKeys: true },
+      });
+
+      expect(platform.requests.filter(isClaim)).toHaveLength(1);
+      expect(captured.err).toContain("holds a publishable key for a different application");
+      expect(readConfig(platform)).toMatchObject({ profiles: {} });
+    });
+
+    test("claim: false also skips the claim when an agent reuses a session", async () => {
+      const { platform } = await login({
+        ...signedIn,
+        mode: "agent",
+        claim: () => jsonResponse(CLAIMED_APP),
+        options: { claim: false },
+      });
+
+      expect(platform.requests.filter(isClaim)).toStrictEqual([]);
+      expect(platform.files[BREADCRUMB_PATH]).toBeDefined();
+    });
+
+    test("skips first-application setup on session reuse", async () => {
+      const { platform } = await login({ ...signedIn, mode: "agent" });
+
+      expect(platform.requests.filter(isListApplications)).toHaveLength(0);
+      expect(platform.requests.filter(isCreateApplication)).toHaveLength(0);
+    });
+
+    test("in human mode, accepting the re-auth prompt signs in again", async () => {
+      const { exit, platform } = await login({ ...signedIn, confirms: [true] });
+
+      expect(exit).toStrictEqual(Exit.succeed({ userId: "user_new", email: "new@example.com" }));
+      expect(platform.prompted).toStrictEqual([
+        "You're already logged in as old@example.com. Re-authenticate?",
+      ]);
+      expect(captured.err).toContain("Logged in as new@example.com");
+    });
+
+    test("in human mode, the re-auth prompt names a session without an email by user ID", async () => {
+      const { platform } = await login({
+        ...signedIn,
+        confirms: [true],
+        respond: (request) =>
+          request.url === USERINFO_URL && request.headers.authorization !== "Bearer oat_new"
+            ? jsonResponse({ sub: "user_old" })
+            : oauthServer(request),
+      });
+
+      expect(platform.prompted).toStrictEqual([
+        "You're already logged in as user_old. Re-authenticate?",
+      ]);
+    });
+
+    test("in human mode, declining the re-auth prompt closes with Done and exits as a user abort", async () => {
+      const { exit, platform } = await login({
+        ...signedIn,
+        confirms: [false],
+        claim: () => jsonResponse(CLAIMED_APP),
+      });
+
+      // A typed failure, not a defect, so callers can tell it from a crash.
+      expect(Exit.findErrorOption(exit)).toStrictEqual(Option.some(new TaggedUserAbortError()));
+      expect(reportedFailureOf(exit)).toMatchObject({ kind: "abort" });
+      // Nothing to run again: the user kept the session they have.
+      expect(frameClose(uiCapture.out)).toBe("Done");
+      expect(uiCapture.out).not.toContain("Paused");
+      expect(captured.err).not.toContain("error");
+      expect(platform.servers).toStrictEqual([]);
+      expect(platform.keychain).toStrictEqual(signedIn.keychain);
+      expect(platform.requests.filter(isClaim)).toStrictEqual([]);
+    });
+
+    test("with -y, re-authenticates without prompting and revokes the superseded grant", async () => {
+      const { exit, platform } = await login({ ...signedIn, options: { yes: true } });
+
+      expect(exit).toStrictEqual(Exit.succeed({ userId: "user_new", email: "new@example.com" }));
+      expect(platform.prompted).toStrictEqual([]);
+      const revokes = platform.requests.filter(isRevoke);
+      expect(revokes).toHaveLength(1);
+      // RFC 7009 §2.1: the token, its type hint, and the client's identity.
+      expect(Object.fromEntries(new URLSearchParams(revokes[0]?.body))).toStrictEqual({
+        token: "ort_test",
+        token_type_hint: "refresh_token",
+        client_id: "client_cli",
+      });
+      expect(JSON.parse(platform.keychain[SESSION_KEYCHAIN_KEY]!)).toMatchObject({
+        accessToken: "oat_new",
+        refreshToken: "ort_new",
+      });
+    });
+
+    test("revokes only after the replacement session is stored", async () => {
+      const seen: { atRevoke?: string } = {};
+      let platformRef: ReturnType<typeof fakePlatform> | undefined;
+      await login({
+        ...signedIn,
+        options: { yes: true },
+        respond: (request) => {
+          if (isRevoke(request)) seen.atRevoke = platformRef?.keychain[SESSION_KEYCHAIN_KEY];
+          return oauthServer(request);
+        },
+        drive: (authorize, fiber, platform) => {
+          platformRef = platform;
+          return approve(authorize, fiber, platform);
+        },
+      });
+
+      expect(JSON.parse(seen.atRevoke!)).toMatchObject({ accessToken: "oat_new" });
+      expect(uiCapture.out + captured.err).toContain("Revoking previous session");
+    });
+
+    test("snapshots the outgoing session after the callback, so a rotation meanwhile is what gets revoked", async () => {
+      const { platform } = await login({
+        ...signedIn,
+        options: { yes: true },
+        drive: (authorize, fiber, platform) =>
+          Effect.suspend(() => {
+            // Another process refreshes while the user is in the browser.
+            platform.keychain[SESSION_KEYCHAIN_KEY] = session({ refreshToken: "ort_rotated" });
+            return approve(authorize, fiber, platform);
+          }),
+      });
+
+      const [revoke] = platform.requests.filter(isRevoke);
+      expect(new URLSearchParams(revoke?.body).get("token")).toBe("ort_rotated");
+    });
+
+    test("re-authenticates without prompting when the stored token has expired", async () => {
+      const { exit, platform } = await login({
+        files: signedIn.files,
+        keychain: { [SESSION_KEYCHAIN_KEY]: session({ expiresAt: -1 }) },
+        respond: (request) =>
+          isRefresh(request) ? new Response("unauthorized", { status: 401 }) : oauthServer(request),
+      });
+
+      expect(exit).toStrictEqual(Exit.succeed({ userId: "user_new", email: "new@example.com" }));
+      expect(platform.prompted).toStrictEqual([]);
+      expect(platform.servers).toHaveLength(1);
+      expect(JSON.parse(platform.keychain[SESSION_KEYCHAIN_KEY]!)).toMatchObject({
+        accessToken: "oat_new",
+      });
+    });
+
+    test("signs in without prompting when a token is stored but the config records no account", async () => {
+      const { exit, platform } = await login({ keychain: signedIn.keychain });
+
+      expect(exit).toStrictEqual(Exit.succeed({ userId: "user_new", email: "new@example.com" }));
+      expect(platform.prompted).toStrictEqual([]);
+      expect(platform.servers).toHaveLength(1);
+    });
+
+    test("revokes the outgoing grant even when the session pre-check fails", async () => {
+      const { exit, platform } = await login({
+        ...signedIn,
+        respond: (request) => {
+          // The stored session is live, but verifying it hits a network blip.
+          if (request.headers.authorization === "Bearer oat_old") {
+            throw new Error("network unreachable");
+          }
+          return oauthServer(request);
+        },
+      });
+
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(platform.prompted).toStrictEqual([]);
+      const [revoke] = platform.requests.filter(isRevoke);
+      expect(new URLSearchParams(revoke?.body).get("token")).toBe("ort_test");
+    });
+
+    test("warns when the superseded grant could not be revoked, and still signs in", async () => {
+      const { exit } = await login({
+        ...signedIn,
+        options: { yes: true },
+        respond: (request) =>
+          isRevoke(request) ? new Response("no", { status: 400 }) : oauthServer(request),
+      });
+
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(captured.err).toContain(
+        "Signed in, but the previous session could not be revoked with Clerk.",
+      );
+    });
+
+    test("revokes nothing when there was no session", async () => {
+      const { exit, platform } = await login();
+
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(platform.requests.filter(isRevoke)).toStrictEqual([]);
+      expect(uiCapture.out + captured.err).not.toContain("Revoking previous session");
+    });
+
+    test("an unreadable credential store revokes nothing and does not fail the login", async () => {
+      const { exit, platform } = await login({
+        files: signedIn.files,
+        keychainUnavailable: true,
+        unreadable: [CREDENTIALS_PATH],
+      });
+
+      expect(exit).toStrictEqual(Exit.succeed({ userId: "user_new", email: "new@example.com" }));
+      expect(platform.requests.filter(isRevoke)).toStrictEqual([]);
+    });
+
+    test("a failed browser flow leaves the existing session intact and revokes nothing", async () => {
+      const { exit, platform } = await login({
+        ...signedIn,
+        options: { yes: true },
+        drive: (authorize, _, platform) =>
+          Effect.asVoid(redirect(authorize, platform, { code: "code_1", state: "forged" })),
+      });
+
+      expect(reportedFailureOf(exit)).toMatchObject({ code: ERROR_CODE.OAUTH_STATE_MISMATCH });
+      expect(platform.keychain).toStrictEqual(signedIn.keychain);
+      expect(readConfig(platform)).toStrictEqual(JSON.parse(SIGNED_IN_CONFIG));
+      expect(platform.requests.filter(isRevoke)).toStrictEqual([]);
+    });
+  });
+
+  test("stops the callback server once the code arrives, after answering the browser", async () => {
+    const seen: { stoppedAtExchange?: boolean[]; page?: number } = {};
+    let platformRef: ReturnType<typeof fakePlatform> | undefined;
+    const { exit } = await login({
+      respond: (request) => {
+        if (isTokenRequest(request)) {
+          seen.stoppedAtExchange = platformRef?.servers.map((server) => server.stopped);
+        }
+        return oauthServer(request);
+      },
+      drive: (authorize, _, platform) => {
+        platformRef = platform;
+        return Effect.map(
+          redirect(authorize, platform, {
+            code: "code_1",
+            state: authorize.searchParams.get("state")!,
+          }),
+          (response) => {
+            seen.page = response.status;
+          },
+        );
+      },
+    });
+
+    expect(Exit.isSuccess(exit)).toBe(true);
+    expect(seen.page).toBe(200);
+    expect(seen.stoppedAtExchange).toStrictEqual([true]);
   });
 });

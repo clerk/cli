@@ -1,15 +1,20 @@
-import { test, expect, describe, spyOn, afterAll, afterEach } from "bun:test";
-import { mkdtempSync, mkdirSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { test, expect, describe } from "bun:test";
+import { Effect, Exit } from "effect";
+import { _resetMode } from "../../startup/mode.ts";
+import { UsageError } from "../../lib/errors.ts";
+import { lookupFramework } from "../../startup/framework.ts";
+import type { PackageManager } from "../../startup/package-manager.ts";
+import type { MainServices } from "../../lib/runtime.ts";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import { failureOf, fakePlatform } from "../../test/lib/platform.ts";
+import { useCaptureLog } from "../../test/lib/stubs.ts";
 import { BOOTSTRAP_REGISTRY } from "./bootstrap-registry.ts";
-import * as listage from "../../lib/listage.ts";
-import * as coordinator from "./ios/coordinator.ts";
-import * as appleStarter from "./ios/starter-bootstrap.ts";
 import {
+  type BootstrapOverrides,
   findAvailableProjectName,
   promptAndBootstrap,
   resolvePackageManager,
+  starterChoices,
 } from "./bootstrap.ts";
 
 function entryFor(dep: string) {
@@ -151,284 +156,292 @@ describe("BOOTSTRAP_REGISTRY", () => {
   });
 });
 
+const BIN = "/usr/bin";
+
+/** Run `program` over a fake platform holding `files`, with `onPath` executables on PATH. */
+async function run<A, E>(
+  program: Effect.Effect<A, E, MainServices>,
+  { files = {}, onPath = [] }: { files?: Record<string, string>; onPath?: string[] } = {},
+) {
+  const binaries = onPath.map((name) => `${BIN}/${name}`);
+  const platform = fakePlatform({
+    env: { PATH: BIN },
+    files: { ...files, ...Object.fromEntries(binaries.map((path) => [path, ""])) },
+    executables: binaries,
+  });
+  const exit = await runCommandEffect(program, platform.layer, "agent");
+  _resetMode();
+  return exit;
+}
+
 describe("resolvePackageManager", () => {
-  const whichSpy = spyOn(Bun, "which");
-
-  afterAll(() => {
-    whichSpy.mockRestore();
-  });
-
-  test("returns first available PM in priority order", () => {
-    whichSpy.mockImplementation((bin) => {
-      if (bin === "bun") return "/usr/local/bin/bun";
-      return null;
-    });
-
-    expect(resolvePackageManager()).toBe("bun");
-  });
-
-  test("falls back to pnpm when bun is unavailable", () => {
-    whichSpy.mockImplementation((bin) => {
-      if (bin === "pnpm") return "/usr/local/bin/pnpm";
-      return null;
-    });
-
-    expect(resolvePackageManager()).toBe("pnpm");
-  });
-
-  test("falls back to yarn when bun and pnpm are unavailable", () => {
-    whichSpy.mockImplementation((bin) => {
-      if (bin === "yarn") return "/usr/local/bin/yarn";
-      return null;
-    });
-
-    expect(resolvePackageManager()).toBe("yarn");
-  });
-
-  test("falls back to npm as last resort", () => {
-    whichSpy.mockReturnValue(null);
-
-    expect(resolvePackageManager()).toBe("npm");
+  test.each<[string[], PackageManager]>([
+    [["bun", "pnpm", "yarn", "npm"], "bun"],
+    [["pnpm", "yarn"], "pnpm"],
+    [["yarn", "npm"], "yarn"],
+    [[], "npm"],
+  ])("with %p on PATH picks %s", async (onPath, expected) => {
+    expect(await run(resolvePackageManager, { onPath })).toStrictEqual(Exit.succeed(expected));
   });
 });
 
 describe("findAvailableProjectName", () => {
   test("returns the base name when no collision exists", async () => {
-    const tmp = mkdtempSync(join(tmpdir(), "clerk-bootstrap-"));
-    try {
-      expect(await findAvailableProjectName(tmp, "my-app")).toBe("my-app");
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
+    expect(await run(findAvailableProjectName("/work", "my-app"))).toStrictEqual(
+      Exit.succeed("my-app"),
+    );
   });
 
   test("increments suffix until an unused name is found", async () => {
-    const tmp = mkdtempSync(join(tmpdir(), "clerk-bootstrap-"));
-    try {
-      mkdirSync(join(tmp, "my-app"));
-      mkdirSync(join(tmp, "my-app-2"));
-      expect(await findAvailableProjectName(tmp, "my-app")).toBe("my-app-3");
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
+    const files = { "/work/my-app/package.json": "{}", "/work/my-app-2/package.json": "{}" };
+
+    expect(await run(findAvailableProjectName("/work", "my-app"), { files })).toStrictEqual(
+      Exit.succeed("my-app-3"),
+    );
   });
 });
 
 describe("promptAndBootstrap", () => {
-  test("throws a usage-exit CliError when skipConfirm is set without a framework override", async () => {
-    await expect(
-      promptAndBootstrap("/tmp", undefined, { skipConfirm: true }),
-    ).rejects.toMatchObject({
-      name: "CliError",
-      exitCode: 2,
-      message: expect.stringContaining("Non-interactive mode requires --framework"),
-    });
+  useCaptureLog();
+
+  test.each([
+    ["skipConfirm", { skipConfirm: true }],
+    [
+      "skipConfirm with implicitBootstrap (--starter -y)",
+      { skipConfirm: true, implicitBootstrap: true },
+    ],
+  ])("%s without a framework override is a usage error", async (_, overrides) => {
+    const exit = await run(promptAndBootstrap("/work", undefined, overrides));
+
+    expect(failureOf(exit)).toBeInstanceOf(UsageError);
+    expect((failureOf(exit) as UsageError).message).toContain(
+      "Non-interactive mode requires --framework",
+    );
   });
 
-  test("nameOverride collision still throws (explicit name)", async () => {
-    const tmp = mkdtempSync(join(tmpdir(), "clerk-bootstrap-"));
-    try {
-      mkdirSync(join(tmp, "my-app"));
-      await expect(
-        promptAndBootstrap(tmp, { name: "Next.js", dep: "next" } as never, {
-          skipConfirm: true,
-          nameOverride: "my-app",
-        }),
-      ).rejects.toMatchObject({
-        name: "CliError",
-        message: expect.stringContaining("already exists"),
+  describe("a project name that is taken", () => {
+    const cwd = "/work";
+    const files = { "/work/taken/package.json": "{}" };
+
+    /** What the name prompt's validate says about each of `names`. */
+    async function validated(names: string[]) {
+      const answers: Array<string | undefined> = [];
+      const platform = fakePlatform({
+        files: { ...files },
+        text: async ({ validate }) => {
+          answers.push(...names.map((name) => validate?.(name)));
+          throw new Error("stop");
+        },
       });
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
+      await runCommandEffect(
+        promptAndBootstrap(cwd, lookupFramework("next")!, {
+          skipConfirm: false,
+          implicitBootstrap: true,
+          pmOverride: "npm",
+        }),
+        platform.layer,
+        "human",
+      );
+      _resetMode();
+      return answers;
     }
-  });
 
-  test("guard still fires when implicitBootstrap is combined with skipConfirm", async () => {
-    // --starter -y path: implicitBootstrap + skipConfirm. Guard still applies.
-    await expect(
-      promptAndBootstrap("/tmp", undefined, { skipConfirm: true, implicitBootstrap: true }),
-    ).rejects.toMatchObject({
-      name: "CliError",
-      exitCode: 2,
-      message: expect.stringContaining("--framework"),
+    test.each(["taken", "."])("is refused at the prompt when typed as %p", async (name) => {
+      expect(await validated([name, "fresh"])).toEqual([
+        `Directory '${name}' already exists. Pick a different name.`,
+        undefined,
+      ]);
+    });
+
+    test("a folder that appears while the prompt is open is project_dir_exists", async () => {
+      // The listing is taken before the prompt; the path is checked again after it.
+      const platform = fakePlatform({
+        files: { ...files },
+        text: async () => {
+          platform.files["/work/late/package.json"] = "{}";
+          return "late";
+        },
+      });
+      const exit = await runCommandEffect(
+        promptAndBootstrap(cwd, lookupFramework("next")!, {
+          skipConfirm: false,
+          implicitBootstrap: true,
+          pmOverride: "npm",
+        }),
+        platform.layer,
+        "human",
+      );
+      _resetMode();
+
+      expect(failureOf(exit)).toMatchObject({
+        code: "project_dir_exists",
+        message: "Directory 'late' already exists. Pick a different name or remove it first.",
+      });
+      expect(platform.spawned).toEqual([]);
+    });
+
+    test.each(["", "  "])("is a usage error from a blank --name %p", async (name) => {
+      const platform = fakePlatform({ files: { ...files } });
+      const exit = await runCommandEffect(
+        promptAndBootstrap(cwd, lookupFramework("next")!, {
+          skipConfirm: true,
+          pmOverride: "npm",
+          nameOverride: name,
+        }),
+        platform.layer,
+        "agent",
+      );
+      _resetMode();
+
+      expect(failureOf(exit)).toMatchObject({ _tag: "UsageError" });
+      expect(platform.spawned).toEqual([]);
+    });
+
+    test.each(["taken", "."])("is project_dir_exists from --name %p", async (name) => {
+      const platform = fakePlatform({ files: { ...files } });
+      const exit = await runCommandEffect(
+        promptAndBootstrap(cwd, lookupFramework("next")!, {
+          skipConfirm: true,
+          pmOverride: "npm",
+          nameOverride: name,
+        }),
+        platform.layer,
+        "agent",
+      );
+      _resetMode();
+
+      expect(failureOf(exit)).toMatchObject({
+        code: "project_dir_exists",
+        message: `Directory '${name}' already exists. Pick a different name or remove it first.`,
+      });
+      expect(platform.spawned).toEqual([]);
     });
   });
 });
 
-describe("promptAndBootstrap for native Apple starters", () => {
-  const spies: { mockRestore(): void }[] = [];
-  afterEach(() => {
-    for (const spy of spies.splice(0)) spy.mockRestore();
-  });
-  const IOS = { name: "iOS (Swift)", dep: "ios" } as never;
-  const APPLE_RESULT = {
-    projectDir: "/tmp/MyApp",
-    projectName: "MyApp",
-    apple: {
-      platform: "ios" as const,
-      bundleIdentifier: "com.example.MyApp",
-      teamId: "COMPANY001",
-      personalTeam: false,
+/**
+ * Run `program` in human mode on a fake platform with or without Xcode, answering the framework
+ * search with `answer` and recording the choices it offered.
+ */
+async function runStarter<A, E>(
+  program: Effect.Effect<A, E, MainServices>,
+  { xcode = false, answer }: { xcode?: boolean; answer?: string } = {},
+) {
+  const offered: string[] = [];
+  const platform = fakePlatform({
+    xcode,
+    search: async ({ source }) => {
+      const choices = await source(undefined);
+      offered.push(...choices.map((choice) => (choice as { name: string }).name));
+      if (answer === undefined) throw new Error("stop");
+      return answer;
     },
-  };
-
-  test("--framework ios creates the Apple starter with the Apple answers", async () => {
-    const starter = spyOn(appleStarter, "promptAppleStarter").mockResolvedValue(APPLE_RESULT);
-    spies.push(starter);
-
-    const result = await promptAndBootstrap("/tmp", IOS, {
-      skipConfirm: true,
-      nameOverride: "MyApp",
-      apple: { platform: "macos", bundleId: "com.example.MyApp", teamId: "COMPANY001", flags: [] },
-    });
-
-    expect(result).toBe(APPLE_RESULT);
-    expect(starter).toHaveBeenCalledWith("/tmp", "macos", {
-      skipConfirm: true,
-      name: "MyApp",
-      bundleId: "com.example.MyApp",
-      teamId: "COMPANY001",
-      signInWithApple: undefined,
-    });
   });
+  const exit = await runCommandEffect(program, platform.layer, "human");
+  _resetMode();
+  return { exit, offered, spawned: platform.spawned };
+}
 
-  // Swift names start uppercase, which the web starters' name check rejects.
-  test("--name follows the Swift rules for an Apple starter", async () => {
-    spies.push(spyOn(appleStarter, "promptAppleStarter").mockResolvedValue(APPLE_RESULT));
+const pickFromList: BootstrapOverrides = { skipConfirm: false, implicitBootstrap: true };
 
-    await expect(
-      promptAndBootstrap("/tmp", IOS, { skipConfirm: true, nameOverride: "MyApp" }),
-    ).resolves.toBe(APPLE_RESULT);
-  });
+describe("promptAndBootstrap for native starters", () => {
+  useCaptureLog();
 
   test.each([
     [true, ["iOS (SwiftUI)", "macOS (SwiftUI)"]],
     [false, []],
   ] as const)("with Xcode %p, the framework list adds %p", async (xcode, added) => {
-    spies.push(spyOn(coordinator, "canSetUpXcode").mockReturnValue(xcode));
-    let names: string[] = [];
-    spies.push(
-      spyOn(listage, "search").mockImplementation(async (config) => {
-        const choices = await config.source(undefined, { signal: new AbortController().signal });
-        names = choices.map((choice) => (choice as { name: string }).name);
-        throw new Error("stop");
-      }),
-    );
+    const { offered } = await runStarter(promptAndBootstrap("/work", undefined, pickFromList), {
+      xcode,
+    });
 
-    await expect(
-      promptAndBootstrap("/tmp", undefined, { skipConfirm: false, implicitBootstrap: true }),
-    ).rejects.toThrow("stop");
-
-    expect(names).toEqual([
+    expect(offered).toEqual([
       ...BOOTSTRAP_REGISTRY.map((entry) => entry.label),
       ...added,
       "Android (Jetpack Compose)",
     ]);
   });
 
-  test("choosing iOS in the list creates the Apple starter", async () => {
-    spies.push(spyOn(coordinator, "canSetUpXcode").mockReturnValue(true));
-    spies.push(spyOn(listage, "search").mockResolvedValue("ios"));
-    const starter = spyOn(appleStarter, "promptAppleStarter").mockResolvedValue(APPLE_RESULT);
-    spies.push(starter);
-
-    await promptAndBootstrap("/tmp", undefined, { skipConfirm: false, implicitBootstrap: true });
-
-    expect(starter).toHaveBeenCalledWith(
-      "/tmp",
-      "ios",
-      expect.objectContaining({ skipConfirm: false }),
-    );
-  });
-
   test("Apple flags stop a web starter before anything is generated", async () => {
-    spies.push(spyOn(coordinator, "canSetUpXcode").mockReturnValue(true));
-    spies.push(spyOn(listage, "search").mockResolvedValue("next"));
-    const spawn = spyOn(Bun, "spawn");
-    spies.push(spawn);
-
-    await expect(
-      promptAndBootstrap("/tmp", undefined, {
-        skipConfirm: false,
-        implicitBootstrap: true,
+    const { exit, spawned } = await runStarter(
+      promptAndBootstrap("/work", undefined, {
+        ...pickFromList,
         apple: { flags: ["--bundle-id"] },
       }),
-    ).rejects.toMatchObject({
-      exitCode: 2,
-      message: expect.stringContaining("--bundle-id applies only to iOS and macOS apps"),
-    });
-    expect(spawn).not.toHaveBeenCalled();
+      { xcode: true, answer: "next" },
+    );
+
+    expect(failureOf(exit)).toBeInstanceOf(UsageError);
+    expect((failureOf(exit) as UsageError).message).toBe(
+      "--bundle-id applies only to iOS and macOS apps.",
+    );
+    expect(spawned).toEqual([]);
   });
 
   test("--prebuilt-auth-ui stops a web starter picked from the list before anything is generated", async () => {
-    spies.push(spyOn(coordinator, "canSetUpXcode").mockReturnValue(true));
-    spies.push(spyOn(listage, "search").mockResolvedValue("next"));
-    const spawn = spyOn(Bun, "spawn");
-    spies.push(spawn);
-
-    await expect(
-      promptAndBootstrap("/tmp", undefined, {
-        skipConfirm: false,
-        implicitBootstrap: true,
+    const { exit, spawned } = await runStarter(
+      promptAndBootstrap("/work", undefined, {
+        ...pickFromList,
         nativeFlags: ["--prebuilt-auth-ui"],
       }),
-    ).rejects.toMatchObject({
-      exitCode: 2,
-      message: expect.stringContaining(
-        "--prebuilt-auth-ui applies only to iOS, macOS, and Android apps",
-      ),
-    });
-    expect(spawn).not.toHaveBeenCalled();
-  });
-});
+      { xcode: true, answer: "next" },
+    );
 
-describe("accountless flags with a native Apple starter", () => {
-  const spies: { mockRestore(): void }[] = [];
-  afterEach(() => {
-    for (const spy of spies.splice(0)) spy.mockRestore();
+    expect((failureOf(exit) as UsageError).message).toBe(
+      "--prebuilt-auth-ui applies only to iOS, macOS, and Android apps.",
+    );
+    expect(spawned).toEqual([]);
   });
 
-  // iOS and macOS have no accountless setup, so these are rejected before any file is written.
+  test("Android flags stop an Apple starter before anything is written", async () => {
+    const { exit, spawned } = await runStarter(
+      promptAndBootstrap("/work", lookupFramework("ios")!, {
+        skipConfirm: true,
+        nameOverride: "MyApp",
+        android: { flags: ["--android-package"] },
+      }),
+      { xcode: true },
+    );
+
+    expect((failureOf(exit) as UsageError).message).toBe(
+      "--android-package applies only to Android apps.",
+    );
+    expect(spawned).toEqual([]);
+  });
+
+  // Native apps have no accountless setup, so these are rejected before any file is written.
   test.each(["--accountless", "--template", "--fresh"])(
-    "%s stops before the project is created",
+    "%s stops an Apple starter before the project is created",
     async (flag) => {
-      const tmp = mkdtempSync(join(tmpdir(), "clerk-bootstrap-"));
-      const starter = spyOn(appleStarter, "promptAppleStarter");
-      spies.push(starter);
-      try {
-        await expect(
-          promptAndBootstrap(tmp, { name: "iOS (Swift)", dep: "ios" } as never, {
-            skipConfirm: true,
-            nameOverride: "MyApp",
-            accountlessFlags: [flag],
-          }),
-        ).rejects.toMatchObject({
-          exitCode: 2,
-          message: expect.stringContaining(`${flag} applies only to accountless web setup`),
-        });
-        expect(starter).not.toHaveBeenCalled();
-        expect(readdirSync(tmp)).toEqual([]);
-      } finally {
-        rmSync(tmp, { recursive: true, force: true });
-      }
+      const { exit, spawned } = await runStarter(
+        promptAndBootstrap("/work", lookupFramework("ios")!, {
+          skipConfirm: true,
+          nameOverride: "MyApp",
+          accountlessFlags: [flag],
+        }),
+        { xcode: true },
+      );
+
+      expect((failureOf(exit) as UsageError).message).toBe(
+        `${flag} applies only to accountless web setup; iOS, macOS, and Android apps link a Clerk application instead.`,
+      );
+      expect(spawned).toEqual([]);
     },
   );
-});
 
-describe("starter picker", () => {
   test("offers the Android starter everywhere, and the Apple ones only with Xcode", async () => {
-    const { starterChoices } = await import("./bootstrap.ts");
-    const xcode = spyOn(coordinator, "canSetUpXcode").mockReturnValue(false);
-    try {
-      const without = starterChoices().map((choice) => choice.name);
-      expect(without).toContain("Android (Jetpack Compose)");
-      expect(without).not.toContain("iOS (SwiftUI)");
-      xcode.mockReturnValue(true);
-      const names = starterChoices().map((choice) => choice.name);
-      expect(names).toContain("iOS (SwiftUI)");
-      expect(names.at(-1)).toBe("Android (Jetpack Compose)");
-    } finally {
-      xcode.mockRestore();
-    }
+    const names = async (xcode: boolean) => {
+      const exit = await runCommandEffect(starterChoices, fakePlatform({ xcode }).layer, "human");
+      _resetMode();
+      if (Exit.isFailure(exit)) throw new Error(String(exit.cause));
+      return exit.value.map((choice) => choice.name);
+    };
+
+    const without = await names(false);
+    expect(without).toContain("Android (Jetpack Compose)");
+    expect(without).not.toContain("iOS (SwiftUI)");
+    const withXcode = await names(true);
+    expect(withXcode).toContain("iOS (SwiftUI)");
+    expect(withXcode.at(-1)).toBe("Android (Jetpack Compose)");
   });
 });

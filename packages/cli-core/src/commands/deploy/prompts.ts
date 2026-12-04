@@ -1,8 +1,10 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { throwUsageError } from "../../lib/errors.ts";
-import { select } from "../../lib/listage.ts";
-import { confirm, password, text } from "../../lib/prompts.ts";
+import { Effect, FileSystem, Option } from "effect";
+import { errorMessage } from "../../startup/errors.ts";
+import { UsageError } from "../../lib/errors.ts";
+import { Log } from "../../lib/log.ts";
+import { answeredByYes, Prompts } from "../../lib/prompts.ts";
 import { type OAuthPromptField, type OAuthProviderDescriptor } from "./providers.ts";
 
 type OAuthCredentialAction = "have-credentials" | "walkthrough" | "google-json" | "skip";
@@ -34,17 +36,28 @@ const PROVIDER_DOMAIN_SUFFIXES = [
   ".base44.app",
 ];
 
-export async function confirmProceed(): Promise<boolean> {
-  return confirm({ message: "Proceed?", default: true });
-}
+export const confirmProceed = (yes: boolean | undefined) =>
+  Prompts.use((prompts) =>
+    prompts.confirm({ message: "Proceed?", default: true, answeredBy: answeredByYes(yes) }),
+  );
 
-export async function collectCustomDomain(): Promise<string> {
-  const domain = await text({
+/**
+ * The production domain, answered by `--domain` when given, which
+ * {@link assertValidDomain} has already checked.
+ */
+export const collectCustomDomain = Effect.fn("deploy.collectCustomDomain")(function* (
+  flag: string | undefined,
+) {
+  const domain = yield* (yield* Prompts).text({
     message: "Production domain (e.g. example.com)",
-    validate: (value) => validateDomain(value),
+    answeredBy: { flag: "--domain", value: Option.fromNullishOr(flag) },
+    validate: (value) => {
+      const verdict = validateDomain(value);
+      return verdict === true ? undefined : verdict;
+    },
   });
   return domain.trim();
-}
+});
 
 export function validateDomain(value: string | undefined): true | string {
   const domain = value?.trim() ?? "";
@@ -65,57 +78,59 @@ export function validateDomain(value: string | undefined): true | string {
  * `--domain` goes through the prompt's rules. Lowercased because the Platform
  * API stores it that way, and the value is compared with what it returns.
  */
-export function assertValidDomain(value: string): string {
+export const assertValidDomain = Effect.fn("deploy.assertValidDomain")(function* (value: string) {
   const verdict = validateDomain(value);
-  if (verdict !== true) throwUsageError(`Invalid --domain "${value}": ${verdict}`);
+  if (verdict !== true) {
+    return yield* new UsageError({ message: `Invalid --domain "${value}": ${verdict}` });
+  }
   return value.trim().toLowerCase();
-}
+});
 
-export async function confirmCreateProductionInstance(): Promise<boolean> {
-  return confirm({
-    message: "Create production instance?",
-    default: true,
-  });
-}
+export const confirmCreateProductionInstance = (yes: boolean | undefined) =>
+  Prompts.use((prompts) =>
+    prompts.confirm({
+      message: "Create production instance?",
+      default: true,
+      answeredBy: answeredByYes(yes),
+    }),
+  );
 
-export async function chooseDnsVerificationAction(): Promise<DnsVerificationAction> {
-  return select({
+export const chooseDnsVerificationAction = Prompts.use((prompts) =>
+  prompts.select<DnsVerificationAction>({
     message: "DNS verification",
     choices: [
       { name: "Check DNS now", value: "check" },
       { name: "Skip DNS verification for now", value: "skip" },
     ],
-  });
-}
+  }),
+);
 
-export async function chooseDnsVerificationRetryAction(): Promise<DnsVerificationAction> {
-  return select({
+export const chooseDnsVerificationRetryAction = Prompts.use((prompts) =>
+  prompts.select<DnsVerificationAction>({
     message: "DNS verification",
     choices: [
       { name: "Skip DNS verification for now", value: "skip" },
       { name: "Check again", value: "check" },
     ],
-  });
-}
+  }),
+);
 
-export async function confirmExportBindZone(): Promise<boolean> {
-  return confirm({
-    message: "Export DNS records as a BIND zone file?",
-    default: false,
-  });
-}
+export const confirmExportBindZone = Prompts.use((prompts) =>
+  prompts.confirm({ message: "Export DNS records as a BIND zone file?", default: false }),
+);
 
-export async function confirmAppleWebCredentials(bundleId: string): Promise<boolean> {
-  return confirm({
-    message: `Apple has a native Bundle ID (${bundleId}). Also configure Apple web sign-in credentials?`,
-    default: false,
-  });
-}
+export const confirmAppleWebCredentials = (bundleId: string) =>
+  Prompts.use((prompts) =>
+    prompts.confirm({
+      message: `Apple has a native Bundle ID (${bundleId}). Also configure Apple web sign-in credentials?`,
+      default: false,
+    }),
+  );
 
-export async function chooseOAuthCredentialAction(
+export const chooseOAuthCredentialAction = (
   descriptor: OAuthProviderDescriptor,
   options: { includeWalkthrough?: boolean } = {},
-): Promise<OAuthCredentialAction> {
+) => {
   const choices: Array<{ name: string; value: OAuthCredentialAction }> = [
     { name: descriptor.credentialLabel, value: "have-credentials" },
   ];
@@ -133,162 +148,144 @@ export async function chooseOAuthCredentialAction(
     value: "skip",
   });
 
-  return select({
-    message: `${descriptor.label} OAuth`,
-    choices,
-  });
-}
+  return Prompts.use((prompts) =>
+    prompts.select({ message: `${descriptor.label} OAuth`, choices }),
+  );
+};
 
-export async function chooseExistingProductionAction(): Promise<
-  "resume" | "next-steps" | "cancel"
-> {
-  return select({
-    message: "What would you like to do?",
-    choices: [
-      { name: "Resume the next incomplete step", value: "resume" },
-      { name: "Show next steps and exit", value: "next-steps" },
-      { name: "Cancel", value: "cancel" },
-    ],
-  });
-}
-
-export async function collectOAuthCredentials(
+/**
+ * Ask for each of the provider's credentials. `cwd` resolves relative paths
+ * to credential files.
+ */
+export const collectOAuthCredentials = Effect.fn("deploy.collectOAuthCredentials")(function* (
   descriptor: OAuthProviderDescriptor,
-  source: "manual" | "google-json" = "manual",
-): Promise<Record<string, string>> {
+  source: "manual" | "google-json",
+  cwd: string,
+) {
   if (descriptor.provider === "google" && source === "google-json") {
-    return collectGoogleJsonCredentials();
+    return yield* askForFile("Google OAuth JSON file path", (path) =>
+      readGoogleJsonCredentials(path, cwd),
+    );
   }
 
   const credentials: Record<string, string> = {};
   for (const field of descriptor.fields) {
-    credentials[field.key] = await collectOAuthField(descriptor, field);
+    credentials[field.key] = yield* collectOAuthField(descriptor, field, cwd);
   }
   return credentials;
-}
+});
 
-async function collectOAuthField(
+const collectOAuthField = Effect.fn("deploy.collectOAuthField")(function* (
   descriptor: OAuthProviderDescriptor,
   field: OAuthPromptField,
-): Promise<string> {
+  cwd: string,
+) {
+  const prompts = yield* Prompts;
   const message = `${descriptor.label} OAuth ${field.label}`;
-  let value: string;
   if (field.filePath) {
-    const path = await text({ message, validate: validateSecretFilePath(field.label) });
-    value = await readSecretFile(path);
-  } else if (field.type === "select") {
-    value = await select({
+    return yield* askForFile(message, (path) => readSecretFile(path, cwd), field.label);
+  }
+  if (field.type === "select") {
+    return (yield* prompts.select({
       message,
       choices: (field.options ?? []).map((option) => ({ name: option, value: option })),
       default: field.defaultValue,
-    });
-  } else if (field.secret) {
-    value = await password({ message, validate: required(field.label) });
-  } else {
-    value = await text({
-      message,
-      default: field.defaultValue,
-      validate: required(field.label),
-    });
+    })).trim();
   }
-  return field.filePath ? value : value.trim();
-}
+  if (field.secret) {
+    return (yield* prompts.password({ message, validate: required(field.label) })).trim();
+  }
+  return (yield* prompts.text({
+    message,
+    default: field.defaultValue,
+    validate: required(field.label),
+  })).trim();
+});
 
-function validateSecretFilePath(label: string) {
-  return async (path: string | undefined): Promise<true | string> => {
-    if (!path?.trim()) return `${label} is required`;
-    try {
-      await readSecretFile(path);
-      return true;
-    } catch (error) {
-      return error instanceof Error ? error.message : String(error);
+/**
+ * Ask for a file's path until `read` accepts the file, warning with what is
+ * wrong after each rejected answer.
+ */
+const askForFile = Effect.fn("deploy.askForFile")(function* <A>(
+  message: string,
+  read: (path: string) => Effect.Effect<A, string, FileSystem.FileSystem>,
+  label = message,
+) {
+  const prompts = yield* Prompts;
+  const log = yield* Log;
+  for (;;) {
+    const path = yield* prompts.text({ message });
+    if (!path.trim()) {
+      yield* log.warn(`${label} is required`);
+      continue;
     }
-  };
-}
+    const contents = yield* Effect.result(read(path));
+    if (contents._tag === "Success") return contents.success;
+    yield* log.warn(contents.failure);
+  }
+});
 
-async function collectGoogleJsonCredentials(): Promise<Record<string, string>> {
-  const path = await text({
-    message: "Google OAuth JSON file path",
-    validate: validateGoogleJsonFilePath,
+const GOOGLE_JSON_MISMATCH = `That JSON file doesn't look like a Google OAuth client download. Expected a "web" or "installed" object.`;
+
+const readGoogleJsonCredentials = (path: string, cwd: string) =>
+  Effect.flatMap(readTextFile(path, cwd), (raw) => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return Effect.fail(GOOGLE_JSON_MISMATCH);
+    }
+
+    const root = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+    const client = (root.web ?? root.installed) as Record<string, unknown> | undefined;
+    if (
+      !client ||
+      typeof client !== "object" ||
+      typeof client.client_id !== "string" ||
+      typeof client.client_secret !== "string"
+    ) {
+      return Effect.fail(GOOGLE_JSON_MISMATCH);
+    }
+
+    return Effect.succeed({
+      client_id: client.client_id,
+      client_secret: client.client_secret,
+    });
   });
-  return readGoogleJsonCredentials(path);
-}
-
-async function validateGoogleJsonFilePath(path: string | undefined): Promise<true | string> {
-  if (!path?.trim()) return "Google OAuth JSON file path is required";
-  try {
-    await readGoogleJsonCredentials(path);
-    return true;
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error);
-  }
-}
-
-async function readGoogleJsonCredentials(path: string): Promise<Record<string, string>> {
-  const raw = await readTextFile(path);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new Error(
-      `That JSON file doesn't look like a Google OAuth client download. Expected a "web" or "installed" object.`,
-    );
-  }
-
-  const root = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
-  const client = (root.web ?? root.installed) as Record<string, unknown> | undefined;
-  if (
-    !client ||
-    typeof client !== "object" ||
-    typeof client.client_id !== "string" ||
-    typeof client.client_secret !== "string"
-  ) {
-    throw new Error(
-      `That JSON file doesn't look like a Google OAuth client download. Expected a "web" or "installed" object.`,
-    );
-  }
-
-  return {
-    client_id: client.client_id,
-    client_secret: client.client_secret,
-  };
-}
 
 function required(label: string) {
-  return (value: string | undefined) => (value?.trim().length ?? 0) > 0 || `${label} is required`;
+  return (value: string | undefined) =>
+    (value?.trim().length ?? 0) > 0 ? undefined : `${label} is required`;
 }
 
-function expandPath(path: string): string {
+function expandPath(path: string, cwd: string): string {
   let expanded = path;
   if (path === "~") expanded = homedir();
   else if (path.startsWith("~/")) expanded = join(homedir(), path.slice(2));
-  return resolve(expanded);
+  return resolve(cwd, expanded);
 }
 
-async function readSecretFile(path: string): Promise<string> {
-  const contents = await readTextFile(path);
-  if (
-    !contents.includes("-----BEGIN PRIVATE KEY-----") ||
-    !contents.includes("-----END PRIVATE KEY-----")
-  ) {
-    throw new Error(
-      "That file is missing the -----BEGIN PRIVATE KEY----- framing. Make sure you selected the .p8 file Apple gave you.",
-    );
-  }
-  return contents;
-}
+const readSecretFile = (path: string, cwd: string) =>
+  Effect.flatMap(readTextFile(path, cwd), (contents) =>
+    contents.includes("-----BEGIN PRIVATE KEY-----") &&
+    contents.includes("-----END PRIVATE KEY-----")
+      ? Effect.succeed(contents)
+      : Effect.fail(
+          "That file is missing the -----BEGIN PRIVATE KEY----- framing. Make sure you selected the .p8 file Apple gave you.",
+        ),
+  );
 
-async function readTextFile(path: string): Promise<string> {
-  const expanded = expandPath(path.trim());
-  const file = Bun.file(expanded);
-  if (!(await file.exists())) {
-    throw new Error(`No file at ${path}.`);
+/**
+ * Read the file at `path`, failing with what to tell the user when it is
+ * missing or unreadable.
+ */
+const readTextFile = Effect.fn("deploy.readTextFile")(function* (path: string, cwd: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const expanded = expandPath(path.trim(), cwd);
+  if (!(yield* fs.exists(expanded).pipe(Effect.orElseSucceed(() => false)))) {
+    return yield* Effect.fail(`No file at ${path}.`);
   }
-  try {
-    return await file.text();
-  } catch (error) {
-    throw new Error(
-      `Cannot read ${path}: ${error instanceof Error ? error.message : String(error)}.`,
-    );
-  }
-}
+  return yield* fs
+    .readFileString(expanded)
+    .pipe(Effect.mapError((error) => `Cannot read ${path}: ${errorMessage(error)}.`));
+});

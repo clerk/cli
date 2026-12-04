@@ -7,16 +7,23 @@
  * formats we accept) and the repo-specific `/samples/` path special-case.
  */
 
-import fs from "node:fs";
 import path from "node:path";
+import { Readable } from "node:stream";
 import csvParser from "csv-parser";
-import { CliError, ERROR_CODE, throwUsageError } from "../../../lib/errors.ts";
+import { Effect, FileSystem } from "effect";
+import { CliError, EXIT_CODE, throwUsageError } from "../../../startup/errors.ts";
+import {
+  InputFileError,
+  InvalidInputFileError,
+  MigrateError,
+  UsageError,
+} from "../../../lib/errors.ts";
 import { CUSTOM_SOURCES_URL } from "../sources/load-custom.ts";
 import { getSource } from "../sources/registry.ts";
 import { normalizeBooleanField, parseDate } from "../sources/shared.ts";
 import { type TransformContext, type SourceEntry, type User } from "../types.ts";
 import { userSchema } from "../validator.ts";
-import { isEnvelope, readJsonFile } from "./export-file.ts";
+import { isEnvelope, parseJsonFile } from "./export-file.ts";
 
 export type FileType = "application/json" | "text/csv";
 
@@ -36,14 +43,16 @@ export type TransformOptions = {
   context?: TransformContext;
 };
 
-/** Resolves an import path against the current working directory. */
-export function resolveImportFilePath(file: string): string {
-  return path.resolve(process.cwd(), file.trim());
+/** Resolves an import path against the directory the command runs in. */
+export function resolveImportFilePath(file: string, cwd: string): string {
+  return path.resolve(cwd, file.trim());
 }
 
-export function fileExists(file: string): boolean {
-  return fs.existsSync(resolveImportFilePath(file));
-}
+/** Whether the import file exists, resolved against `cwd`. */
+export const fileExists = Effect.fn("migrate.fileExists")(function* (file: string, cwd: string) {
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.exists(resolveImportFilePath(file, cwd)).pipe(Effect.orElseSucceed(() => false));
+});
 
 /**
  * Classifies an import file by extension.
@@ -51,7 +60,7 @@ export function fileExists(file: string): boolean {
  * @returns The MIME type, or `undefined` for anything that is not JSON or CSV.
  */
 export function getFileType(file: string): FileType | undefined {
-  const ext = path.extname(resolveImportFilePath(file)).toLowerCase();
+  const ext = path.extname(file.trim()).toLowerCase();
   if (ext === ".json" || ext === ".ndjson" || ext === ".jsonl") return "application/json";
   if (ext === ".csv") return "text/csv";
   return undefined;
@@ -432,80 +441,140 @@ export function transformUsers(
 // --- File loading ----------------------------------------------------------
 
 /**
+ * Runs one of the parsers that throw a `CliError` naming the file, turning
+ * that throw into an {@link InvalidInputFileError}.
+ */
+const parsing = <A>(parse: () => A) =>
+  Effect.try({
+    try: parse,
+    catch: (error) =>
+      new InvalidInputFileError({
+        message: error instanceof Error ? error.message : String(error),
+      }),
+  });
+
+/** A file's text, read through the platform filesystem. */
+const readText = Effect.fn("migrate.readText")(function* (filePath: string) {
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs
+    .readFileString(filePath)
+    .pipe(Effect.mapError((cause) => new InputFileError({ path: filePath, cause })));
+});
+
+/**
  * Every row of a CSV. `#` is not a comment: a row whose first cell starts
  * with one is a row.
  *
+ * @param file - The file as the user named it, for the error.
  * @param headers - Column names, for a CSV with no header row.
+ * @param parser - The CSV parser; tests pass one that errors.
  */
-async function readCsv(filePath: string, headers?: string[]): Promise<Record<string, unknown>[]> {
-  return new Promise((resolve, reject) => {
-    const users: Record<string, unknown>[] = [];
-    fs.createReadStream(filePath)
-      // Excel's "CSV UTF-8" starts with a BOM, which would otherwise become
-      // part of the first header and hide that column from every row.
-      .pipe(
-        csvParser({
-          ...(headers ? { headers } : {}),
-          mapHeaders: ({ header }) => header.replace(/^\uFEFF/, ""),
-        }),
-      )
-      .on("data", (row: Record<string, unknown>) => users.push(row))
-      .on("error", reject)
-      .on("end", () => resolve(users));
+export const parseCsv = (
+  file: string,
+  text: string,
+  headers?: string[],
+  parser: typeof csvParser = csvParser,
+) =>
+  Effect.tryPromise({
+    try: async () =>
+      new Promise<Record<string, unknown>[]>((resolve, reject) => {
+        const users: Record<string, unknown>[] = [];
+        Readable.from([text])
+          // Excel's "CSV UTF-8" starts with a BOM, which would otherwise become
+          // part of the first header and hide that column from every row.
+          .pipe(
+            parser({
+              ...(headers ? { headers } : {}),
+              mapHeaders: ({ header }) => header.replace(/^﻿/, ""),
+            }),
+          )
+          .on("data", (row: Record<string, unknown>) => users.push(row))
+          .on("error", reject)
+          .on("end", () => resolve(users));
+      }),
+    catch: (error) =>
+      new InvalidInputFileError({
+        message: `Could not parse ${file} as CSV: ${error instanceof Error ? error.message : String(error)}`,
+      }),
   });
-}
 
-async function readUsersFromFile(
+const readUsersFromFile = Effect.fn("migrate.readUsersFromFile")(function* (
   file: string,
   transformer: SourceEntry,
-): Promise<Record<string, unknown>[]> {
-  let filePath = resolveImportFilePath(file);
+  cwd: string,
+) {
+  let filePath = resolveImportFilePath(file, cwd);
   const type = getFileType(file);
   let preExtracted: Record<string, unknown>[] | undefined;
   let csvHeaders: string[] | undefined;
+  let jsonText: string | undefined;
 
   // An export's envelope already holds the users in the source's own shape,
   // so there is nothing left for a pre-transform to unwrap.
   if (type === "application/json") {
-    let parsed: unknown;
-    try {
-      parsed = readJsonFile(filePath);
-    } catch (error) {
+    const text = yield* readText(filePath);
+    jsonText = text;
+    const parsed = yield* Effect.result(parsing(() => parseJsonFile(filePath, text)));
+    if (parsed._tag === "Failure") {
       // Not JSON this CLI reads, and so no envelope: a pre-transform may parse it.
-      if (!transformer.preTransform) throw error;
+      if (!transformer.preTransform) return yield* parsed.failure;
+    } else {
+      const contents = parsed.success;
+      if (isEnvelope(contents)) return yield* parsing(() => assertUserRows(contents.users, file));
+      if (!transformer.preTransform) return yield* parsing(() => assertUserRows(contents, file));
     }
-    if (isEnvelope(parsed)) return assertUserRows(parsed.users, file);
-    if (!transformer.preTransform) return assertUserRows(parsed, file);
   }
 
-  if (transformer.preTransform) {
-    const result = await transformer.preTransform(filePath, type ?? "");
+  const { preTransform } = transformer;
+  if (preTransform) {
+    const result = yield* Effect.tryPromise({
+      try: async () => preTransform(filePath, type ?? "", jsonText),
+      // A refusal the source meant keeps its message and code.
+      catch: (cause) =>
+        cause instanceof CliError
+          ? refusalOf(cause)
+          : new InputFileError({ path: filePath, cause }),
+    });
     filePath = result.filePath;
     preExtracted = result.data;
     csvHeaders = result.csvHeaders;
   }
 
   // A pre-transform's rows win over the file, CSV or not.
-  if (preExtracted) return assertUserRows(preExtracted, file);
-  if (type === "text/csv") return readCsv(filePath, csvHeaders);
+  const extracted = preExtracted;
+  if (extracted) return yield* parsing(() => assertUserRows(extracted, file));
+  const text = yield* readText(filePath);
+  if (type === "text/csv") return yield* parseCsv(file, text, csvHeaders);
 
-  return assertUserRows(readJsonFile(filePath), file);
-}
+  return yield* parsing(() => assertUserRows(parseJsonFile(filePath, text), file));
+});
 
 /** A JSON export's rows, refusing anything but an array of objects. */
 function assertUserRows(parsed: unknown, file: string): Record<string, unknown>[] {
   if (!Array.isArray(parsed)) {
-    throw new CliError(`Expected ${file} to contain a JSON array of users, got ${typeof parsed}.`, {
-      code: ERROR_CODE.INVALID_JSON,
-    });
+    throw new CliError(`Expected ${file} to contain a JSON array of users, got ${typeof parsed}.`);
   }
   const bad = parsed.findIndex((row) => !row || typeof row !== "object" || Array.isArray(row));
   if (bad !== -1) {
-    throw new CliError(`${file}: row ${bad + 1} is not a user object.`, {
-      code: ERROR_CODE.INVALID_JSON,
-    });
+    throw new CliError(`${file}: row ${bad + 1} is not a user object.`);
   }
   return parsed as Record<string, unknown>[];
+}
+
+/**
+ * A source's refusal, thrown from `transformUsers` as a `CliError`, as the
+ * tagged error that keeps its message, code, and exit code.
+ */
+function refusalOf(error: unknown): UsageError | MigrateError {
+  if (!(error instanceof CliError)) {
+    return new MigrateError({ message: error instanceof Error ? error.message : String(error) });
+  }
+  const fields = {
+    message: error.message,
+    ...(error.code ? { code: error.code } : {}),
+    ...(error.docsUrl ? { docsUrl: error.docsUrl } : {}),
+  };
+  return error.exitCode === EXIT_CODE.USAGE ? new UsageError(fields) : new MigrateError(fields);
 }
 
 /**
@@ -516,32 +585,27 @@ function assertUserRows(parsed: unknown, file: string): Record<string, unknown>[
  * `raw_app_meta_data` — a column no transformer maps, so it is gone by the time
  * users are transformed.
  */
-export async function readRawUsers(file: string, key: string): Promise<Record<string, unknown>[]> {
-  return readUsersFromFile(file, getSource(key));
-}
+export const readRawUsers = (file: string, key: string, cwd: string) =>
+  readUsersFromFile(file, getSource(key), cwd);
 
 /**
  * Reads a JSON or CSV export and returns the users ready to import.
  *
- * @param options - Passed through to {@link transformUsers}.
+ * @param options - `cwd` resolves `file`; the rest is passed through to
+ *   {@link transformUsers}.
  */
-export async function loadUsersFromFile(
+export const loadUsersFromFile = Effect.fn("migrate.loadUsersFromFile")(function* (
   file: string,
   key: string,
-  options: TransformOptions = {},
-): Promise<{
-  users: User[];
-  validationFailed: number;
-  failures: ValidationFailure[];
-  unknownFields: Record<string, number>;
-}> {
+  options: TransformOptions & { cwd: string },
+) {
+  const { cwd, ...transformOptions } = options;
   const transformer = getSource(key);
-  const raw = await readUsersFromFile(file, transformer);
+  const raw = yield* readUsersFromFile(file, transformer, cwd);
   const withDefaults = addDefaultFields(raw, transformer);
-  const { transformedData, validationFailed, failures, unknownFields } = transformUsers(
-    withDefaults,
-    key,
-    options,
-  );
+  const { transformedData, validationFailed, failures, unknownFields } = yield* Effect.try({
+    try: () => transformUsers(withDefaults, key, transformOptions),
+    catch: refusalOf,
+  });
   return { users: transformedData, validationFailed, failures, unknownFields };
-}
+});

@@ -1,6 +1,9 @@
 import { join } from "node:path";
-import { yellow, dim, cyan } from "../../lib/color.js";
-import { log, plain } from "../../lib/log.js";
+import { Effect, FileSystem } from "effect";
+import { yellow, dim, cyan } from "../../startup/color.ts";
+import { asProjectFileError, type ProjectFileError } from "../../lib/errors.ts";
+import { Log } from "../../lib/log.ts";
+import { plain } from "../../startup/log.ts";
 
 type AuthLibraryScan = {
   packages: string[];
@@ -74,15 +77,25 @@ const AUTH_LIBRARY_SCANS: AuthLibraryScan[] = [
   },
 ];
 
-export function detectAuthLibraries(deps: Record<string, string>): void {
-  for (const scan of AUTH_LIBRARY_SCANS) {
-    const found = scan.packages.some((pkg) => pkg in deps);
-    if (!found) continue;
-
-    log.data(plain(yellow(`\n⚠ Detected ${scan.name} in your project.`)));
-    log.data(plain(dim(`  Migration guide: ${scan.docsUrl}`)));
-  }
+/**
+ * The auth libraries among `deps` that Clerk has a migration guide for.
+ */
+export function detectAuthLibraries(deps: Record<string, string>): AuthLibraryScan[] {
+  return AUTH_LIBRARY_SCANS.filter((scan) => scan.packages.some((pkg) => pkg in deps));
 }
+
+/**
+ * Point to the migration guide for each auth library among `deps`.
+ */
+export const reportAuthLibraries = Effect.fn("init.reportAuthLibraries")(function* (
+  deps: Record<string, string>,
+) {
+  const log = yield* Log;
+  for (const library of detectAuthLibraries(deps)) {
+    yield* log.data(plain(yellow(`\n⚠ Detected ${library.name} in your project.`)));
+    yield* log.data(plain(dim(`  Migration guide: ${library.docsUrl}`)));
+  }
+});
 
 const CODE_SCANS: CodeScan[] = [
   {
@@ -140,6 +153,8 @@ const CODE_SCANS: CodeScan[] = [
 
 const IGNORE_DIRS = new Set(["node_modules", ".next", "dist", ".git", "build", ".output", ".nuxt"]);
 
+const SOURCE_FILE = /\.(?:ts|tsx|js|jsx|mjs|cjs|vue|astro)$/;
+
 // Precompile regexes once instead of per-file
 const COMPILED_CODE_SCANS = CODE_SCANS.map((scan) => ({
   ...scan,
@@ -148,10 +163,6 @@ const COMPILED_CODE_SCANS = CODE_SCANS.map((scan) => ({
 
 function findLineNumber(content: string, matchIndex: number): number {
   return content.slice(0, matchIndex).split("\n").length;
-}
-
-function isIgnored(relPath: string): boolean {
-  return relPath.split("/").some((seg) => IGNORE_DIRS.has(seg));
 }
 
 function scanFileContent(content: string, relPath: string, frameworkDep: string): ScanFinding[] {
@@ -174,27 +185,80 @@ function scanFileContent(content: string, relPath: string, frameworkDep: string)
   return results;
 }
 
-export async function scanForIssues(cwd: string, frameworkDep: string): Promise<ScanFinding[]> {
-  const glob = new Bun.Glob("**/*.{ts,tsx,js,jsx,mjs,cjs,vue,astro}");
+/**
+ * The source files under `cwd`, relative to it and in name order. Hidden
+ * entries, `IGNORE_DIRS`, and symbolic links are skipped.
+ */
+const listSourceFiles = Effect.fn("init.listSourceFiles")(function* (cwd: string) {
+  const fs = yield* FileSystem.FileSystem;
+
+  // A symbolic link is the entry whose real path isn't the one its parent
+  // resolves to; a dangling one has no real path at all.
+  const isLink = (path: string, expected: string) =>
+    fs.realPath(path).pipe(
+      Effect.map((resolved) => resolved !== expected),
+      Effect.catchTag("PlatformError", (error) =>
+        error.reason._tag === "NotFound" ? Effect.succeed(true) : Effect.fail(error),
+      ),
+      asProjectFileError(path),
+    );
+
+  const walk = Effect.fn("init.listSourceFiles.walk")(function* (
+    relDir: string,
+    realDir: string,
+  ): Effect.fn.Return<string[], ProjectFileError> {
+    const dir = join(cwd, relDir);
+    const files: string[] = [];
+
+    for (const name of (yield* fs.readDirectory(dir).pipe(asProjectFileError(dir))).toSorted()) {
+      if (name.startsWith(".") || IGNORE_DIRS.has(name)) continue;
+
+      const relPath = relDir ? `${relDir}/${name}` : name;
+      const path = join(cwd, relPath);
+      if (yield* isLink(path, join(realDir, name))) continue;
+
+      const info = yield* fs.stat(path).pipe(asProjectFileError(path));
+      if (info.type === "Directory") {
+        files.push(...(yield* walk(relPath, join(realDir, name))));
+      } else if (info.type === "File" && SOURCE_FILE.test(name)) {
+        files.push(relPath);
+      }
+    }
+
+    return files;
+  });
+
+  return yield* walk("", yield* fs.realPath(cwd).pipe(asProjectFileError(cwd)));
+});
+
+/**
+ * What in the project's source still needs attention after setup: hardcoded
+ * keys and imports of other auth libraries.
+ */
+export const scanForIssues = Effect.fn("init.scanForIssues")(function* (
+  cwd: string,
+  frameworkDep: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
   const findings: ScanFinding[] = [];
 
-  for await (const relPath of glob.scan({ cwd })) {
-    if (isIgnored(relPath)) continue;
-
-    const content = await Bun.file(join(cwd, relPath)).text();
+  for (const relPath of yield* listSourceFiles(cwd)) {
+    const path = join(cwd, relPath);
+    const content = yield* fs.readFileString(path).pipe(asProjectFileError(path));
     findings.push(...scanFileContent(content, relPath, frameworkDep));
   }
 
   return findings;
-}
+});
 
-export function printFindings(findings: ScanFinding[]): void {
+export const printFindings = Effect.fn("init.printFindings")(function* (findings: ScanFinding[]) {
   if (findings.length === 0) return;
 
-  log.data(plain(dim("\n  Recommendations:")));
+  const log = yield* Log;
+  yield* log.data(plain(dim("\n  Recommendations:")));
   for (const f of findings) {
     const location = `${cyan(f.file)}:${f.line}`;
-    log.data(plain(`  ${yellow("⚠")} ${location} ${dim("—")} ${f.message}`));
-    if (f.docsUrl) log.data(plain(`    ${dim(f.docsUrl)}`));
+    yield* log.data(plain(`  ${yellow("⚠")} ${location} ${dim("—")} ${f.message}`));
+    if (f.docsUrl) yield* log.data(plain(`    ${dim(f.docsUrl)}`));
   }
-}
+});

@@ -1,6 +1,7 @@
 import { join } from "node:path";
-import { fileExists, dirExists } from "../context.js";
-import { findFirstFile, resolveNextjsMiddlewareBasename, scriptExt, srcPrefix } from "./helpers.js";
+import { Effect } from "effect";
+import { resolveNextjsMiddlewareBasename, scriptExt, srcPrefix } from "./templates.js";
+import { dirExists, fileExists, findFirstFile } from "./helpers.js";
 import type { ProjectContext } from "./types.js";
 
 /**
@@ -9,20 +10,20 @@ import type { ProjectContext } from "./types.js";
  *
  * Priority: existing file > version-based > default to proxy (latest convention).
  */
-async function detectMiddlewareBasename(
+const detectMiddlewareBasename = Effect.fn("nextjs.detectMiddlewareBasename")(function* (
   cwd: string,
   srcDir: boolean,
   ext: string,
   nextVersion: string | undefined,
-): Promise<NonNullable<ProjectContext["middlewareBasename"]>> {
+) {
   const base = srcPrefix({ srcDir });
 
   // Existing file takes precedence
-  if (await fileExists(join(cwd, `${base}proxy.${ext}`))) return "proxy";
-  if (await fileExists(join(cwd, `${base}middleware.${ext}`))) return "middleware";
+  if (yield* fileExists(join(cwd, `${base}proxy.${ext}`))) return "proxy" as const;
+  if (yield* fileExists(join(cwd, `${base}middleware.${ext}`))) return "middleware" as const;
 
   return resolveNextjsMiddlewareBasename(nextVersion);
-}
+});
 
 function detectNextjsVariant(dirs: {
   srcDir: boolean;
@@ -40,12 +41,12 @@ function detectNextjsVariant(dirs: {
   return "app-router"; // Default for new Next.js projects
 }
 
-async function detectLayoutPath(
+function detectLayoutPath(
   cwd: string,
   variant: ProjectContext["variant"],
   srcDir: boolean,
   ext: string,
-): Promise<string | null> {
+) {
   const base = srcPrefix({ srcDir });
 
   if (variant === "pages-router") {
@@ -68,15 +69,15 @@ const I18N_DIR_NAMES = ["[locale]", "[lang]"] as const;
  * contains a layout file — confirming it's the routing root for localized pages,
  * not an unrelated dynamic route.
  */
-async function detectI18nLocaleDir(
+const detectI18nLocaleDir = Effect.fn("nextjs.detectI18nLocaleDir")(function* (
   cwd: string,
   srcDir: boolean,
   ext: string,
-): Promise<string | null> {
+) {
   const base = srcPrefix({ srcDir });
 
   for (const dirName of I18N_DIR_NAMES) {
-    const hasLayout = await findFirstFile(cwd, [
+    const hasLayout = yield* findFirstFile(cwd, [
       `${base}app/${dirName}/layout.${ext}x`,
       `${base}app/${dirName}/layout.${ext}`,
     ]);
@@ -84,21 +85,26 @@ async function detectI18nLocaleDir(
   }
 
   return null;
-}
+});
 
 /**
  * Enrich a ProjectContext with Next.js-specific fields:
  * variant, layoutPath, middlewareBasename, i18nLocaleDir.
  */
-export async function enrichNextjsContext(ctx: ProjectContext): Promise<void> {
+export const enrichNextjsContext = Effect.fn("nextjs.enrichContext")(function* (
+  ctx: ProjectContext,
+) {
   const ext = scriptExt(ctx);
 
-  const [srcAppDir, srcPagesDir, rootAppDir, rootPagesDir] = await Promise.all([
-    dirExists(join(ctx.cwd, "src/app")),
-    dirExists(join(ctx.cwd, "src/pages")),
-    dirExists(join(ctx.cwd, "app")),
-    dirExists(join(ctx.cwd, "pages")),
-  ]);
+  const [srcAppDir, srcPagesDir, rootAppDir, rootPagesDir] = yield* Effect.all(
+    [
+      dirExists(join(ctx.cwd, "src/app")),
+      dirExists(join(ctx.cwd, "src/pages")),
+      dirExists(join(ctx.cwd, "app")),
+      dirExists(join(ctx.cwd, "pages")),
+    ],
+    { concurrency: "unbounded" },
+  );
 
   ctx.variant = detectNextjsVariant({
     srcDir: ctx.srcDir,
@@ -108,13 +114,18 @@ export async function enrichNextjsContext(ctx: ProjectContext): Promise<void> {
     rootPagesDir,
   });
 
-  const [layoutPath, middlewareBasename, i18nLocaleDir] = await Promise.all([
-    detectLayoutPath(ctx.cwd, ctx.variant, ctx.srcDir, ext),
-    detectMiddlewareBasename(ctx.cwd, ctx.srcDir, ext, ctx.deps[ctx.framework.dep]),
-    ctx.variant === "app-router" ? detectI18nLocaleDir(ctx.cwd, ctx.srcDir, ext) : null,
-  ]);
+  const [layoutPath, middlewareBasename, i18nLocaleDir] = yield* Effect.all(
+    [
+      detectLayoutPath(ctx.cwd, ctx.variant, ctx.srcDir, ext),
+      detectMiddlewareBasename(ctx.cwd, ctx.srcDir, ext, ctx.deps[ctx.framework.dep]),
+      ctx.variant === "app-router"
+        ? detectI18nLocaleDir(ctx.cwd, ctx.srcDir, ext)
+        : Effect.succeed(null),
+    ],
+    { concurrency: "unbounded" },
+  );
 
   ctx.layoutPath = layoutPath;
   ctx.middlewareBasename = middlewareBasename;
   if (i18nLocaleDir) ctx.i18nLocaleDir = i18nLocaleDir;
-}
+});

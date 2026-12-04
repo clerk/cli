@@ -2,7 +2,7 @@
  * `clerk migrate export workos` — pull users out of a WorkOS tenant.
  *
  * Structurally the Auth0 case, and written against the same shape: two REST
- * calls through `loggedFetch` rather than the `@workos-inc/node` SDK, so
+ * calls through `ClerkHttpClient` rather than the `@workos-inc/node` SDK, so
  * everything the command sends shows up under `--verbose`. See the header of
  * `auth0.ts` and `.claude/rules/debug-logging.md`.
  *
@@ -16,21 +16,29 @@
  * discovered when nobody can sign in.
  */
 
-import { ApiError, CliError, EXIT_CODE, throwUsageError } from "../../../lib/errors.ts";
-import { loggedFetch } from "../../../lib/fetch.ts";
-import { dim } from "../../../lib/color.ts";
-import { log } from "../../../lib/log.ts";
-import { isCancelled } from "../../../lib/signals.ts";
-import { confirm, password as passwordPrompt } from "../../../lib/prompts.ts";
-import { withGutter, withSpinner, type SpinnerControls } from "../../../lib/spinner.ts";
-import { isAgent, isHuman } from "../../../mode.ts";
+import { Deferred, Effect, Option } from "effect";
+import { HttpClientRequest } from "effect/http";
+import { MigrateError, UsageError } from "../../../lib/errors.ts";
+import { Log } from "../../../lib/log.ts";
+import { Mode } from "../../../lib/mode.ts";
+import { optionalEnv } from "../../../lib/environment.ts";
+import { Prompts } from "../../../lib/prompts.ts";
+import { Output } from "../../../lib/ui.ts";
+import { dim } from "../../../startup/color.ts";
 import type { UserLine } from "../lib/run-store.ts";
 import { printTarget } from "../lib/target.ts";
 import { isAssumeYes } from "../lib/assume-yes.ts";
-import { throwApiFailure, withInputRetry } from "../lib/input-retry.ts";
-import { RateLimitExceededError, retryOn429 } from "../lib/retry.ts";
-import { createApiScheduler } from "../lib/scheduler.ts";
-import { finishExport, startExportRun, type ExportSection } from "./shared.ts";
+import { apiFailure, withInputRetry } from "../lib/input-retry.ts";
+import { makeApiScheduler } from "../lib/scheduler.ts";
+import {
+  type ExportCommonOptions,
+  type ExportSection,
+  finishExport,
+  platformJsonRequest,
+  retryPlatform429,
+  runExport,
+  startExportRun,
+} from "./shared.ts";
 
 const API_BASE = "https://api.workos.com/user_management";
 
@@ -49,10 +57,10 @@ const IDENTITY_RATE_PER_SECOND = 20;
 /**
  * How often a non-interactive run says where it has got to.
  *
- * `withSpinner` hands a no-op `update` to anything that is not a TTY, so an
+ * `Output.withUpdatingSpinner` hands a no-op `update` outside human mode, so an
  * agent exporting 50,000 users with `--with-identities` would otherwise see
  * nothing at all while the fan-out runs, at 20 users a second. These two print
- * through `log.info` instead, which a non-TTY does get.
+ * through `Log.info` instead, which every mode gets.
  */
 const IDENTITY_PROGRESS_EVERY = 500;
 const USER_PROGRESS_EVERY_PAGES = 10;
@@ -62,20 +70,18 @@ const NOT_READABLE_LABEL = "not readable";
 
 const DOCS_URL = "https://clerk.com/docs/guides/development/migrating/workos";
 
-export type ExportWorkOsOptions = {
+export type WorkOsExportOptions = ExportCommonOptions & {
   apiKey?: string;
   /** Unset means "ask"; `--no-with-identities` sets it to false. */
   withIdentities?: boolean;
-  output?: string;
-  /** Where runs are kept; overrides `CLERK_MIGRATE_DIR`. */
-  runsDir?: string;
-  /** Print the result as JSON on stdout; never prompts. */
-  json?: boolean;
 };
 
 export type WorkOsUser = Record<string, unknown> & { id?: string };
 
 export type WorkOsIdentity = { idp_id?: string; type?: string; provider?: string };
+
+/** Replaces a spinner's message; a no-op when no spinner is drawn. */
+type Progress = (message: string) => Effect.Effect<void>;
 
 /**
  * Resolves the API key: flag, then environment, then a prompt.
@@ -83,57 +89,53 @@ export type WorkOsIdentity = { idp_id?: string; type?: string; provider?: string
  * One value rather than Auth0's three, so there is no "name everything that is
  * missing" pass — there is only ever the one thing.
  *
- * @throws CliError in agent mode when nothing supplied it.
+ * Fails with a `UsageError` in agent mode when nothing supplied it.
  */
-export async function resolveWorkOsApiKey(
-  options: ExportWorkOsOptions,
-  env: Record<string, string | undefined> = process.env,
-): Promise<string> {
+export const resolveWorkOsApiKey = Effect.fn("migrate.export.workos.resolveApiKey")(function* (
+  options: WorkOsExportOptions,
+) {
+  const env = Option.getOrUndefined(yield* optionalEnv("WORKOS_API_KEY"));
   // Trimmed before the fallback: a blank flag must not hide a set variable.
-  const resolved = options.apiKey?.trim() || env.WORKOS_API_KEY?.trim();
+  const resolved = options.apiKey?.trim() || env?.trim();
 
   if (resolved) return resolved;
 
-  if (options.json || isAssumeYes() || isAgent() || !isHuman()) {
-    throwUsageError(
-      "`clerk migrate export workos` needs a WorkOS API key and cannot prompt here.\n" +
+  if (options.json || isAssumeYes() || !(yield* Mode).isHuman) {
+    return yield* new UsageError({
+      message:
+        "`clerk migrate export workos` needs a WorkOS API key and cannot prompt here.\n" +
         "Missing: --api-key (or WORKOS_API_KEY).",
-      DOCS_URL,
-      undefined,
-      [
+      docsUrl: DOCS_URL,
+      examples: [
         {
           command: "clerk migrate export workos --api-key sk_…",
           description: "Export with an explicit API key",
         },
       ],
-    );
+    });
   }
 
-  log.info(
+  yield* (yield* Log).info(
     "WorkOS needs a secret API key, the one starting `sk_`. Find it in the WorkOS dashboard under API Keys.",
   );
 
-  return promptWorkOsApiKey();
-}
+  return yield* promptWorkOsApiKey;
+});
 
-export async function promptWorkOsApiKey(): Promise<string> {
-  const key = await passwordPrompt({
+export const promptWorkOsApiKey = Effect.gen(function* () {
+  const key = yield* (yield* Prompts).password({
     message: "WorkOS secret API key (sk_…)",
     validate: (value) => (value?.trim() ? undefined : "An API key is required"),
   });
   return key.trim();
-}
+});
 
 /**
- * Whatever WorkOS put in an error body, in one string.
- *
- * Read as text and parsed from that, rather than `response.json()` with a text
- * fallback: the failed parse disturbs the stream, so the fallback could never
- * actually run. A non-JSON body — a proxy's HTML error page — is the case worth
- * surfacing verbatim.
+ * Whatever WorkOS put in an error body, in one string. A non-JSON body — a
+ * proxy's HTML error page — is the case worth surfacing verbatim.
  */
-async function describeFailure(response: Response): Promise<string> {
-  const raw = (await response.text().catch(() => "")).trim();
+function describeFailure(text: string): string {
+  const raw = text.trim();
   if (!raw) return "no detail returned";
 
   try {
@@ -153,22 +155,20 @@ export type WorkOsPage = { users: WorkOsUser[]; after?: string };
 /**
  * One WorkOS read, backing off on a 429 as the Auth0 and Clerk exports do.
  * WorkOS allows 1,000 reads per 10 seconds per environment, shared with the
- * live app, so a busy tenant can push an export over it.
+ * live app, so a busy tenant can push an export over it. Running out of
+ * retries fails with `RateLimitExceededError`; any other non-ok status with
+ * `PlatformRequestError`.
  */
-async function getFromWorkOs(apiKey: string, url: URL): Promise<Response> {
-  return retryOn429(async () => {
-    const response = await loggedFetch(url, {
-      tag: "workos",
-      method: "GET",
-      headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
-    });
-    // Thrown as an ApiError so `retryOn429` backs off, honouring Retry-After.
-    if (response.status === 429) {
-      throw new ApiError(429, await response.text(), response.headers);
-    }
-    return response;
-  });
-}
+const getFromWorkOs = (apiKey: string, url: URL) =>
+  retryPlatform429(
+    platformJsonRequest(
+      "workos",
+      HttpClientRequest.get(url.toString()).pipe(
+        HttpClientRequest.bearerToken(apiKey),
+        HttpClientRequest.acceptJson,
+      ),
+    ),
+  );
 
 /**
  * Fetches one page of users.
@@ -176,40 +176,43 @@ async function getFromWorkOs(apiKey: string, url: URL): Promise<Response> {
  * Cursor pagination, so unlike Auth0's offset endpoint there is no record
  * ceiling to warn about — `after` runs to the end of the tenant.
  */
-export async function fetchWorkOsPage(apiKey: string, after?: string): Promise<WorkOsPage> {
+export const fetchWorkOsPage = Effect.fn("migrate.export.workos.fetchPage")(function* (
+  apiKey: string,
+  after?: string,
+) {
   const url = new URL(`${API_BASE}/users`);
   url.searchParams.set("limit", String(PAGE_SIZE));
   url.searchParams.set("order", "asc");
   if (after) url.searchParams.set("after", after);
 
-  let response: Response;
-  try {
-    response = await getFromWorkOs(apiKey, url);
-  } catch (error) {
-    if (!(error instanceof RateLimitExceededError)) throw error;
-    throw new CliError(
-      `WorkOS kept rate-limiting the API (429, ${error.attempts} retries). Nothing was exported. ` +
-        "Try again shortly; the limit is shared with the live app.",
-      { docsUrl: DOCS_URL },
-    );
-  }
-
-  if (!response.ok) {
-    throwApiFailure(
-      response.status,
-      `WorkOS returned ${response.status} listing users: ${await describeFailure(response)}\n` +
-        "Check that the key is a secret key (`sk_…`) for the right environment, and that it has not been revoked.",
-      DOCS_URL,
-    );
-  }
-
-  const body = (await response.json()) as {
+  const body = (yield* getFromWorkOs(apiKey, url).pipe(
+    Effect.catchTag("RateLimitExceededError", (error) =>
+      Effect.fail(
+        new MigrateError({
+          message:
+            `WorkOS kept rate-limiting the API (429, ${error.attempts} retries). Nothing was exported. ` +
+            "Try again shortly; the limit is shared with the live app.",
+          docsUrl: DOCS_URL,
+        }),
+      ),
+    ),
+    Effect.catchTag("PlatformRequestError", (error) =>
+      Effect.fail(
+        apiFailure(
+          error.status,
+          `WorkOS returned ${error.status} listing users: ${describeFailure(error.body)}\n` +
+            "Check that the key is a secret key (`sk_…`) for the right environment, and that it has not been revoked.",
+          DOCS_URL,
+        ),
+      ),
+    ),
+  )) as {
     data?: WorkOsUser[];
     list_metadata?: { after?: string | null };
   };
 
-  return { users: body.data ?? [], after: body.list_metadata?.after ?? undefined };
-}
+  return { users: body.data ?? [], after: body.list_metadata?.after ?? undefined } as WorkOsPage;
+});
 
 /**
  * Pages through the tenant's users.
@@ -217,33 +220,36 @@ export async function fetchWorkOsPage(apiKey: string, after?: string): Promise<W
  * @param firstPage - A page already fetched, so the request that proved the API
  *   key is not sent twice.
  */
-export async function fetchAllWorkOsUsers(options: {
-  apiKey: string;
-  firstPage?: WorkOsPage;
-  spinner?: SpinnerControls;
-}): Promise<WorkOsUser[]> {
-  let page = options.firstPage ?? (await fetchWorkOsPage(options.apiKey));
-  const all = [...page.users];
-  options.spinner?.update(`Fetching users from WorkOS: ${all.length} so far...`);
+export const fetchAllWorkOsUsers = Effect.fn("migrate.export.workos.fetchAllUsers")(
+  function* (options: { apiKey: string; firstPage?: WorkOsPage; update?: Progress }) {
+    const log = yield* Log;
+    const { isHuman } = yield* Mode;
+    const update = options.update ?? (() => Effect.void);
+    let page = options.firstPage ?? (yield* fetchWorkOsPage(options.apiKey));
+    const all = [...page.users];
+    yield* update(`Fetching users from WorkOS: ${all.length} so far...`);
 
-  // Counted in pages rather than users: a short page would knock a
-  // `users % N` check off its multiple and silence every later one.
-  for (let pages = 1; page.after; pages++) {
-    const cursor = page.after;
-    page = await fetchWorkOsPage(options.apiKey, cursor);
-    // A cursor that does not move would refetch the same page forever.
-    if (page.after === cursor) {
-      throw new CliError(`WorkOS returned the same pagination cursor twice (${cursor}).`);
+    // Counted in pages rather than users: a short page would knock a
+    // `users % N` check off its multiple and silence every later one.
+    for (let pages = 1; page.after; pages++) {
+      const cursor = page.after;
+      page = yield* fetchWorkOsPage(options.apiKey, cursor);
+      // A cursor that does not move would refetch the same page forever.
+      if (page.after === cursor) {
+        return yield* new MigrateError({
+          message: `WorkOS returned the same pagination cursor twice (${cursor}).`,
+        });
+      }
+      all.push(...page.users);
+      yield* update(`Fetching users from WorkOS: ${all.length} so far...`);
+      if (!isHuman && pages % USER_PROGRESS_EVERY_PAGES === 0) {
+        yield* log.info(`Fetched ${all.length} users from WorkOS so far...`);
+      }
     }
-    all.push(...page.users);
-    options.spinner?.update(`Fetching users from WorkOS: ${all.length} so far...`);
-    if (!isHuman() && pages % USER_PROGRESS_EVERY_PAGES === 0) {
-      log.info(`Fetched ${all.length} users from WorkOS so far...`);
-    }
-  }
 
-  return all;
-}
+    return all;
+  },
+);
 
 /**
  * Whether to spend one request per user on OAuth providers.
@@ -257,46 +263,51 @@ export async function fetchAllWorkOsUsers(options: {
  * is nobody to ask, and `-y` takes the prompt's default, no, rather than
  * committing to one request per user unasked.
  */
-export async function resolveWithIdentities(
-  options: ExportWorkOsOptions,
-  userCount: number,
-): Promise<boolean> {
-  if (options.withIdentities !== undefined) return options.withIdentities;
-  if (userCount === 0) return false;
-  if (isAssumeYes()) return false;
-  if (options.json || isAgent() || !isHuman()) return false;
+export const resolveWithIdentities = Effect.fn("migrate.export.workos.resolveWithIdentities")(
+  function* (options: WorkOsExportOptions, userCount: number) {
+    if (options.withIdentities === undefined) {
+      if (userCount === 0) return false;
+      if (isAssumeYes()) return false;
+      if (options.json || !(yield* Mode).isHuman) return false;
+    }
 
-  return confirm({
-    message: `Also fetch each user's OAuth providers? That is ${userCount} extra request${userCount === 1 ? "" : "s"}, and the result is report-only — Clerk's import cannot take external accounts.`,
-    default: false,
-  });
-}
+    return yield* (yield* Prompts).confirm({
+      message: `Also fetch each user's OAuth providers? That is ${userCount} extra request${userCount === 1 ? "" : "s"}, and the result is report-only — Clerk's import cannot take external accounts.`,
+      default: false,
+      answeredBy: {
+        flag: "--with-identities",
+        value: Option.fromNullishOr(options.withIdentities),
+      },
+    });
+  },
+);
 
 /** Fetches one user's OAuth identities. */
-export async function fetchWorkOsIdentities(
+export const fetchWorkOsIdentities = Effect.fn("migrate.export.workos.fetchIdentities")(function* (
   apiKey: string,
   userId: string,
-): Promise<WorkOsIdentity[]> {
+) {
   // Retries run out as a RateLimitExceededError, which the fan-out counts as
   // one user not readable, like any other failed lookup.
-  const response = await getFromWorkOs(
+  const body = (yield* getFromWorkOs(
     apiKey,
     new URL(`${API_BASE}/users/${encodeURIComponent(userId)}/identities`),
-  );
-
-  if (!response.ok) {
-    throwApiFailure(
-      response.status,
-      `WorkOS returned ${response.status} listing identities for ${userId}: ${await describeFailure(response)}`,
-      DOCS_URL,
-    );
-  }
+  ).pipe(
+    Effect.catchTag("PlatformRequestError", (error) =>
+      Effect.fail(
+        apiFailure(
+          error.status,
+          `WorkOS returned ${error.status} listing identities for ${userId}: ${describeFailure(error.body)}`,
+          DOCS_URL,
+        ),
+      ),
+    ),
+  )) as WorkOsIdentity[] | { data?: WorkOsIdentity[] };
 
   // The endpoint returns a bare array; the envelope is handled too so a future
   // move to WorkOS's usual `{ data }` shape does not read as "no providers".
-  const body = (await response.json()) as WorkOsIdentity[] | { data?: WorkOsIdentity[] };
   return Array.isArray(body) ? body : (body.data ?? []);
-}
+});
 
 /**
  * Fetches identities for every user.
@@ -305,60 +316,62 @@ export async function fetchWorkOsIdentities(
  * not the same as one with no providers — so failures are counted and returned
  * separately rather than flattened into an empty list.
  *
- * A Ctrl-C, or a key WorkOS stops accepting partway, is not a failed lookup:
- * every later one would fail the same way. It stops the fan-out and is thrown.
+ * A key WorkOS stops accepting partway is not a failed lookup: every later one
+ * would fail the same way. It stops the fan-out and is the failure. A Ctrl-C
+ * interrupts every queued lookup outright.
  */
-export async function fetchAllWorkOsIdentities(options: {
-  apiKey: string;
-  users: WorkOsUser[];
-  spinner?: SpinnerControls;
-}): Promise<{ identities: Map<string, WorkOsIdentity[]>; failed: number }> {
-  const schedule = createApiScheduler(IDENTITY_CONCURRENCY, IDENTITY_RATE_PER_SECOND);
-  const total = options.users.length;
-  const identities = new Map<string, WorkOsIdentity[]>();
-  let failed = 0;
-  let done = 0;
-  let fatal: unknown;
-  // Aborted with `fatal`: each user still queued then runs at once and
-  // returns, rather than spending a paced slot first. A Ctrl-C reaches here as
-  // a cancelled request, and sets `fatal` like a rejected key.
-  const halt = new AbortController();
+export const fetchAllWorkOsIdentities = Effect.fn("migrate.export.workos.fetchAllIdentities")(
+  function* (options: { apiKey: string; users: WorkOsUser[]; update?: Progress }) {
+    const log = yield* Log;
+    const { isHuman } = yield* Mode;
+    const update = options.update ?? (() => Effect.void);
+    const schedule = yield* makeApiScheduler(IDENTITY_CONCURRENCY, IDENTITY_RATE_PER_SECOND);
+    const total = options.users.length;
+    const identities = new Map<string, WorkOsIdentity[]>();
+    let failed = 0;
+    let done = 0;
+    let fatal: UsageError | undefined;
+    // Done with `fatal`: each user still queued then runs at once and
+    // returns, rather than spending a paced slot first.
+    const halt = yield* Deferred.make<void>();
 
-  await Promise.all(
-    options.users.map(async (user) =>
-      schedule(
-        async () => {
-          if (fatal) return;
-          const userId = String(user.id ?? "");
-          try {
+    yield* Effect.forEach(
+      options.users,
+      (user) =>
+        schedule(
+          Effect.gen(function* () {
+            if (fatal) return;
+            const userId = String(user.id ?? "");
             // Counted, so the report's totals still add up.
             if (!userId) failed++;
-            else identities.set(userId, await fetchWorkOsIdentities(options.apiKey, userId));
-          } catch (error) {
-            const stops =
-              isCancelled(error) ||
-              (error instanceof CliError && error.exitCode === EXIT_CODE.USAGE);
-            if (stops) {
-              fatal ??= error;
-              halt.abort();
-              return;
+            else {
+              // A body that is not JSON dies as the parse; it is one failed
+              // lookup too, not "no providers".
+              const lookup = yield* Effect.result(
+                fetchWorkOsIdentities(options.apiKey, userId).pipe(Effect.catchDefect(Effect.fail)),
+              );
+              if (lookup._tag === "Success") identities.set(userId, lookup.success);
+              else if (lookup.failure instanceof UsageError) {
+                fatal ??= lookup.failure;
+                yield* Deferred.succeed(halt, undefined);
+                return;
+              } else failed++;
             }
-            failed++;
-          }
-          done++;
-          options.spinner?.update(`Fetching OAuth providers: ${done}/${total}...`);
-          if (!isHuman() && done % IDENTITY_PROGRESS_EVERY === 0) {
-            log.info(`Fetched OAuth providers for ${done}/${total} users...`);
-          }
-        },
-        { stop: halt.signal },
-      ),
-    ),
-  );
+            done++;
+            yield* update(`Fetching OAuth providers: ${done}/${total}...`);
+            if (!isHuman && done % IDENTITY_PROGRESS_EVERY === 0) {
+              yield* log.info(`Fetched OAuth providers for ${done}/${total} users...`);
+            }
+          }),
+          { stop: halt },
+        ),
+      { concurrency: "unbounded", discard: true },
+    );
 
-  if (fatal) throw fatal;
-  return { identities, failed };
-}
+    if (fatal) return yield* fatal;
+    return { identities, failed };
+  },
+);
 
 /**
  * The OAuth provider breakdown, as its own block under the coverage table.
@@ -495,53 +508,67 @@ export function buildWorkOsExport(
   };
 }
 
-export async function exportWorkOs(options: ExportWorkOsOptions): Promise<void> {
-  const resolved = await resolveWorkOsApiKey(options);
+export const exportWorkOsProgram = Effect.fn("migrate.export.workos")(function* (
+  options: WorkOsExportOptions,
+) {
+  const log = yield* Log;
+  const output = yield* Output;
+  const resolved = yield* resolveWorkOsApiKey(options);
 
-  await withGutter("Exporting users from WorkOS", async () => {
-    if (!options.json) printTarget({ platform: "workos" });
-    // Only WorkOS can say whether the key is live, for the right environment,
-    // and not revoked — so a rejected key is asked for again here. The page it
-    // fetches is kept and reused, so proving the key costs no extra request.
-    const { value: firstPage, input: apiKey } = await withInputRetry(
-      resolved,
-      async () => promptWorkOsApiKey(),
-      async (candidate) =>
-        withSpinner("Authenticating with WorkOS...", async () => fetchWorkOsPage(candidate)),
-      options,
-    );
-
-    const users = await withSpinner("Fetching users from WorkOS...", async (spinner) =>
-      fetchAllWorkOsUsers({ apiKey, firstPage, spinner }),
-    );
-
-    const providers = (await resolveWithIdentities(options, users.length))
-      ? await withSpinner("Fetching OAuth providers...", async (spinner) =>
-          fetchAllWorkOsIdentities({ apiKey, users, spinner }),
-        )
-      : undefined;
-
-    const run = await startExportRun(options, { platform: "workos" });
-    const { users: exported, coverage } = buildWorkOsExport(
-      users,
-      run.append,
-      providers?.identities,
-    );
-    finishExport({
-      run,
-      options,
-      users: exported,
-      coverage,
-      sections: providers
-        ? [buildIdentityReport(users, providers.identities, providers.failed)]
-        : [],
-    });
-
-    if (exported.length > 0) {
-      log.warn(
-        "WorkOS's API does not return password hashes or TOTP secrets. Imported users who signed in with a password must reset it on their first Clerk sign-in, and anyone using an authenticator app has to re-enrol. SSO and social users don't need a reset, but set up those providers in Clerk first: social accounts link by verified email, and SSO needs an enterprise connection.",
+  return yield* output.withGutter(
+    "Exporting users from WorkOS",
+    Effect.gen(function* () {
+      if (!options.json) yield* printTarget({ platform: "workos" });
+      // Only WorkOS can say whether the key is live, for the right environment,
+      // and not revoked — so a rejected key is asked for again here. The page it
+      // fetches is kept and reused, so proving the key costs no extra request.
+      const { value: firstPage, input: apiKey } = yield* withInputRetry(
+        resolved,
+        promptWorkOsApiKey,
+        (candidate) =>
+          output.withSpinner("Authenticating with WorkOS...", fetchWorkOsPage(candidate)),
+        options,
       );
-      log.info(dim(`See ${DOCS_URL}`));
-    }
-  });
+
+      const users = yield* output.withUpdatingSpinner("Fetching users from WorkOS...", (update) =>
+        fetchAllWorkOsUsers({ apiKey, firstPage, update }),
+      );
+
+      const providers = (yield* resolveWithIdentities(options, users.length))
+        ? yield* output.withUpdatingSpinner("Fetching OAuth providers...", (update) =>
+            fetchAllWorkOsIdentities({ apiKey, users, update }),
+          )
+        : undefined;
+
+      const run = yield* startExportRun(options, { platform: "workos" });
+      const lines: UserLine[] = [];
+      const { users: exported, coverage } = buildWorkOsExport(
+        users,
+        (line) => lines.push(line),
+        providers?.identities,
+      );
+      for (const line of lines) yield* run.append(line);
+      const finished = yield* finishExport({
+        run,
+        options,
+        users: exported,
+        coverage,
+        sections: providers
+          ? [buildIdentityReport(users, providers.identities, providers.failed)]
+          : [],
+      });
+
+      if (exported.length > 0) {
+        yield* log.warn(
+          "WorkOS's API does not return password hashes or TOTP secrets. Imported users who signed in with a password must reset it on their first Clerk sign-in, and anyone using an authenticator app has to re-enrol. SSO and social users don't need a reset, but set up those providers in Clerk first: social accounts link by verified email, and SSO needs an enterprise connection.",
+        );
+        yield* log.info(dim(`See ${DOCS_URL}`));
+      }
+      return finished;
+    }),
+  );
+});
+
+export async function exportWorkOs(options: WorkOsExportOptions): Promise<void> {
+  await runExport(exportWorkOsProgram(options));
 }

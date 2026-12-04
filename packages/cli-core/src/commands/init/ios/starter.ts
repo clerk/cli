@@ -1,5 +1,6 @@
 import { dirname, join } from "node:path";
 import { parse } from "@bacons/xcode/json";
+import { Effect } from "effect";
 import { parseXCProjSource, xcprojTargets } from "./xcproj.ts";
 import type { FileAction } from "../frameworks/types.ts";
 import { snapshotFile, type FileSnapshot } from "./files.ts";
@@ -139,22 +140,32 @@ struct ${name}App: App {
 }
 `;
 
-export async function isUnchangedStarter(inspection: Inspection): Promise<boolean> {
-  try {
-    const paths = starterPaths(inspection);
-    if (!paths) return false;
+// The starter's files, unless the project rules it out or one can't be read.
+const starterFiles = Effect.fn("ios.starterFiles")(
+  function* (inspection: Inspection) {
+    const paths = yield* Effect.try(() => starterPaths(inspection));
+    if (!paths) return undefined;
     const root = inspection.input.selection.root;
-    return (
-      tokens((await snapshotFile(root, paths.app)).source) ===
-        tokens(starterApp(inspection.input.selection.targetName)) &&
-      tokens((await snapshotFile(root, paths.view)).source) === tokens(STARTER_VIEW)
-    );
-  } catch {
-    return false;
-  }
-}
+    return {
+      app: yield* snapshotFile(root, paths.app),
+      view: yield* snapshotFile(root, paths.view),
+    };
+  },
+  Effect.orElseSucceed(() => undefined),
+);
 
-export async function planStarter(
+export const isUnchangedStarter = Effect.fn("ios.isUnchangedStarter")(function* (
+  inspection: Inspection,
+) {
+  const files = yield* starterFiles(inspection);
+  return (
+    files !== undefined &&
+    tokens(files.app.source) === tokens(starterApp(inspection.input.selection.targetName)) &&
+    tokens(files.view.source) === tokens(STARTER_VIEW)
+  );
+});
+
+export const planStarter = Effect.fn("ios.planStarter")(function* (
   inspection: Inspection,
   publishableKey: string | undefined,
   signInUI: boolean,
@@ -167,56 +178,51 @@ export async function planStarter(
       "Use the source-integration handoff for this app; only the unchanged SwiftUI starter is automated.",
   };
   if (!publishableKey || inspection.input.managedBy !== "xcode") return manual;
-  try {
-    const paths = starterPaths(inspection);
-    if (!paths) return manual;
-    const app = await snapshotFile(inspection.input.selection.root, paths.app);
-    const view = await snapshotFile(inspection.input.selection.root, paths.view);
-    const preserveHeader = (snapshot: FileSnapshot, content: string) =>
-      (snapshot.source.match(headerPattern)?.[0] ?? "") + content;
-    const content = starterApp(inspection.input.selection.targetName)
-      .replace("import SwiftUI", "import SwiftUI\nimport ClerkKit")
-      .replace(
-        "    var body",
-        `    init() {\n        Clerk.configure(publishableKey: ${JSON.stringify(publishableKey)})\n    }\n\n    var body`,
-      )
-      .replace(
-        "            ContentView()",
-        "            ContentView()\n                .environment(Clerk.shared)",
-      );
-    const viewContent = `import SwiftUI\nimport ClerkKit\nimport ClerkKitUI\n\nstruct ContentView: View {\n    ${AUTH_UI_STATE}\n\n    var body: some View {\n${AUTH_UI_BODY.trim()
-      .split("\n")
-      .map((line) => `        ${line}`)
-      .join(
-        "\n",
-      )}\n    }\n}\n\n#Preview {\n    ContentView()\n        .environment(Clerk.preview())\n}\n`;
-    const appReady = tokens(app.source) === tokens(content);
-    const viewReady = tokens(view.source) === tokens(viewContent);
-    if (
-      (!appReady &&
-        tokens(app.source) !== tokens(starterApp(inspection.input.selection.targetName))) ||
-      (!viewReady && tokens(view.source) !== tokens(STARTER_VIEW))
+  const files = yield* starterFiles(inspection);
+  if (!files) return manual;
+  const { app, view } = files;
+  const preserveHeader = (snapshot: FileSnapshot, content: string) =>
+    (snapshot.source.match(headerPattern)?.[0] ?? "") + content;
+  const content = starterApp(inspection.input.selection.targetName)
+    .replace("import SwiftUI", "import SwiftUI\nimport ClerkKit")
+    .replace(
+      "    var body",
+      `    init() {\n        Clerk.configure(publishableKey: ${JSON.stringify(publishableKey)})\n    }\n\n    var body`,
     )
-      return manual;
-    const actions: FileAction[] = [];
-    if (!appReady)
-      actions.push({
-        type: "modify",
-        path: app.path,
-        content: preserveHeader(app, content),
-        description: "Initialize Clerk and inject its environment in the unchanged SwiftUI starter",
-      });
-    const tasks = ["initialize-clerk", "swiftui-environment"];
-    if (signInUI && !viewReady)
-      actions.push({
-        type: "modify",
-        path: view.path,
-        content: preserveHeader(view, viewContent),
-        description: "Add the explicitly requested SDK sign-in UI to the unchanged starter view",
-      });
-    if (signInUI || viewReady) tasks.push("optional-sign-in-ui");
-    return { actions, snapshots: [app, view], tasks, reason: undefined };
-  } catch {
+    .replace(
+      "            ContentView()",
+      "            ContentView()\n                .environment(Clerk.shared)",
+    );
+  const viewContent = `import SwiftUI\nimport ClerkKit\nimport ClerkKitUI\n\nstruct ContentView: View {\n    ${AUTH_UI_STATE}\n\n    var body: some View {\n${AUTH_UI_BODY.trim()
+    .split("\n")
+    .map((line) => `        ${line}`)
+    .join(
+      "\n",
+    )}\n    }\n}\n\n#Preview {\n    ContentView()\n        .environment(Clerk.preview())\n}\n`;
+  const appReady = tokens(app.source) === tokens(content);
+  const viewReady = tokens(view.source) === tokens(viewContent);
+  if (
+    (!appReady &&
+      tokens(app.source) !== tokens(starterApp(inspection.input.selection.targetName))) ||
+    (!viewReady && tokens(view.source) !== tokens(STARTER_VIEW))
+  )
     return manual;
-  }
-}
+  const actions: FileAction[] = [];
+  if (!appReady)
+    actions.push({
+      type: "modify",
+      path: app.path,
+      content: preserveHeader(app, content),
+      description: "Initialize Clerk and inject its environment in the unchanged SwiftUI starter",
+    });
+  const tasks = ["initialize-clerk", "swiftui-environment"];
+  if (signInUI && !viewReady)
+    actions.push({
+      type: "modify",
+      path: view.path,
+      content: preserveHeader(view, viewContent),
+      description: "Add the explicitly requested SDK sign-in UI to the unchanged starter view",
+    });
+  if (signInUI || viewReady) tasks.push("optional-sign-in-ui");
+  return { actions, snapshots: [app, view], tasks, reason: undefined };
+});

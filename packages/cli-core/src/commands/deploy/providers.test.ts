@@ -1,10 +1,16 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { _resetMode } from "../../startup/mode.ts";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import { fakePlatform } from "../../test/lib/platform.ts";
+import { useCaptureLog } from "../../test/lib/stubs.ts";
 import {
   buildOAuthProviderDescriptors,
   hasProviderRequiredCredentials,
   inspectNativeAppleConfiguration,
   providerFields,
   providerLabel,
+  providerSetupIntro,
+  showOAuthWalkthrough,
   type NativeAppleStatus,
   type OAuthProviderDescriptor,
 } from "./providers.ts";
@@ -353,5 +359,68 @@ describe("deploy OAuth provider descriptors", () => {
   test("providerLabel falls back to title-cased unknown slugs", () => {
     expect(providerLabel("linkedin_oidc")).toBe("LinkedIn");
     expect(providerLabel("new_provider")).toBe("New Provider");
+  });
+});
+
+describe("providerSetupIntro", () => {
+  test.each([
+    [
+      "google",
+      "Production Google sign-in requires custom OAuth credentials from Google Cloud Console.",
+    ],
+    ["github", "Production GitHub sign-in requires custom OAuth credentials."],
+    ["microsoft", "Production Microsoft sign-in requires custom OAuth credentials."],
+    [
+      "apple",
+      "Production Apple sign-in requires an Apple Services ID, Team ID, Key ID, and private key file.",
+    ],
+    ["linear", "Production Linear sign-in requires custom OAuth credentials."],
+  ])("introduces %s with its setup copy and docs", (provider, setupCopy) => {
+    expect(providerSetupIntro(provider).map((line) => Bun.stripANSI(line))).toEqual([
+      `Configure ${providerLabel(provider)} OAuth for production`,
+      setupCopy,
+      `Reference: https://clerk.com/docs/authentication/social-connections/${provider}`,
+    ]);
+  });
+});
+
+describe("showOAuthWalkthrough", () => {
+  const captured = useCaptureLog();
+
+  afterEach(() => {
+    _resetMode();
+  });
+
+  const walkthrough = async (provider: string) => {
+    captured.clear();
+    await runCommandEffect(
+      showOAuthWalkthrough(provider, "example.com", "https://clerk.example.com"),
+      fakePlatform().layer,
+      "human",
+    );
+    return Bun.stripANSI(captured.err);
+  };
+
+  test("the consent-screen TIP is Google-only", async () => {
+    const github = await walkthrough("github");
+    const google = await walkthrough("google");
+
+    expect(github).toContain("Configure your GitHub OAuth app");
+    expect(github).not.toContain("consent screen's app name");
+    expect(google).toContain("consent screen's app name");
+    expect(google).not.toContain("undefined");
+  });
+
+  test("prints the guide's URL when no browser opens", async () => {
+    captured.clear();
+    await runCommandEffect(
+      showOAuthWalkthrough("github", "example.com"),
+      fakePlatform({ spawn: () => ({ exitCode: 1 }) }).layer,
+      "human",
+    );
+
+    expect(Bun.stripANSI(captured.err)).toContain(
+      "Open the setup guide: https://clerk.com/docs/authentication/social-connections/github",
+    );
   });
 });

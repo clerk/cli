@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { Effect } from "effect";
+import { runNative } from "./native-platform-test-helpers.ts";
+import { nativeProject, type NativeProject } from "./native-project-test-helpers.ts";
 import { configuredPublishableKey, scanSwiftSources } from "./publishable-key.ts";
 import type { Inspection } from "./xcode.ts";
 
@@ -11,12 +12,11 @@ const LIVE = `pk_live_${btoa("clerk.example.com$")}`;
 const PLIST = (entries: string) =>
   `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>${entries}</dict></plist>\n`;
 
+let project: NativeProject;
 let root: string;
-beforeEach(async () => {
-  root = await realpath(await mkdtemp(join(tmpdir(), "clerk-publishable-key-")));
-});
-afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
+beforeEach(() => {
+  project = nativeProject();
+  root = project.root;
 });
 
 // Test-case unions widen absent properties to undefined.
@@ -27,10 +27,8 @@ const defined = (entries: Entries = {}) =>
   );
 
 async function write(files: Entries) {
-  for (const [path, content] of Object.entries(defined(files))) {
-    await mkdir(join(root, dirname(path)), { recursive: true });
-    await writeFile(join(root, path), content);
-  }
+  for (const [path, content] of Object.entries(defined(files)))
+    await project.write(join(root, path), content);
 }
 
 // Two app targets, each compiling its own synchronized folder; MyApp leaves Excluded.swift out.
@@ -74,9 +72,17 @@ function inspection(configuration: string, settings: Record<string, string> = {}
   } as unknown as Inspection;
 }
 
+/** The key `selected`'s first configuration passes to Clerk.configure, read from the project. */
+const configuredKey = async (selected: Inspection) =>
+  runNative(
+    Effect.flatMap(scanSwiftSources(selected), (scan) =>
+      configuredPublishableKey(selected.contexts[0]!, scan),
+    ),
+    { project },
+  );
+
 async function resolveKey(configuration: string, settings?: Entries) {
-  const selected = inspection(configuration, defined(settings));
-  return configuredPublishableKey(selected.contexts[0]!, await scanSwiftSources(selected));
+  return configuredKey(inspection(configuration, defined(settings)));
 }
 
 describe("resolved keys", () => {
@@ -294,10 +300,7 @@ test("a file shared in from another target's synchronized folder reports the key
   expect(shared).not.toBe(PROJECT);
   const selected = inspection("Release");
   selected.document.source = shared;
-  const result = await configuredPublishableKey(
-    selected.contexts[0]!,
-    await scanSwiftSources(selected),
-  );
+  const result = await configuredKey(selected);
   expect(result.status).toBe("unresolved");
   expect(result.status === "unresolved" && result.reason).toContain(
     "shares files into the target from another target's synchronized folder",

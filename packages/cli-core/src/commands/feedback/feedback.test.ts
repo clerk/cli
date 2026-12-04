@@ -1,44 +1,50 @@
 /**
- * Agent-mode behaviour of the handler, with the POST captured through
- * CLERK_TELEMETRY_URL. Human-mode prompts and the exit codes of a real
- * invocation are covered by the integration test
- * (`src/test/integration/feedback.test.ts`).
+ * The `clerk feedback` program on the fake platform: the config file, the
+ * cap file and the POST live in memory, and the endpoint is the one
+ * CLERK_TELEMETRY_URL names. Exit codes and the JSON error envelope of a real
+ * invocation, and the prompts through the real program, are covered by the
+ * integration test (`src/test/integration/feedback.test.ts`).
  */
 
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { chmod, mkdtemp, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import { Cause, Effect, Exit, Fiber, FileSystem, PlatformError } from "effect";
 import { createProgram } from "../../cli-program.ts";
-import * as config from "../../lib/config.ts";
-import { _resetInterruptState, beginInterrupt } from "../../lib/signals.ts";
-import * as telemetry from "../../lib/telemetry.ts";
-import { CURRENT_VERSION } from "../../lib/version.ts";
-import {
-  _setConfigDir,
-  ensureMachineUuid,
-  markTelemetryNoticeShown,
-  readConfig,
-  setTelemetryDisabled,
-} from "../../lib/config.ts";
-import { FEEDBACK_DAILY_LIMIT, GITHUB_ISSUES_URL } from "../../lib/constants.ts";
-import { CliError, EXIT_CODE, UserAbortError } from "../../lib/errors.ts";
-import { setLogLevel } from "../../lib/log.ts";
-import * as prompts from "../../lib/prompts.ts";
+import { UserAbortError } from "../../lib/errors.ts";
 import { EMAIL_MARKER, REDACTED } from "../../lib/redact.ts";
+import { makeMainLayer } from "../../lib/runtime.ts";
+import { FEEDBACK_DAILY_LIMIT, GITHUB_ISSUES_URL } from "../../startup/constants.ts";
+import { EXIT_CODE } from "../../startup/errors.ts";
+import { setLogLevel } from "../../startup/log.ts";
+import { _resetMode, setMode } from "../../startup/mode.ts";
+import { CURRENT_VERSION } from "../../startup/version.ts";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import {
+  asCliFailure,
+  failureOf,
+  fakePlatform,
+  type FakePlatformOptions,
+  inMemoryFileSystem,
+  type RecordedRequest,
+  reportedFailureOf,
+} from "../../test/lib/platform.ts";
 import { useCaptureLog } from "../../test/lib/stubs.ts";
+import type { EditorOptions } from "../../lib/prompts.ts";
 import {
   ATTACHED_FIELD_PHRASES,
   FEEDBACK_EVENT,
-  feedback,
+  feedbackProgram,
   resolveCommand,
   type CommandTree,
   type FeedbackOptions,
   type FeedbackResult,
 } from "./feedback.ts";
-import { _setFeedbackCacheDir, recordFeedbackSend } from "./rate-limit.ts";
 
+const CONFIG_DIR = "/clerk";
+const CONFIG_PATH = `${CONFIG_DIR}/config.json`;
+const SENDS_PATH = `${CONFIG_DIR}/cache/feedback-sends.json`;
 const CAPTURE_URL = "https://capture.invalid/v1/event";
+const MACHINE_UUID = "00000000-0000-4000-8000-000000000000";
 const program = createProgram();
 
 const COMPLETE: FeedbackOptions = {
@@ -48,87 +54,149 @@ const COMPLETE: FeedbackOptions = {
   outcome: "worked_around",
 };
 
-type Posted = {
-  url: string;
-  body: { events: { event: string; payload: Record<string, unknown> }[] };
-};
+type Mode = "human" | "agent";
+type PostedEvent = { event: string; sdk: string; sdkv: string; payload: Record<string, unknown> };
 
-let configDir: string;
-let posted: Posted[];
-let respondWith: () => Response | Promise<Response>;
-const originalFetch = globalThis.fetch;
-const originalCi = process.env.CI;
-const originalMode = process.env.CLERK_MODE;
-const captured = useCaptureLog();
+/**
+ * One machine across the runs of a test: its config and cap files, its env,
+ * and what the telemetry endpoint answers. Each run builds a fresh fake
+ * platform over the same files, so a later run sees what an earlier one
+ * wrote, and the fake clock starts at 0 every time.
+ */
+class World {
+  readonly files: Record<string, string> = {};
+  readonly env: Record<string, string> = { CLERK_CONFIG_DIR: CONFIG_DIR };
+  readonly unwritable: string[] = [];
+  /** Every request that reached the endpoint, across runs. */
+  readonly requests: RecordedRequest[] = [];
+  respond: (request: RecordedRequest) => Response | Promise<Response> = () => new Response("{}");
+  /** Wraps the in-memory FileSystem, to fail or stall one call. */
+  fileSystem: (memory: FileSystem.FileSystem) => FileSystem.FileSystem = (memory) => memory;
 
-beforeEach(async () => {
-  configDir = await mkdtemp(join(tmpdir(), "clerk-feedback-test-"));
-  _setConfigDir(configDir);
-  _setFeedbackCacheDir(join(configDir, "cache"));
-  delete process.env.CLERK_TELEMETRY_URL;
-  delete process.env.CLERK_TELEMETRY_DISABLED;
-  delete process.env.DO_NOT_TRACK;
-  delete process.env.CI;
-  process.env.CLERK_MODE = "agent";
-  posted = [];
-  respondWith = () => new Response("{}");
-  globalThis.fetch = (async (url: unknown, init?: { body?: string }) => {
-    if (String(url) !== CAPTURE_URL) throw new Error(`unexpected fetch ${String(url)}`);
-    posted.push({ url: String(url), body: JSON.parse(init?.body ?? "{}") });
-    return respondWith();
-  }) as unknown as typeof fetch;
-});
-afterEach(async () => {
-  globalThis.fetch = originalFetch;
-  _setConfigDir(undefined);
-  _setFeedbackCacheDir(undefined);
-  delete process.env.CLERK_TELEMETRY_URL;
-  delete process.env.CLERK_TELEMETRY_DISABLED;
-  delete process.env.DO_NOT_TRACK;
-  if (originalCi === undefined) delete process.env.CI;
-  else process.env.CI = originalCi;
-  if (originalMode === undefined) delete process.env.CLERK_MODE;
-  else process.env.CLERK_MODE = originalMode;
-  setLogLevel("info");
-  await rm(configDir, { recursive: true, force: true });
-});
+  get config(): Record<string, unknown> {
+    return JSON.parse(this.files[CONFIG_PATH] ?? "{}") as Record<string, unknown>;
+  }
 
-/** Past the first-run notice and with the dev-build guard lifted: the shape every send test wants. */
-async function readyToSend(): Promise<void> {
-  await markTelemetryNoticeShown();
-  process.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
+  set config(config: Record<string, unknown>) {
+    this.files[CONFIG_PATH] = JSON.stringify({ profiles: {}, ...config });
+  }
+
+  platform(extra: FakePlatformOptions = {}) {
+    return fakePlatform({
+      env: this.env,
+      fileSystem: this.fileSystem(inMemoryFileSystem(this.files, [], this.unwritable)),
+      respond: async (request) => {
+        if (request.url !== this.env.CLERK_TELEMETRY_URL) {
+          throw new Error(`unexpected request ${request.method} ${request.url}`);
+        }
+        this.requests.push(request);
+        return this.respond(request);
+      },
+      ...extra,
+    });
+  }
 }
 
+let world: World;
+const captured = useCaptureLog();
+
+beforeEach(() => {
+  world = new World();
+});
+afterEach(() => {
+  _resetMode();
+  setLogLevel("info");
+});
+
+function exitOf(options: FeedbackOptions, mode: Mode = "agent", extra: FakePlatformOptions = {}) {
+  return runCommandEffect(feedbackProgram(options, program), world.platform(extra).layer, mode);
+}
+
+/** Run to completion in agent mode, and the one JSON line it printed last. */
 async function run(options: FeedbackOptions): Promise<FeedbackResult> {
-  await feedback(options, program);
+  const exit = await exitOf(options);
+  if (!Exit.isSuccess(exit)) throw new Error(`expected success: ${Cause.pretty(exit.cause)}`);
   return JSON.parse(captured.out.trim().split("\n").at(-1)!) as FeedbackResult;
 }
 
+/** Run until `reached` settles, then interrupt it as Ctrl-C would. */
+function interruptedRun(options: FeedbackOptions, reached: Promise<void>) {
+  const platform = world.platform();
+  setMode("agent");
+  return Effect.runPromiseExit(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(feedbackProgram(options, program));
+      yield* Effect.promise(() => reached);
+      yield* Fiber.interrupt(fiber);
+      return yield* Fiber.await(fiber);
+    }).pipe(Effect.provide(makeMainLayer(platform.layer))),
+  ).then((exit) => {
+    if (!Exit.isSuccess(exit)) throw new Error(`harness failed: ${Cause.pretty(exit.cause)}`);
+    return exit.value;
+  });
+}
+
 /** The handler's usage error, as `runProgram` would render it: exit 2 with examples. */
-async function usageErrorOf(options: FeedbackOptions): Promise<CliError> {
-  try {
-    await feedback(options, program);
-  } catch (error) {
-    expect(error).toBeInstanceOf(CliError);
-    const cliError = error as CliError;
-    expect(cliError.exitCode).toBe(EXIT_CODE.USAGE);
-    expect(cliError.code).toBe("usage_error");
-    expect(cliError.examples?.length).toBeGreaterThan(0);
-    return cliError;
-  }
-  throw new Error("expected a usage error");
+async function usageErrorOf(options: FeedbackOptions) {
+  const failure = asCliFailure(reportedFailureOf(await exitOf(options)));
+  expect(failure.exitCode).toBe(EXIT_CODE.USAGE);
+  expect(failure.code).toBe("usage_error");
+  expect(failure.examples?.length).toBeGreaterThan(0);
+  return failure;
 }
 
-const feedbackEvents = () =>
-  posted.flatMap((p) => p.body.events).filter((e) => e.event === FEEDBACK_EVENT);
+/** Every event body the endpoint received. */
+const posted = () =>
+  world.requests.flatMap(
+    (request) => (JSON.parse(request.body) as { events: PostedEvent[] }).events,
+  );
+const feedbackEvents = () => posted().filter((event) => event.event === FEEDBACK_EVENT);
 
-/** Record `count` earlier sends with ascending timestamps (each record prunes what is dated after it). */
-async function recordSends(count: number): Promise<void> {
-  const base = Date.now() - 10_000;
-  for (let i = 0; i < count; i++) {
-    await recordFeedbackSend({ sentAt: base + i, command: null, errorCode: null });
-  }
+/** Past the first-run notice and with the dev-build guard lifted: the shape every send test wants. */
+function readyToSend(): void {
+  markTelemetryNoticeShown();
+  world.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
 }
+
+function markTelemetryNoticeShown(): void {
+  world.config = { ...world.config, telemetryNoticeShown: true };
+}
+
+/** `clerk telemetry disable`'s write: the opt-out, with the machine id shed. */
+function setTelemetryDisabled(): void {
+  const { machineUuid: _shed, ...config } = world.config;
+  world.config = { ...config, telemetryDisabled: true };
+}
+
+/** `count` earlier sends, just before the fake clock's 0. */
+function recordSends(count: number): void {
+  world.files[SENDS_PATH] = JSON.stringify({
+    sends: Array.from({ length: count }, (_, i) => ({
+      sentAt: -10_000 + i,
+      command: null,
+      errorCode: null,
+    })),
+  });
+}
+
+const permissionDenied = (method: string, path: string) =>
+  PlatformError.systemError({
+    _tag: "PermissionDenied",
+    module: "FileSystem",
+    method,
+    pathOrDescriptor: path,
+  });
+
+/** The config file cannot be checked for, so every read of it fails with `ConfigError`. */
+const configUnreadable =
+  (after: () => boolean = () => true) =>
+  (memory: FileSystem.FileSystem): FileSystem.FileSystem => ({
+    ...memory,
+    exists: (path) =>
+      path === CONFIG_PATH && after()
+        ? Effect.fail(permissionDenied("exists", path))
+        : memory.exists(path),
+  });
 
 describe("resolveCommand", () => {
   // The result must be a name usage events record (`commandPathOf` in
@@ -285,21 +353,21 @@ describe("validation happens before any gating", () => {
     ["unknown --command", { ...COMPLETE, command: "users nope" }, 'Unknown --command "users nope"'],
     ["malformed --error-code", { ...COMPLETE, errorCode: "Not-Linked" }, "Invalid --error-code"],
   ])("%s is a usage error even when telemetry is disabled", async (_label, options, message) => {
-    process.env.CLERK_TELEMETRY_DISABLED = "1";
+    world.env.CLERK_TELEMETRY_DISABLED = "1";
     const error = await usageErrorOf(options);
     expect(error.message).toContain(message);
-    expect(posted).toHaveLength(0);
+    expect(posted()).toHaveLength(0);
   });
 
   test.each([
     ["without --dry-run", {}],
     ["with --dry-run", { dryRun: true }],
   ])("a missing required field is a usage error %s", async (_label, extra) => {
-    process.env.CLERK_TELEMETRY_DISABLED = "1";
+    world.env.CLERK_TELEMETRY_DISABLED = "1";
     const error = await usageErrorOf({ goal: "x", outcome: "blocked", ...extra });
     expect(error.message).toBe("Missing required options: --attempted, --issue.");
     expect(captured.out).toBe("");
-    expect(posted).toHaveLength(0);
+    expect(posted()).toHaveLength(0);
   });
 
   test("a required field that is empty after trimming counts as missing", async () => {
@@ -318,16 +386,16 @@ describe("a field over the input ceiling", () => {
   test.each([["goal"], ["attempted"], ["issue"], ["errorText"], ["suggestion"]] as const)(
     "%s one character over is a usage error naming the field and the limit",
     async (field) => {
-      process.env.CLERK_TELEMETRY_DISABLED = "1";
+      world.env.CLERK_TELEMETRY_DISABLED = "1";
       const error = await usageErrorOf({ ...COMPLETE, [field]: "x".repeat(CEILING + 1) });
       expect(error.message).toContain(`--${field.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`);
       expect(error.message).toContain("1,000,000");
-      expect(posted).toHaveLength(0);
+      expect(posted()).toHaveLength(0);
     },
   );
 
   test("exactly at the ceiling is accepted, scrubbed and cut to the cap", async () => {
-    await readyToSend();
+    readyToSend();
     const result = await run({
       ...COMPLETE,
       issue: `${"x".repeat(CEILING - 20)} sk_test_abcdef1234`,
@@ -344,43 +412,43 @@ describe("gating", () => {
     ["CLERK_TELEMETRY_DISABLED", { CLERK_TELEMETRY_DISABLED: "1" }],
     ["DO_NOT_TRACK", { DO_NOT_TRACK: "1" }],
   ])("opt-out via %s yields telemetry_disabled and no request", async (_label, env) => {
-    await readyToSend();
-    Object.assign(process.env, env);
+    readyToSend();
+    Object.assign(world.env, env);
     expect(await run(COMPLETE)).toEqual({
       sent: false,
       reason: "telemetry_disabled",
       fallback: GITHUB_ISSUES_URL,
     });
-    expect(posted).toHaveLength(0);
+    expect(posted()).toHaveLength(0);
   });
 
   test("opt-out via `clerk telemetry disable` yields telemetry_disabled and no request", async () => {
-    await readyToSend();
-    await setTelemetryDisabled(true);
+    readyToSend();
+    setTelemetryDisabled();
     expect(await run(COMPLETE)).toMatchObject({ sent: false, reason: "telemetry_disabled" });
-    expect(posted).toHaveLength(0);
+    expect(posted()).toHaveLength(0);
   });
 
   test("a dev build without CLERK_TELEMETRY_URL yields dev_build", async () => {
-    await markTelemetryNoticeShown();
+    markTelemetryNoticeShown();
     expect(await run(COMPLETE)).toEqual({
       sent: false,
       reason: "dev_build",
       fallback: GITHUB_ISSUES_URL,
     });
-    expect(posted).toHaveLength(0);
+    expect(posted()).toHaveLength(0);
   });
 
   test("the daily cap refuses the 51st report and allows the 50th", async () => {
-    await readyToSend();
-    await recordSends(FEEDBACK_DAILY_LIMIT - 1);
+    readyToSend();
+    recordSends(FEEDBACK_DAILY_LIMIT - 1);
     expect((await run(COMPLETE)).sent).toBe(true);
     expect(await run(COMPLETE)).toMatchObject({ sent: false, reason: "rate_limited" });
     expect(feedbackEvents()).toHaveLength(1);
   });
 
   test("the repeat check refuses the same command and code, and allows a different code or an absent field", async () => {
-    await readyToSend();
+    readyToSend();
     const first = { ...COMPLETE, command: "users list", errorCode: "not_linked" };
     expect((await run(first)).sent).toBe(true);
     expect(await run(first)).toMatchObject({ sent: false, reason: "rate_limited" });
@@ -392,7 +460,7 @@ describe("gating", () => {
   // An error code is matched without regard to case: `NOT_LINKED` and
   // `not_linked` are the same code.
   test("the repeat check treats an error code in capitals as the same code", async () => {
-    await readyToSend();
+    readyToSend();
     const first = { ...COMPLETE, command: "users list", errorCode: "not_linked" };
     expect((await run(first)).sent).toBe(true);
     expect(await run({ ...first, errorCode: "NOT_LINKED" })).toMatchObject({
@@ -404,26 +472,26 @@ describe("gating", () => {
   // A send stopped before any POST (here by an opt-out) is not recorded; a
   // POST that was attempted is, whatever the endpoint answered (see "sending").
   test("a refused send is never recorded against the cap", async () => {
-    await readyToSend();
+    readyToSend();
     const first = { ...COMPLETE, command: "users list", errorCode: "not_linked" };
-    process.env.CLERK_TELEMETRY_DISABLED = "1";
+    world.env.CLERK_TELEMETRY_DISABLED = "1";
     expect(await run(first)).toMatchObject({ sent: false, reason: "telemetry_disabled" });
-    delete process.env.CLERK_TELEMETRY_DISABLED;
+    delete world.env.CLERK_TELEMETRY_DISABLED;
     expect((await run(first)).sent).toBe(true);
-    expect(posted).toHaveLength(1);
+    expect(posted()).toHaveLength(1);
   });
 });
 
 describe("sending", () => {
   test("an accepted POST yields sent: true with the report id the event carries", async () => {
-    await readyToSend();
+    readyToSend();
     const result = await run(COMPLETE);
     expect(result.sent).toBe(true);
     expect(result.report_id).toMatch(/^[0-9a-f-]{36}$/);
-    expect(posted).toHaveLength(1);
-    const [event] = posted[0]!.body.events;
+    expect(world.requests).toHaveLength(1);
+    const [event] = posted();
     expect(event!.event).toBe(FEEDBACK_EVENT);
-    expect((posted[0]!.body.events[0] as Record<string, unknown>).sdk).toBe("clerk-cli");
+    expect(event!.sdk).toBe("clerk-cli");
     expect(event!.payload.report_id).toBe(result.report_id);
     expect(event!.payload.source).toBe("cli");
   });
@@ -433,8 +501,8 @@ describe("sending", () => {
   test.each([[500], [503]])(
     "a %i from the endpoint yields send_failed with the report id",
     async (status) => {
-      await readyToSend();
-      respondWith = () => new Response("rejected", { status });
+      readyToSend();
+      world.respond = () => new Response("rejected", { status });
       const result = await run(COMPLETE);
       expect(result).toMatchObject({
         sent: false,
@@ -454,8 +522,8 @@ describe("sending", () => {
     const report = { ...COMPLETE, command: "users list", errorCode: "boom" };
 
     test.each([[400], [413], [422]])("%i yields send_failed with no report id", async (status) => {
-      await readyToSend();
-      respondWith = () => new Response("refused", { status });
+      readyToSend();
+      world.respond = () => new Response("refused", { status });
       expect(await run(report)).toEqual({
         sent: false,
         reason: "send_failed",
@@ -464,27 +532,27 @@ describe("sending", () => {
     });
 
     test("does not block a retry with the same command and code", async () => {
-      await readyToSend();
-      respondWith = () => new Response("refused", { status: 400 });
+      readyToSend();
+      world.respond = () => new Response("refused", { status: 400 });
       await run(report);
-      respondWith = () => new Response("{}");
+      world.respond = () => new Response("{}");
       expect((await run(report)).sent).toBe(true);
       expect(feedbackEvents()).toHaveLength(2);
     });
 
     test("still counts toward the daily total", async () => {
-      await readyToSend();
-      await recordSends(FEEDBACK_DAILY_LIMIT - 1);
-      respondWith = () => new Response("refused", { status: 400 });
+      readyToSend();
+      recordSends(FEEDBACK_DAILY_LIMIT - 1);
+      world.respond = () => new Response("refused", { status: 400 });
       await run(report);
-      respondWith = () => new Response("{}");
+      world.respond = () => new Response("{}");
       expect(await run(COMPLETE)).toMatchObject({ sent: false, reason: "rate_limited" });
     });
   });
 
   test("a network failure yields send_failed with the report id and never throws", async () => {
-    await readyToSend();
-    respondWith = () => {
+    readyToSend();
+    world.respond = () => {
       throw new Error("network down");
     };
     const result = await run(COMPLETE);
@@ -495,53 +563,56 @@ describe("sending", () => {
   // The id is the handle for a later removal, so it is promised exactly when
   // a POST was attempted: a failure before the POST carries none.
   test("a failure before any POST yields send_failed with no report id", async () => {
-    await readyToSend();
-    const status = spyOn(telemetry, "getTelemetryStatus").mockImplementation(async () => {
-      throw new Error("EACCES: config unreadable");
+    readyToSend();
+    world.fileSystem = configUnreadable();
+    expect(await run(COMPLETE)).toEqual({
+      sent: false,
+      reason: "send_failed",
+      fallback: GITHUB_ISSUES_URL,
     });
-    try {
-      expect(await run(COMPLETE)).toEqual({
-        sent: false,
-        reason: "send_failed",
-        fallback: GITHUB_ISSUES_URL,
-      });
-    } finally {
-      status.mockRestore();
-    }
-    expect(posted).toHaveLength(0);
+    expect(posted()).toHaveLength(0);
   });
 
+  // The sender reads the opt-out itself, after the first-run notice is marked
+  // shown; that read failing is still before any POST.
   test("a sender failure before the POST yields send_failed with no report id", async () => {
-    await readyToSend();
-    const sender = spyOn(telemetry, "sendTelemetryEvent").mockImplementation(async () => {
-      throw new Error("EACCES: config unreadable");
+    world.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
+    world.config = { machineUuid: MACHINE_UUID };
+    let noticeMarked = false;
+    world.fileSystem = (memory) => {
+      const unreadable = configUnreadable(() => noticeMarked)(memory);
+      return {
+        ...unreadable,
+        rename: (from, to) =>
+          Effect.tap(
+            memory.rename(from, to),
+            Effect.sync(() => {
+              if (to === CONFIG_PATH) noticeMarked = true;
+            }),
+          ),
+      };
+    };
+    expect(await run(COMPLETE)).toEqual({
+      sent: false,
+      reason: "send_failed",
+      fallback: GITHUB_ISSUES_URL,
     });
-    try {
-      expect(await run(COMPLETE)).toEqual({
-        sent: false,
-        reason: "send_failed",
-        fallback: GITHUB_ISSUES_URL,
-      });
-    } finally {
-      sender.mockRestore();
-    }
-    expect(posted).toHaveLength(0);
+    expect(noticeMarked).toBe(true);
+    expect(posted()).toHaveLength(0);
   });
 
-  // Ctrl-C follows the CLI's interrupt path (exit 130 from the signal
-  // handler). A request that was already out may have landed, so the id, the
-  // handle for a later removal, is printed on the way out.
+  // Ctrl-C interrupts the program, and the CLI's interrupt path exits 130. A
+  // request that was already out may have landed, so the id, the handle for a
+  // later removal, is printed on the way out.
   test("an interrupt during the POST prints the report id, then is rethrown", async () => {
-    await readyToSend();
-    respondWith = () => {
-      beginInterrupt();
-      throw new DOMException("The operation was aborted.", "AbortError");
+    readyToSend();
+    const reached = Promise.withResolvers<void>();
+    world.respond = () => {
+      reached.resolve();
+      return new Promise<Response>(() => {});
     };
-    try {
-      await expect(feedback(COMPLETE, program)).rejects.toThrow();
-    } finally {
-      _resetInterruptState();
-    }
+    const exit = await interruptedRun(COMPLETE, reached.promise);
+    expect(Exit.hasInterrupts(exit)).toBe(true);
     expect(JSON.parse(captured.out.trim())).toEqual({
       sent: false,
       reason: "send_failed",
@@ -551,35 +622,38 @@ describe("sending", () => {
   });
 
   test("an interrupt before the POST prints nothing and is rethrown", async () => {
-    await readyToSend();
-    const sender = spyOn(telemetry, "sendTelemetryEvent").mockImplementation(async () => {
-      beginInterrupt();
-      throw new DOMException("The operation was aborted.", "AbortError");
+    world.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
+    world.config = { machineUuid: MACHINE_UUID };
+    const reached = Promise.withResolvers<void>();
+    // The first-run notice's mark is the last write before the POST.
+    world.fileSystem = (memory) => ({
+      ...memory,
+      rename: (from, to) =>
+        to === CONFIG_PATH
+          ? Effect.andThen(
+              Effect.sync(() => reached.resolve()),
+              Effect.never,
+            )
+          : memory.rename(from, to),
     });
-    try {
-      await expect(feedback(COMPLETE, program)).rejects.toThrow();
-      expect(captured.out).toBe("");
-    } finally {
-      sender.mockRestore();
-      _resetInterruptState();
-    }
+    const exit = await interruptedRun(COMPLETE, reached.promise);
+    expect(Exit.hasInterrupts(exit)).toBe(true);
+    expect(captured.out).toBe("");
+    expect(posted()).toHaveLength(0);
   });
 
   // Ctrl-C while the request is out: it may have landed, so it counts, and
   // the interrupt still goes to the CLI's interrupt path.
   test("an interrupt during the POST is recorded against the cap before it is rethrown", async () => {
-    await readyToSend();
+    readyToSend();
     const report = { ...COMPLETE, command: "users list", errorCode: "boom" };
-    respondWith = () => {
-      beginInterrupt();
-      throw new DOMException("The operation was aborted.", "AbortError");
+    const reached = Promise.withResolvers<void>();
+    world.respond = () => {
+      reached.resolve();
+      return new Promise<Response>(() => {});
     };
-    try {
-      await expect(feedback(report, program)).rejects.toThrow();
-    } finally {
-      _resetInterruptState();
-    }
-    respondWith = () => new Response("{}");
+    expect(Exit.hasInterrupts(await interruptedRun(report, reached.promise))).toBe(true);
+    world.respond = () => new Response("{}");
     expect(await run(report)).toMatchObject({ sent: false, reason: "rate_limited" });
   });
 
@@ -605,13 +679,13 @@ describe("sending", () => {
     ],
     ["a connection reset after the request", connectionError("ECONNRESET")],
   ])("%s is recorded against the cap", async (_label, respond) => {
-    await readyToSend();
+    readyToSend();
     const report = { ...COMPLETE, command: "users list", errorCode: "boom" };
-    respondWith = respond;
+    world.respond = respond;
     expect(await run(report)).toMatchObject({ sent: false, reason: "send_failed" });
-    respondWith = () => new Response("{}");
+    world.respond = () => new Response("{}");
     expect(await run(report)).toMatchObject({ sent: false, reason: "rate_limited" });
-    expect(posted).toHaveLength(1);
+    expect(world.requests).toHaveLength(1);
   });
 
   // Whether a failed send counts is decided only from structured facts that
@@ -625,9 +699,9 @@ describe("sending", () => {
   ])(
     "a permission error raised by connect (%s) is not counted and prints no report id",
     async (code, message) => {
-      await readyToSend();
+      readyToSend();
       const report = { ...COMPLETE, command: "users list", errorCode: "boom" };
-      respondWith = () => {
+      world.respond = () => {
         throw Object.assign(new Error(message), { code, syscall: "connect" });
       };
       expect(await run(report)).toEqual({
@@ -635,21 +709,21 @@ describe("sending", () => {
         reason: "send_failed",
         fallback: GITHUB_ISSUES_URL,
       });
-      respondWith = () => new Response("{}");
+      world.respond = () => new Response("{}");
       expect((await run(report)).sent).toBe(true);
     },
   );
 
   test("a permission error on connect wrapped as the cause (Node's fetch) is not counted", async () => {
-    await readyToSend();
+    readyToSend();
     const report = { ...COMPLETE, command: "users list", errorCode: "boom" };
-    respondWith = () => {
+    world.respond = () => {
       throw new TypeError("fetch failed", {
         cause: Object.assign(new Error("connect EPERM"), { code: "EPERM", syscall: "connect" }),
       });
     };
     expect((await run(report)).report_id).toBeUndefined();
-    respondWith = () => new Response("{}");
+    world.respond = () => new Response("{}");
     expect((await run(report)).sent).toBe(true);
   });
 
@@ -664,28 +738,28 @@ describe("sending", () => {
       Object.assign(new Error("EPERM"), { code: "EPERM", syscall: "write" }),
     ],
   ])("%s is counted and keeps its report id", async (_label, error) => {
-    await readyToSend();
+    readyToSend();
     const report = { ...COMPLETE, command: "users list", errorCode: "boom" };
-    respondWith = () => {
+    world.respond = () => {
       throw error;
     };
     const failed = await run(report);
     expect(failed).toMatchObject({ sent: false, reason: "send_failed" });
     expect(failed.report_id).toMatch(/^[0-9a-f-]{36}$/);
-    respondWith = () => new Response("{}");
+    world.respond = () => new Response("{}");
     expect(await run(report)).toMatchObject({ sent: false, reason: "rate_limited" });
   });
 
   test("a telemetry URL containing sandbox does not make a failed send uncounted", async () => {
-    await markTelemetryNoticeShown();
+    markTelemetryNoticeShown();
     const sandboxUrl = "https://telemetry-sandbox.invalid/v1/event";
-    process.env.CLERK_TELEMETRY_URL = sandboxUrl;
+    world.env.CLERK_TELEMETRY_URL = sandboxUrl;
     let calls = 0;
-    globalThis.fetch = (async (url: unknown) => {
+    world.respond = (request) => {
       calls += 1;
-      if (calls === 1) throw new Error(`request to ${String(url)} failed, reason: sandbox`);
+      if (calls === 1) throw new Error(`request to ${request.url} failed, reason: sandbox`);
       return new Response("{}");
-    }) as unknown as typeof fetch;
+    };
     const report = { ...COMPLETE, command: "users list", errorCode: "boom" };
     const failed = await run(report);
     expect(failed.report_id).toMatch(/^[0-9a-f-]{36}$/);
@@ -701,16 +775,16 @@ describe("sending", () => {
   ])(
     "a connection never made (%s) is not counted and prints no report id",
     async (_label, code) => {
-      await readyToSend();
+      readyToSend();
       const report = { ...COMPLETE, command: "users list", errorCode: "boom" };
-      respondWith = connectionError(code);
+      world.respond = connectionError(code);
       // Nothing left the machine, so there is no report anyone could remove.
       expect(await run(report)).toEqual({
         sent: false,
         reason: "send_failed",
         fallback: GITHUB_ISSUES_URL,
       });
-      respondWith = () => new Response("{}");
+      world.respond = () => new Response("{}");
       expect((await run(report)).sent).toBe(true);
     },
   );
@@ -728,15 +802,15 @@ describe("sending", () => {
   ])(
     "a rejected server certificate (%s) is not counted and prints no report id",
     async (_label, code) => {
-      await readyToSend();
+      readyToSend();
       const report = { ...COMPLETE, command: "users list", errorCode: "boom" };
-      respondWith = connectionError(code);
+      world.respond = connectionError(code);
       expect(await run(report)).toEqual({
         sent: false,
         reason: "send_failed",
         fallback: GITHUB_ISSUES_URL,
       });
-      respondWith = () => new Response("{}");
+      world.respond = () => new Response("{}");
       expect((await run(report)).sent).toBe(true);
     },
   );
@@ -744,36 +818,35 @@ describe("sending", () => {
   // The error Bun itself throws, not a hand-built one: a fetch to a local port
   // that nothing listens on (the port is taken from the OS, then released).
   test("the error Bun's fetch throws for a connection refused is not counted and prints no report id", async () => {
-    await readyToSend();
+    readyToSend();
     const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
     const closedPort = listener.port;
     listener.stop(true);
     const report = { ...COMPLETE, command: "users list", errorCode: "boom" };
-    respondWith = () =>
-      originalFetch(`http://127.0.0.1:${closedPort}/v1/event`, { method: "POST" });
+    world.respond = () => fetch(`http://127.0.0.1:${closedPort}/v1/event`, { method: "POST" });
     expect(await run(report)).toEqual({
       sent: false,
       reason: "send_failed",
       fallback: GITHUB_ISSUES_URL,
     });
-    respondWith = () => new Response("{}");
+    world.respond = () => new Response("{}");
     expect((await run(report)).sent).toBe(true);
   });
 
   test("--command is normalised to the telemetry spelling", async () => {
-    await readyToSend();
+    readyToSend();
     await run({ ...COMPLETE, command: "clerk users list" });
     expect(feedbackEvents()[0]!.payload.command).toBe("users list");
   });
 
   test("--error-code is sent in lowercase", async () => {
-    await readyToSend();
+    readyToSend();
     await run({ ...COMPLETE, errorCode: "NOT_LINKED" });
     expect(feedbackEvents()[0]!.payload.error_code).toBe("not_linked");
   });
 
   test("--verbose prints the CLI_FEEDBACK event before the POST", async () => {
-    await readyToSend();
+    readyToSend();
     setLogLevel("debug");
     await run(COMPLETE);
     expect(captured.err).toContain('"event":"CLI_FEEDBACK"');
@@ -782,7 +855,7 @@ describe("sending", () => {
 
   // The warehouse parses this payload by key; the key set is the contract.
   test("the payload carries exactly the agreed keys", async () => {
-    await readyToSend();
+    readyToSend();
     await run({
       ...COMPLETE,
       command: "users list",
@@ -821,8 +894,25 @@ describe("sending", () => {
     );
   });
 
+  // The envelope reads the env the program runs with, not the test runner's.
+  test("the envelope describes the machine from the program's env", async () => {
+    readyToSend();
+    Object.assign(world.env, { CLAUDECODE: "1", TMUX: "/tmp/tmux", CI: "true" });
+    await run(COMPLETE);
+    expect(feedbackEvents()[0]!.payload).toMatchObject({
+      ai_agent: "claude_code",
+      in_tmux: true,
+      in_screen: false,
+      ci: true,
+      mode: "agent",
+      install_method: "unknown",
+      workspace_id: null,
+      app_id: null,
+    });
+  });
+
   test("optional fields are null, never absent, when not given", async () => {
-    await readyToSend();
+    readyToSend();
     await run(COMPLETE);
     const payload = feedbackEvents()[0]!.payload;
     expect(payload.command).toBeNull();
@@ -861,9 +951,9 @@ describe("every free-text field is scrubbed before the POST", () => {
   );
 
   test.each(cases)("%s containing a %s", async (field, _label, secret, replacement) => {
-    await readyToSend();
+    readyToSend();
     await run({ ...COMPLETE, [field]: `context ${secret} more context` });
-    const body = JSON.stringify(posted[0]!.body);
+    const body = JSON.stringify(posted()[0]!);
     const needle = secret.startsWith("CLERK_SECRET_KEY=")
       ? "notsk_value_123"
       : secret.replace(/^Authorization: /, "");
@@ -874,7 +964,7 @@ describe("every free-text field is scrubbed before the POST", () => {
   });
 
   test("a field longer than its cap arrives at exactly the cap, scrubbed first", async () => {
-    await readyToSend();
+    readyToSend();
     await run({
       ...COMPLETE,
       issue: `${"x".repeat(3990)} sk_test_abcdef123456 ${"y".repeat(100)}`,
@@ -894,17 +984,17 @@ describe("--dry-run", () => {
     dry_run: true;
     would_send: boolean;
     reason?: string;
-    event: { sdk: string; sdkv: string; event: string; payload: Record<string, unknown> };
+    event: PostedEvent;
   };
   const dryRun = async (): Promise<DryRun> => {
-    await feedback({ ...COMPLETE, dryRun: true }, program);
+    expect(Exit.isSuccess(await exitOf({ ...COMPLETE, dryRun: true }))).toBe(true);
     return JSON.parse(captured.out) as DryRun;
   };
 
   // No id is shown, because none exists until a report is sent: an id from a
   // dry run would be one nobody could ever ask Clerk to remove.
   test("when telemetry is on: would_send true, the report with a placeholder id, and nothing posted", async () => {
-    process.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
+    world.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
     const out = await dryRun();
     expect(out.dry_run).toBe(true);
     expect(out.would_send).toBe(true);
@@ -912,42 +1002,43 @@ describe("--dry-run", () => {
     expect(out.event.payload.report_id).toBe("<assigned when sent>");
     expect(out.event.payload.goal).toBe(COMPLETE.goal);
     expect(out.event.payload.machine_uuid).toMatch(/^[0-9a-f-]{36}$/);
-    expect(posted).toHaveLength(0);
+    expect(posted()).toHaveLength(0);
   });
 
   test("shows no first-run notice and touches no cap file, but may create the machine id", async () => {
-    process.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
+    world.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
     await dryRun();
     expect(captured.err).not.toContain("usage telemetry");
-    expect(await Bun.file(join(configDir, "cache", "feedback-sends.json")).exists()).toBe(false);
-    expect((await readConfig()).machineUuid).toMatch(/^[0-9a-f-]{36}$/);
-    expect((await readConfig()).telemetryNoticeShown).toBeUndefined();
+    expect(world.files[SENDS_PATH]).toBeUndefined();
+    expect(world.config.machineUuid).toMatch(/^[0-9a-f-]{36}$/);
+    expect(world.config.telemetryNoticeShown).toBeUndefined();
   });
 
   test("under an opt-out: would_send false with the reason, a null machine id, and no id created", async () => {
-    process.env.CLERK_TELEMETRY_DISABLED = "1";
+    world.env.CLERK_TELEMETRY_DISABLED = "1";
     const out = await dryRun();
     expect(out.would_send).toBe(false);
     expect(out.reason).toBe("telemetry_disabled");
     expect(out.event.payload.report_id).toBe("<assigned when sent>");
     expect(out.event.payload.machine_uuid).toBeNull();
-    expect((await readConfig()).machineUuid).toBeUndefined();
-    expect(posted).toHaveLength(0);
+    expect(world.config.machineUuid).toBeUndefined();
+    expect(posted()).toHaveLength(0);
   });
 
   test("under an opt-out, an existing machine id is shown rather than null", async () => {
-    process.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
-    await feedback(COMPLETE, program); // creates the id
-    const existing = (await readConfig()).machineUuid;
-    process.env.CLERK_TELEMETRY_DISABLED = "1";
+    world.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
+    await exitOf(COMPLETE); // creates the id
+    const existing = world.config.machineUuid;
+    expect(existing).toMatch(/^[0-9a-f-]{36}$/);
+    world.env.CLERK_TELEMETRY_DISABLED = "1";
     captured.clear();
     const out = await dryRun();
     expect(out.event.payload.machine_uuid).toBe(existing);
   });
 
   test("when capped: would_send false with rate_limited", async () => {
-    process.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
-    await recordSends(FEEDBACK_DAILY_LIMIT);
+    world.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
+    recordSends(FEEDBACK_DAILY_LIMIT);
     const out = await dryRun();
     expect(out.would_send).toBe(false);
     expect(out.reason).toBe("rate_limited");
@@ -958,57 +1049,53 @@ describe("--dry-run", () => {
   // but the dry run does not try to foresee it: it shows the report, with no
   // machine id, and says a real run would send.
   test("a config directory that cannot be written still prints the report, with no machine id", async () => {
-    process.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
-    await chmod(configDir, 0o555);
-    try {
-      const out = await dryRun();
-      expect(out.would_send).toBe(true);
-      expect(out.reason).toBeUndefined();
-      expect(out.event.payload.machine_uuid).toBeNull();
-    } finally {
-      await chmod(configDir, 0o755);
-    }
+    world.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
+    world.unwritable.push(CONFIG_PATH);
+    const out = await dryRun();
+    expect(out.would_send).toBe(true);
+    expect(out.reason).toBeUndefined();
+    expect(out.event.payload.machine_uuid).toBeNull();
   });
 
   // A dry run must not rewrite the config file: a rewrite would race a
   // concurrent `clerk auth login` and would drop keys this version does not
   // know.
   test("never rewrites the config file, keys it does not know included", async () => {
-    process.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
-    await ensureMachineUuid();
-    const configFile = join(configDir, "config.json");
-    const withUnknownKey = (await Bun.file(configFile).text()).replace(
-      /^\{/,
-      '{"keyFromANewerVersion": {"x": 1},',
-    );
-    await Bun.write(configFile, withUnknownKey);
-    const before = await stat(configFile);
+    world.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
+    const withUnknownKey = JSON.stringify({
+      keyFromANewerVersion: { x: 1 },
+      profiles: {},
+      machineUuid: MACHINE_UUID,
+    });
+    world.files[CONFIG_PATH] = withUnknownKey;
+    const written: string[] = [];
+    world.fileSystem = (memory) => ({
+      ...memory,
+      rename: (from, to) => {
+        written.push(to);
+        return memory.rename(from, to);
+      },
+    });
     expect((await dryRun()).would_send).toBe(true);
-    expect(await Bun.file(configFile).text()).toBe(withUnknownKey);
-    expect((await stat(configFile)).mtimeMs).toBe(before.mtimeMs);
+    expect(world.files[CONFIG_PATH]).toBe(withUnknownKey);
+    expect(written).toEqual([]);
   });
 
   // Whatever fails inside a dry run, it still prints the dry-run shape.
   test("an error inside the dry run still prints the dry-run shape, with send_failed", async () => {
-    process.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
-    const status = spyOn(telemetry, "getTelemetryStatus").mockImplementation(async () => {
-      throw new Error("EACCES: config unreadable");
-    });
-    try {
-      const out = await dryRun();
-      expect(out.dry_run).toBe(true);
-      expect(out.would_send).toBe(false);
-      expect(out.reason).toBe("send_failed");
-      expect(out.event.payload.goal).toBe(COMPLETE.goal);
-    } finally {
-      status.mockRestore();
-    }
-    expect(posted).toHaveLength(0);
+    world.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
+    world.fileSystem = configUnreadable();
+    const out = await dryRun();
+    expect(out.dry_run).toBe(true);
+    expect(out.would_send).toBe(false);
+    expect(out.reason).toBe("send_failed");
+    expect(out.event.payload.goal).toBe(COMPLETE.goal);
+    expect(posted()).toHaveLength(0);
   });
 
   // The preview is the event as posted, envelope wrapper included.
   test("shows the full event: sdk, CLI version, event name and payload", async () => {
-    process.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
+    world.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
     const out = await dryRun();
     expect(out.event.sdk).toBe("clerk-cli");
     expect(out.event.sdkv).toBe(CURRENT_VERSION);
@@ -1021,54 +1108,46 @@ describe("--dry-run", () => {
 // swallows them, and the feedback command reports `send_failed` instead.
 describe("a config write failure", () => {
   test("creating the machine id in a read-only config dir yields send_failed, exit 0 semantics", async () => {
-    process.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
-    process.env.CI = "true";
-    await chmod(configDir, 0o555);
-    try {
-      expect(await run(COMPLETE)).toEqual({
-        sent: false,
-        reason: "send_failed",
-        fallback: GITHUB_ISSUES_URL,
-      });
-    } finally {
-      await chmod(configDir, 0o755);
-    }
-    expect(posted).toHaveLength(0);
+    world.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
+    world.env.CI = "true";
+    world.unwritable.push(CONFIG_PATH);
+    expect(await run(COMPLETE)).toEqual({
+      sent: false,
+      reason: "send_failed",
+      fallback: GITHUB_ISSUES_URL,
+    });
+    expect(posted()).toHaveLength(0);
   });
 
-  test("marking the first-run notice shown throwing yields send_failed with the report id and no POST", async () => {
-    process.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
-    const mark = spyOn(config, "markTelemetryNoticeShown").mockImplementation(async () => {
-      throw new Error("EACCES: permission denied");
+  test("marking the first-run notice shown failing yields send_failed with no report id and no POST", async () => {
+    world.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
+    world.config = { machineUuid: MACHINE_UUID };
+    world.unwritable.push(CONFIG_PATH);
+    // No POST was attempted, so no id: the README promises the id only when one was.
+    expect(await run(COMPLETE)).toEqual({
+      sent: false,
+      reason: "send_failed",
+      fallback: GITHUB_ISSUES_URL,
     });
-    try {
-      const result = await run(COMPLETE);
-      // No POST was attempted, so no id: the README promises the id only when one was.
-      expect(result).toEqual({ sent: false, reason: "send_failed", fallback: GITHUB_ISSUES_URL });
-    } finally {
-      mark.mockRestore();
-    }
-    expect(posted).toHaveLength(0);
+    expect(posted()).toHaveLength(0);
   });
 });
 
 describe("the human-mode rate-limit message says which limit applied", () => {
-  beforeEach(() => {
-    process.env.CLERK_MODE = "human";
-  });
-
   test("the daily cap names the limit and the window", async () => {
-    await readyToSend();
-    await recordSends(FEEDBACK_DAILY_LIMIT);
-    await feedback({ ...COMPLETE, yes: true }, program);
+    readyToSend();
+    recordSends(FEEDBACK_DAILY_LIMIT);
+    await exitOf({ ...COMPLETE, yes: true }, "human");
     expect(captured.err).toContain(`${FEEDBACK_DAILY_LIMIT} reports in 24 hours`);
     expect(captured.err).not.toContain("same command and error code");
   });
 
   test("the repeat check names the command and code", async () => {
-    await readyToSend();
-    await recordFeedbackSend({ sentAt: Date.now() - 1000, command: "users list", errorCode: "x" });
-    await feedback({ ...COMPLETE, command: "users list", errorCode: "x", yes: true }, program);
+    readyToSend();
+    world.files[SENDS_PATH] = JSON.stringify({
+      sends: [{ sentAt: -1000, command: "users list", errorCode: "x" }],
+    });
+    await exitOf({ ...COMPLETE, command: "users list", errorCode: "x", yes: true }, "human");
     expect(captured.err).toContain("same command and error code");
     expect(captured.err).toContain("24 hours");
   });
@@ -1076,12 +1155,12 @@ describe("the human-mode rate-limit message says which limit applied", () => {
 
 describe("first-run notice", () => {
   test("a first run shows the feedback variant immediately before the POST and still sends", async () => {
-    process.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
+    world.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
     const result = await run(COMPLETE);
     expect(result.sent).toBe(true);
     expect(captured.err).toContain("This run sends the feedback report you asked for");
     expect(captured.err).not.toContain("Nothing has been sent during this run");
-    expect(posted).toHaveLength(1);
+    expect(world.requests).toHaveLength(1);
     // Marked shown: the next run is silent.
     captured.clear();
     await run(COMPLETE);
@@ -1089,50 +1168,43 @@ describe("first-run notice", () => {
   });
 
   test("an opted-out first run shows no notice", async () => {
-    process.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
-    process.env.DO_NOT_TRACK = "1";
+    world.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
+    world.env.DO_NOT_TRACK = "1";
     await run(COMPLETE);
     expect(captured.err).not.toContain("usage telemetry");
   });
 
   test("a capped first run shows no notice", async () => {
-    process.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
-    await recordSends(FEEDBACK_DAILY_LIMIT);
+    world.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
+    recordSends(FEEDBACK_DAILY_LIMIT);
     expect(await run(COMPLETE)).toMatchObject({ reason: "rate_limited" });
     expect(captured.err).not.toContain("usage telemetry");
   });
 
   test("CI sends on the first run with no notice", async () => {
-    process.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
-    process.env.CI = "true";
+    world.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
+    world.env.CI = "true";
     expect((await run(COMPLETE)).sent).toBe(true);
     expect(captured.err).not.toContain("usage telemetry");
   });
 });
 
-// Human mode, driven with the editor prompt stubbed: the opt-out is checked
-// again after the prompts close, and once more at the moment of sending, so an
-// opt-out that lands while the editor is open never results in a POST.
+// Human mode, with the prompts scripted: the opt-out is checked again after
+// the prompts close, and once more at the moment of sending, so an opt-out
+// that lands while the editor is open never results in a POST.
 describe("an opt-out that lands during a human-mode prompt", () => {
-  beforeEach(() => {
-    process.env.CLERK_MODE = "human";
-  });
-
   test("during the editor: told before any preview, no POST, no machine id created", async () => {
-    await readyToSend();
-    const editor = spyOn(prompts, "editor").mockImplementation(async () => {
-      await setTelemetryDisabled(true);
-      return "typed in the editor";
+    readyToSend();
+    await exitOf({ ...COMPLETE, attempted: undefined, yes: true }, "human", {
+      editor: async () => {
+        setTelemetryDisabled();
+        return "typed in the editor";
+      },
     });
-    try {
-      await feedback({ ...COMPLETE, attempted: undefined, yes: true }, program);
-    } finally {
-      editor.mockRestore();
-    }
     expect(captured.out).toBe("");
     expect(captured.err).toContain("Telemetry is disabled on this machine");
-    expect(posted).toHaveLength(0);
-    expect((await readConfig()).machineUuid).toBeUndefined();
+    expect(posted()).toHaveLength(0);
+    expect(world.config.machineUuid).toBeUndefined();
   });
 
   // Only the send path turns a failure into send_failed. A prompt or editor
@@ -1144,81 +1216,69 @@ describe("an opt-out that lands during a human-mode prompt", () => {
   ] as const)(
     "a failure in %s surfaces as its own error, not send_failed",
     async (_label, prompt, missing) => {
-      await readyToSend();
-      const failing = spyOn(prompts, prompt).mockImplementation(async () => {
-        throw new Error("Editor exited with code 1");
+      readyToSend();
+      const exit = await exitOf({ ...COMPLETE, ...missing }, "human", {
+        [prompt]: async () => {
+          throw new Error("Editor exited with code 1");
+        },
       });
-      try {
-        await expect(feedback({ ...COMPLETE, ...missing }, program)).rejects.toThrow(
-          "Editor exited with code 1",
-        );
-      } finally {
-        failing.mockRestore();
-      }
+      expect(Exit.isFailure(exit)).toBe(true);
+      if (Exit.isFailure(exit))
+        expect(Cause.pretty(exit.cause)).toContain("Editor exited with code 1");
       expect(captured.err).not.toContain("could not be sent");
-      expect(posted).toHaveLength(0);
+      expect(posted()).toHaveLength(0);
     },
   );
 
   test("the preview prints the full event as posted", async () => {
-    await readyToSend();
-    await feedback({ ...COMPLETE, yes: true }, program);
-    const preview = JSON.parse(captured.out) as Posted["body"]["events"][number] & {
-      sdk: string;
-      sdkv: string;
-    };
+    readyToSend();
+    await exitOf({ ...COMPLETE, yes: true }, "human");
+    const preview = JSON.parse(captured.out) as PostedEvent;
     expect(preview.sdk).toBe("clerk-cli");
     expect(preview.sdkv).toBe(CURRENT_VERSION);
-    expect(posted[0]!.body.events[0]).toEqual(preview);
+    expect(posted()[0]).toEqual(preview);
   });
 
   // On a fresh machine, so the first-run notice is still owed: it must not be
   // shown or marked for a report that the late opt-out stops.
   test("during the confirmation: the previewed report is not posted and the first-run notice stays owed", async () => {
-    process.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
-    const confirm = spyOn(prompts, "confirm").mockImplementation(async () => {
-      await setTelemetryDisabled(true);
-      return true;
+    world.env.CLERK_TELEMETRY_URL = CAPTURE_URL;
+    await exitOf(COMPLETE, "human", {
+      confirm: async () => {
+        setTelemetryDisabled();
+        return true;
+      },
     });
-    try {
-      await feedback(COMPLETE, program);
-    } finally {
-      confirm.mockRestore();
-    }
     expect(captured.out).toContain('"goal": "pull the dev keys"');
     expect(captured.err).toContain("Telemetry is disabled on this machine");
     expect(captured.err).not.toContain("usage telemetry");
-    expect(posted).toHaveLength(0);
-    expect((await readConfig()).telemetryNoticeShown).toBeUndefined();
+    expect(posted()).toHaveLength(0);
+    expect(world.config.telemetryNoticeShown).toBeUndefined();
   });
 });
 
 describe("an empty editor in human mode", () => {
-  beforeEach(() => {
-    process.env.CLERK_MODE = "human";
-  });
-
   test.each([
     ["--attempted", { attempted: undefined }, ""],
     ["--issue", { issue: undefined }, " \n\t"],
   ] as const)(
     "an empty %s cancels after one launch and sends nothing",
     async (flag, missing, saved) => {
-      await readyToSend();
-      const editor = spyOn(prompts, "editor").mockImplementation(async () => saved);
-      try {
-        await expect(feedback({ ...COMPLETE, ...missing, yes: true }, program)).rejects.toThrow(
-          UserAbortError,
-        );
-        expect(editor).toHaveBeenCalledTimes(1);
-        // `editor()` reopens while its check fails, so the check must let an empty save through.
-        expect(editor.mock.calls[0]![0].validate?.("")).toBeUndefined();
-      } finally {
-        editor.mockRestore();
-      }
+      readyToSend();
+      const opened: EditorOptions[] = [];
+      const exit = await exitOf({ ...COMPLETE, ...missing, yes: true }, "human", {
+        editor: async (options) => {
+          opened.push(options);
+          return saved;
+        },
+      });
+      expect(failureOf(exit)).toBeInstanceOf(UserAbortError);
+      expect(opened).toHaveLength(1);
+      // `Prompts.editor` reopens while its check fails, so the check must let an empty save through.
+      expect(opened[0]!.validate?.("")).toBeUndefined();
       expect(captured.err).toContain(`pass ${flag}`);
       expect(captured.out).toBe("");
-      expect(posted).toHaveLength(0);
+      expect(posted()).toHaveLength(0);
     },
   );
 });

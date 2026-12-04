@@ -1,7 +1,8 @@
-import { confirm } from "../../lib/prompts.ts";
-import { cyan, dim, green, yellow } from "../../lib/color.js";
-import { log } from "../../lib/log.js";
-import type { FileAction, ScaffoldPlan } from "./frameworks/types.js";
+import { Effect } from "effect";
+import { cyan, dim, green, yellow } from "../../startup/color.ts";
+import { Log } from "../../lib/log.ts";
+import { answeredByYes, Prompts } from "../../lib/prompts.ts";
+import type { FileAction, ScaffoldPlan } from "./frameworks/types.ts";
 
 function formatAction(action: FileAction): string {
   switch (action.type) {
@@ -14,24 +15,34 @@ function formatAction(action: FileAction): string {
   }
 }
 
-export function previewPlan(plan: ScaffoldPlan): void {
-  log.info("\nclerk init will make the following changes:\n");
+export const previewPlan = Effect.fn("init.previewPlan")(function* (plan: ScaffoldPlan) {
+  const log = yield* Log;
+  yield* log.info("\nclerk init will make the following changes:\n");
 
   for (const action of plan.actions) {
-    log.info(formatAction(action));
+    yield* log.info(formatAction(action));
   }
 
   if (plan.postInstructions.length > 0) {
-    log.info(dim("\n  After scaffolding, you'll need to:"));
+    yield* log.info(dim("\n  After scaffolding, you'll need to:"));
     for (const instr of plan.postInstructions) {
-      log.info(dim(`  • ${instr}`));
+      yield* log.info(dim(`  • ${instr}`));
     }
   }
 
-  log.blank();
-}
+  yield* log.blank;
+});
 
-export async function previewAndConfirm(plan: ScaffoldPlan): Promise<boolean> {
-  previewPlan(plan);
-  return confirm({ message: "Proceed?" });
-}
+/**
+ * Preview `plan`, then confirm it; `skipConfirm` (`-y` or agent mode) answers yes.
+ */
+export const previewAndConfirm = Effect.fn("init.previewAndConfirm")(function* (
+  plan: ScaffoldPlan,
+  skipConfirm: boolean,
+) {
+  yield* previewPlan(plan);
+  return yield* (yield* Prompts).confirm({
+    message: "Proceed?",
+    answeredBy: answeredByYes(skipConfirm),
+  });
+});

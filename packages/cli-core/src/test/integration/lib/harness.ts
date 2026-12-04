@@ -1,32 +1,35 @@
 /**
  * Shared setup for integration tests.
  *
- * Registers module mocks (must happen at import time, before dynamic imports),
- * exports controllable mock state, mock data, CLI harness, and
- * test harness setup/teardown functions.
- *
- * WARNING: Do NOT add static imports of modules that transitively import any
- * mocked module (credential-store, git, mode, prompts/listage, token-exchange,
- * auth-server, pkce). Bun's `mock.module()` must be registered before any
- * consumer loads the real module. All consuming imports must use dynamic
- * `await import(...)` AFTER the mock.module() calls below.
+ * Exports controllable platform state, mock data, CLI harness, and test
+ * harness setup/teardown functions. Commands run for real over the
+ * integration platform (`./platform.ts`); nothing is module-mocked.
  */
 
-import { mock, spyOn, beforeEach, afterEach } from "bun:test";
+import { spyOn, beforeEach, afterEach } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { createProgram, runProgram } from "../../../cli-program.ts";
+import { _setConfigDir } from "../../../startup/config.ts";
 import { capturedOutput } from "../../lib/stubs.ts";
-import { setActiveCapture } from "../../../lib/log.ts";
+import { setActiveCapture } from "../../../startup/log.ts";
+import { _setPlatformOverride } from "../../../lib/runtime.ts";
+import { _resetInterruptState } from "../../../startup/signals.ts";
+import { _resetMode } from "../../../startup/mode.ts";
 import { http } from "../../lib/http.ts";
+import { unansweredUntilAborted } from "../../lib/platform.ts";
+import { PASTE_REDIRECT_PROMPT } from "../../../commands/auth/login.ts";
 import type { Application, ApplicationInstance } from "../../../lib/plapi.ts";
+import { integrationPlatform, unavailablePlatform } from "./platform.ts";
 
 export { capturedOutput, http };
+export { readConfig, setProfile } from "../../../startup/config.ts";
 
 // ── Controllable mock state ──────────────────────────────────────────────────
 
 /**
- * Mutable state shared across module mocks. Tests can modify these values
+ * Mutable state the integration platform reads. Tests can modify these values
  * between `clerk()` calls to simulate different environmental conditions.
  *
  * All values are reset to defaults in {@link setupTest}.
@@ -38,89 +41,9 @@ export const mockState = {
   gitRepoIdentifier: "/repo/.git" as string | undefined,
 };
 
-// ── Module mocks (executed at import time) ───────────────────────────────────
+// ── Prompt queue (answers the integration platform's prompts) ────────────────
 
-mock.module(
-  "../../../lib/credential-store.ts",
-  () =>
-    ({
-      getToken: async () => mockState.storedToken,
-      getValidToken: async () => mockState.storedToken,
-      getStoredSession: async () =>
-        mockState.storedToken
-          ? {
-              accessToken: mockState.storedToken,
-              refreshToken: "mock_refresh_token",
-              expiresAt: Date.now() + 3_600_000,
-              tokenType: "Bearer",
-            }
-          : null,
-      hasStoredCredentials: async () => mockState.storedToken !== null,
-      hasAccountCredentials: async () =>
-        Boolean(process.env.CLERK_PLATFORM_API_KEY) || mockState.storedToken !== null,
-      storeToken: async (value: { accessToken: string }) => {
-        mockState.storedToken = value.accessToken;
-      },
-      deleteToken: async () => {
-        mockState.storedToken = null;
-      },
-      createOAuthSession: (tokenResponse: {
-        access_token: string;
-        refresh_token: string;
-        expires_in: number;
-        token_type: string;
-      }) => ({
-        accessToken: tokenResponse.access_token,
-        refreshToken: tokenResponse.refresh_token,
-        expiresAt: Date.now() + tokenResponse.expires_in * 1000,
-        tokenType: tokenResponse.token_type,
-      }),
-      revokeAndDeleteToken: async () => {
-        const had = mockState.storedToken !== null;
-        mockState.storedToken = null;
-        return had ? ("revoked" as const) : ("nothing_to_revoke" as const);
-      },
-      _setTokenOverride: () => {},
-      KEYCHAIN_SERVICE: "clerk-cli",
-      LOCAL_DEV_KEYCHAIN_SERVICE: "clerk-cli-dev",
-      KEYCHAIN_ACCOUNT: "oauth-access-token",
-      isReleaseSignedMacosBinary: () => true,
-    }) satisfies typeof import("../../../lib/credential-store.ts"),
-);
-
-mock.module(
-  "../../../lib/git.ts",
-  () =>
-    ({
-      getGitRepoRoot: async () => mockState.gitRepoRoot,
-      getGitRepoIdentifier: async () => mockState.gitRepoIdentifier,
-      getGitNormalizedRemote: async () => mockState.gitNormalizedRemote,
-      normalizeGitRemoteUrl: (url: string) => url,
-      ensureGitignoreEntry: async () => {},
-    }) satisfies typeof import("../../../lib/git.ts"),
-);
-
-let _mode: "human" | "agent" = "human";
-mock.module(
-  "../../../mode.ts",
-  () =>
-    ({
-      getMode: () => _mode,
-      setMode: (m: "human" | "agent") => {
-        _mode = m;
-      },
-      _resetMode: () => {
-        _mode = "human";
-      },
-      resolveMode: () => _mode,
-      isHuman: () => _mode === "human",
-      isAgent: () => _mode === "agent",
-    }) satisfies typeof import("../../../mode.ts"),
-);
-
-// ── Prompt queue (drives lib/prompts.ts and lib/listage.ts mocks) ────────────
-
-type PromptType = "select" | "search" | "input" | "confirm" | "password" | "editor" | "multiselect";
+type PromptType = "select" | "search" | "input" | "confirm" | "password" | "multiselect" | "editor";
 
 const promptQueues: Record<PromptType, unknown[]> = {
   select: [],
@@ -128,8 +51,8 @@ const promptQueues: Record<PromptType, unknown[]> = {
   input: [],
   confirm: [],
   password: [],
-  editor: [],
   multiselect: [],
+  editor: [],
 };
 
 function dequeuePrompt(name: PromptType) {
@@ -146,8 +69,8 @@ function dequeuePrompt(name: PromptType) {
 }
 
 /**
- * Queue responses for prompt functions (driven by mocked `lib/prompts.ts` and
- * `lib/listage.ts`). Responses are consumed in FIFO order — the first queued
+ * Queue responses for `Prompts`, which the integration platform answers from
+ * these queues. Responses are consumed in FIFO order — the first queued
  * value is returned by the first call to that prompt type, the second by the
  * second call, and so on.
  *
@@ -169,8 +92,8 @@ export const mockPrompts = {
   search: (...responses: unknown[]) => promptQueues.search.push(...responses),
   input: (...responses: string[]) => promptQueues.input.push(...responses),
   password: (...responses: string[]) => promptQueues.password.push(...responses),
-  editor: (...responses: string[]) => promptQueues.editor.push(...responses),
   multiselect: (...responses: unknown[][]) => promptQueues.multiselect.push(...responses),
+  editor: (...responses: string[]) => promptQueues.editor.push(...responses),
 };
 
 function resetPromptQueues() {
@@ -192,119 +115,12 @@ function assertPromptQueuesEmpty() {
   }
 }
 
-mock.module("../../../lib/listage.ts", () => ({
-  select: dequeuePrompt("select"),
-  search: dequeuePrompt("search"),
-  filterChoices: <T extends { name: string }>(choices: T[], term: string | undefined): T[] => {
-    if (!term) return choices;
-    return choices.filter((c: T) => c.name.toLowerCase().includes(term.toLowerCase()));
-  },
-  Separator: class Separator {
-    separator: string;
-    constructor(separator = "──────") {
-      this.separator = separator;
-    }
-    static isSeparator(item: unknown): item is Separator {
-      return item instanceof Separator;
-    }
-  },
-}));
+// ── Effect platform ──────────────────────────────────────────────────────────
 
-const dequeueInput = dequeuePrompt("input");
-
-/**
- * An abortable `text()` with nothing queued behaves like a real prompt nobody
- * has typed into: it waits until aborted. That is the login paste-back prompt,
- * which races the (mocked, instantly resolving) loopback callback.
- */
-async function textPrompt(config?: { signal?: AbortSignal }) {
-  const signal = config?.signal;
-  if (!signal || promptQueues.input.length > 0) return dequeueInput();
-  return new Promise<never>((_resolve, reject) => {
-    const abort = () => reject(new Error("User aborted"));
-    if (signal.aborted) abort();
-    else signal.addEventListener("abort", abort, { once: true });
-  });
-}
-
-// Every export of the real module must appear here: a missing one is a module
-// link error at import time, not a failed prompt, so it takes down every test
-// in the file the moment any command imports it.
-mock.module("../../../lib/prompts.ts", () => ({
-  confirm: dequeuePrompt("confirm"),
-  multiselect: dequeuePrompt("multiselect"),
-  text: textPrompt,
-  password: dequeuePrompt("password"),
-  editor: dequeuePrompt("editor"),
-}));
-
-mock.module(
-  "../../../lib/token-exchange.ts",
-  () =>
-    ({
-      exchangeCodeForToken: async () => ({
-        access_token: "mock_access_token",
-        token_type: "Bearer",
-        expires_in: 3600,
-        refresh_token: "mock_refresh_token",
-      }),
-      refreshAccessToken: async () => ({
-        access_token: "mock_access_token",
-        token_type: "Bearer",
-        expires_in: 3600,
-        refresh_token: "mock_refresh_token",
-      }),
-      revokeToken: async () => "revoked" as const,
-      fetchUserInfo: async (token: string) => {
-        if (!token || token === "expired_token") throw new Error("Unauthorized");
-        return { userId: "user_123", email: "test@example.com" };
-      },
-    }) satisfies typeof import("../../../lib/token-exchange.ts"),
-);
-
-mock.module(
-  "../../../lib/auth-server.ts",
-  () =>
-    ({
-      startAuthServer: () => ({
-        port: 12345,
-        waitForCallback: async () => ({ code: "mock_code" }),
-        stop: () => {},
-      }),
-      parseCallback: () => ({ ok: true as const, code: "mock_code" }),
-    }) satisfies typeof import("../../../lib/auth-server.ts"),
-);
-
-mock.module(
-  "../../../lib/pkce.ts",
-  () =>
-    ({
-      generateCodeVerifier: () => "mock_verifier",
-      generateCodeChallenge: () => "mock_challenge",
-      generateState: () => "mock_state",
-    }) satisfies typeof import("../../../lib/pkce.ts"),
-);
-
-// ── Real config module ───────────────────────────────────────────────────────
-
-type ConfigModule = typeof import("../../../lib/config.ts");
-
-let configModulePromise: Promise<ConfigModule> | null = null;
-
-function getConfigModule(): Promise<ConfigModule> {
-  configModulePromise ??= import("../../../lib/config.ts");
-  return configModulePromise;
-}
-
-export async function readConfig(): ReturnType<ConfigModule["readConfig"]> {
-  return (await getConfigModule()).readConfig();
-}
-
-export async function setProfile(
-  ...args: Parameters<ConfigModule["setProfile"]>
-): ReturnType<ConfigModule["setProfile"]> {
-  return (await getConfigModule()).setProfile(...args);
-}
+// Commands run over the platform `setupTest` installs. Until then, and after
+// `teardownTest`, one fails loudly rather than touch the real keyring, git,
+// network, or disk.
+_setPlatformOverride(unavailablePlatform);
 
 // ── Mock data ────────────────────────────────────────────────────────────────
 
@@ -476,8 +292,6 @@ export interface CLIResult {
 }
 
 async function execCLI(...args: string[]): Promise<CLIResult> {
-  const { createProgram, runProgram } = await import("../../../cli-program.ts");
-  const { _resetInterruptState } = await import("../../../lib/signals.ts");
   const program = createProgram();
   program.exitOverride();
 
@@ -575,10 +389,22 @@ function setEnv(key: string, value: string) {
  * Creates a temporary directory, sets environment variables, resets mock state,
  * and installs console/process spies.
  */
-export async function setupTest(): Promise<TestHarness> {
+/** How a test file's harness differs from the default. */
+export interface IntegrationTestHarnessOptions {
+  /**
+   * A command's sleeps advance the fake clock and return at once, for tests
+   * that run a command which waits (`clerk deploy status`'s preflight).
+   */
+  readonly advanceClockOnSleep?: boolean;
+}
+
+export async function setupTest(options: IntegrationTestHarnessOptions = {}): Promise<TestHarness> {
   const tempDir = await mkdtemp(join(tmpdir(), "clerk-integration-"));
-  const { _setConfigDir } = await getConfigModule();
   _setConfigDir(tempDir);
+  // Tests run without a TTY, which reads as agent mode; each starts as a human
+  // unless it passes `--mode agent` or sets `CLERK_MODE`.
+  _resetMode();
+  setEnv("CLERK_MODE", "human");
   process.cwd = () => tempDir;
   setEnv("CLERK_PLATFORM_API_KEY", "test_platform_key");
   setEnv("CLERK_PLATFORM_API_URL", "https://test-api.clerk.com");
@@ -587,6 +413,31 @@ export async function setupTest(): Promise<TestHarness> {
   mockState.gitNormalizedRemote = "github.com/test/project";
   mockState.gitRepoRoot = "/repo";
   mockState.gitRepoIdentifier = "/repo/.git";
+  _setPlatformOverride(
+    integrationPlatform({
+      tempDir,
+      storedToken: () => mockState.storedToken,
+      git: () => ({
+        root: mockState.gitRepoRoot,
+        identifier: mockState.gitRepoIdentifier,
+        normalizedRemote: mockState.gitNormalizedRemote,
+      }),
+      isRealFetch: () => globalThis.fetch === originalFetch,
+      confirm: async () => (await dequeuePrompt("confirm")()) as boolean,
+      select: dequeuePrompt("select"),
+      search: dequeuePrompt("search"),
+      // Login's paste-back prompt races the browser redirect; with nothing
+      // queued it stays open, as one nobody types into would.
+      text: async (options, signal) =>
+        options.message === PASTE_REDIRECT_PROMPT && promptQueues.input.length === 0
+          ? unansweredUntilAborted(signal)
+          : ((await dequeuePrompt("input")()) as string),
+      password: async () => (await dequeuePrompt("password")()) as string,
+      multiselect: async () => (await dequeuePrompt("multiselect")()) as unknown[],
+      editor: async () => (await dequeuePrompt("editor")()) as string,
+      advanceClockOnSleep: options.advanceClockOnSleep,
+    }),
+  );
   resetPromptQueues();
   http.reset();
   process.stdin.isTTY = true;
@@ -611,12 +462,13 @@ export async function setupTest(): Promise<TestHarness> {
  * temporary directory.
  */
 export async function teardownTest(harness: TestHarness): Promise<void> {
-  const { _setConfigDir } = await getConfigModule();
   currentHarness = null;
   setActiveCapture(null);
   assertPromptQueuesEmpty();
   http.assertRoutesConsumed();
   _setConfigDir(undefined);
+  _setPlatformOverride(unavailablePlatform);
+  _resetMode();
   process.cwd = originalCwd;
   for (const [key, original] of envMutations) {
     if (original === undefined) {
@@ -646,10 +498,10 @@ export async function teardownTest(harness: TestHarness): Promise<void> {
  * });
  * ```
  */
-export function useIntegrationTestHarness() {
+export function useIntegrationTestHarness(options: IntegrationTestHarnessOptions = {}) {
   let harness: TestHarness;
   beforeEach(async () => {
-    harness = await setupTest();
+    harness = await setupTest(options);
   });
   afterEach(async () => {
     await teardownTest(harness);

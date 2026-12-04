@@ -10,18 +10,27 @@
  */
 
 import { createHash } from "node:crypto";
-import { bapiRequest } from "../../../lib/bapi.ts";
-import { dim } from "../../../lib/color.ts";
+import { Effect, Option } from "effect";
+import { resolveAppContext } from "../../../lib/app-context.ts";
+import { Bapi } from "../../../lib/bapi.ts";
 import { resolveBapiSecretKey } from "../../../lib/bapi-command.ts";
-import { INSTANCE_ALIASES, resolveAppContext } from "../../../lib/config.ts";
-import { ApiError, CliError, ERROR_CODE, throwUsageError } from "../../../lib/errors.ts";
+import { dim } from "../../../startup/color.ts";
+import { INSTANCE_ALIASES } from "../../../lib/app-context.ts";
+import { optionalEnv } from "../../../lib/environment.ts";
+import {
+  AuthRequiredError,
+  BapiRequestError,
+  failureMessage,
+  UsageError,
+} from "../../../lib/errors.ts";
 import {
   ENV_VAR_SOURCE_SUFFIX,
   resolveKeylessTarget,
   SDK_KEYLESS_SOURCE,
 } from "../../../lib/keyless-target.ts";
-import { log } from "../../../lib/log.ts";
-import { isHuman } from "../../../mode.ts";
+import { Log } from "../../../lib/log.ts";
+import { Mode } from "../../../lib/mode.ts";
+import { AUTH_ERROR_REASON } from "../../../startup/errors.ts";
 import { detectInstanceType } from "./instance.ts";
 import { retryOn429 } from "./retry.ts";
 import { failureOf } from "./failures.ts";
@@ -32,6 +41,8 @@ export type TargetOptions = {
   secretKey?: string;
   app?: string;
   instance?: string;
+  /** Where a linked profile or a keyless project's keys are looked up. */
+  cwd: string;
 };
 
 /** A resolved Clerk instance. Every field a run needs is present. */
@@ -83,11 +94,15 @@ type KeySource = {
 };
 
 /** The app and instance `--app` or a linked profile names. */
-async function fromAppContext(
+const fromAppContext = Effect.fn("migrate.fromAppContext")(function* (
   keySource: NamedKeySource,
   options: TargetOptions,
-): Promise<KeySource> {
-  const ctx = await resolveAppContext(options);
+) {
+  const ctx = yield* resolveAppContext({
+    app: options.app,
+    instance: options.instance,
+    cwd: options.cwd,
+  });
   return {
     keySource,
     appId: ctx.appId,
@@ -97,8 +112,8 @@ async function fromAppContext(
       // A profile labels a literal `--instance ins_…` with the ID itself.
       ...(isClerkInstanceId(ctx.instanceLabel) ? {} : { env: ctx.instanceLabel }),
     },
-  };
-}
+  } satisfies KeySource;
+});
 
 /**
  * Which rung of `resolveBapiSecretKey`'s chain supplies the key, and the app
@@ -109,24 +124,32 @@ async function fromAppContext(
  * a linked profile, so the profile's app is not named for it: that key may
  * belong to any app at all.
  */
-async function describeKeySource(options: TargetOptions): Promise<KeySource> {
-  if (options.secretKey) return { keySource: KEY_SOURCE.secretKeyFlag };
+const describeKeySource = Effect.fn("migrate.describeKeySource")(function* (
+  options: TargetOptions,
+) {
+  if (options.secretKey) return { keySource: KEY_SOURCE.secretKeyFlag } as KeySource;
 
-  if (options.app) return fromAppContext(KEY_SOURCE.app, options);
+  if (options.app) return (yield* fromAppContext(KEY_SOURCE.app, options)) as KeySource;
 
-  if (process.env.CLERK_SECRET_KEY) return { keySource: KEY_SOURCE.envVar };
+  const envKey = yield* optionalEnv("CLERK_SECRET_KEY");
+  if (Option.isSome(envKey) && envKey.value) {
+    return { keySource: KEY_SOURCE.envVar } as KeySource;
+  }
 
   // Only the SDK's own file says the app is accountless: a key in `.env`
   // may belong to any app, an account's included.
-  const keyless = await resolveKeylessTarget({ instance: options.instance });
-  if (keyless) {
-    return keyless.source === SDK_KEYLESS_SOURCE
-      ? { keySource: `accountless app (${keyless.source})`, appLabel: "accountless app" }
-      : { keySource: keyless.source };
+  const keyless = yield* resolveKeylessTarget({ instance: options.instance, cwd: options.cwd });
+  if (Option.isSome(keyless)) {
+    const { source } = keyless.value;
+    return (
+      source === SDK_KEYLESS_SOURCE
+        ? { keySource: `accountless app (${source})`, appLabel: "accountless app" }
+        : { keySource: source }
+    ) as KeySource;
   }
 
-  return fromAppContext(KEY_SOURCE.linkedProfile, options);
-}
+  return (yield* fromAppContext(KEY_SOURCE.linkedProfile, options)) as KeySource;
+});
 
 type TargetCarry = Omit<CarryOptions, "runsDir">;
 type CarryFor = (target: RunTarget, instance?: string) => TargetCarry;
@@ -182,48 +205,56 @@ export function laterCarry(runsDir: string | undefined, target: RunTarget): stri
  * same key always addresses the same instance, so it still tells two
  * instances apart, and nothing is sent anywhere. A 429 is retried first: it is
  * most likely straight after a large import, which is when `undo` runs. A key
- * Clerk refuses (401) throws instead, naming where the key came from.
+ * Clerk refuses (401) fails instead, naming where the key came from.
  *
  * @param keySource - Where the key came from, such as `--secret-key`.
  */
-export async function fetchInstanceIdentity(
+export const fetchInstanceIdentity = Effect.fn("migrate.fetchInstanceIdentity")(function* (
   secretKey: string,
   keySource?: string,
-): Promise<InstanceIdentity> {
+) {
   const fallbackEnv = detectInstanceType(secretKey) === "prod" ? "production" : "development";
-  try {
-    const { body } = await retryOn429(async () =>
-      bapiRequest({ method: "GET", path: "/v1/instance", secretKey }),
+  const log = yield* Log;
+  const read = yield* Effect.result(retryOn429((yield* Bapi).get("/v1/instance", secretKey)));
+  if (read._tag === "Failure") {
+    const error = read.failure;
+    // Clerk refused the key itself. Every later request would too, and a
+    // stand-in would only send the run checks after an instance that does not
+    // matter, with advice that leads back here.
+    if (error instanceof BapiRequestError && error.status === 401) {
+      const from = keySource ? ` from ${keySource}` : "";
+      return yield* new AuthRequiredError({
+        reason: AUTH_ERROR_REASON.NOT_LOGGED_IN,
+        message:
+          `Clerk rejected the secret key${from} (401): ${failureOf(error).message}\n` +
+          "Check the key, or copy a new one from the API keys page in the Clerk Dashboard.",
+      });
+    }
+    yield* log.debug(
+      `migrate: could not read the instance behind the key: ${failureMessage(error)}`,
     );
-    const instance = body as {
+  } else {
+    const instance = read.success as {
       id?: unknown;
       environment_type?: unknown;
       max_allowed_users?: unknown;
     };
-    if (typeof instance.id === "string" && isClerkInstanceId(instance.id)) {
-      return {
-        instanceId: instance.id,
-        env:
-          typeof instance.environment_type === "string" ? instance.environment_type : fallbackEnv,
-        ...readUserLimit(instance.max_allowed_users),
-      };
+    // Read unchecked: a null body throws, and falls back like a failed read.
+    try {
+      if (typeof instance.id === "string" && isClerkInstanceId(instance.id)) {
+        return {
+          instanceId: instance.id,
+          env:
+            typeof instance.environment_type === "string" ? instance.environment_type : fallbackEnv,
+          ...readUserLimit(instance.max_allowed_users),
+        } satisfies InstanceIdentity as InstanceIdentity;
+      }
+    } catch (error) {
+      yield* log.debug(`migrate: could not read the instance behind the key: ${String(error)}`);
     }
-  } catch (error) {
-    // Clerk refused the key itself. Every later request would too, and a
-    // stand-in would only send the run checks after an instance that does not
-    // matter, with advice that leads back here.
-    if (error instanceof ApiError && error.status === 401) {
-      const from = keySource ? ` from ${keySource}` : "";
-      throw new CliError(
-        `Clerk rejected the secret key${from} (401): ${failureOf(error).message}\n` +
-          "Check the key, or copy a new one from the API keys page in the Clerk Dashboard.",
-        { code: ERROR_CODE.AUTH_REQUIRED },
-      );
-    }
-    log.debug(`migrate: could not read the instance behind the key: ${String(error)}`);
   }
-  return { instanceId: keyInstanceId(secretKey), env: fallbackEnv };
-}
+  return { instanceId: keyInstanceId(secretKey), env: fallbackEnv } as InstanceIdentity;
+});
 
 /** A stand-in for an instance Clerk did not name: {@link keyInstanceId}'s `key_` hash. */
 export function isStandInInstanceId(id: string | undefined): boolean {
@@ -252,42 +283,47 @@ export function keyInstanceId(secretKey: string): string {
  * writes and deletes in bulk, so `--instance dev` next to an exported
  * `sk_live_` key must not reach production.
  */
-export function assertInstanceFlagMatches(
-  options: TargetOptions,
+export const assertInstanceFlagMatches = (
+  options: Pick<TargetOptions, "instance">,
   keySource: string,
   identity: InstanceIdentity,
-): void {
+): Effect.Effect<void, UsageError> => {
   const flag = options.instance;
-  if (!flag || (keySource !== KEY_SOURCE.secretKeyFlag && keySource !== KEY_SOURCE.envVar)) return;
+  if (!flag || (keySource !== KEY_SOURCE.secretKeyFlag && keySource !== KEY_SOURCE.envVar)) {
+    return Effect.void;
+  }
   const wanted = INSTANCE_ALIASES[flag];
   const matches = wanted ? identity.env === wanted : identity.instanceId === flag;
-  if (matches) return;
+  if (matches) return Effect.void;
   // A `key_` ID means Clerk did not name the instance, so a literal ID cannot
   // be checked; saying it "does not match" would blame the flag.
   if (!wanted && isStandInInstanceId(identity.instanceId)) {
-    throwUsageError(
-      `Could not verify that the key from ${keySource} addresses --instance ${flag}: ` +
-        "Clerk did not answer GET /v1/instance. Nothing was changed.\n" +
-        "Try again, or pass --instance dev or --instance prod.",
+    return Effect.fail(
+      new UsageError({
+        message:
+          `Could not verify that the key from ${keySource} addresses --instance ${flag}: ` +
+          "Clerk did not answer GET /v1/instance. Nothing was changed.\n" +
+          "Try again, or pass --instance dev or --instance prod.",
+      }),
     );
   }
-  throwUsageError(
-    `--instance ${flag} does not match the key from ${keySource}, which addresses the ` +
-      `${identity.env} instance ${identity.instanceId}. Nothing was changed.\n` +
-      "Pass the key for that instance with --secret-key, or drop --instance.",
+  return Effect.fail(
+    new UsageError({
+      message:
+        `--instance ${flag} does not match the key from ${keySource}, which addresses the ` +
+        `${identity.env} instance ${identity.instanceId}. Nothing was changed.\n` +
+        "Pass the key for that instance with --secret-key, or drop --instance.",
+    }),
   );
-}
+};
 
 /** Resolves the key, then names the instance it addresses. */
-export async function resolveClerkTarget(options: TargetOptions): Promise<{
-  secretKey: string;
-  target: ClerkTarget;
-  /** Kept off the target, which a run records: Clerk can raise it between runs. */
-  maxAllowedUsers?: number | null;
-}> {
-  const secretKey = await resolveBapiSecretKey(options);
-  const { instance: named, ...source } = await describeKeySource(options);
-  const fetched = await fetchInstanceIdentity(secretKey, source.keySource);
+export const resolveClerkTarget = Effect.fn("migrate.resolveClerkTarget")(function* (
+  options: TargetOptions,
+) {
+  const secretKey = yield* resolveBapiSecretKey(options);
+  const { instance: named, ...source } = yield* describeKeySource(options);
+  const fetched = yield* fetchInstanceIdentity(secretKey, source.keySource);
   // The Platform API or the profile already named the instance: recorded
   // instead of a stand-in, a run's commands can reach it with `--instance`.
   // Named by ID, its environment is unknown: the key prefix only guesses it.
@@ -295,19 +331,26 @@ export async function resolveClerkTarget(options: TargetOptions): Promise<{
     named && isStandInInstanceId(fetched.instanceId) && isClerkInstanceId(named.instanceId)
       ? { instanceId: named.instanceId, env: named.env ?? "unknown" }
       : fetched;
-  assertInstanceFlagMatches(options, source.keySource, { instanceId, env });
+  yield* assertInstanceFlagMatches(options, source.keySource, { instanceId, env });
 
-  return {
+  const target: ClerkTarget = {
+    env,
+    instanceId,
+    instanceType: detectInstanceType(secretKey),
+    ...source,
+  };
+  const resolved: {
+    secretKey: string;
+    target: ClerkTarget;
+    /** Kept off the target, which a run records: Clerk can raise it between runs. */
+    maxAllowedUsers?: number | null;
+  } = {
     secretKey,
-    target: {
-      env,
-      instanceId,
-      instanceType: detectInstanceType(secretKey),
-      ...source,
-    },
+    target,
     ...("maxAllowedUsers" in fetched ? { maxAllowedUsers: fetched.maxAllowedUsers } : {}),
   };
-}
+  return resolved;
+});
 
 /** One line naming a target, for prose: `My App (development, ins_123)`. */
 export function describeTarget(target: RunTarget): string {
@@ -324,7 +367,9 @@ export function describeTarget(target: RunTarget): string {
  *
  * `--json` carries the same facts as `target`, so this is for humans only.
  */
-export function printTarget(target: RunTarget): void {
+export const printTarget = Effect.fn("migrate.printTarget")(function* (target: RunTarget) {
+  const log = yield* Log;
+  const { isHuman } = yield* Mode;
   const heading = target.platform ? "Source" : "Target";
   const instance = target.instanceId
     ? `${target.env ?? "unknown"} instance ${target.instanceId}`
@@ -334,10 +379,10 @@ export function printTarget(target: RunTarget): void {
     : undefined;
   const platform = target.platform && target.platform !== "clerk" ? target.platform : undefined;
   const parts = [platform ?? (target.platform === "clerk" ? "Clerk" : undefined), app, instance];
-  log.info(`${heading}: ${parts.filter(Boolean).join(", ")}`);
+  yield* log.info(`${heading}: ${parts.filter(Boolean).join(", ")}`);
   if (target.keySource) {
     // Agents read this without `--json` too; an escape code is noise to them.
     const line = `Key from: ${target.keySource}`;
-    log.info(isHuman() ? dim(line) : line);
+    yield* log.info(isHuman ? dim(line) : line);
   }
-}
+});

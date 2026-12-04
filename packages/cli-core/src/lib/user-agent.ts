@@ -1,35 +1,71 @@
 /**
- * Identifies the CLI in outbound HTTP calls so Clerk's edge can route or filter
- * CLI traffic separately (e.g. to dedicated Cloud Run services). Without this
- * we fall through to Bun's default `User-Agent: Bun/<version>`, which is
- * indistinguishable from any other Bun-based client.
- *
- * Format: `Clerk-CLI/<version> (Bun/<bun-version>; <platform>-<arch>[; ci][; AIAgent/<agent>][; migrate])`
- *   - <platform>: darwin | linux | win32 | …  (process.platform)
- *   - <arch>:     arm64 | x64 | …             (process.arch)
- *   - `ci` segment is appended when running under a recognized CI environment.
- *   - `AIAgent/<agent>` segment is appended when an AI agent is detected —
- *     analytics-purposed, so the fetch layer omits it from dev builds and when
- *     telemetry is opted out or not yet disclosed.
- *   - `migrate` segment is appended to `clerk migrate`'s Backend API
- *     requests, so the Backend API logs can count a migration's user
- *     creates. Analytics too, so the fetch layer omits it under the same
- *     rules as `AIAgent`.
+ * The outbound User-Agent for the Effect code path, built by the legacy
+ * `buildUserAgent` and gated exactly like `resolveUserAgent` in
+ * `startup/fetch.ts`.
  */
 
-import { detectAiAgent, type EnvLike } from "./env-signals.ts";
-import { CURRENT_VERSION } from "./version.ts";
+import { Context, Effect, Layer } from "effect";
+import { CliConfig } from "./config.ts";
+import { type EnvLike, optOutEnvVar } from "../startup/env-signals.ts";
+import { migrateRequestsMarked } from "../startup/fetch.ts";
+import { buildUserAgent } from "../startup/user-agent.ts";
+import { IS_DEV_BUILD } from "../startup/version.ts";
 
-export function buildUserAgent(
-  env: EnvLike = process.env,
-  options: { agentToken?: boolean; migrate?: boolean } = {},
-): string {
-  const segments = [`Bun/${Bun.version}`, `${process.platform}-${process.arch}`];
-  if (env.CI) segments.push("ci");
-  if (options.agentToken !== false) {
-    const agent = detectAiAgent(env);
-    if (agent) segments.push(`AIAgent/${agent}`);
+/**
+ * The User-Agent header value for a request tagged `tag` (`"plapi"`,
+ * `"bapi"`, …). Whether it carries the analytics segments is computed on
+ * first use and then reused for the rest of the run.
+ */
+export class UserAgent extends Context.Service<
+  UserAgent,
+  {
+    forTag(tag: string): Effect.Effect<string>;
   }
-  if (options.migrate) segments.push("migrate");
-  return `Clerk-CLI/${CURRENT_VERSION} (${segments.join("; ")})`;
+>()("clerk-cli/lib/UserAgent") {
+  /**
+   * Build the User-Agent from an explicit env.
+   */
+  static layerFrom(env: EnvLike): Layer.Layer<UserAgent, never, CliConfig> {
+    return Layer.effect(
+      UserAgent,
+      Effect.gen(function* () {
+        const config = yield* CliConfig;
+
+        // The AIAgent and migrate segments exist purely for analytics, so
+        // they honor the telemetry opt-outs (env vars and `clerk telemetry
+        // disable`) and, like the events, stay absent from dev builds (unless
+        // CLERK_TELEMETRY_URL lifts that) and until the disclosure notice has
+        // been shown, CI exempt.
+        const omitAnalytics = yield* Effect.cached(
+          Effect.gen(function* () {
+            if (optOutEnvVar(env) !== null) return true;
+            if (IS_DEV_BUILD && !env.CLERK_TELEMETRY_URL) return true;
+            const beforeDisclosure =
+              !env.CI &&
+              !(yield* config.telemetryNoticeShown.pipe(Effect.orElseSucceed(() => false)));
+            if (beforeDisclosure) return true;
+            return yield* config.telemetryDisabled.pipe(Effect.orElseSucceed(() => true));
+          }),
+        );
+
+        const forTag = (tag: string) =>
+          Effect.map(omitAnalytics, (omit) =>
+            buildUserAgent(env, {
+              agentToken: !omit,
+              // Only Clerk's Backend API logs count migrations, so no other
+              // host learns of one.
+              migrate: migrateRequestsMarked() && tag === "bapi" && !omit,
+            }),
+          );
+        return UserAgent.of({ forTag });
+      }),
+    );
+  }
+
+  /**
+   * The User-Agent for this process's env.
+   */
+  static readonly layer: Layer.Layer<UserAgent, never, CliConfig> = UserAgent.layerFrom(
+    process.env,
+  );
 }

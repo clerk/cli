@@ -1,28 +1,26 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, open, readdir, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { afterEach, describe, expect, test } from "bun:test";
+import { Effect, Exit } from "effect";
+import { _resetMode } from "../../startup/mode.ts";
 import {
   FEEDBACK_DAILY_LIMIT,
   FEEDBACK_SENDS_FILE_NAME,
   FEEDBACK_WINDOW_MS,
-} from "../../lib/constants.ts";
+} from "../../startup/constants.ts";
+import type { MainServices } from "../../lib/runtime.ts";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import { fakePlatform, inMemoryFileSystem } from "../../test/lib/platform.ts";
 import {
-  _setFeedbackCacheDir,
   checkFeedbackRateLimit,
   readRecentFeedbackSends,
   recordFeedbackSend,
   type FeedbackSend,
 } from "./rate-limit.ts";
 
-let cacheDir: string;
-beforeEach(async () => {
-  cacheDir = await mkdtemp(join(tmpdir(), "clerk-feedback-rate-"));
-  _setFeedbackCacheDir(cacheDir);
-});
-afterEach(async () => {
-  _setFeedbackCacheDir(undefined);
-  await rm(cacheDir, { recursive: true, force: true });
+const CONFIG_DIR = "/clerk";
+const FILE = `${CONFIG_DIR}/cache/${FEEDBACK_SENDS_FILE_NAME}`;
+
+afterEach(() => {
+  _resetMode();
 });
 
 const NOW = 1_800_000_000_000;
@@ -99,53 +97,65 @@ describe("checkFeedbackRateLimit", () => {
 });
 
 describe("the sends file", () => {
-  const file = () => join(cacheDir, FEEDBACK_SENDS_FILE_NAME);
+  /**
+   * The cache directory under `CLERK_CONFIG_DIR`, over `files`, with the
+   * paths whose writes fail, as a read-only directory would.
+   */
+  const cache = (files: Record<string, string> = {}, unwritable: string[] = []) =>
+    fakePlatform({ env: { CLERK_CONFIG_DIR: CONFIG_DIR }, files, unwritable });
+
+  const run = async <A>(
+    platform: ReturnType<typeof cache>,
+    effect: Effect.Effect<A, never, MainServices>,
+  ): Promise<A> => {
+    const exit = await runCommandEffect(effect, platform.layer, "human");
+    if (!Exit.isSuccess(exit)) throw new Error("expected the effect to succeed");
+    return exit.value;
+  };
+  const read = (platform: ReturnType<typeof cache>, now: number) =>
+    run(platform, readRecentFeedbackSends(now));
+  const record = (platform: ReturnType<typeof cache>, entry: FeedbackSend) =>
+    run(platform, recordFeedbackSend(entry));
+  const withSends = (entries: unknown[]) => cache({ [FILE]: JSON.stringify({ sends: entries }) });
 
   test("a missing file is empty", async () => {
-    expect(await readRecentFeedbackSends(NOW)).toEqual([]);
+    expect(await read(cache(), NOW)).toEqual([]);
   });
 
   test("an unreadable file is empty", async () => {
-    await Bun.write(file(), "{not json");
-    expect(await readRecentFeedbackSends(NOW)).toEqual([]);
+    expect(await read(cache({ [FILE]: "{not json" }), NOW)).toEqual([]);
   });
 
   test("records a send and reads it back", async () => {
+    const platform = cache();
     const entry = send(NOW, "users list", "not_linked");
-    await recordFeedbackSend(entry);
-    expect(await readRecentFeedbackSends(NOW)).toEqual([entry]);
+    await record(platform, entry);
+    expect(await read(platform, NOW)).toEqual([entry]);
     // Appends: a second send keeps the first.
-    await recordFeedbackSend(send(NOW + 1));
-    expect(await readRecentFeedbackSends(NOW + 1)).toHaveLength(2);
+    await record(platform, send(NOW + 1));
+    expect(await read(platform, NOW + 1)).toHaveLength(2);
   });
 
   test("keeps the daily-total-only mark when read back", async () => {
+    const platform = cache();
     const entry = { ...send(NOW, "users list", "not_linked"), dailyTotalOnly: true };
-    await recordFeedbackSend(entry);
-    expect(await readRecentFeedbackSends(NOW)).toEqual([entry]);
+    await record(platform, entry);
+    expect(await read(platform, NOW)).toEqual([entry]);
   });
 
   test("drops an entry whose daily-total-only mark is not a boolean", async () => {
-    await Bun.write(
-      file(),
-      JSON.stringify({ sends: [{ ...send(NOW), dailyTotalOnly: "yes" }, send(NOW - 1)] }),
-    );
-    expect(await readRecentFeedbackSends(NOW)).toEqual([send(NOW - 1)]);
+    const platform = withSends([{ ...send(NOW), dailyTotalOnly: "yes" }, send(NOW - 1)]);
+    expect(await read(platform, NOW)).toEqual([send(NOW - 1)]);
   });
 
   test("drops sends outside the window and malformed entries", async () => {
-    await Bun.write(
-      file(),
-      JSON.stringify({
-        sends: [
-          send(NOW - FEEDBACK_WINDOW_MS), // exactly one window old: out
-          send(NOW - FEEDBACK_WINDOW_MS + 1), // just inside
-          { sentAt: "yesterday" },
-          "garbage",
-        ],
-      }),
-    );
-    expect(await readRecentFeedbackSends(NOW)).toEqual([send(NOW - FEEDBACK_WINDOW_MS + 1)]);
+    const platform = withSends([
+      send(NOW - FEEDBACK_WINDOW_MS), // exactly one window old: out
+      send(NOW - FEEDBACK_WINDOW_MS + 1), // just inside
+      { sentAt: "yesterday" },
+      "garbage",
+    ]);
+    expect(await read(platform, NOW)).toEqual([send(NOW - FEEDBACK_WINDOW_MS + 1)]);
   });
 
   // A clock that jumped backwards makes recent sends look like the future.
@@ -153,13 +163,8 @@ describe("the sends file", () => {
   // cap is not wiped by setting the clock back.
   test("a send dated after now still counts, and the window runs from the newest send", async () => {
     const later = NOW + 60 * 60 * 1000;
-    await Bun.write(
-      file(),
-      JSON.stringify({
-        sends: [send(later - FEEDBACK_WINDOW_MS), send(later - 1000), send(later)],
-      }),
-    );
-    expect(await readRecentFeedbackSends(NOW)).toEqual([send(later - 1000), send(later)]);
+    const platform = withSends([send(later - FEEDBACK_WINDOW_MS), send(later - 1000), send(later)]);
+    expect(await read(platform, NOW)).toEqual([send(later - 1000), send(later)]);
   });
 
   // A send recorded while the clock ran far ahead must not block reports
@@ -167,28 +172,22 @@ describe("the sends file", () => {
   // ignored, both as a send and as the end of the window.
   test("a send dated more than one window ahead of now is ignored", async () => {
     const yearAhead = NOW + 365 * 24 * 60 * 60 * 1000;
-    await Bun.write(
-      file(),
-      JSON.stringify({
-        sends: [send(NOW - 1000, "users list", "boom"), send(yearAhead, "users list", "boom")],
-      }),
-    );
-    const recent = await readRecentFeedbackSends(NOW);
-    expect(recent).toEqual([send(NOW - 1000, "users list", "boom")]);
+    const platform = withSends([
+      send(NOW - 1000, "users list", "boom"),
+      send(yearAhead, "users list", "boom"),
+    ]);
+    expect(await read(platform, NOW)).toEqual([send(NOW - 1000, "users list", "boom")]);
   });
 
   test("a full limit of sends dated a year ahead does not block a report now", async () => {
     const yearAhead = NOW + 365 * 24 * 60 * 60 * 1000;
-    await Bun.write(
-      file(),
-      JSON.stringify({
-        sends: Array.from({ length: FEEDBACK_DAILY_LIMIT }, (_, i) =>
-          send(yearAhead + i, "users list", "boom"),
-        ),
-      }),
+    const platform = withSends(
+      Array.from({ length: FEEDBACK_DAILY_LIMIT }, (_, i) =>
+        send(yearAhead + i, "users list", "boom"),
+      ),
     );
     expect(
-      checkFeedbackRateLimit(await readRecentFeedbackSends(NOW), {
+      checkFeedbackRateLimit(await read(platform, NOW), {
         command: "users list",
         errorCode: "boom",
       }),
@@ -196,43 +195,68 @@ describe("the sends file", () => {
   });
 
   test("recording after a backward clock jump keeps the sends recorded before it", async () => {
+    const platform = cache();
     const later = NOW + 60 * 60 * 1000;
-    await recordFeedbackSend(send(later));
-    await recordFeedbackSend(send(NOW));
-    expect(await readRecentFeedbackSends(NOW)).toEqual([send(NOW), send(later)]);
+    await record(platform, send(later));
+    await record(platform, send(NOW));
+    expect(await read(platform, NOW)).toEqual([send(NOW), send(later)]);
   });
 
   test("recording prunes what is outside the window", async () => {
-    await Bun.write(file(), JSON.stringify({ sends: [send(NOW - FEEDBACK_WINDOW_MS - 1)] }));
-    await recordFeedbackSend(send(NOW));
-    expect(await readRecentFeedbackSends(NOW)).toEqual([send(NOW)]);
+    const platform = withSends([send(NOW - FEEDBACK_WINDOW_MS - 1)]);
+    await record(platform, send(NOW));
+    expect(await read(platform, NOW)).toEqual([send(NOW)]);
   });
 
   // A record cut short reads as empty, and the next write would then keep
   // only its own send. Sends racing each other may drop one another's
   // entries, but never the ones recorded before.
   test("a burst of parallel sends keeps every send recorded before it", async () => {
-    await Bun.write(file(), JSON.stringify({ sends: sends(30) }));
-    await Promise.all(Array.from({ length: 200 }, (_, i) => recordFeedbackSend(send(NOW + 1 + i))));
-    const recent = await readRecentFeedbackSends(NOW + 200);
+    const platform = withSends(sends(30));
+    await run(
+      platform,
+      Effect.all(
+        Array.from({ length: 200 }, (_, i) => recordFeedbackSend(send(NOW + 1 + i))),
+        { concurrency: "unbounded" },
+      ),
+    );
+    const recent = await read(platform, NOW + 200);
     expect(recent.filter((s) => s.sentAt <= NOW)).toHaveLength(30);
   });
 
-  test("a send replaces the file whole, so a reader that already opened it reads the earlier record", async () => {
-    await recordFeedbackSend(send(NOW - 1));
-    const reader = await open(file(), "r");
-    try {
-      await recordFeedbackSend(send(NOW));
-      expect(JSON.parse(await reader.readFile("utf8"))).toEqual({ sends: [send(NOW - 1)] });
-    } finally {
-      await reader.close();
-    }
-    expect(await readRecentFeedbackSends(NOW)).toEqual([send(NOW - 1), send(NOW)]);
+  // Written whole to a temporary file and renamed into place, so a reader
+  // sees the earlier record or the new one, never a partial file.
+  test("a send is written to a temporary file and renamed over the record", async () => {
+    const files: Record<string, string> = {};
+    const memory = inMemoryFileSystem(files);
+    const written: string[] = [];
+    const renamed: Array<[string, string]> = [];
+    const platform = fakePlatform({
+      env: { CLERK_CONFIG_DIR: CONFIG_DIR },
+      fileSystem: {
+        ...memory,
+        writeFileString: (path, data, options) => {
+          written.push(path);
+          return memory.writeFileString(path, data, options);
+        },
+        rename: (from, to) => {
+          renamed.push([from, to]);
+          return memory.rename(from, to);
+        },
+      },
+    });
+    await record(platform, send(NOW - 1));
+    await record(platform, send(NOW));
+    expect(written).toHaveLength(2);
+    expect(written).not.toContain(FILE);
+    expect(renamed).toEqual(written.map((temp) => [temp, FILE]));
+    expect(Object.keys(files)).toEqual([FILE]);
+    expect(await read(platform, NOW)).toEqual([send(NOW - 1), send(NOW)]);
   });
 
   test("a write that fails leaves no temporary file behind", async () => {
-    await mkdir(join(file(), "occupied"), { recursive: true });
-    await recordFeedbackSend(send(NOW));
-    expect(await readdir(cacheDir)).toEqual([FEEDBACK_SENDS_FILE_NAME]);
+    const platform = cache({}, [FILE]);
+    await record(platform, send(NOW));
+    expect(Object.keys(platform.files)).toEqual([]);
   });
 });

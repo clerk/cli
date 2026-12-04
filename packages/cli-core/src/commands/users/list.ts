@@ -1,15 +1,15 @@
+import { Effect, Option } from "effect";
 import { resolveBapiSecretKey } from "../../lib/bapi-command.ts";
-import { dim, cyan } from "../../lib/color.ts";
-import { CliError, ERROR_CODE } from "../../lib/errors.ts";
-import { isInsideGutter, log } from "../../lib/log.ts";
-import { isAgent, isHuman } from "../../mode.ts";
-import { withSpinner, intro, outro, pausedOutro } from "../../lib/spinner.ts";
-import { closeStatusForError } from "../../lib/signals.ts";
-import { bapiRequest } from "../../lib/bapi.ts";
+import { Bapi } from "../../lib/bapi.ts";
+import { dim, cyan } from "../../startup/color.ts";
+import { optionalEnv } from "../../lib/environment.ts";
+import { Log } from "../../lib/log.ts";
+import { MainLayer, runCliEffect } from "../../lib/runtime.ts";
+import { Output } from "../../lib/ui.ts";
+import { Mode } from "../../lib/mode.ts";
 import { resolveUsersInstanceContext } from "./interactive/instance-context.ts";
-import { registerUsersAction } from "./registry.ts";
 
-type UsersListOptions = {
+export type UsersListOptions = {
   json?: boolean;
   secretKey?: string;
   app?: string;
@@ -23,6 +23,8 @@ type UsersListOptions = {
   userId?: string[];
   externalId?: string[];
   orderBy?: string;
+  /** The directory to resolve the target from; defaults to the process's. */
+  cwd?: string;
 };
 
 type UserIdentifier = { id?: string; email_address?: string; phone_number?: string };
@@ -40,12 +42,6 @@ type BapiUser = {
 
 const COLUMN_PADDING = 2;
 const DEFAULT_LIMIT = 100;
-
-function printJson(data: unknown, options: UsersListOptions = {}): boolean {
-  if (!options.json && !isAgent()) return false;
-  log.data(JSON.stringify(data, null, 2));
-  return true;
-}
 
 function appendMultiValueParam(
   searchParams: URLSearchParams,
@@ -113,122 +109,92 @@ function primaryIdentifier(user: BapiUser): string {
   return user.id;
 }
 
-function formatUsersTable(users: BapiUser[]): void {
+function formatUsersTable(users: BapiUser[]): string[] {
   const nameWidth =
     Math.max("NAME".length, ...users.map((user) => userDisplayName(user).length)) + COLUMN_PADDING;
   const idWidth =
     Math.max("USER ID".length, ...users.map((user) => user.id.length)) + COLUMN_PADDING;
 
-  log.info(
-    `${dim("NAME".padEnd(nameWidth))}${dim("USER ID".padEnd(idWidth))}${dim("PRIMARY IDENTIFIER")}`,
-  );
-
-  for (const user of users) {
+  const header = `${dim("NAME".padEnd(nameWidth))}${dim("USER ID".padEnd(idWidth))}${dim("PRIMARY IDENTIFIER")}`;
+  const rows = users.map((user) => {
     const name = cyan(userDisplayName(user).padEnd(nameWidth));
     const id = dim(user.id.padEnd(idWidth));
-    log.info(`${name}${id}${primaryIdentifier(user)}`);
-  }
+    return `${name}${id}${primaryIdentifier(user)}`;
+  });
+  return [header, ...rows];
 }
 
-async function resolveListSecretKey(options: UsersListOptions): Promise<string> {
-  try {
-    return await resolveBapiSecretKey({
-      secretKey: options.secretKey,
-      app: options.app,
-      instance: options.instance,
-    });
-  } catch (error) {
-    // Mirror `users create`: when there is no link, no env var, and no
-    // targeting flags, fall back to the shared picker-aware resolver in human
-    // mode so the user can choose an application interactively. With an
-    // explicit target the user already chose where to operate; surface the
-    // original error instead of silently switching applications.
-    const hasExplicitTarget =
-      Boolean(options.secretKey) ||
-      Boolean(options.app) ||
-      Boolean(options.instance) ||
-      Boolean(process.env.CLERK_SECRET_KEY);
+const resolveListSecretKey = Effect.fn("users.list.resolveSecretKey")(function* (
+  options: UsersListOptions,
+  cwd: string,
+) {
+  // Mirror `users create`: when there is no link, no env var, and no
+  // targeting flags, fall back to the shared picker-aware resolver in human
+  // mode so the user can choose an application interactively. With an
+  // explicit target the user already chose where to operate; surface the
+  // original error instead of silently switching applications.
+  const hasExplicitTarget =
+    Boolean(options.secretKey) ||
+    Boolean(options.app) ||
+    Boolean(options.instance) ||
+    Option.isSome(Option.filter(yield* optionalEnv("CLERK_SECRET_KEY"), Boolean));
+  const { isHuman } = yield* Mode;
 
-    if (
-      isHuman() &&
-      !hasExplicitTarget &&
-      error instanceof CliError &&
-      error.code === ERROR_CODE.NO_SECRET_KEY
-    ) {
-      const ctx = await resolveUsersInstanceContext({});
-      return ctx.secretKey;
-    }
-    throw error;
-  }
-}
+  return yield* resolveBapiSecretKey({
+    secretKey: options.secretKey,
+    app: options.app,
+    instance: options.instance,
+    cwd,
+  }).pipe(
+    Effect.catchTag("NoSecretKeyError", (error) =>
+      isHuman && !hasExplicitTarget
+        ? Effect.map(resolveUsersInstanceContext({ cwd }), (ctx) => ctx.secretKey)
+        : Effect.fail(error),
+    ),
+  );
+});
 
-export async function list(options: UsersListOptions = {}): Promise<void> {
-  const nested = isInsideGutter();
-  const shouldWrap = !nested && !options.json && !isAgent();
-  if (shouldWrap) intro("Listing users");
-  let closeStatus: "success" | "failed" | "paused" | undefined;
-
-  try {
-    const secretKey = await resolveListSecretKey(options);
+/**
+ * `clerk users list` as an Effect program.
+ */
+export const usersListProgram = Effect.fn("users.list")(
+  function* (options: UsersListOptions = {}) {
+    const output = yield* Output;
+    const log = yield* Log;
+    const secretKey = yield* resolveListSecretKey(options, options.cwd ?? process.cwd());
     const limit = options.limit ?? DEFAULT_LIMIT;
     const offset = options.offset ?? 0;
     // Request one extra row so we can detect whether more pages exist without
     // a separate /users/count round-trip. The CLI's --limit caps at 250, so
     // pageSize + 1 always fits under BAPI's MaxLimit of 500.
-    const response = await withSpinner("Fetching users...", async () =>
-      bapiRequest({
-        method: "GET",
-        path: buildUsersListPath(options, limit + 1),
-        secretKey,
-      }),
+    const body = yield* output.withSpinner(
+      "Fetching users...",
+      Bapi.use((bapi) => bapi.get(buildUsersListPath(options, limit + 1), secretKey)),
     );
 
-    const body = response.body;
     const allUsers = Array.isArray(body) ? (body as BapiUser[]) : [];
     const hasMore = allUsers.length > limit;
     const users = hasMore ? allUsers.slice(0, limit) : allUsers;
 
-    if (printJson({ data: users, hasMore }, options)) {
-      return;
-    }
+    if (yield* output.printJson({ data: users, hasMore }, options)) return;
 
-    log.blank();
+    yield* log.blank;
 
-    if (users.length === 0) {
-      log.warn("No users found.");
-      closeStatus = "success";
-      return;
-    }
+    if (users.length === 0) return yield* log.warn("No users found.");
 
-    formatUsersTable(users);
+    for (const line of formatUsersTable(users)) yield* log.info(line);
     const summary = `\n${users.length} user${users.length === 1 ? "" : "s"} returned`;
-    if (hasMore) {
-      log.info(`${summary} (more available, re-run with \`--offset ${offset + limit}\`)`);
-    } else {
-      log.info(summary);
-    }
-    closeStatus = "success";
-  } catch (error) {
-    closeStatus = closeStatusForError(error);
-    throw error;
-  } finally {
-    if (shouldWrap) {
-      if (closeStatus === "paused") {
-        pausedOutro();
-      } else if (closeStatus === "failed") {
-        await outro("Failed");
-      } else if (closeStatus === "success") {
-        await outro();
-      }
-    }
-  }
-}
-
-registerUsersAction({
-  key: "list",
-  label: "List users",
-  description: "List users with filters and pagination",
-  handler: async (targeting) => {
-    await list(targeting);
+    yield* log.info(
+      hasMore ? `${summary} (more available, re-run with \`--offset ${offset + limit}\`)` : summary,
+    );
   },
-});
+  (program, options = {}) =>
+    Output.use((output) => output.withGutter("Listing users", program, options)),
+);
+
+/**
+ * Commander action for `clerk users list`.
+ */
+export async function list(options: UsersListOptions = {}): Promise<void> {
+  await runCliEffect(usersListProgram(options), MainLayer);
+}

@@ -1,15 +1,29 @@
 import { createOption } from "@commander-js/extra-typings";
 import type { Program } from "../../cli-program.ts";
-import { collectOptionValues, parseIntegerOption } from "../../lib/option-parsers.ts";
-import { FILTER_MATCH_CHOICES } from "./filters.ts";
-import { follow } from "./follow.ts";
-import { get, MAX_LIMIT as GET_MAX_LIMIT } from "./get.ts";
-import { collectChoice, GROUP_STATUS_CHOICES, GROUP_TYPE_CHOICES } from "./grouped.ts";
-import { list } from "./list.ts";
-import { schema } from "./schema.ts";
+import { collectOptionValues, parseIntegerOption } from "../../startup/option-parsers.ts";
+import type { follow } from "./follow.ts";
+import type { get } from "./get.ts";
+import type { list } from "./list.ts";
+import {
+  collectChoice,
+  FILTER_MATCH_CHOICES,
+  GET_MAX_LIMIT,
+  GROUP_STATUS_CHOICES,
+  GROUP_TYPE_CHOICES,
+} from "./options.ts";
+import type { schema } from "./schema.ts";
 import { parseDuration, parseTimestamp } from "./time.ts";
 
-const logs = { list, follow, get, schema };
+// Every handler runs on Effect, so each is loaded on demand and other
+// commands don't pay Effect's startup cost.
+const logs = {
+  list: async (...args: Parameters<typeof list>) => (await import("./list.ts")).list(...args),
+  follow: async (...args: Parameters<typeof follow>) =>
+    (await import("./follow.ts")).follow(...args),
+  get: async (...args: Parameters<typeof get>) => (await import("./get.ts")).get(...args),
+  schema: async (...args: Parameters<typeof schema>) =>
+    (await import("./schema.ts")).schema(...args),
+};
 
 const LOGS_SUMMARY = "Read your instance's Application Logs";
 

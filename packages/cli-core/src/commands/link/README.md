@@ -95,9 +95,9 @@ with `clerk open`, then run `clerk link` and choose it, or, in agent mode, run
 
 When running `clerk link` without `--app`, the command scans for publishable keys
 and suggests the matching application before showing the interactive picker.
-This is implemented in `src/lib/autolink.ts`.
+This is implemented in `src/lib/autolink.ts` (`AutoLink`); the picker is `AppPicker` in `src/lib/app-picker.ts`.
 
-Framework detection (`src/lib/framework.ts`) reads `package.json` to determine
+Framework detection (`ProjectFiles` in `src/lib/project-files.ts`) reads `package.json` to determine
 the correct publishable key env var name (e.g., `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`
 for Next.js, `CLERK_PUBLISHABLE_KEY` as fallback).
 

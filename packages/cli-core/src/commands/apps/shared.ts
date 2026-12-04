@@ -1,22 +1,22 @@
 import type { Application } from "../../lib/plapi.ts";
-import { isAgent } from "../../mode.ts";
-import { log } from "../../lib/log.ts";
 
 export type AppsOptions = {
   json?: boolean;
 };
 
+/**
+ * The application without its instances' secret keys, for `--json` output.
+ */
 export function stripSecrets(app: Application) {
   return {
     ...app,
-    instances: app.instances.map(({ secret_key: _, ...rest }) => rest),
+    instances: app.instances.map(({ secret_key: _secretKey, ...rest }) => rest),
   };
 }
 
-export const displayName = (app: Application) => app.name ?? app.application_id;
-
-export function printJson(data: unknown, options: AppsOptions = {}): boolean {
-  if (!options.json && !isAgent()) return false;
-  log.data(JSON.stringify(data, null, 2));
-  return true;
+/**
+ * The application's name, or its ID when it has none.
+ */
+export function displayName(app: Application): string {
+  return app.name ?? app.application_id;
 }

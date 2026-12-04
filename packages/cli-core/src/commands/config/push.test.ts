@@ -1,255 +1,425 @@
-import { test, expect, describe, beforeEach, afterEach, spyOn, mock } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { _setConfigDir, setProfile } from "../../lib/config.ts";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Exit } from "effect";
+import { captureUi, useCaptureLog } from "../../test/lib/stubs.ts";
+import { runCommandEffect } from "../../test/lib/command.ts";
 import {
-  useCaptureLog,
-  credentialStoreStubs,
-  gitStubs,
-  libPromptsStubs,
-  stubFetch,
-} from "../../test/lib/stubs.ts";
-import { CliError, EXIT_CODE } from "../../lib/errors.ts";
-import { printDiff, hasConfigChanges } from "./push.ts";
+  failureOf,
+  fakePlatform,
+  jsonResponse,
+  notARepo,
+  type RecordedRequest,
+} from "../../test/lib/platform.ts";
+import { _resetMode } from "../../startup/mode.ts";
+import { _setConfigDir, type Profile } from "../../startup/config.ts";
+import { toFailure } from "../../lib/errors.ts";
+import { ERROR_CODE, EXIT_CODE } from "../../startup/errors.ts";
+import { configPatchProgram, configPutProgram } from "./push.ts";
 
-mock.module("../../lib/credential-store.ts", () => credentialStoreStubs);
-mock.module("../../lib/git.ts", () => gitStubs);
-mock.module("../../lib/prompts.ts", () => libPromptsStubs);
-mock.module("../../lib/spinner.ts", () => ({
-  intro: () => {},
-  outro: () => {},
-  pausedOutro: () => {},
-  bar: () => {},
-  withSpinner: async (_msg: string, fn: () => Promise<unknown>) => fn(),
-}));
+const CONFIG_DIR = "/fake-clerk";
+const CONFIG_PATH = `${CONFIG_DIR}/config.json`;
+const CWD = "/project";
+const PLAPI_URL = "https://test-api.clerk.com";
+const BAPI_URL = "https://test-bapi.clerk.com";
+const SECRET_KEY = "sk_test_keyless";
+const CONFIG_URL = `${PLAPI_URL}/v1/platform/applications/app_1/instances/ins_dev/config`;
 
-describe("config push", () => {
-  const originalEnv = { ...process.env };
-  const originalFetch = globalThis.fetch;
-  let tempDir: string;
-  let logSpy: ReturnType<typeof spyOn>;
-  let errorSpy: ReturnType<typeof spyOn>;
-  let exitSpy: ReturnType<typeof spyOn>;
+// The "current" config the GET answers with. Differs from the payloads below
+// so each write has something to change.
+const CURRENT = { session: { lifetime: 604800 }, sign_up: { mode: "restricted" } };
+const UPDATED = { session: { lifetime: 3600 }, sign_up: { mode: "public" } };
+const PATCH_JSON = '{"session":{"lifetime":3600}}';
+
+const devProfile: Profile = {
+  workspaceId: "org_1",
+  appId: "app_1",
+  instances: { development: "ins_dev", production: "ins_prod" },
+};
+
+const APPLICATION = {
+  application_id: "app_1",
+  instances: [
+    { instance_id: "ins_dev", environment_type: "development", publishable_key: "pk_test_1" },
+  ],
+};
+
+// `workspace_id` is null until the application is claimed.
+const INSTANCE = {
+  object: "instance",
+  id: "ins_1",
+  support_email: "old@example.com",
+  workspace_id: null as string | null,
+};
+
+function respondDefault(request: RecordedRequest): Response | undefined {
+  const url = new URL(request.url);
+  if (url.origin === BAPI_URL) return respondBapi(request.method, url.pathname, request.body);
+  if (url.pathname === "/v1/platform/applications/app_1") return jsonResponse(APPLICATION);
+  if (url.pathname.endsWith("/config")) {
+    return jsonResponse(request.method === "GET" ? CURRENT : UPDATED);
+  }
+  return undefined;
+}
+
+function respondBapi(method: string, path: string, body: string): Response | undefined {
+  if (path !== "/v1/instance") return undefined;
+  if (method === "PATCH") return jsonResponse({ ...INSTANCE, ...JSON.parse(body) });
+  return jsonResponse(INSTANCE);
+}
+
+type PushOptions = {
+  app?: string;
+  instance?: string;
+  file?: string;
+  json?: string;
+  dryRun?: boolean;
+  yes?: boolean;
+  destructive?: boolean;
+};
+
+interface RunOptions {
+  readonly profiles?: Record<string, Profile>;
+  /** Contents of the project's `.env`. */
+  readonly envFile?: string;
+  /** Whether `CLERK_PLATFORM_API_KEY` is set. */
+  readonly apiKey?: boolean;
+  readonly files?: Record<string, string>;
+  readonly unreadable?: ReadonlyArray<string>;
+  readonly respond?: (request: RecordedRequest) => Response | undefined;
+  readonly confirms?: ReadonlyArray<boolean>;
+  readonly stdin?: string;
+  readonly stdinIsTerminal?: boolean;
+  readonly mode?: "human" | "agent";
+}
+
+async function run(
+  method: "patch" | "put",
+  options: PushOptions,
+  {
+    profiles = { [CWD]: devProfile },
+    envFile,
+    apiKey = true,
+    files,
+    unreadable,
+    respond = respondDefault,
+    confirms,
+    stdin,
+    stdinIsTerminal = true,
+    mode = "human",
+  }: RunOptions = {},
+) {
+  const platform = fakePlatform({
+    env: {
+      CLERK_PLATFORM_API_URL: PLAPI_URL,
+      CLERK_BACKEND_API_URL: BAPI_URL,
+      ...(apiKey && { CLERK_PLATFORM_API_KEY: "ak_test_key" }),
+    },
+    files: {
+      ...files,
+      [CONFIG_PATH]: JSON.stringify({ profiles }),
+      ...(envFile !== undefined && { [`${CWD}/.env`]: envFile }),
+    },
+    unreadable,
+    respond,
+    confirms,
+    stdin,
+    stdinIsTerminal,
+    spawn: notARepo,
+  });
+  const program = method === "patch" ? configPatchProgram : configPutProgram;
+  const exit = await runCommandEffect(program({ ...options, cwd: CWD }), platform.layer, mode);
+  return { exit, requests: platform.requests, prompted: platform.prompted };
+}
+
+const reportedFailureOf = <A, E>(exit: Exit.Exit<A, E>) => toFailure(failureOf(exit));
+
+const requestLines = (requests: ReadonlyArray<RecordedRequest>) =>
+  requests.map((r) => `${r.method} ${r.url}`);
+
+const writesOf = (requests: ReadonlyArray<RecordedRequest>) =>
+  requests.filter((r) => r.method !== "GET");
+
+describe("config patch/put (Effect)", () => {
   const captured = useCaptureLog();
+  let uiCapture: ReturnType<typeof captureUi>;
 
-  const mockResponse = {
-    session: { lifetime: 3600 },
-    sign_up: { mode: "public" },
-  };
-
-  // The "current" config returned by the GET /config call before push.
-  // Must differ from mockResponse payloads so hasConfigChanges detects changes.
-  const currentConfig = {
-    session: { lifetime: 604800 },
-    sign_up: { mode: "restricted" },
-  };
-
-  beforeEach(async () => {
-    tempDir = await mkdtemp(join(tmpdir(), "clerk-config-push-test-"));
-    _setConfigDir(tempDir);
-    process.env.CLERK_PLATFORM_API_KEY = "test_key";
-    process.env.CLERK_PLATFORM_API_URL = "https://test-api.clerk.com";
-
-    logSpy = spyOn(console, "log").mockImplementation(() => {});
-    errorSpy = spyOn(console, "error").mockImplementation(() => {});
-    exitSpy = spyOn(process, "exit").mockImplementation(() => {
-      throw new Error("process.exit");
-    });
-    stubFetch(async (_input, init) => {
-      const isGet = !init?.method || init.method === "GET";
-      const body = isGet ? currentConfig : mockResponse;
-      return new Response(JSON.stringify(body), { status: 200 });
-    });
+  beforeEach(() => {
+    _setConfigDir(CONFIG_DIR);
+    uiCapture = captureUi();
+    uiCapture.install();
   });
 
-  afterEach(async () => {
+  afterEach(() => {
+    uiCapture.teardown();
     _setConfigDir(undefined);
-    process.env = { ...originalEnv };
-    globalThis.fetch = originalFetch;
-    logSpy.mockRestore();
-    errorSpy.mockRestore();
-    exitSpy.mockRestore();
-    await rm(tempDir, { recursive: true, force: true });
+    _resetMode();
   });
 
-  async function runConfigPatch(
-    options: {
-      app?: string;
-      instance?: string;
-      file?: string;
-      json?: string;
-      dryRun?: boolean;
-      yes?: boolean;
-      destructive?: boolean;
-    } = {},
-  ) {
-    const { configPatch } = await import("./push.ts");
-    return configPatch(options);
-  }
+  describe("input", () => {
+    test("errors when no input source is provided", async () => {
+      const { exit, requests } = await run("patch", {});
 
-  async function runConfigPut(
-    options: {
-      app?: string;
-      instance?: string;
-      file?: string;
-      json?: string;
-      dryRun?: boolean;
-      yes?: boolean;
-      destructive?: boolean;
-    } = {},
-  ) {
-    const { configPut } = await import("./push.ts");
-    return configPut(options);
-  }
-
-  // --- Shared error cases ---
-
-  test("errors when no profile is linked", async () => {
-    await expect(runConfigPatch({ json: '{"a":1}' })).rejects.toThrow("No Clerk project linked");
-  });
-
-  test("errors when CLERK_PLATFORM_API_KEY is missing", async () => {
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
+      expect(reportedFailureOf(exit)).toMatchObject({
+        message: expect.stringContaining("No input provided"),
+        code: ERROR_CODE.USAGE_ERROR,
+        exitCode: EXIT_CODE.USAGE,
+      });
+      expect(requests).toEqual([]);
     });
-    delete process.env.CLERK_PLATFORM_API_KEY;
 
-    await expect(runConfigPatch({ json: '{"a":1}', yes: true })).rejects.toThrow(
-      "Not authenticated",
+    test("errors on invalid JSON input", async () => {
+      const { exit } = await run("patch", { json: "not json" });
+
+      expect(reportedFailureOf(exit)).toMatchObject({
+        message: "Invalid JSON input. Please provide valid JSON.",
+        code: ERROR_CODE.INVALID_JSON,
+        exitCode: EXIT_CODE.USAGE,
+      });
+    });
+
+    test("errors when JSON is an array", async () => {
+      const { exit } = await run("patch", { json: "[1,2]" });
+
+      expect(reportedFailureOf(exit)).toMatchObject({
+        message: "Config must be a JSON object.",
+        code: ERROR_CODE.INVALID_JSON,
+      });
+    });
+
+    test("errors when --file points to a nonexistent file", async () => {
+      const { exit } = await run("patch", { file: "/nope.json" });
+
+      expect(reportedFailureOf(exit)).toMatchObject({
+        message: "File not found: /nope.json",
+        code: ERROR_CODE.FILE_NOT_FOUND,
+        exitCode: EXIT_CODE.USAGE,
+      });
+    });
+
+    test.each([...(["patch", "put"] as const)])(
+      "%s: --file naming a directory is a file not found",
+      async (command) => {
+        const { exit, requests } = await run(
+          command,
+          { file: "/in", yes: true },
+          { files: { "/in/config.json": PATCH_JSON } },
+        );
+
+        expect(reportedFailureOf(exit)).toMatchObject({
+          message: "File not found: /in",
+          code: ERROR_CODE.FILE_NOT_FOUND,
+          exitCode: EXIT_CODE.USAGE,
+        });
+        expect(writesOf(requests)).toHaveLength(0);
+      },
     );
-  });
 
-  test("errors when no input source is provided", async () => {
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    // Without --file or --json, falls through to stdin which yields empty input
-    await expect(runConfigPatch()).rejects.toThrow("No input");
-  });
-
-  test("errors on invalid JSON input", async () => {
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await expect(runConfigPatch({ json: "not-json" })).rejects.toThrow("Invalid JSON");
-  });
-
-  test("errors when JSON is an array", async () => {
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await expect(runConfigPatch({ json: "[1,2,3]" })).rejects.toThrow(
-      "Config must be a JSON object",
-    );
-  });
-
-  test("errors when --file points to nonexistent file", async () => {
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await expect(runConfigPatch({ file: "/tmp/does-not-exist.json" })).rejects.toThrow(
-      "File not found",
-    );
-  });
-
-  // --- PATCH happy paths ---
-
-  test("patch sends PATCH method with --json input", async () => {
-    let capturedMethod = "";
-    let capturedBody = "";
-    stubFetch(async (_input, init) => {
-      if (init?.method && init.method !== "GET") {
-        capturedMethod = init.method;
-        capturedBody = init.body as string;
-      }
-      const body = init?.method && init.method !== "GET" ? mockResponse : currentConfig;
-      return new Response(JSON.stringify(body), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await runConfigPatch({ json: '{"session":{"lifetime":3600}}', yes: true });
-    expect(capturedMethod).toBe("PATCH");
-    expect(JSON.parse(capturedBody)).toEqual({ session: { lifetime: 3600 } });
-  });
-
-  test("patch supports --app without a linked profile", async () => {
-    let capturedUrl = "";
-    stubFetch(async (input, init) => {
-      const url = input.toString();
-      if (init?.method && init.method !== "GET") {
-        capturedUrl = url;
-        return new Response(JSON.stringify(mockResponse), { status: 200 });
-      }
-      if (url.includes("/config")) {
-        return new Response(JSON.stringify(currentConfig), { status: 200 });
-      }
-      return new Response(
-        JSON.stringify({
-          application_id: "app_1",
-          instances: [{ instance_id: "ins_dev", environment_type: "development" }],
-        }),
-        { status: 200 },
+    test("an unreadable --file fails with exit 1, naming the file", async () => {
+      const { exit, requests } = await run(
+        "patch",
+        { file: "/in/config.json", yes: true },
+        { files: { "/in/config.json": PATCH_JSON }, unreadable: ["/in/config.json"] },
       );
+
+      expect(reportedFailureOf(exit)).toMatchObject({
+        message: expect.stringMatching(/^Could not read \/in\/config\.json: /),
+        exitCode: 1,
+      });
+      expect(writesOf(requests)).toHaveLength(0);
     });
 
-    await runConfigPatch({
-      app: "app_1",
-      json: '{"session":{"lifetime":3600}}',
-      yes: true,
+    test("reads config from --file", async () => {
+      const { requests } = await run(
+        "patch",
+        { file: "/in/config.json", yes: true },
+        { files: { "/in/config.json": PATCH_JSON } },
+      );
+
+      expect(JSON.parse(writesOf(requests)[0]!.body)).toEqual({ session: { lifetime: 3600 } });
     });
-    expect(capturedUrl).toContain("/instances/ins_dev/");
+
+    test("--json takes priority over --file", async () => {
+      const { requests } = await run(
+        "patch",
+        { json: '{"session":{"lifetime":1}}', file: "/in/config.json", yes: true },
+        { files: { "/in/config.json": PATCH_JSON } },
+      );
+
+      expect(JSON.parse(writesOf(requests)[0]!.body)).toEqual({ session: { lifetime: 1 } });
+    });
+
+    test("reads piped stdin when no flag is given", async () => {
+      const { requests } = await run(
+        "patch",
+        { yes: true },
+        { stdin: `  ${PATCH_JSON}\n`, stdinIsTerminal: false },
+      );
+
+      expect(JSON.parse(writesOf(requests)[0]!.body)).toEqual({ session: { lifetime: 3600 } });
+    });
+
+    test("errors when piped stdin is empty", async () => {
+      const { exit } = await run("patch", {}, { stdin: "  \n", stdinIsTerminal: false });
+
+      expect(reportedFailureOf(exit)).toMatchObject({
+        message: "No input received from stdin",
+        code: ERROR_CODE.USAGE_ERROR,
+      });
+    });
   });
 
-  test("patch reads config from --file", async () => {
-    let capturedBody = "";
-    stubFetch(async (_input, init) => {
-      if (init?.method && init.method !== "GET") capturedBody = init.body as string;
-      const body = init?.method && init.method !== "GET" ? mockResponse : currentConfig;
-      return new Response(JSON.stringify(body), { status: 200 });
+  describe("account target", () => {
+    test("errors when no profile is linked", async () => {
+      const { exit } = await run("patch", { json: PATCH_JSON }, { profiles: {} });
+
+      expect(reportedFailureOf(exit)).toMatchObject({
+        message: expect.stringContaining("No Clerk project linked"),
+      });
+      expect(uiCapture.out).toBe("");
     });
 
-    const configFile = join(tempDir, "input.json");
-    await Bun.write(configFile, JSON.stringify({ session: { lifetime: 7200 } }));
+    test("errors when not authenticated", async () => {
+      const { exit } = await run("patch", { json: PATCH_JSON, yes: true }, { apiKey: false });
 
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
+      expect(reportedFailureOf(exit)).toMatchObject({
+        message: expect.stringContaining("Not authenticated"),
+      });
     });
 
-    await runConfigPatch({ file: configFile, yes: true });
-    expect(JSON.parse(capturedBody)).toEqual({ session: { lifetime: 7200 } });
-  });
+    test("patch sends PATCH to the development instance and prints the result", async () => {
+      const { exit, requests } = await run("patch", { json: PATCH_JSON, yes: true });
 
-  test("patch prints returned config to stdout", async () => {
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(requestLines(requests)).toEqual([`GET ${CONFIG_URL}`, `PATCH ${CONFIG_URL}`]);
+      expect(captured.out).toBe(JSON.stringify(UPDATED, null, 2));
+      expect(captured.err).toContain("Updating config on");
+      expect(captured.err).toContain("Config pushed successfully");
+      expect(captured.err).toContain("clerk config pull");
+      expect(uiCapture.out).toContain("Patching configuration");
     });
 
-    await runConfigPatch({ json: '{"session":{"lifetime":3600}}', yes: true });
-    expect(captured.out).toContain(JSON.stringify(mockResponse, null, 2));
+    test("prints the diff of what changes", async () => {
+      await run("patch", { json: PATCH_JSON, yes: true });
+
+      expect(captured.stderr).toContain("  session:");
+      expect(captured.stderr).toContain("    lifetime:");
+      expect(captured.err).toContain("- 604800");
+      expect(captured.err).toContain("+ 3600");
+    });
+
+    test("put sends PUT and says it is replacing", async () => {
+      const { requests } = await run("put", { json: JSON.stringify(UPDATED), yes: true });
+
+      expect(requestLines(requests)).toEqual([`GET ${CONFIG_URL}`, `PUT ${CONFIG_URL}`]);
+      expect(captured.err).toContain("Replacing config on");
+      expect(uiCapture.out).toContain("Replacing configuration");
+    });
+
+    test("--app works without a linked profile", async () => {
+      const { requests } = await run(
+        "patch",
+        { app: "app_1", json: PATCH_JSON, yes: true },
+        { profiles: {} },
+      );
+
+      expect(requests.map((r) => `${r.method} ${new URL(r.url).pathname}`)).toEqual([
+        "GET /v1/platform/applications/app_1",
+        "GET /v1/platform/applications/app_1/instances/ins_dev/config",
+        "PATCH /v1/platform/applications/app_1/instances/ins_dev/config",
+      ]);
+    });
+
+    test("--instance prod targets the production instance", async () => {
+      const { requests } = await run("patch", {
+        json: PATCH_JSON,
+        instance: "prod",
+        yes: true,
+      });
+
+      expect(writesOf(requests)[0]!.url).toContain("/instances/ins_prod/config");
+    });
+
+    test("--instance with a literal ID passes through", async () => {
+      const { requests } = await run("patch", {
+        json: PATCH_JSON,
+        instance: "ins_custom",
+        yes: true,
+      });
+
+      expect(writesOf(requests)[0]!.url).toContain("/instances/ins_custom/config");
+    });
+
+    test.each([["patch"], ["put"]] as Array<["patch" | "put"]>)(
+      "%s strips config_version from the payload before sending",
+      async (method) => {
+        const { requests } = await run(method, {
+          json: JSON.stringify({ ...UPDATED, config_version: 7 }),
+          yes: true,
+        });
+
+        expect(JSON.parse(writesOf(requests)[0]!.body)).toEqual(UPDATED);
+      },
+    );
+
+    test.each([["patch"], ["put"]] as Array<["patch" | "put"]>)(
+      "%s sends ?destructive=true only with --destructive",
+      async (method) => {
+        const json = JSON.stringify(UPDATED);
+        const plain = await run(method, { json, yes: true });
+        const destructive = await run(method, { json, yes: true, destructive: true });
+
+        expect(writesOf(plain.requests)[0]!.url).toBe(CONFIG_URL);
+        expect(writesOf(destructive.requests)[0]!.url).toBe(`${CONFIG_URL}?destructive=true`);
+      },
+    );
+
+    test("patch skips the write when the payload matches the current config", async () => {
+      const { requests } = await run("patch", { json: '{"session":{"lifetime":604800}}' });
+
+      expect(writesOf(requests)).toEqual([]);
+      expect(captured.err).toContain("No changes detected");
+    });
+
+    test("put skips the write when the payload matches the current config", async () => {
+      const { requests } = await run("put", { json: JSON.stringify(CURRENT) });
+
+      expect(writesOf(requests)).toEqual([]);
+      expect(captured.err).toContain("No changes detected");
+    });
+
+    test("put detects no changes when the current config has config_version", async () => {
+      const { requests } = await run(
+        "put",
+        { json: JSON.stringify(CURRENT) },
+        {
+          respond: (request) =>
+            new URL(request.url).pathname.endsWith("/config")
+              ? jsonResponse({ ...CURRENT, config_version: 3 })
+              : undefined,
+        },
+      );
+
+      expect(writesOf(requests)).toEqual([]);
+      expect(captured.err).toContain("No changes detected");
+    });
+
+    test("an API error fails with the push context", async () => {
+      const { exit } = await run(
+        "patch",
+        { json: PATCH_JSON, yes: true },
+        {
+          respond: (request) =>
+            request.method === "GET"
+              ? jsonResponse(CURRENT)
+              : jsonResponse({ errors: [{ message: "Bad request" }] }, 400),
+        },
+      );
+
+      expect(reportedFailureOf(exit)).toMatchObject({
+        status: 400,
+        context: "Failed to push config",
+      });
+      expect(uiCapture.out).toContain("Failed");
+    });
   });
 
   // The response goes to stdout, which an agent reads. If Clerk echoes a
@@ -257,30 +427,27 @@ describe("config push", () => {
   test.each([{ dryRun: false }, { dryRun: true }])(
     "patch redacts secrets in the response it prints (dryRun: $dryRun)",
     async ({ dryRun }) => {
-      stubFetch(async (_input, init) => {
-        const isGet = !init?.method || init.method === "GET";
-        const echoed = {
-          connection_oauth_google: {
-            enabled: true,
-            client_id: "client.apps.googleusercontent.com",
-            client_secret: "FAKE_OAUTH_SECRET",
-          },
-        };
-        return new Response(JSON.stringify(isGet ? currentConfig : echoed), { status: 200 });
-      });
-      await setProfile(process.cwd(), {
-        workspaceId: "org_1",
-        appId: "app_1",
-        instances: { development: "ins_dev" },
-      });
+      const echoed = {
+        connection_oauth_google: {
+          enabled: true,
+          client_id: "client.apps.googleusercontent.com",
+          client_secret: "FAKE_OAUTH_SECRET",
+        },
+      };
+      const respond = (request: RecordedRequest) =>
+        request.method === "GET" ? respondDefault(request) : jsonResponse(echoed);
 
-      await runConfigPatch({
-        json: JSON.stringify({
-          connection_oauth_google: { enabled: true, client_secret: "FAKE_OAUTH_SECRET" },
-        }),
-        yes: true,
-        dryRun,
-      });
+      await run(
+        "patch",
+        {
+          json: JSON.stringify({
+            connection_oauth_google: { enabled: true, client_secret: "FAKE_OAUTH_SECRET" },
+          }),
+          yes: true,
+          dryRun,
+        },
+        { respond },
+      );
 
       expect(captured.out).toContain('"client_secret": "[REDACTED]"');
       expect(captured.out).toContain('"client_id": "client.apps.googleusercontent.com"');
@@ -293,56 +460,44 @@ describe("config push", () => {
   // production credential.
   describe("oauth.setup placeholders", () => {
     async function patchGoogle(credentials: Record<string, string>, dryRun = false) {
-      const writes: string[] = [];
-      stubFetch(async (_input, init) => {
-        const isGet = !init?.method || init.method === "GET";
-        if (!isGet) writes.push(init?.method ?? "");
-        return new Response(JSON.stringify(isGet ? currentConfig : mockResponse), {
-          status: 200,
-        });
-      });
-      await setProfile(process.cwd(), {
-        workspaceId: "org_1",
-        appId: "app_1",
-        instances: { development: "ins_dev" },
-      });
-      const error = await runConfigPatch({
+      const { exit, requests } = await run("patch", {
         json: JSON.stringify({ connection_oauth_google: { enabled: true, ...credentials } }),
         yes: true,
         dryRun,
-      }).catch((e: unknown) => e);
-      return { error, writes };
+      });
+      return { exit, writes: writesOf(requests).map((r) => r.method) };
     }
 
     test.each([{ dryRun: false }, { dryRun: true }])(
       "refuses a field that still holds its placeholder (dryRun: $dryRun)",
       async ({ dryRun }) => {
-        const { error, writes } = await patchGoogle(
+        const { exit, writes } = await patchGoogle(
           { client_id: "client.apps.googleusercontent.com", client_secret: "<client_secret>" },
           dryRun,
         );
 
-        expect(error).toBeInstanceOf(CliError);
-        expect((error as CliError).exitCode).toBe(EXIT_CODE.USAGE);
-        expect((error as CliError).message).toBe(
-          "Nothing was saved: connection_oauth_google.client_secret still holds its placeholder, " +
+        expect(reportedFailureOf(exit)).toMatchObject({
+          message:
+            "Nothing was saved: connection_oauth_google.client_secret still holds its placeholder, " +
             "<client_secret>. Replace it with the real value, then run the command again.",
-        );
+          exitCode: EXIT_CODE.USAGE,
+        });
         expect(writes).toEqual([]);
       },
     );
 
     test("names every field still holding its placeholder", async () => {
-      const { error, writes } = await patchGoogle({
+      const { exit, writes } = await patchGoogle({
         client_id: "<client_id>",
         client_secret: "<client_secret>",
       });
 
-      expect((error as CliError).message).toBe(
-        "Nothing was saved: connection_oauth_google.client_id and " +
+      expect(reportedFailureOf(exit)).toMatchObject({
+        message:
+          "Nothing was saved: connection_oauth_google.client_id and " +
           "connection_oauth_google.client_secret still hold their placeholders " +
           "(<client_id>, <client_secret>). Replace them with the real values, then run the command again.",
-      );
+      });
       expect(writes).toEqual([]);
     });
 
@@ -351,12 +506,12 @@ describe("config push", () => {
     test.each(["<fake-client-secret>", "x<client_secret>", "<client_id>"])(
       "saves a client_secret of %p",
       async (clientSecret) => {
-        const { error, writes } = await patchGoogle({
+        const { exit, writes } = await patchGoogle({
           client_id: "client.apps.googleusercontent.com",
           client_secret: clientSecret,
         });
 
-        expect(error).toBeUndefined();
+        expect(Exit.isSuccess(exit)).toBe(true);
         expect(writes).toEqual(["PATCH"]);
       },
     );
@@ -366,24 +521,12 @@ describe("config push", () => {
   // that text would be saved over the real secret.
   describe("[REDACTED] values", () => {
     async function push(op: "patch" | "put", payload: Record<string, unknown>, dryRun = false) {
-      const writes: string[] = [];
-      stubFetch(async (_input, init) => {
-        const isGet = !init?.method || init.method === "GET";
-        if (!isGet) writes.push(init?.method ?? "");
-        return new Response(JSON.stringify(isGet ? currentConfig : mockResponse), {
-          status: 200,
-        });
+      const { exit, requests } = await run(op, {
+        json: JSON.stringify(payload),
+        yes: true,
+        dryRun,
       });
-      await setProfile(process.cwd(), {
-        workspaceId: "org_1",
-        appId: "app_1",
-        instances: { development: "ins_dev" },
-      });
-      const run = op === "patch" ? runConfigPatch : runConfigPut;
-      const error = await run({ json: JSON.stringify(payload), yes: true, dryRun }).catch(
-        (e: unknown) => e,
-      );
-      return { error, writes };
+      return { exit, writes: writesOf(requests).map((r) => r.method) };
     }
 
     test.each([
@@ -394,7 +537,7 @@ describe("config push", () => {
     ])(
       "$op refuses a secret that is still [REDACTED] (dryRun: $dryRun)",
       async ({ op, dryRun }) => {
-        const { error, writes } = await push(
+        const { exit, writes } = await push(
           op,
           {
             connection_oauth_google: {
@@ -406,28 +549,29 @@ describe("config push", () => {
           dryRun,
         );
 
-        expect(error).toBeInstanceOf(CliError);
-        expect((error as CliError).exitCode).toBe(EXIT_CODE.USAGE);
-        expect((error as CliError).message).toBe(
-          "Nothing was saved: connection_oauth_google.client_secret holds [REDACTED], which " +
+        expect(reportedFailureOf(exit)).toMatchObject({
+          message:
+            "Nothing was saved: connection_oauth_google.client_secret holds [REDACTED], which " +
             "`clerk config` prints in place of a secret. Replace it with the real value, then run " +
             "the command again.",
-        );
+          exitCode: EXIT_CODE.USAGE,
+        });
         expect(writes).toEqual([]);
       },
     );
 
     test("names every secret still holding [REDACTED]", async () => {
-      const { error, writes } = await push("patch", {
+      const { exit, writes } = await push("patch", {
         connection_oauth_google: { enabled: true, client_secret: "[REDACTED]" },
         connection_oauth_apple: { enabled: true, client_secret: "[REDACTED]" },
       });
 
-      expect((error as CliError).message).toBe(
-        "Nothing was saved: connection_oauth_google.client_secret and " +
+      expect(reportedFailureOf(exit)).toMatchObject({
+        message:
+          "Nothing was saved: connection_oauth_google.client_secret and " +
           "connection_oauth_apple.client_secret hold [REDACTED], which `clerk config` prints in " +
           "place of a secret. Replace them with the real values, then run the command again.",
-      );
+      });
       expect(writes).toEqual([]);
     });
 
@@ -442,574 +586,261 @@ describe("config push", () => {
         payload: { connection_oauth_google: { enabled: true, client_secret: "x[REDACTED]" } },
       },
     ])("saves [REDACTED] $label", async ({ payload }) => {
-      const { error, writes } = await push("patch", payload);
+      const { exit, writes } = await push("patch", payload);
 
-      expect(error).toBeUndefined();
+      expect(Exit.isSuccess(exit)).toBe(true);
       expect(writes).toEqual(["PATCH"]);
     });
   });
 
-  test("patch shows 'Updating' label", async () => {
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
+  describe("confirmation", () => {
+    test("asks before writing and writes when confirmed", async () => {
+      const { requests, prompted } = await run("patch", { json: PATCH_JSON }, { confirms: [true] });
+
+      expect(prompted).toEqual(["Proceed?"]);
+      expect(writesOf(requests)).toHaveLength(1);
     });
 
-    await runConfigPatch({ json: '{"session":{"lifetime":3600}}', yes: true });
-    expect(captured.err).toContain("Updating config on app_1 (development)");
+    test("a declined prompt writes nothing and pauses", async () => {
+      const { exit, requests } = await run("patch", { json: PATCH_JSON }, { confirms: [false] });
+
+      expect(reportedFailureOf(exit)).toMatchObject({ kind: "abort" });
+      expect(writesOf(requests)).toEqual([]);
+      expect(uiCapture.out).toContain("Paused");
+    });
+
+    test("put warns that it overwrites everything before asking", async () => {
+      await run("put", { json: JSON.stringify(UPDATED) }, { confirms: [true] });
+
+      expect(captured.err).toContain("This will overwrite the entire instance configuration.");
+    });
+
+    test("--yes skips the prompt", async () => {
+      const { prompted } = await run("put", { json: JSON.stringify(UPDATED), yes: true });
+
+      expect(prompted).toEqual([]);
+      expect(captured.err).not.toContain("overwrite the entire");
+    });
+
+    test("agent mode skips the prompt and the frame", async () => {
+      const { exit, prompted } = await run("patch", { json: PATCH_JSON }, { mode: "agent" });
+
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(prompted).toEqual([]);
+      expect(captured.out).toBe(JSON.stringify(UPDATED, null, 2));
+      expect(uiCapture.out).toBe("");
+    });
   });
 
-  // --- PUT happy paths ---
+  describe("dry run", () => {
+    test("patch sends PATCH with ?dry_run=true and prints the projected result", async () => {
+      const { requests, prompted } = await run("patch", { json: PATCH_JSON, dryRun: true });
 
-  test("put sends PUT method", async () => {
-    let capturedMethod = "";
-    stubFetch(async (_input, init) => {
-      if (init?.method && init.method !== "GET") capturedMethod = init.method;
-      const body = init?.method && init.method !== "GET" ? mockResponse : currentConfig;
-      return new Response(JSON.stringify(body), { status: 200 });
+      expect(requestLines(requests)).toEqual([
+        `GET ${CONFIG_URL}`,
+        `PATCH ${CONFIG_URL}?dry_run=true`,
+      ]);
+      expect(prompted).toEqual([]);
+      expect(captured.out).toBe(JSON.stringify(UPDATED, null, 2));
+      expect(captured.err).toContain("[dry-run] Proposing PATCH config on");
+      expect(captured.err).toContain("[dry-run] Validation passed — no changes applied");
+      expect(captured.err).toMatch(/clerk config patch.* without .*--dry-run/);
     });
 
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
+    test("put sends PUT with ?dry_run=true", async () => {
+      const { requests } = await run("put", { json: JSON.stringify(UPDATED), dryRun: true });
+
+      expect(writesOf(requests).map((r) => `${r.method} ${r.url}`)).toEqual([
+        `PUT ${CONFIG_URL}?dry_run=true`,
+      ]);
+      expect(captured.err).toMatch(/clerk config put.* without .*--dry-run/);
     });
 
-    await runConfigPut({ json: '{"session":{"lifetime":3600}}', yes: true });
-    expect(capturedMethod).toBe("PUT");
-  });
+    test("reports no changes without hitting the server", async () => {
+      const { requests } = await run("patch", {
+        json: '{"session":{"lifetime":604800}}',
+        dryRun: true,
+      });
 
-  test("put shows 'Replacing' label", async () => {
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
+      expect(writesOf(requests)).toEqual([]);
+      expect(captured.err).toContain("[dry-run] No changes detected");
     });
 
-    await runConfigPut({ json: '{"session":{"lifetime":3600}}', yes: true });
-    expect(captured.err).toContain("Replacing config on app_1 (development)");
-  });
-
-  // --- config_version stripping ---
-
-  test("put strips config_version from payload before sending", async () => {
-    let capturedBody = "";
-    stubFetch(async (_input, init) => {
-      if (init?.method && init.method !== "GET") capturedBody = init.body as string;
-      const body = init?.method && init.method !== "GET" ? mockResponse : currentConfig;
-      return new Response(JSON.stringify(body), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await runConfigPut({
-      json: '{"config_version":42,"session":{"lifetime":3600}}',
-      yes: true,
-    });
-    expect(JSON.parse(capturedBody)).toEqual({ session: { lifetime: 3600 } });
-  });
-
-  test("patch strips config_version from payload before sending", async () => {
-    let capturedBody = "";
-    stubFetch(async (_input, init) => {
-      if (init?.method && init.method !== "GET") capturedBody = init.body as string;
-      const body = init?.method && init.method !== "GET" ? mockResponse : currentConfig;
-      return new Response(JSON.stringify(body), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await runConfigPatch({
-      json: '{"config_version":42,"session":{"lifetime":3600}}',
-      yes: true,
-    });
-    expect(JSON.parse(capturedBody)).toEqual({ session: { lifetime: 3600 } });
-  });
-
-  // --- --destructive flag ---
-
-  test("patch sends ?destructive=true when --destructive is set", async () => {
-    let capturedUrl = "";
-    stubFetch(async (input, init) => {
-      if (init?.method && init.method !== "GET") capturedUrl = input.toString();
-      const body = init?.method && init.method !== "GET" ? mockResponse : currentConfig;
-      return new Response(JSON.stringify(body), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await runConfigPatch({
-      json: '{"session":null}',
-      yes: true,
-      destructive: true,
-    });
-    expect(capturedUrl).toContain("?destructive=true");
-  });
-
-  test("put sends ?destructive=true when --destructive is set", async () => {
-    let capturedUrl = "";
-    stubFetch(async (input, init) => {
-      if (init?.method && init.method !== "GET") capturedUrl = input.toString();
-      const body = init?.method && init.method !== "GET" ? mockResponse : currentConfig;
-      return new Response(JSON.stringify(body), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await runConfigPut({
-      json: '{"session":null}',
-      yes: true,
-      destructive: true,
-    });
-    expect(capturedUrl).toContain("?destructive=true");
-  });
-
-  test("does not send ?destructive=true by default", async () => {
-    let capturedUrl = "";
-    stubFetch(async (input, init) => {
-      if (init?.method && init.method !== "GET") capturedUrl = input.toString();
-      const body = init?.method && init.method !== "GET" ? mockResponse : currentConfig;
-      return new Response(JSON.stringify(body), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await runConfigPatch({ json: '{"session":{"lifetime":3600}}', yes: true });
-    expect(capturedUrl).not.toContain("destructive");
-  });
-
-  // --- No-op when unchanged ---
-
-  test("patch skips API call when payload matches current config", async () => {
-    let mutatingCallMade = false;
-    stubFetch(async (_input, init) => {
-      if (init?.method && init.method !== "GET") mutatingCallMade = true;
-      const body = init?.method && init.method !== "GET" ? mockResponse : currentConfig;
-      return new Response(JSON.stringify(body), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    // Send a payload that matches the current config for the patched key
-    await runConfigPatch({ json: '{"session":{"lifetime":604800}}', yes: true });
-    expect(mutatingCallMade).toBe(false);
-    expect(captured.err).toContain("No changes detected");
-  });
-
-  test("put skips API call when payload matches current config", async () => {
-    let mutatingCallMade = false;
-    stubFetch(async (_input, init) => {
-      if (init?.method && init.method !== "GET") mutatingCallMade = true;
-      return new Response(JSON.stringify(currentConfig), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await runConfigPut({
-      json: JSON.stringify(currentConfig),
-      yes: true,
-    });
-    expect(mutatingCallMade).toBe(false);
-    expect(captured.err).toContain("No changes detected");
-  });
-
-  test("put detects no changes when current config has config_version (pull→put roundtrip)", async () => {
-    let mutatingCallMade = false;
-    const configWithVersion = { ...currentConfig, config_version: 42 };
-    stubFetch(async (_input, init) => {
-      if (init?.method && init.method !== "GET") mutatingCallMade = true;
-      return new Response(JSON.stringify(configWithVersion), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    // Simulate pull→put: payload includes config_version from the pull output
-    await runConfigPut({ json: JSON.stringify(configWithVersion), yes: true });
-    expect(mutatingCallMade).toBe(false);
-    expect(captured.err).toContain("No changes detected");
-  });
-
-  // --- Instance targeting ---
-
-  test("targets development instance by default", async () => {
-    let requestedUrl = "";
-    stubFetch(async (input, init) => {
-      if (init?.method && init.method !== "GET") requestedUrl = input.toString();
-      const body = init?.method && init.method !== "GET" ? mockResponse : currentConfig;
-      return new Response(JSON.stringify(body), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev", production: "ins_prod" },
-    });
-
-    await runConfigPatch({ json: '{"a":1}', yes: true });
-    expect(requestedUrl).toContain("/instances/ins_dev/");
-  });
-
-  test("--instance prod targets production instance", async () => {
-    let requestedUrl = "";
-    stubFetch(async (input, init) => {
-      if (init?.method && init.method !== "GET") requestedUrl = input.toString();
-      const body = init?.method && init.method !== "GET" ? mockResponse : currentConfig;
-      return new Response(JSON.stringify(body), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev", production: "ins_prod" },
-    });
-
-    await runConfigPatch({ json: '{"a":1}', instance: "prod", yes: true });
-    expect(requestedUrl).toContain("/instances/ins_prod/");
-  });
-
-  test("--instance with literal ID passes through", async () => {
-    let requestedUrl = "";
-    stubFetch(async (input, init) => {
-      if (init?.method && init.method !== "GET") requestedUrl = input.toString();
-      const body = init?.method && init.method !== "GET" ? mockResponse : currentConfig;
-      return new Response(JSON.stringify(body), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await runConfigPut({
-      json: '{"a":1}',
-      instance: "ins_custom_123",
-      yes: true,
-    });
-    expect(requestedUrl).toContain("/instances/ins_custom_123/");
-  });
-
-  // --- Dry run ---
-
-  test("dry-run sends PATCH with ?dry_run=true and prints diff and projected result", async () => {
-    let patchUrl = "";
-    stubFetch(async (input, init) => {
-      if (init?.method === "PATCH") patchUrl = input.toString();
-      const body = init?.method && init.method !== "GET" ? mockResponse : currentConfig;
-      return new Response(JSON.stringify(body), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await runConfigPatch({
-      json: '{"session":{"lifetime":3600}}',
-      dryRun: true,
-    });
-    expect(patchUrl).toContain("dry_run=true");
-    expect(captured.err).toContain("[dry-run] Proposing PATCH");
-    expect(captured.err).toContain("- 604800");
-    expect(captured.err).toContain("+ 3600");
-    expect(captured.out).toContain(JSON.stringify(mockResponse, null, 2));
-    expect(captured.err).toContain("[dry-run] Validation passed");
-  });
-
-  test("dry-run reports no changes when payload matches current without hitting server", async () => {
-    let mutatingCallMade = false;
-    stubFetch(async (_input, init) => {
-      if (init?.method && init.method !== "GET") mutatingCallMade = true;
-      return new Response(JSON.stringify(currentConfig), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await runConfigPatch({
-      json: '{"session":{"lifetime":604800}}',
-      dryRun: true,
-    });
-    expect(mutatingCallMade).toBe(false);
-    expect(captured.err).toContain("[dry-run] No changes detected");
-  });
-
-  test("dry-run for put sends PUT with ?dry_run=true", async () => {
-    let putUrl = "";
-    stubFetch(async (input, init) => {
-      if (init?.method === "PUT") putUrl = input.toString();
-      const body = init?.method && init.method !== "GET" ? mockResponse : currentConfig;
-      return new Response(JSON.stringify(body), { status: 200 });
-    });
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await runConfigPut({ json: '{"session":{"lifetime":3600}}', dryRun: true });
-    expect(putUrl).toContain("dry_run=true");
-    expect(captured.err).toContain("[dry-run] Proposing PUT");
-    expect(captured.err).toContain("- 604800");
-    expect(captured.err).toContain("+ 3600");
-    expect(captured.out).toContain(JSON.stringify(mockResponse, null, 2));
-    expect(captured.err).toContain("[dry-run] Validation passed");
-  });
-
-  test("dry-run surfaces server validation errors", async () => {
-    stubFetch(async (_input, init) => {
-      if (!init?.method || init.method === "GET") {
-        return new Response(JSON.stringify(currentConfig), { status: 200 });
-      }
-      return new Response(
-        JSON.stringify({ errors: [{ message: "invalid organization_settings" }] }),
-        { status: 422 },
+    test("surfaces server validation errors", async () => {
+      const { exit } = await run(
+        "patch",
+        { json: PATCH_JSON, dryRun: true },
+        {
+          respond: (request) =>
+            request.method === "GET"
+              ? jsonResponse(CURRENT)
+              : jsonResponse({ errors: [{ message: "invalid lifetime" }] }, 422),
+        },
       );
-    });
 
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
+      expect(reportedFailureOf(exit)).toMatchObject({ status: 422, context: "Dry-run failed" });
     });
-
-    await expect(
-      runConfigPatch({ json: '{"session":{"lifetime":3600}}', dryRun: true }),
-    ).rejects.toThrow("invalid organization_settings");
   });
 
-  // --- API error handling ---
+  describe("keyless target", () => {
+    const envFile = `CLERK_SECRET_KEY=${SECRET_KEY}\n`;
+    const keylessJson = '{"instance":{"support_email":"new@example.com"}}';
+    let bapiRequests: string[];
 
-  test("handles API errors gracefully", async () => {
-    stubFetch(async (_input, init) => {
-      if (!init?.method || init.method === "GET")
-        return new Response(JSON.stringify(currentConfig), { status: 200 });
-      return new Response("Bad Request", { status: 400 });
+    beforeEach(() => {
+      bapiRequests = [];
     });
 
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await expect(runConfigPatch({ json: '{"a":1}', yes: true })).rejects.toThrow("Bad Request");
-  });
-
-  test("shows success message after push", async () => {
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await runConfigPatch({ json: '{"a":1}', yes: true });
-    expect(captured.err).toContain("Config pushed successfully");
-  });
-
-  // --- --json takes priority over --file ---
-
-  test("--json takes priority over --file", async () => {
-    let capturedBody = "";
-    stubFetch(async (_input, init) => {
-      if (init?.method && init.method !== "GET") capturedBody = init.body as string;
-      const body = init?.method && init.method !== "GET" ? mockResponse : currentConfig;
-      return new Response(JSON.stringify(body), { status: 200 });
-    });
-
-    const configFile = join(tempDir, "should-not-read.json");
-    await Bun.write(configFile, JSON.stringify({ from: "file" }));
-
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-
-    await runConfigPatch({
-      json: '{"from":"json"}',
-      file: configFile,
-      yes: true,
-    });
-    expect(JSON.parse(capturedBody)).toEqual({ from: "json" });
-  });
-});
-
-describe("printDiff", () => {
-  const captured = useCaptureLog();
-  const ANSI_ESCAPE_PATTERN = new RegExp(String.raw`\u001b\[[0-9;]*m`, "g");
-
-  /** Return captured stderr lines with ANSI codes stripped. */
-  function lines(): string[] {
-    return captured.stderr.map((l) => l.replace(ANSI_ESCAPE_PATTERN, ""));
-  }
-
-  test("patch mode: shows only changed leaf values", () => {
-    const current = { session: { lifetime: 604800, cookie: "__session" } };
-    const patch = { session: { lifetime: 3600 } };
-
-    printDiff(current, patch, true);
-
-    expect(lines()).toEqual(["  session:", "    lifetime:", "      - 604800", "      + 3600"]);
-  });
-
-  test("patch mode: skips unchanged keys", () => {
-    const current = { session: { lifetime: 3600 }, sign_up: { mode: "public" } };
-    const patch = { session: { lifetime: 3600 } };
-
-    printDiff(current, patch, true);
-
-    expect(lines()).toEqual([]);
-  });
-
-  test("patch mode: shows new keys being added", () => {
-    const current = {};
-    const patch = { session: { lifetime: 3600 } };
-
-    printDiff(current, patch, true);
-
-    expect(lines()).toEqual(["  session:", '    + {"lifetime":3600}']);
-  });
-
-  test("shows that a secret changed without showing it", () => {
-    const current = {
-      connection_oauth_google: { enabled: false, client_id: "", client_secret: "" },
-    };
-    const patch = {
-      connection_oauth_google: { enabled: true, client_id: "id-123", client_secret: "GOCSPX-abc" },
+    const respondKeyless = (request: RecordedRequest) => {
+      const url = new URL(request.url);
+      bapiRequests.push(`${request.method} ${url.pathname}`);
+      return respondDefault(request);
     };
 
-    printDiff(current, patch, true);
+    test("patch applies the payload without an account", async () => {
+      const { exit } = await run(
+        "patch",
+        { json: keylessJson, yes: true },
+        { profiles: {}, envFile, apiKey: false, respond: respondKeyless },
+      );
 
-    expect(lines()).toContain('      + "id-123"');
-    expect(lines()).toContain('      + "[REDACTED]"');
-    expect(lines().join("\n")).not.toContain("GOCSPX-abc");
-  });
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(bapiRequests).toEqual(["GET /v1/instance", "PATCH /v1/instance"]);
+      expect(captured.err).toContain("Config pushed successfully");
+      expect(captured.err).toContain("this accountless application");
+    });
 
-  test("redacts a secret inside a key that is new as a whole", () => {
-    printDiff({}, { connection_oauth_apple: { client_id: "id", client_secret: "PEM" } }, true);
+    test("patch --dry-run sends nothing", async () => {
+      const { exit } = await run(
+        "patch",
+        { json: keylessJson, dryRun: true },
+        { profiles: {}, envFile, apiKey: false, respond: respondKeyless },
+      );
 
-    expect(lines()).toEqual([
-      "  connection_oauth_apple:",
-      '    + {"client_id":"id","client_secret":"[REDACTED]"}',
-    ]);
-  });
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(bapiRequests).toEqual(["GET /v1/instance"]);
+      expect(captured.err).toContain("[dry-run] Nothing sent — no changes applied");
+      expect(captured.err).toMatch(/clerk config patch.* without .*--dry-run/);
+    });
 
-  test("patch mode: ignores keys not in patch", () => {
-    const current = { session: { lifetime: 604800 }, sign_up: { mode: "public" } };
-    const patch = { session: { lifetime: 3600 } };
+    test("patch rejects unreachable keys before showing a diff or touching the API", async () => {
+      const { exit } = await run(
+        "patch",
+        { json: '{"session":{"lifetime":1}}', yes: true },
+        { profiles: {}, envFile, apiKey: false, respond: respondKeyless },
+      );
 
-    printDiff(current, patch, true);
+      expect(reportedFailureOf(exit)).toMatchObject({
+        message: expect.stringContaining("Unsupported config key"),
+        exitCode: EXIT_CODE.USAGE,
+      });
+      // The refusal reads the instance once, to word itself; nothing else is sent.
+      expect(bapiRequests).toEqual(["GET /v1/instance"]);
+      expect(captured.err).not.toContain("Updating config");
+      expect(uiCapture.out).toBe("");
+    });
 
-    // sign_up should not appear
-    expect(lines().some((l) => l.includes("sign_up"))).toBe(false);
-  });
+    test("put explains that a full replace needs a claimed application", async () => {
+      const { exit } = await run(
+        "put",
+        { json: '{"instance":{}}', yes: true },
+        { profiles: {}, envFile, apiKey: false, respond: respondKeyless },
+      );
 
-  test("put mode: shows removed keys", () => {
-    const current = { session: { lifetime: 604800 }, sign_up: { mode: "public" } };
-    const payload = { session: { lifetime: 604800 } };
+      expect(reportedFailureOf(exit)).toMatchObject({
+        message: expect.stringContaining(
+          "Replacing the entire configuration is only available for a claimed application",
+        ),
+        code: ERROR_CODE.AUTH_REQUIRED,
+      });
+      expect(bapiRequests).toEqual(["GET /v1/instance"]);
+    });
 
-    printDiff(current, payload, false);
+    /** Answers GET /v1/instance with this `workspace_id`, or fails it. */
+    const workspace =
+      (workspaceId: string | null | "fail") =>
+      (request: RecordedRequest): Response | undefined => {
+        if (new URL(request.url).pathname !== "/v1/instance") return undefined;
+        return workspaceId === "fail"
+          ? new Response("{}", { status: 500 })
+          : jsonResponse({ ...INSTANCE, workspace_id: workspaceId });
+      };
+    const usernamePatch = '{"auth_username":{"allow_extended_special_characters":true}}';
+    const keylessRun = (
+      method: "patch" | "put",
+      json: string,
+      respond: (request: RecordedRequest) => Response | undefined,
+    ) => run(method, { json, yes: true }, { profiles: {}, envFile, apiKey: false, respond });
+    const messageOf = <A, E>(exit: Exit.Exit<A, E>) => reportedFailureOf(exit).message as string;
 
-    // session is unchanged, sign_up is being removed
-    expect(lines().some((l) => l.includes("sign_up"))).toBe(true);
-    expect(lines().some((l) => l.includes("- {"))).toBe(true);
-  });
+    // A secret key for a claimed application takes this path too.
+    test("patch tells a claimed application how to reach the setting, without calling it unclaimed", async () => {
+      const { exit } = await keylessRun("patch", usernamePatch, workspace("org_123"));
 
-  test("put mode: shows both old and new for changed values", () => {
-    const current = { session: { lifetime: 604800 } };
-    const payload = { session: { lifetime: 3600 } };
+      const message = messageOf(exit);
+      expect(message).not.toContain("unclaimed");
+      expect(message).toContain("Unsupported config key with only a secret key: auth_username");
+      expect(message).toContain("Supported top-level keys: instance");
+      expect(message).toContain(
+        "This application belongs to a Clerk account, so a secret key can't change auth_username.",
+      );
+      expect(message).toContain("Pass `--app <id> --instance <dev|prod>` (or run `clerk link`)");
+      expect(message).toContain("`clerk auth login` or `CLERK_PLATFORM_API_KEY`");
+      expect(message).toContain("A login alone isn't enough while the secret key from .env");
+    });
 
-    printDiff(current, payload, false);
+    test("patch keeps the claim-the-app wording for an unclaimed application", async () => {
+      const { exit } = await keylessRun("patch", usernamePatch, workspace(null));
 
-    expect(lines()).toContainEqual(expect.stringContaining("- 604800"));
-    expect(lines()).toContainEqual(expect.stringContaining("+ 3600"));
-  });
+      const message = messageOf(exit);
+      expect(message).toContain("for an unclaimed accountless application: auth_username");
+      expect(message).toContain("Run `clerk auth login` to claim the application");
+      expect(message).not.toContain("belongs to a Clerk account");
+    });
 
-  test("handles deeply nested changes", () => {
-    const current = { a: { b: { c: { d: 1 } } } };
-    const patch = { a: { b: { c: { d: 2 } } } };
+    // Without an answer, the message covers both, and never calls it unclaimed.
+    test("patch covers both cases when Clerk can't say whether the application is claimed", async () => {
+      const { exit } = await keylessRun("patch", usernamePatch, workspace("fail"));
 
-    printDiff(current, patch, true);
+      const message = messageOf(exit);
+      expect(message).toContain("Unsupported config key with only a secret key: auth_username");
+      expect(message).toContain(
+        "If this application is unclaimed, run `clerk auth login` to claim it",
+      );
+      expect(message).toContain(
+        "If it belongs to a Clerk account, a secret key can't change auth_username.",
+      );
+      expect(message).not.toContain("for an unclaimed accountless application");
+    });
 
-    expect(lines()).toEqual(["  a:", "    b.c.d:", "      - 1", "      + 2"]);
-  });
+    test("put on a claimed application points at the account, not at claiming it", async () => {
+      const { exit } = await keylessRun("put", "{}", workspace("org_123"));
 
-  test("handles array value changes", () => {
-    const current = { allowed: { origins: ["a.com", "b.com"] } };
-    const patch = { allowed: { origins: ["a.com", "c.com"] } };
+      const message = messageOf(exit);
+      expect(message).toContain("a secret key can't replace the whole config");
+      expect(message).not.toContain("unclaimed");
+    });
 
-    printDiff(current, patch, true);
+    // A patch diffs against a pull, but the warning is the pull command's alone.
+    test("patch of a claimed application's instance doesn't warn about the pull", async () => {
+      const respond = (request: RecordedRequest) =>
+        request.method === "GET" ? workspace("org_123")(request) : respondDefault(request);
 
-    expect(lines()).toContainEqual(expect.stringContaining('- ["a.com","b.com"]'));
-    expect(lines()).toContainEqual(expect.stringContaining('+ ["a.com","c.com"]'));
-  });
-});
+      const { exit } = await keylessRun("patch", keylessJson, respond);
 
-describe("hasConfigChanges", () => {
-  test("patch mode: no change when partial payload matches nested values", () => {
-    const current = { session: { lifetime: 604800, cookie: "__session" } };
-    const payload = { session: { lifetime: 604800 } };
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(captured.err).not.toContain("only reads");
+    });
 
-    expect(hasConfigChanges(current, payload, true)).toBe(false);
-  });
+    test("a valid patch that doesn't touch instance never reads it", async () => {
+      const respond = (request: RecordedRequest) => {
+        bapiRequests.push(`${request.method} ${new URL(request.url).pathname}`);
+        return jsonResponse({ object: "organization_settings", enabled: true });
+      };
 
-  test("patch mode: detects change in nested value", () => {
-    const current = { session: { lifetime: 604800, cookie: "__session" } };
-    const payload = { session: { lifetime: 3600 } };
+      await keylessRun("patch", '{"organization_settings":{"enabled":true}}', respond);
 
-    expect(hasConfigChanges(current, payload, true)).toBe(true);
-  });
-
-  test("put mode: detects removal of keys not in payload", () => {
-    const current = { session: { lifetime: 604800 }, sign_up: { mode: "public" } };
-    const payload = { session: { lifetime: 604800 } };
-
-    expect(hasConfigChanges(current, payload, false)).toBe(true);
-  });
-
-  test("put mode: no change when both sides match", () => {
-    const current = { session: { lifetime: 604800 } };
-    const payload = { session: { lifetime: 604800 } };
-
-    expect(hasConfigChanges(current, payload, false)).toBe(false);
+      expect(bapiRequests).not.toContain("GET /v1/instance");
+    });
   });
 });

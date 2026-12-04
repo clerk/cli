@@ -1,43 +1,82 @@
-import { select } from "../../lib/listage.ts";
-import { intro, outro } from "../../lib/spinner.ts";
-import { isAgent } from "../../mode.ts";
-import { log } from "../../lib/log.ts";
-import { throwUsageError } from "../../lib/errors.ts";
-import { listUsersActions, type UsersActionTargeting } from "./registry.ts";
+import { Effect } from "effect";
+import { UsageError } from "../../lib/errors.ts";
+import { Log } from "../../lib/log.ts";
+import { Prompts } from "../../lib/prompts.ts";
+import { MainLayer, runCliEffect } from "../../lib/runtime.ts";
+import { Output } from "../../lib/ui.ts";
+import { Mode } from "../../lib/mode.ts";
+import { usersCreateProgram } from "./create.ts";
+import { usersListProgram } from "./list.ts";
+import { usersOpenProgram } from "./open.ts";
 
-export async function usersMenu(targeting: UsersActionTargeting = {}): Promise<void> {
-  const actions = listUsersActions();
+export type UsersActionTargeting = {
+  app?: string;
+  instance?: string;
+  secretKey?: string;
+};
 
-  if (isAgent()) {
-    log.info("clerk users requires a subcommand. Available actions:");
-    for (const action of actions) {
-      log.info(`  ${action.key.padEnd(16)} ${action.description}`);
+/**
+ * The entries of the interactive `clerk users` menu, in display order.
+ */
+const USERS_ACTIONS = [
+  {
+    key: "create",
+    label: "Create user",
+    description: "Create a new user",
+    run: (targeting: UsersActionTargeting) => usersCreateProgram(targeting),
+  },
+  {
+    key: "list",
+    label: "List users",
+    description: "List users with filters and pagination",
+    run: (targeting: UsersActionTargeting) => usersListProgram(targeting),
+  },
+  {
+    key: "open",
+    label: "Open user in dashboard",
+    description: "Open a user's profile page in the Clerk dashboard",
+    run: (targeting: UsersActionTargeting) => usersOpenProgram(targeting),
+  },
+];
+
+/**
+ * `clerk users` with no subcommand as an Effect program: a menu of the users
+ * actions in human mode, and the list of them in agent mode.
+ */
+export const usersMenuProgram = Effect.fn("users.menu")(function* (
+  targeting: UsersActionTargeting = {},
+) {
+  if ((yield* Mode).isAgent) {
+    const log = yield* Log;
+    yield* log.info("clerk users requires a subcommand. Available actions:");
+    for (const action of USERS_ACTIONS) {
+      yield* log.info(`  ${action.key.padEnd(16)} ${action.description}`);
     }
-    throwUsageError("Pass a subcommand. Example: clerk users list");
-    return;
+    return yield* new UsageError({ message: "Pass a subcommand. Example: clerk users list" });
   }
 
-  if (actions.length === 0) {
-    throwUsageError("No `clerk users` actions are registered.");
-    return;
-  }
+  yield* (yield* Output).withGutter(
+    "Managing users",
+    Effect.gen(function* () {
+      const chosenKey = yield* (yield* Prompts).select({
+        message: "What would you like to do?",
+        choices: USERS_ACTIONS.map((action) => ({
+          value: action.key,
+          name: action.label,
+          description: action.description,
+        })),
+      });
+      const chosen = USERS_ACTIONS.find((action) => action.key === chosenKey);
+      if (!chosen) return yield* new UsageError({ message: `Unknown action: ${chosenKey}` });
+      yield* chosen.run(targeting);
+    }),
+    { leaveOpen: true },
+  );
+});
 
-  intro("Managing users");
-  const chosenKey = await select<string>({
-    message: "What would you like to do?",
-    choices: actions.map((action) => ({
-      value: action.key,
-      name: action.label,
-      description: action.description,
-    })),
-  });
-
-  const chosen = actions.find((action) => action.key === chosenKey);
-  if (!chosen) {
-    throwUsageError(`Unknown action: ${chosenKey}`);
-    return;
-  }
-
-  await chosen.handler(targeting);
-  await outro();
+/**
+ * Commander action for `clerk users`.
+ */
+export async function usersMenu(targeting: UsersActionTargeting = {}): Promise<void> {
+  await runCliEffect(usersMenuProgram(targeting), MainLayer);
 }

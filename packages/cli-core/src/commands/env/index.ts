@@ -1,5 +1,4 @@
 import type { Program } from "../../cli-program.ts";
-import { pull } from "./pull.ts";
 
 export function registerEnv(program: Program): void {
   const env = program
@@ -33,5 +32,9 @@ export function registerEnv(program: Program): void {
         description: "Print production keys to pipe into a hosting provider",
       },
     ])
-    .action(pull);
+    .action(async (options) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { pull } = await import("./pull.ts");
+      await pull(options);
+    });
 }

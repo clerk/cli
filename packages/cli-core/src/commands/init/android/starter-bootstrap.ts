@@ -1,10 +1,10 @@
-import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { text } from "../../../lib/prompts.ts";
-import { log } from "../../../lib/log.ts";
-import { CliError, ERROR_CODE } from "../../../lib/errors.ts";
-import { dirExists } from "../context.ts";
-import { StarterInputRequired } from "../native/starter-input.ts";
+import { Effect, FileSystem, Option } from "effect";
+import { ERROR_CODE } from "../../../startup/errors.ts";
+import { InitError } from "../../../lib/errors.ts";
+import { Log } from "../../../lib/log.ts";
+import { Prompts } from "../../../lib/prompts.ts";
+import { starterInputRequired } from "../native/starter-input.ts";
 import { PACKAGE_NAME } from "./gradle.ts";
 import { ANDROID_APP_NAME, writeAndroidStarter } from "./starter-project.ts";
 
@@ -15,7 +15,7 @@ export interface AndroidStarter {
   applicationId: string;
 }
 
-export interface AndroidStarterOptions {
+export interface AndroidStarterOptions<E = never, R = never> {
   /** Non-interactive: take every answer from flags or defaults. */
   skipConfirm: boolean;
   /** `--json`: the user names the app, so a missing `--name` is asked for instead of defaulted. */
@@ -23,8 +23,8 @@ export interface AndroidStarterOptions {
   name?: string;
   /** `--android-package`: the applicationId, which is also the namespace and Kotlin package. */
   applicationId?: string;
-  /** Runs once every answer is settled, right before the app is written; a throw writes nothing. */
-  beforeWrite?: (projectDir: string) => Promise<void>;
+  /** Runs once every answer is settled, right before the app is written; a failure writes nothing. */
+  beforeWrite?: (projectDir: string) => Effect.Effect<void, E, R>;
 }
 
 const DEFAULT_NAME = "MyClerkApp";
@@ -68,45 +68,89 @@ function nameProblem(name: string): string | undefined {
   return undefined;
 }
 
-async function availableName(cwd: string): Promise<string> {
-  if (!(await dirExists(join(cwd, DEFAULT_NAME)))) return DEFAULT_NAME;
+const dirExists = (path: string) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+    fs.stat(path).pipe(
+      Effect.map((info) => info.type === "Directory"),
+      Effect.orElseSucceed(() => false),
+    ),
+  );
+
+const availableName = Effect.fnUntraced(function* (cwd: string) {
+  if (!(yield* dirExists(join(cwd, DEFAULT_NAME)))) return DEFAULT_NAME;
   for (let i = 2; i < 1000; i++) {
     const candidate = `${DEFAULT_NAME}${i}`;
-    if (!(await dirExists(join(cwd, candidate)))) return candidate;
+    if (!(yield* dirExists(join(cwd, candidate)))) return candidate;
   }
-  throw new CliError(`Could not find an available app name based on '${DEFAULT_NAME}'.`, {
+  return yield* new InitError({
+    message: `Could not find an available app name based on '${DEFAULT_NAME}'.`,
     code: ERROR_CODE.PROJECT_DIR_EXISTS,
   });
-}
+});
 
-async function chooseName(cwd: string, options: AndroidStarterOptions): Promise<string> {
-  if (options.name) {
-    const problem = nameProblem(options.name);
-    if (problem)
-      throw new StarterInputRequired(`Invalid --name "${options.name}": ${problem}`, "name");
-    return options.name;
-  }
-  const suggested = await availableName(cwd);
+/**
+ * The "App name:" prompt, answered by `name` (`--name`) when given. The flag's value is checked
+ * as given and typed text once trimmed. Validation runs synchronously while the prompt is on
+ * screen, so it checks against `taken`, the folders listed up front.
+ */
+const askName = (
+  name: string | undefined,
+  suggested?: string,
+  taken: ReadonlySet<string> = new Set(),
+) =>
+  Effect.flatMap(Prompts, (prompts) =>
+    prompts.text({
+      message: "App name:",
+      default: suggested,
+      answeredBy: {
+        flag: "--name",
+        value: Option.fromNullishOr(name),
+        invalid: (problem) => starterInputRequired(`Invalid --name "${name}": ${problem}`, "name"),
+      },
+      validate: (value) => {
+        const candidate = name ?? value?.trim() ?? "";
+        return (
+          nameProblem(candidate) ??
+          (taken.has(candidate)
+            ? `Directory '${candidate}' already exists. Pick a different name.`
+            : undefined)
+        );
+      },
+    }),
+  ).pipe(Effect.map((answer) => answer.trim()));
+
+const chooseName = Effect.fnUntraced(function* (
+  cwd: string,
+  options: AndroidStarterOptions<unknown, unknown>,
+) {
+  // A `--name` that is taken is left to the caller, which keeps its `project_dir_exists` code.
+  if (options.name !== undefined) return yield* askName(options.name);
+  const suggested = yield* availableName(cwd);
   if (options.requireName)
-    throw new StarterInputRequired("--name is required for a new app with --json.", "name", {
+    return yield* starterInputRequired("--name is required for a new app with --json.", "name", {
       suggestion: suggested,
     });
   if (options.skipConfirm) return suggested;
-  const name = await text({
-    message: "App name:",
-    default: suggested,
-    validate: (value) => {
-      const trimmed = value?.trim() ?? "";
-      return (
-        nameProblem(trimmed) ??
-        (existsSync(join(cwd, trimmed))
-          ? `Directory '${trimmed}' already exists. Pick a different name.`
-          : undefined)
-      );
-    },
-  });
-  return name.trim();
-}
+  return yield* askFreeName(cwd, suggested);
+});
+
+/**
+ * The "App name:" prompt without `--name`, asked until the name's folder doesn't exist. The
+ * listing gives the prompt's own check; the path, checked as `--name`'s is, is the authority,
+ * so a name that differs only in case from a folder on a case-insensitive disk is asked again too.
+ */
+const askFreeName = Effect.fnUntraced(function* (cwd: string, suggested: string) {
+  const taken = new Set(
+    yield* (yield* FileSystem.FileSystem)
+      .readDirectory(cwd)
+      .pipe(Effect.orElseSucceed((): string[] => [])),
+  );
+  for (;;) {
+    const name = yield* askName(undefined, suggested, taken);
+    if (!(yield* dirExists(join(cwd, name)))) return name;
+    yield* (yield* Log).warn(`Directory '${name}' already exists. Pick a different name.`);
+  }
+});
 
 function packageProblem(value: string): string | undefined {
   if (!PACKAGE_NAME.test(value))
@@ -119,49 +163,52 @@ function packageProblem(value: string): string | undefined {
 /** Android Studio's default: `com.example.` plus the lowercased app name. */
 export const defaultApplicationId = (name: string) => `com.example.${name.toLowerCase()}`;
 
-async function chooseApplicationId(name: string, options: AndroidStarterOptions): Promise<string> {
-  if (options.applicationId) {
-    const problem = packageProblem(options.applicationId);
-    if (problem)
-      throw new StarterInputRequired(
-        `Invalid --android-package "${options.applicationId}": ${problem}`,
-        "androidPackage",
-      );
-    return options.applicationId;
-  }
+const chooseApplicationId = Effect.fnUntraced(function* (
+  name: string,
+  options: AndroidStarterOptions<unknown, unknown>,
+) {
+  const flag = options.applicationId;
   const suggested = defaultApplicationId(name);
-  if (options.skipConfirm) return suggested;
-  const value = await text({
+  if (flag === undefined && options.skipConfirm) return suggested;
+  const value = yield* (yield* Prompts).text({
     message: "Application ID (package name):",
     default: suggested,
-    validate: (input) => packageProblem(input?.trim() ?? ""),
+    answeredBy: {
+      flag: "--android-package",
+      value: Option.fromNullishOr(flag),
+      invalid: (problem) =>
+        starterInputRequired(`Invalid --android-package "${flag}": ${problem}`, "androidPackage"),
+    },
+    // The flag's value is checked as given, typed text once trimmed.
+    validate: (input) => packageProblem(flag ?? input?.trim() ?? ""),
   });
   return value.trim();
-}
+});
 
 /**
  * Asks for the new app's name and applicationId, then writes a Jetpack Compose starter that native
  * setup recognizes. Every answer is settled before anything is written. No toolchain is needed to
  * write it; the Android SDK and a JDK are needed to build it.
  */
-export async function promptAndroidStarter(
-  cwd: string,
-  options: AndroidStarterOptions,
-): Promise<{ projectDir: string; projectName: string; android: AndroidStarter }> {
-  const name = await chooseName(cwd, options);
+export const promptAndroidStarter = Effect.fn("android.promptAndroidStarter")(function* <
+  E = never,
+  R = never,
+>(cwd: string, options: AndroidStarterOptions<E, R>) {
+  const name = yield* chooseName(cwd, options);
   const projectDir = join(cwd, name);
-  if (await dirExists(projectDir))
-    throw new StarterInputRequired(
+  if (yield* dirExists(projectDir))
+    return yield* starterInputRequired(
       `Directory '${name}' already exists. Pick a different name or remove it first.`,
       "name",
       {},
       ERROR_CODE.PROJECT_DIR_EXISTS,
     );
-  const applicationId = await chooseApplicationId(name, options);
-  await options.beforeWrite?.(projectDir);
+  const applicationId = yield* chooseApplicationId(name, options);
+  if (options.beforeWrite) yield* options.beforeWrite(projectDir);
 
-  log.blank();
-  log.info(`Creating \`${name}\` Android app...`);
-  await writeAndroidStarter(projectDir, { name, applicationId });
-  return { projectDir, projectName: name, android: { applicationId } };
-}
+  const log = yield* Log;
+  yield* log.blank;
+  yield* log.info(`Creating \`${name}\` Android app...`);
+  yield* writeAndroidStarter(projectDir, { name, applicationId });
+  return { projectDir, projectName: name, android: { applicationId } satisfies AndroidStarter };
+});

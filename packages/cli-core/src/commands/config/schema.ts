@@ -1,46 +1,51 @@
-import { fetchInstanceConfigSchema } from "../../lib/plapi.ts";
-import { CliError, ERROR_CODE, withApiContext } from "../../lib/errors.ts";
-import { withGutter } from "../../lib/spinner.ts";
-import { log } from "../../lib/log.ts";
+import { Effect } from "effect";
+import type { AppContextOptions } from "../../startup/config.ts";
 import { keylessCopy } from "../../lib/copy.ts";
+import { ClaimRequiredError, withApiContext } from "../../lib/errors.ts";
 import { keyAccess, resolveInstanceTarget } from "../../lib/keyless-target.ts";
+import { Plapi } from "../../lib/plapi.ts";
+import { MainLayer, runCliEffect } from "../../lib/runtime.ts";
+import { Output } from "../../lib/ui.ts";
+import { printOrWriteJson } from "./output.ts";
 
-interface ConfigSchemaOptions {
-  app?: string;
-  instance?: string;
+interface ConfigSchemaOptions extends AppContextOptions {
   output?: string;
   keys?: string[];
 }
 
-export async function configSchema(options: ConfigSchemaOptions): Promise<void> {
-  await withGutter("Fetching configuration schema", async () => {
+/**
+ * `clerk config schema` as an Effect program: prints the targeted instance's
+ * config schema, or writes it to `--output`.
+ */
+export const configSchemaProgram = Effect.fn("config.schema")(
+  function* (options: ConfigSchemaOptions) {
+    const output = yield* Output;
+    const plapi = yield* Plapi;
+
     // Same shape as config push/put: resolve the target once, branch on kind.
-    const target = await resolveInstanceTarget(options);
+    const target = yield* resolveInstanceTarget({ ...options, cwd: options.cwd ?? process.cwd() });
     if (target.kind === "keyless") {
-      throw new CliError(
-        keylessCopy.schemaNeedsClaimedApplication(await keyAccess(target.keyless)),
-        {
-          code: ERROR_CODE.AUTH_REQUIRED,
-        },
-      );
+      return yield* new ClaimRequiredError({
+        message: keylessCopy.schemaNeedsClaimedApplication(yield* keyAccess(target.keyless)),
+      });
     }
 
     const ctx = target.ctx;
 
-    log.info(`Pulling config schema from ${ctx.appLabel} (${ctx.instanceLabel})...`);
+    yield* output.info(`Pulling config schema from ${ctx.appLabel} (${ctx.instanceLabel})...`);
 
-    const schema = await withApiContext(
-      fetchInstanceConfigSchema(ctx.appId, ctx.instanceId, options.keys),
-      "Failed to fetch config schema",
-    );
+    const schema = yield* plapi
+      .fetchInstanceConfigSchema(ctx.appId, ctx.instanceId, options.keys)
+      .pipe(withApiContext("Failed to fetch config schema"));
 
-    const json = JSON.stringify(schema, null, 2);
+    yield* printOrWriteJson(schema, options.output, "Schema");
+  },
+  (program) => Output.use((output) => output.withGutter("Fetching configuration schema", program)),
+);
 
-    if (options.output) {
-      await Bun.write(options.output, json + "\n");
-      log.success(`Schema written to ${options.output}`);
-    } else {
-      log.data(json);
-    }
-  });
+/**
+ * Commander action for `clerk config schema`.
+ */
+export async function configSchema(options: ConfigSchemaOptions): Promise<void> {
+  await runCliEffect(configSchemaProgram(options), MainLayer);
 }

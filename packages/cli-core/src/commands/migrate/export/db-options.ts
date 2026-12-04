@@ -5,19 +5,21 @@
  * from a flag, an environment variable, or a prompt.
  */
 
-import { CliError, throwUsageError } from "../../../lib/errors.ts";
-import { dim } from "../../../lib/color.ts";
-import { log } from "../../../lib/log.ts";
-import { password as passwordPrompt } from "../../../lib/prompts.ts";
-import { withSpinner } from "../../../lib/spinner.ts";
-import { isAgent, isHuman } from "../../../mode.ts";
+import { Effect, Option } from "effect";
+import { optionalEnv } from "../../../lib/environment.ts";
+import { MigrateError, UsageError } from "../../../lib/errors.ts";
+import { Log } from "../../../lib/log.ts";
+import { Mode } from "../../../lib/mode.ts";
+import { Prompts } from "../../../lib/prompts.ts";
+import { Output } from "../../../lib/ui.ts";
+import { dim } from "../../../startup/color.ts";
 import {
   createDbClient,
-  describeDbError,
+  DbQueryError,
   detectDbType,
   isLibsqlUrl,
+  queryFailureMessage,
   redactConnectionString,
-  redactDbMessage,
   type DbClient,
   type DbPlatform,
   type DbType,
@@ -32,6 +34,8 @@ export type DbExportOptions = {
   runsDir?: string;
   /** Print the result as JSON on stdout; never prompts. */
   json?: boolean;
+  /** Resolves `--output` and the runs directory; the process's own when unset. */
+  cwd?: string;
 };
 
 export type ResolveConfig = {
@@ -74,11 +78,16 @@ export function dialectRefusal(
 }
 
 /** Refuses a connection string the platform's database cannot be, before connecting. */
-function assertDialect(config: ResolveConfig, connectionString: string): void {
+function assertDialect(
+  config: ResolveConfig,
+  connectionString: string,
+): Effect.Effect<void, UsageError> {
   const refused = dialectRefusal(config, connectionString);
-  if (!refused) return;
-  throwUsageError(
-    `${refused}. Nothing was exported.${config.hint ? `\nFind it under ${config.hint}` : ""}`,
+  if (!refused) return Effect.void;
+  return Effect.fail(
+    new UsageError({
+      message: `${refused}. Nothing was exported.${config.hint ? `\nFind it under ${config.hint}` : ""}`,
+    }),
   );
 }
 
@@ -153,56 +162,56 @@ export function looksLikeConnectionString(value: string): boolean {
  * Prompted as a password so it is not echoed — a connection string carries the
  * database password inline.
  */
-export async function resolveDbUrl(
+export const resolveDbUrl = Effect.fn("migrate.resolveDbUrl")(function* (
   options: DbExportOptions,
   config: ResolveConfig,
-  env: Record<string, string | undefined> = process.env,
-): Promise<string> {
+) {
+  const log = yield* Log;
   const fromFlag = options.dbUrl ? normalizeConnectionString(options.dbUrl) : undefined;
   if (fromFlag) {
     if (!looksLikeConnectionString(fromFlag)) {
-      throwUsageError(
-        `--db-url does not look like a connection string. Expected ${expectedUrl(config)}.\n` +
+      return yield* new UsageError({
+        message:
+          `--db-url does not look like a connection string. Expected ${expectedUrl(config)}.\n` +
           "If the password contains @, # or /, URL-encode it.",
-      );
+      });
     }
-    assertDialect(config, fromFlag);
+    yield* assertDialect(config, fromFlag);
     return fromFlag;
   }
 
-  const raw = env[config.envVar];
+  const raw = Option.getOrUndefined(yield* optionalEnv(config.envVar));
   const fromEnv = raw ? normalizeConnectionString(raw) : undefined;
   if (fromEnv) {
     if (looksLikeConnectionString(fromEnv)) {
-      assertDialect(config, fromEnv);
+      yield* assertDialect(config, fromEnv);
       return fromEnv;
     }
     // Falling through silently would make the prompt look unexplained.
-    log.warn(`${config.envVar} is not a valid connection string; ignoring it.`);
+    yield* log.warn(`${config.envVar} is not a valid connection string; ignoring it.`);
   }
 
   // `-y` is "do not prompt": it gets the usage error naming --db-url too.
-  if (options.json || isAssumeYes() || isAgent() || !isHuman()) {
-    throwUsageError(
-      `\`clerk migrate export ${config.platform}\` needs a database connection and cannot prompt here.\n` +
+  if (options.json || isAssumeYes() || !(yield* Mode).isHuman) {
+    return yield* new UsageError({
+      message:
+        `\`clerk migrate export ${config.platform}\` needs a database connection and cannot prompt here.\n` +
         (fromEnv
           ? `${config.envVar} is set, but isn't a connection string. Fix it, or pass --db-url.`
           : `Pass --db-url, or set ${config.envVar}.`),
-      undefined,
-      undefined,
-      [
+      examples: [
         {
           command: `clerk migrate export ${config.platform} --db-url "postgres://user:password@host:5432/db"`,
           description: "Export from Postgres",
         },
       ],
-    );
+    });
   }
 
-  if (config.hint) log.info(dim(config.hint));
+  if (config.hint) yield* log.info(dim(config.hint));
 
-  return promptDbUrl(config);
-}
+  return yield* promptDbUrl(config);
+});
 
 /**
  * Asks for a connection string, masked.
@@ -211,8 +220,8 @@ export async function resolveDbUrl(
  * validator runs on the normalized value, so a password that needed encoding is
  * judged as the driver will see it, not as it was typed.
  */
-export async function promptDbUrl(config: ResolveConfig): Promise<string> {
-  const answer = await passwordPrompt({
+export const promptDbUrl = Effect.fn("migrate.promptDbUrl")(function* (config: ResolveConfig) {
+  const answer = yield* (yield* Prompts).password({
     message: config.prompt,
     // Every retry of a refused connect comes back through here, so a pasted
     // string of the wrong dialect is caught on each one.
@@ -224,7 +233,7 @@ export async function promptDbUrl(config: ResolveConfig): Promise<string> {
   });
 
   return normalizeConnectionString(answer);
-}
+});
 
 /** Describes the target for the run's opening line, credentials removed. */
 export function describeTarget(connectionString: string): string {
@@ -240,31 +249,34 @@ export function describeTarget(connectionString: string): string {
  * statement timeout or a dropped connection partway through a large read is
  * not fixed by asking for it again, so it fails (exit 1) with the hint for it.
  */
-export async function withDbConnection<T>(
+export const withDbConnection = <A, E, R>(
   dbUrl: string,
   config: ResolveConfig,
   options: { json?: boolean },
-  work: (client: DbClient) => Promise<T>,
-): Promise<T> {
-  const { value: client, input: connectionString } = await withInputRetry(
-    dbUrl,
-    async () => promptDbUrl(config),
-    async (candidate) =>
-      withSpinner("Connecting to the database...", async () =>
-        createDbClient(candidate, config.platform),
-      ),
-    options,
-  );
-  try {
-    return await work(client);
-  } catch (error) {
-    if (error instanceof CliError) throw error;
-    const message = redactDbMessage(
-      error instanceof Error ? error.message : String(error),
-      connectionString,
+  work: (client: DbClient) => Effect.Effect<A, E | DbQueryError, R>,
+) =>
+  Effect.gen(function* () {
+    const output = yield* Output;
+    const { value: client, input: connectionString } = yield* withInputRetry(
+      dbUrl,
+      promptDbUrl(config),
+      (candidate) =>
+        output.withSpinner(
+          "Connecting to the database...",
+          createDbClient(candidate, config.platform),
+        ),
+      options,
     );
-    throw new CliError(`${message}\n\n${describeDbError(error, config.platform)}`);
-  } finally {
-    await client.close().catch(() => {});
-  }
-}
+    return yield* work(client).pipe(
+      Effect.catchIf(
+        (error): error is DbQueryError => error instanceof DbQueryError,
+        (error) =>
+          Effect.fail(
+            new MigrateError({
+              message: queryFailureMessage(error, connectionString, config.platform),
+            }),
+          ),
+      ),
+      Effect.ensuring(client.close),
+    ) as Effect.Effect<A, Exclude<E, DbQueryError> | MigrateError, R>;
+  });

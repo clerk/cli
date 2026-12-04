@@ -1,16 +1,14 @@
 import { dirname, resolve } from "node:path";
 import { DOMParser } from "@xmldom/xmldom";
+import { Effect } from "effect";
 import { bundleIdentifiersEqual } from "../../../lib/apple-native-identity.ts";
+import { IOSIdentityRequiredError } from "../../../lib/errors.ts";
+import type { PromptError } from "../../../lib/prompts.ts";
+import { Plapi } from "../../../lib/plapi.ts";
 import { snapshotFile } from "./files.ts";
-import {
-  resolveInstance,
-  type InstanceEnvironment,
-  type NativeAPI,
-  type RemoteInput,
-} from "./remote.ts";
+import { resolveInstance, type InstanceEnvironment, type RemoteInput } from "./remote.ts";
 import type { Inspection } from "./xcode.ts";
 import { setupError } from "./types.ts";
-import { CliError, ERROR_CODE, EXIT_CODE } from "../../../lib/errors.ts";
 
 export type RemoteSelection = Pick<RemoteInput, "applicationId" | "instanceId"> &
   Partial<Pick<RemoteInput, "bundleIdentifier" | "appIdPrefix">>;
@@ -18,62 +16,65 @@ export type IdentityPrompt = (
   field: "bundleIdentifier" | "appIdPrefix",
   message: string,
   suggestion?: string,
-) => Promise<string>;
+) => Effect.Effect<string, PromptError>;
 export const validBundle = (value: string | undefined): value is string =>
   !!value && value.length <= 255 && /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(value);
 
-export async function discoverBundleIdentifier(
+// The CFBundleIdentifier an Info.plist declares: a string, `null` when the
+// plist leaves it to the build settings, or undefined when it can't be relied on.
+function plistBundleIdentifier(source: string, generated: boolean): string | null | undefined {
+  try {
+    if (/<!ENTITY/i.test(source)) return undefined;
+    const xml = new DOMParser({
+      errorHandler: () => {
+        throw setupError("INVALID_PLIST_KEEP");
+      },
+    }).parseFromString(source, "text/xml");
+    const root = xml.documentElement;
+    const dictionary = Array.from(root.childNodes).filter((node) => node.nodeType === 1);
+    if (root.tagName !== "plist" || dictionary.length !== 1 || dictionary[0]!.nodeName !== "dict")
+      return undefined;
+    const children = Array.from(dictionary[0]!.childNodes).filter((node) => node.nodeType === 1);
+    const identifiers = children.filter(
+      (node) => node.nodeName === "key" && node.textContent === "CFBundleIdentifier",
+    );
+    // A generated Info.plist fills CFBundleIdentifier from the build settings,
+    // so a partial plist without it falls through to them.
+    if (identifiers.length === 0 && generated) return null;
+    if (identifiers.length !== 1) return undefined;
+    const entry = children[children.indexOf(identifiers[0]!) + 1];
+    if (entry?.nodeName !== "string") return undefined;
+    return entry.textContent ?? "";
+  } catch {
+    return undefined;
+  }
+}
+
+export const discoverBundleIdentifier = Effect.fn("ios.discoverBundleIdentifier")(function* (
   inspection: Inspection,
-): Promise<string | undefined> {
+) {
   const values: string[] = [];
   for (const { settings, selection } of inspection.contexts) {
     if (settings.INFOPLIST_PREPROCESS === "YES") return undefined;
     let value = settings.INFOPLIST_KEY_CFBundleIdentifier;
     if (settings.INFOPLIST_FILE) {
-      try {
-        const source = (
-          await snapshotFile(
-            selection.root,
-            resolve(
-              settings.SRCROOT ?? resolve(selection.root, dirname(selection.project)),
-              settings.INFOPLIST_FILE,
-            ),
-          )
-        ).source;
-        if (/<!ENTITY/i.test(source)) return undefined;
-        const xml = new DOMParser({
-          errorHandler: () => {
-            throw setupError("INVALID_PLIST_KEEP");
-          },
-        }).parseFromString(source, "text/xml");
-        const root = xml.documentElement;
-        const dictionary = Array.from(root.childNodes).filter((node) => node.nodeType === 1);
-        if (
-          root.tagName !== "plist" ||
-          dictionary.length !== 1 ||
-          dictionary[0]!.nodeName !== "dict"
-        )
-          return undefined;
-        const children = Array.from(dictionary[0]!.childNodes).filter(
-          (node) => node.nodeType === 1,
-        );
-        const identifiers = children.filter(
-          (node) => node.nodeName === "key" && node.textContent === "CFBundleIdentifier",
-        );
-        // A generated Info.plist fills CFBundleIdentifier from the build settings,
-        // so a partial plist without it falls through to them.
-        const generated = identifiers.length === 0 && settings.GENERATE_INFOPLIST_FILE === "YES";
-        if (!generated) {
-          if (identifiers.length !== 1) return undefined;
-          const entry = children[children.indexOf(identifiers[0]!) + 1];
-          if (entry?.nodeName !== "string") return undefined;
-          const literal = entry.textContent ?? "";
-          // Conflicting template and build-setting overrides need a caller decision.
-          if (value && value !== literal) return undefined;
-          value = literal;
-        }
-      } catch {
-        return undefined;
+      const plist = yield* snapshotFile(
+        selection.root,
+        resolve(
+          settings.SRCROOT ?? resolve(selection.root, dirname(selection.project)),
+          settings.INFOPLIST_FILE,
+        ),
+      ).pipe(Effect.option);
+      if (plist._tag === "None") return undefined;
+      const literal = plistBundleIdentifier(
+        plist.value.source,
+        settings.GENERATE_INFOPLIST_FILE === "YES",
+      );
+      if (literal === undefined) return undefined;
+      if (literal !== null) {
+        // Conflicting template and build-setting overrides need a caller decision.
+        if (value && value !== literal) return undefined;
+        value = literal;
       }
     } else if (settings.GENERATE_INFOPLIST_FILE !== "YES") return undefined;
     value = (value ?? settings.PRODUCT_BUNDLE_IDENTIFIER)
@@ -83,33 +84,36 @@ export async function discoverBundleIdentifier(
     values.push(value);
   }
   return new Set(values).size === 1 ? values[0] : undefined;
-}
+});
 
-export async function discoverRemote(
+export const discoverRemote = Effect.fn("ios.discoverRemote")(function* (
   input: RemoteSelection,
   inspection: Inspection,
-  api: NativeAPI,
   prompt?: IdentityPrompt,
   environment: InstanceEnvironment = "development",
 ) {
-  const instance = await resolveInstance(input, api, environment);
-  const [native, applications] = await Promise.all([
-    api.getNativeSettings(instance.applicationId, instance.instanceId),
-    api.listIOSApplications(instance.applicationId, instance.instanceId),
-  ]);
+  const plapi = yield* Plapi;
+  const instance = yield* resolveInstance(input, environment);
+  const [native, applications] = yield* Effect.all(
+    [
+      plapi.getNativeSettings(instance.applicationId, instance.instanceId),
+      plapi.listIOSApplications(instance.applicationId, instance.instanceId),
+    ],
+    { concurrency: "unbounded" },
+  );
   const registrations = applications;
   const nativeEnabled = native.api_enabled;
-  let bundleIdentifier = input.bundleIdentifier ?? (await discoverBundleIdentifier(inspection));
+  let bundleIdentifier = input.bundleIdentifier ?? (yield* discoverBundleIdentifier(inspection));
   let bundleSource = input.bundleIdentifier ? "explicit" : bundleIdentifier ? "xcode" : "missing";
   if (!bundleIdentifier && prompt) {
-    bundleIdentifier = await prompt(
+    bundleIdentifier = yield* prompt(
       "bundleIdentifier",
       "The Bundle ID is missing, customized, or differs across configurations. Enter the final Bundle ID to register:",
     );
     bundleSource = "confirmed";
   }
   if (bundleIdentifier !== undefined && !validBundle(bundleIdentifier))
-    throw setupError("Supply a valid final Bundle ID.");
+    return yield* setupError("Supply a valid final Bundle ID.");
   const matches = bundleIdentifier
     ? registrations.filter((app) => bundleIdentifiersEqual(app.bundle_id, bundleIdentifier))
     : [];
@@ -131,7 +135,7 @@ export async function discoverRemote(
   const macOS = inspection.contexts.every(({ selection }) => selection.sdk === "macosx");
   if (!appIdPrefix && bundleIdentifier && !conflict) {
     if (prompt && !(macOS && suggestedPrefix)) {
-      appIdPrefix = await prompt(
+      appIdPrefix = yield* prompt(
         "appIdPrefix",
         suggestedPrefix
           ? `Which App ID Prefix should Clerk register for ${bundleIdentifier}?`
@@ -146,7 +150,7 @@ export async function discoverRemote(
   }
   const invalidPrefix = appIdPrefix !== undefined && !/^[A-Z0-9]{10}$/.test(appIdPrefix);
   if (invalidPrefix && prefixSource !== "clerk-registration")
-    throw setupError("Supply a valid ten-character Apple App ID Prefix.");
+    return yield* setupError("Supply a valid ten-character Apple App ID Prefix.");
   // The registration keeps precedence, but one made before the app moved to another team still
   // has the old team's prefix, and passkeys and password AutoFill then fail silently. On iOS an
   // explicit --app-id-prefix confirms a legacy prefix, so it never warns; a Mac App ID can't have
@@ -211,8 +215,8 @@ export async function discoverRemote(
         ? { ...instance, bundleIdentifier, appIdPrefix }
         : undefined,
   };
-}
-export type IdentityDiscovery = Awaited<ReturnType<typeof discoverRemote>>;
+});
+export type IdentityDiscovery = Effect.Success<ReturnType<typeof discoverRemote>>;
 export function describeIdentity(discovery: IdentityDiscovery) {
   return {
     nativeApiEnabled: discovery.nativeEnabled,
@@ -258,8 +262,9 @@ export function signingTeamMismatchWarning(
         remedy: `${lookUp} ${otherTeam} Then compare its App ID Prefix with ${registeredPrefix}: if it differs (usually it's ${signingTeam}), edit that registration's App ID Prefix to match ${dashboard}. Only if team ${signingTeam} owns it and its prefix is still ${registeredPrefix}, a legacy prefix, ${production ? "the production registration is right as it is" : `rerun with --app-id-prefix ${registeredPrefix} to confirm it`}.`,
       };
 }
-export class IdentityRequired extends CliError {
-  constructor(public discovery: IdentityDiscovery) {
-    super(discovery.issues.join(" "), { code: ERROR_CODE.USAGE_ERROR, exitCode: EXIT_CODE.USAGE });
-  }
-}
+/** The identity can't be settled without the caller; `--json` reports what was found. */
+export const identityRequired = (discovery: IdentityDiscovery) =>
+  new IOSIdentityRequiredError({
+    message: discovery.issues.join(" "),
+    identity: describeIdentity(discovery),
+  });

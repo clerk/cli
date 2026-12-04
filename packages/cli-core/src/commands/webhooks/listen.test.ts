@@ -1,356 +1,519 @@
-import { test, expect, describe, beforeEach, afterEach, mock, spyOn } from "bun:test";
-import { ERROR_CODE } from "../../lib/errors.ts";
-import { stubFetch, useCaptureLog } from "../../test/lib/stubs.ts";
-import type { IRelayClient, RelayClientOptions } from "./relay-client.ts";
-import type { RelayEventFrame } from "./relay-protocol.ts";
+import { afterEach, describe, expect, test } from "bun:test";
+import { Cause, Effect, Exit, Fiber } from "effect";
+import { TestClock } from "effect/testing";
+import { RelayUnreachableError, UsageError } from "../../lib/errors.ts";
+import { makeMainLayer, type MainServices } from "../../lib/runtime.ts";
+import { _resetMode, setMode } from "../../startup/mode.ts";
+import {
+  failureOf,
+  type FakePlatformOptions,
+  type FakeWebSocket,
+  fakePlatform,
+} from "../../test/lib/platform.ts";
+import { useCaptureLog } from "../../test/lib/stubs.ts";
+import { INTERRUPT_HOLD_MS, SHUTDOWN_DRAIN_MS } from "../../startup/signals.ts";
+import {
+  LISTEN_EXIT_HOLD_MS,
+  webhooksListenProgram,
+  type WebhooksListenOptions,
+} from "./listen.ts";
+import { RELAY_WS_URL } from "./relay-protocol.ts";
 
-const relayClients: FakeRelayClient[] = [];
-const lastClient = () => relayClients.at(-1);
+const CONFIG_DIR = "/clerk";
+const CONFIG_PATH = `${CONFIG_DIR}/config.json`;
+const RELAY_KEY = "__relay_only__";
+const FWD = "http://localhost:3000/api/webhooks";
 
-class FakeRelayClient implements IRelayClient {
-  token: string;
-  started = false;
-  stopped = false;
+type Platform = ReturnType<typeof fakePlatform>;
 
-  constructor(readonly options: RelayClientOptions) {
-    this.token = options.token;
-    relayClients.push(this);
-  }
-
-  start(): Promise<void> {
-    this.started = true;
-    return Promise.resolve();
-  }
-
-  stop(): void {
-    this.stopped = true;
-  }
+interface Drive {
+  readonly platform: Platform;
+  readonly fiber: Fiber.Fiber<never, unknown>;
+  /** The most recently opened relay socket. */
+  socket(): FakeWebSocket;
 }
 
-mock.module("./relay-client.ts", () => ({ RelayClient: FakeRelayClient }));
+interface Scenario extends Pick<FakePlatformOptions, "respond" | "webSocketOpens"> {
+  readonly options?: WebhooksListenOptions;
+  readonly mode?: "human" | "agent";
+  /** The relay token already persisted in the CLI config. */
+  readonly persistedToken?: string;
+  /** Runs once the program is forked; the program is interrupted afterwards. */
+  readonly drive?: (drive: Drive) => Effect.Effect<void, unknown, MainServices>;
+}
 
-const mockGetRelayEntry = mock();
-const mockSetRelayEntry = mock();
-mock.module("../../lib/config.ts", () => ({
-  // fetch.ts (imported process-wide) reads these from config.ts.
-  getTelemetryDisabled: async () => false,
-  getTelemetryNoticeShown: async () => true,
-  getRelayEntry: (...args: unknown[]) => mockGetRelayEntry(...args),
-  setRelayEntry: (...args: unknown[]) => mockSetRelayEntry(...args),
-}));
+/** Let the program's fibers and any pending fake I/O run. */
+const tick = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 
-const mockIsAgent = mock();
-mock.module("../../mode.ts", () => ({
-  isAgent: (...args: unknown[]) => mockIsAgent(...args),
-  isHuman: (...args: unknown[]) => !mockIsAgent(...args),
-  setMode: () => {},
-  getMode: () => "human",
-}));
+/** Tick until `condition` holds, failing the test after a bounded wait. */
+const until = (condition: () => boolean) =>
+  Effect.gen(function* () {
+    for (let i = 0; i < 100; i++) {
+      if (condition()) return;
+      yield* tick;
+    }
+    return yield* Effect.die(new Error("condition never held"));
+  });
 
-// The drain reports the interrupt before exiting, which pulls telemetry.ts into
-// this file's graph — and it imports far more of config.ts than the partial mock
-// above provides. Stubbing it keeps the graph small and lets the drain assert
-// what it reported.
-const mockFinalizeAndSendTelemetry = mock(
-  async (_result: { outcome: string; exitCode: number }) => {},
-);
-mock.module("../../lib/telemetry.ts", () => ({
-  finalizeAndSendTelemetry: (...args: [{ outcome: string; exitCode: number }]) =>
-    mockFinalizeAndSendTelemetry(...args),
-}));
+const startFrame = (token: string) =>
+  JSON.stringify({ type: "start", version: 1, data: { token } });
 
-const { webhooksListen } = await import("./listen.ts");
-
-const RELAY_KEY = "__relay_only__";
-
-function event(body: string, overrides: Partial<RelayEventFrame> = {}): RelayEventFrame {
-  return {
-    id: "frame_1",
-    method: "POST",
-    headers: {
-      "svix-id": "msg_1",
-      "svix-timestamp": "1717935000",
-      "svix-signature": "v1,Zm9yZ2VkIHNpZ25hdHVyZQ==",
-      "content-type": "application/json",
+const eventFrame = (body: string, headers: Record<string, string> = {}) =>
+  JSON.stringify({
+    type: "event",
+    data: {
+      id: "frame_1",
+      method: "POST",
+      headers: {
+        "svix-id": "msg_1",
+        "svix-timestamp": "1717935000",
+        "svix-signature": "v1,Zm9yZ2VkIHNpZ25hdHVyZQ==",
+        "content-type": "application/json",
+        ...headers,
+      },
+      body: Buffer.from(body, "utf8").toString("base64"),
     },
-    bodyB64: Buffer.from(body, "utf8").toString("base64"),
-    ...overrides,
+  });
+
+async function listen(scenario: Scenario = {}) {
+  const { options, mode = "human", persistedToken, drive, respond, webSocketOpens } = scenario;
+  const platform = fakePlatform({
+    env: { CLERK_CONFIG_DIR: CONFIG_DIR },
+    files: persistedToken
+      ? {
+          [CONFIG_PATH]: JSON.stringify({
+            profiles: {},
+            relay: { [RELAY_KEY]: { token: persistedToken } },
+          }),
+        }
+      : {},
+    respond,
+    webSocketOpens,
+  });
+  const configBefore = platform.files[CONFIG_PATH];
+
+  setMode(mode);
+  const exit = await Effect.runPromiseExit(
+    Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(webhooksListenProgram({ forwardTo: FWD, ...options }));
+      yield* tick;
+      const socket = () => {
+        const last = platform.webSockets.at(-1);
+        if (!last) throw new Error("no relay socket was opened");
+        return last;
+      };
+      if (drive) yield* drive({ platform, fiber, socket });
+      yield* Fiber.interrupt(fiber);
+      return yield* Fiber.await(fiber);
+    }).pipe(Effect.provide(makeMainLayer(platform.layer))),
+  );
+  if (!Exit.isSuccess(exit)) throw new Error(`harness failed: ${Cause.pretty(exit.cause)}`);
+
+  const config = JSON.parse(platform.files[CONFIG_PATH] ?? "null") as {
+    relay?: Record<string, { token: string }>;
+  } | null;
+  return {
+    exit: exit.value,
+    platform,
+    persisted: config?.relay?.[RELAY_KEY]?.token,
+    configRewritten: platform.files[CONFIG_PATH] !== configBefore,
   };
 }
 
-/** listen never resolves; run it and wait until the ready output lands. */
-const FWD = "http://localhost:3000/api/webhooks";
+/** Wait for the relay socket to open and the ready output to print. */
+const ready = ({ platform }: Drive) =>
+  until(() => platform.webSockets.length > 0).pipe(Effect.andThen(tick));
 
-async function startListen(
-  options: Parameters<typeof webhooksListen>[0],
-  captured: { out: string; err: string },
-): Promise<void> {
-  // --forward-to is required; default it so individual tests opt in to overrides.
-  const run = webhooksListen({ forwardTo: FWD, ...options });
-  run.catch(() => {});
-  for (let i = 0; i < 50; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    if (captured.out.includes('"ready"') || captured.err.includes("Webhook relay ready")) return;
-  }
-  throw new Error("listen never became ready");
-}
-
-describe("webhooks listen (V1, relay-only)", () => {
+describe("webhooks listen (Effect)", () => {
   const captured = useCaptureLog();
-  const originalFetch = globalThis.fetch;
-  let savedSigintListeners: NodeJS.SignalsListener[] = [];
-
-  beforeEach(() => {
-    // `listen`'s Ctrl-C path exits through `exitInterrupted`, which re-raises
-    // SIGINT for real. `process.kill` is not stubbable, so without this the
-    // drain test takes the whole test worker down instead of asserting.
-    process.env.CLERK_CLI_NO_SIGNAL_RERAISE = "1";
-    savedSigintListeners = process.listeners("SIGINT") as NodeJS.SignalsListener[];
-    mockIsAgent.mockReturnValue(false);
-    relayClients.length = 0;
-    mockGetRelayEntry.mockResolvedValue(undefined);
-    mockSetRelayEntry.mockResolvedValue(undefined);
-  });
 
   afterEach(() => {
-    delete process.env.CLERK_CLI_NO_SIGNAL_RERAISE;
-    process.removeAllListeners("SIGINT");
-    for (const listener of savedSigintListeners) process.on("SIGINT", listener);
-    globalThis.fetch = originalFetch;
-    mockGetRelayEntry.mockReset();
-    mockSetRelayEntry.mockReset();
-    mockIsAgent.mockReset();
+    _resetMode();
   });
 
-  test("invalid --header is a usage error before any persistence", async () => {
-    await expect(webhooksListen({ header: ["not-a-pair"] })).rejects.toMatchObject({
-      code: ERROR_CODE.USAGE_ERROR,
+  describe("validation", () => {
+    test("missing --forward-to is a usage error with a <url>-placeholder example", async () => {
+      const { exit, platform } = await listen({ options: { forwardTo: undefined } });
+
+      const error = failureOf(exit);
+      expect(error).toBeInstanceOf(UsageError);
+      expect(error).toMatchObject({
+        message: "--forward-to <url> is required.",
+        examples: [{ command: "clerk webhooks listen --forward-to <url>" }],
+      });
+      expect(platform.files[CONFIG_PATH]).toBeUndefined();
+      expect(platform.webSockets).toEqual([]);
     });
-    expect(mockGetRelayEntry).not.toHaveBeenCalled();
-  });
 
-  test("first run generates and persists a c_-prefixed token under the reserved key", async () => {
-    await startListen({}, captured);
+    test.each(["not-a-url", "ftp://example.com"])(
+      "invalid --forward-to %p is a usage error",
+      async (forwardTo) => {
+        const { exit } = await listen({ options: { forwardTo } });
 
-    expect(mockGetRelayEntry).toHaveBeenCalledWith(RELAY_KEY);
-    const [key, entry] = mockSetRelayEntry.mock.calls[0] as [string, { token: string }];
-    expect(key).toBe(RELAY_KEY);
-    expect(entry.token).toMatch(/^c_[0-9A-Za-z]{10}$/);
-    expect(lastClient()?.started).toBe(true);
-    expect(lastClient()?.token).toBe(entry.token);
-    // No backend: the banner never carries a signing secret.
-    expect(captured.err).toContain("Webhook relay ready");
-  });
-
-  test("reuses the persisted token across runs (stable URL), no rewrite when unchanged", async () => {
-    mockGetRelayEntry.mockResolvedValue({ token: "c_Persisted1" });
-
-    await startListen({}, captured);
-
-    expect(lastClient()?.token).toBe("c_Persisted1");
-    expect(mockSetRelayEntry).not.toHaveBeenCalled();
-  });
-
-  test("--token pins the token", async () => {
-    await startListen({ token: "c_Pinned1234" }, captured);
-
-    expect(lastClient()?.token).toBe("c_Pinned1234");
-    expect(mockSetRelayEntry).toHaveBeenCalledWith(RELAY_KEY, { token: "c_Pinned1234" });
-  });
-
-  test("--token with a malformed value is a usage error", async () => {
-    await expect(webhooksListen({ token: "nope" })).rejects.toMatchObject({
-      code: ERROR_CODE.USAGE_ERROR,
-    });
-  });
-
-  test("without --token, the banner warns the token is auto-generated and how to pin it", async () => {
-    mockGetRelayEntry.mockResolvedValue(undefined);
-
-    await startListen({ forwardTo: "http://localhost:3000/api/webhooks" }, captured);
-
-    expect(captured.err).toContain("auto-generated relay token");
-    expect(captured.err).toContain("--token");
-    expect(captured.err).toContain("clerk webhooks token");
-  });
-
-  test("with --token, no auto-generated-token warning is shown", async () => {
-    await startListen(
-      { token: "c_Pinned1234", forwardTo: "http://localhost:3000/api/webhooks" },
-      captured,
+        expect(failureOf(exit)).toBeInstanceOf(UsageError);
+      },
     );
 
-    expect(captured.err).not.toContain("auto-generated relay token");
-  });
+    test("a malformed --token is a usage error", async () => {
+      const { exit } = await listen({ options: { token: "nope" } });
 
-  test("emits a lean NDJSON ready line in agent mode", async () => {
-    mockIsAgent.mockReturnValue(true);
-    mockGetRelayEntry.mockResolvedValue({ token: "c_Stable9999" });
-
-    await startListen({ forwardTo: "http://localhost:3000/api/webhooks" }, captured);
-
-    const ready = JSON.parse(captured.out) as Record<string, unknown>;
-    expect(ready).toEqual({
-      type: "ready",
-      relay_url: "https://webhooks.clerk.com/in/c_Stable9999/",
-      forward_to: "http://localhost:3000/api/webhooks",
+      expect(failureOf(exit)).toMatchObject({
+        _tag: "UsageError",
+        message: expect.stringContaining('Invalid --token "nope"'),
+      });
     });
-    expect(ready).not.toHaveProperty("signing_secret");
-    expect(ready).not.toHaveProperty("endpoint_id");
+
+    test("an invalid --header is a usage error before any persistence", async () => {
+      const { exit, platform } = await listen({ options: { header: ["not-a-pair"] } });
+
+      expect(failureOf(exit)).toBeInstanceOf(UsageError);
+      expect(platform.files[CONFIG_PATH]).toBeUndefined();
+    });
   });
 
-  test("registers its own SIGINT handler before the socket opens", async () => {
-    await startListen({}, captured);
+  describe("connect", () => {
+    test("first run generates, persists, and starts the relay with a c_ token", async () => {
+      const { persisted, platform } = await listen({ drive: ready });
 
-    expect(process.listenerCount("SIGINT")).toBe(1);
-    expect(lastClient()?.started).toBe(true);
+      expect(persisted).toMatch(/^c_[0-9A-Za-z]{10}$/);
+      expect(platform.webSockets).toMatchObject([
+        { url: RELAY_WS_URL, sent: [startFrame(persisted!)] },
+      ]);
+      expect(captured.err).toContain("Webhook relay ready");
+      expect(captured.err).toContain(`https://webhooks.clerk.com/in/${persisted}/`);
+      // Without --token, the banner warns the token is auto-generated.
+      expect(captured.err).toContain("auto-generated relay token");
+      expect(captured.err).toContain(`--token ${persisted}`);
+    });
+
+    test("reuses the persisted token across runs without rewriting it", async () => {
+      const { platform, configRewritten } = await listen({
+        persistedToken: "c_Persisted1",
+        drive: ready,
+      });
+
+      expect(platform.webSockets[0]?.sent).toEqual([startFrame("c_Persisted1")]);
+      expect(configRewritten).toBe(false);
+    });
+
+    test("--token pins and persists the token, with no auto-generated warning", async () => {
+      const { persisted, platform } = await listen({
+        options: { token: "c_Pinned1234" },
+        drive: ready,
+      });
+
+      expect(persisted).toBe("c_Pinned1234");
+      expect(platform.webSockets[0]?.sent).toEqual([startFrame("c_Pinned1234")]);
+      expect(captured.err).not.toContain("auto-generated relay token");
+    });
+
+    test("emits a lean NDJSON ready line in agent mode", async () => {
+      await listen({ mode: "agent", persistedToken: "c_Stable9999", drive: ready });
+
+      expect(JSON.parse(captured.out)).toEqual({
+        type: "ready",
+        relay_url: "https://webhooks.clerk.com/in/c_Stable9999/",
+        forward_to: FWD,
+      });
+      expect(captured.err).not.toContain("Webhook relay ready");
+    });
+
+    test("--json emits NDJSON in human mode too", async () => {
+      await listen({ options: { json: true }, persistedToken: "c_Stable9999", drive: ready });
+
+      expect(JSON.parse(captured.out)).toMatchObject({ type: "ready" });
+    });
+
+    test("svix-* in --header warns at startup that it can't be overridden", async () => {
+      await listen({ options: { header: ["svix-id:forged"] }, drive: ready });
+
+      expect(captured.err).toContain("can't be overridden");
+    });
+
+    test("fails when the relay can't be reached within 30s", async () => {
+      const { exit, platform } = await listen({
+        webSocketOpens: () => false,
+        drive: ({ fiber }) =>
+          Effect.gen(function* () {
+            yield* TestClock.adjust("30 seconds");
+            yield* Fiber.await(fiber);
+          }),
+      });
+
+      expect(failureOf(exit)).toBeInstanceOf(RelayUnreachableError);
+      // Every refused dial is retried after the reconnect delay until then.
+      expect(platform.webSockets).toEqual([]);
+      expect(captured.err).toContain("relay connection lost — reconnecting…");
+    });
+
+    test("gives up on a dial that never opens after 30s, closing it", async () => {
+      const { exit, platform } = await listen({
+        webSocketOpens: () => "pending",
+        drive: ({ fiber }) =>
+          Effect.gen(function* () {
+            yield* TestClock.adjust("30 seconds");
+            yield* Fiber.await(fiber);
+          }),
+      });
+
+      expect(failureOf(exit)).toBeInstanceOf(RelayUnreachableError);
+      expect(platform.webSockets).toMatchObject([{ sent: [], isClosed: true }]);
+    });
   });
 
-  test("missing --forward-to is a usage error before any persistence", async () => {
-    await expect(webhooksListen({})).rejects.toMatchObject({ code: ERROR_CODE.USAGE_ERROR });
-    expect(mockGetRelayEntry).not.toHaveBeenCalled();
-  });
+  describe("forward", () => {
+    test("POSTs a delivery to the handler, frames the response back, and prints an event line", async () => {
+      const { platform } = await listen({
+        mode: "agent",
+        options: { header: ["x-env:dev"] },
+        respond: () => new Response("handled", { status: 201 }),
+        drive: (drive) =>
+          Effect.gen(function* () {
+            yield* ready(drive);
+            captured.clear();
+            drive.socket().receive(eventFrame('{"type":"user.created"}'));
+            yield* until(() => drive.socket().sent.length > 1);
+          }),
+      });
 
-  test("missing --forward-to carries a <url>-placeholder example for the handler to show", async () => {
-    await expect(webhooksListen({})).rejects.toMatchObject({
-      examples: [
+      expect(platform.requests).toMatchObject([
         {
-          command: "clerk webhooks listen --forward-to <url>",
-          description: expect.any(String),
+          method: "POST",
+          url: FWD,
+          body: '{"type":"user.created"}',
+          headers: { "svix-id": "msg_1", "x-env": "dev" },
         },
-      ],
-    });
-  });
-
-  test.each(["not-a-url", "", "ftp://example.com"])(
-    "invalid --forward-to %p is a usage error",
-    async (bad) => {
-      await expect(webhooksListen({ forwardTo: bad })).rejects.toMatchObject({
-        code: ERROR_CODE.USAGE_ERROR,
-      });
-    },
-  );
-
-  test("svix-* in --header warns at startup that it can't be overridden", async () => {
-    await startListen({ header: ["svix-id:forged"] }, captured);
-    expect(captured.err).toContain("can't be overridden");
-  });
-
-  test("delivery with --forward-to POSTs to the handler and frames the response back", async () => {
-    mockIsAgent.mockReturnValue(true);
-    let forwarded: { url: string; headers: Headers; body: string } | undefined;
-    stubFetch(async (input, init) => {
-      forwarded = {
-        url: input.toString(),
-        headers: new Headers(init?.headers),
-        body: String(init?.body),
+      ]);
+      const reply = JSON.parse(platform.webSockets[0]!.sent[1]!) as {
+        type: string;
+        data: { id: string; status: number; body: string };
       };
-      return new Response("handled", { status: 201 });
+      expect(reply).toMatchObject({ type: "event", data: { id: "frame_1", status: 201 } });
+      expect(Buffer.from(reply.data.body, "base64").toString("utf8")).toBe("handled");
+      expect(JSON.parse(captured.out)).toMatchObject({
+        type: "event",
+        svix_id: "msg_1",
+        event_type: "user.created",
+        forward_status: 201,
+      });
+      // No signing secret, so a forged signature is forwarded without a warning.
+      expect(captured.err).not.toContain("verification");
     });
 
-    await startListen(
-      { forwardTo: "http://localhost:3000/api/webhooks", header: ["x-env:dev"] },
-      captured,
-    );
-    captured.clear();
-
-    const replies: string[] = [];
-    lastClient()!.options.onEvent(event('{"type":"user.created"}'), (frame) => replies.push(frame));
-    for (let i = 0; i < 20 && replies.length === 0; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    }
-
-    expect(forwarded?.url).toBe("http://localhost:3000/api/webhooks");
-    expect(forwarded?.headers.get("svix-id")).toBe("msg_1");
-    expect(forwarded?.headers.get("x-env")).toBe("dev");
-    expect(forwarded?.body).toBe('{"type":"user.created"}');
-
-    const reply = JSON.parse(replies[0]!) as { data: { status: number; body: string } };
-    expect(reply.data.status).toBe(201);
-    expect(Buffer.from(reply.data.body, "base64").toString("utf8")).toBe("handled");
-
-    const line = JSON.parse(captured.out) as { forward_status: number };
-    expect(line.forward_status).toBe(201);
-  });
-
-  test("forwards without verifying — a forged signature produces no warning", async () => {
-    mockIsAgent.mockReturnValue(true);
-    stubFetch(async () => new Response("ok", { status: 200 }));
-
-    await startListen({}, captured);
-    captured.clear();
-
-    // Signature is intentionally bogus; V1 has no signing secret, so no verify.
-    lastClient()!.options.onEvent(event('{"type":"user.created"}'), () => {});
-    for (let i = 0; i < 20 && !captured.out.includes('"type":"event"'); i++) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    }
-
-    expect(captured.err).not.toContain("verification");
-    expect(captured.out).toContain('"type":"event"');
-  });
-
-  test("token rotation persists the new token under the reserved key", async () => {
-    await startListen({}, captured);
-
-    await lastClient()!.options.onTokenRotated("c_Zz98Yy76Xx");
-
-    expect(mockSetRelayEntry).toHaveBeenLastCalledWith(RELAY_KEY, { token: "c_Zz98Yy76Xx" });
-  });
-
-  test("SIGINT stops the relay client and exits 130", async () => {
-    await startListen({}, captured);
-
-    const exitSpy = spyOn(process, "exit").mockImplementation((() => {}) as () => never);
-    try {
-      process.emit("SIGINT");
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(lastClient()!.stopped).toBe(true);
-      expect(exitSpy).toHaveBeenCalledWith(130);
-    } finally {
-      exitSpy.mockRestore();
-    }
-  });
-
-  test("SIGINT reports the interrupted run before exiting", async () => {
-    // `listen` handles its own Ctrl-C so it can drain in-flight forwards, and it
-    // used to exit without telling telemetry anything — leaving the command most
-    // likely to actually receive a SIGINT as the one that never reported it.
-    mockFinalizeAndSendTelemetry.mockClear();
-    await startListen({}, captured);
-
-    const exitSpy = spyOn(process, "exit").mockImplementation((() => {}) as () => never);
-    try {
-      process.emit("SIGINT");
-      await new Promise((resolve) => setTimeout(resolve, 0));
-
-      expect(mockFinalizeAndSendTelemetry).toHaveBeenCalled();
-      // Draining makes the shutdown clean, not the run successful.
-      expect(mockFinalizeAndSendTelemetry.mock.calls[0]?.[0]).toMatchObject({
-        outcome: "abort",
-        exitCode: 130,
+    test("prints arrival and result lines in human mode", async () => {
+      await listen({
+        respond: () => new Response("nope", { status: 401 }),
+        drive: (drive) =>
+          Effect.gen(function* () {
+            yield* ready(drive);
+            captured.clear();
+            drive.socket().receive(eventFrame('{"type":"user.updated"}'));
+            yield* until(() => drive.socket().sent.length > 1);
+            yield* tick;
+          }),
       });
-    } finally {
-      exitSpy.mockRestore();
-    }
+
+      const plain = Bun.stripANSI(captured.err);
+      expect(plain).toMatch(/\d{2}:\d{2}:\d{2} --> user\.updated msg_1\n/);
+      expect(plain).toMatch(/\d{2}:\d{2}:\d{2} <-- 401 POST \/api\/webhooks 0ms\n/);
+      expect(plain).toContain("auth.protect()");
+    });
+
+    test("ignores non-event frames", async () => {
+      const { platform } = await listen({
+        drive: (drive) =>
+          Effect.gen(function* () {
+            yield* ready(drive);
+            drive.socket().receive('{"type":"ping"}');
+            drive.socket().receive("not json");
+            yield* tick;
+          }),
+      });
+
+      expect(platform.requests).toEqual([]);
+    });
   });
 
-  test("onReconnect logs a reconnecting message to stderr (human mode)", async () => {
-    await startListen({}, captured);
-    captured.clear();
+  describe("heartbeat", () => {
+    test("pings only after 30s of silence", async () => {
+      const pings: number[] = [];
+      await listen({
+        drive: (drive) =>
+          Effect.gen(function* () {
+            yield* ready(drive);
+            yield* TestClock.adjust("15 seconds");
+            pings.push(drive.socket().pings);
+            yield* TestClock.adjust("15 seconds");
+            pings.push(drive.socket().pings);
+          }),
+      });
 
-    lastClient()!.options.onReconnect();
+      expect(pings).toEqual([0, 1]);
+    });
 
-    expect(captured.err).toContain("reconnect");
+    test("an inbound frame resets the silence clock", async () => {
+      const pings: number[] = [];
+      await listen({
+        drive: (drive) =>
+          Effect.gen(function* () {
+            yield* ready(drive);
+            yield* TestClock.adjust("20 seconds");
+            drive.socket().receive('{"type":"keepalive"}');
+            yield* tick;
+            yield* TestClock.adjust("25 seconds");
+            pings.push(drive.socket().pings);
+            yield* TestClock.adjust("15 seconds");
+            pings.push(drive.socket().pings);
+          }),
+      });
+
+      expect(pings).toEqual([0, 1]);
+    });
+
+    test("a failed ping closes the dead socket and redials with the same token", async () => {
+      const { platform } = await listen({
+        persistedToken: "c_Persisted1",
+        drive: (drive) =>
+          Effect.gen(function* () {
+            yield* ready(drive);
+            drive.socket().pingFails = true;
+            yield* TestClock.adjust("30 seconds");
+            yield* TestClock.adjust("1 second");
+            yield* until(() => drive.platform.webSockets.length === 2);
+          }),
+      });
+
+      expect(platform.webSockets[0]).toMatchObject({ isClosed: true, closedByClient: null });
+      expect(platform.webSockets[1]?.sent).toEqual([startFrame("c_Persisted1")]);
+    });
   });
 
-  test("onReconnect emits a structured NDJSON line in agent mode", async () => {
-    mockIsAgent.mockReturnValue(true);
-    await startListen({}, captured);
-    captured.clear();
+  describe("reconnect", () => {
+    test("a dropped connection reconnects with the same token after the delay", async () => {
+      const counts: number[] = [];
+      const { platform } = await listen({
+        persistedToken: "c_Persisted1",
+        drive: (drive) =>
+          Effect.gen(function* () {
+            yield* ready(drive);
+            drive.socket().close(1006);
+            yield* tick;
+            counts.push(drive.platform.webSockets.length);
+            yield* TestClock.adjust("1 second");
+            yield* until(() => drive.platform.webSockets.length === 2);
+          }),
+      });
 
-    lastClient()!.options.onReconnect();
+      expect(counts).toEqual([1]);
+      expect(platform.webSockets[1]?.sent).toEqual([startFrame("c_Persisted1")]);
+      expect(captured.err).toContain("relay connection lost — reconnecting…");
+    });
 
-    expect(JSON.parse(captured.out.trim())).toEqual({ type: "reconnecting" });
+    test("emits a structured reconnecting line in agent mode", async () => {
+      await listen({
+        mode: "agent",
+        drive: (drive) =>
+          Effect.gen(function* () {
+            yield* ready(drive);
+            captured.clear();
+            drive.socket().close(1001);
+            yield* tick;
+          }),
+      });
+
+      expect(JSON.parse(captured.out.trim())).toEqual({ type: "reconnecting" });
+    });
+
+    test("a 1008 collision rotates, persists, and redials with a fresh token", async () => {
+      const { platform, persisted } = await listen({
+        persistedToken: "c_Persisted1",
+        drive: (drive) =>
+          Effect.gen(function* () {
+            yield* ready(drive);
+            drive.socket().close(1008, "token in use");
+            yield* TestClock.adjust("1 second");
+            yield* until(() => drive.platform.webSockets.length === 2);
+          }),
+      });
+
+      expect(persisted).toMatch(/^c_[0-9A-Za-z]{10}$/);
+      expect(persisted).not.toBe("c_Persisted1");
+      expect(platform.webSockets[1]?.sent).toEqual([startFrame(persisted!)]);
+      expect(captured.err).not.toContain("reconnecting");
+    });
+  });
+
+  describe("shutdown", () => {
+    test("Ctrl-C waits the whole drain budget, not the shared 250ms cap", () => {
+      expect(LISTEN_EXIT_HOLD_MS).toBe(SHUTDOWN_DRAIN_MS);
+      expect(LISTEN_EXIT_HOLD_MS).toBeGreaterThan(INTERRUPT_HOLD_MS);
+    });
+
+    test("Ctrl-C closes the relay socket normally and ends as an interrupt", async () => {
+      const { exit, platform } = await listen({ drive: ready });
+
+      expect(Exit.hasInterrupts(exit)).toBe(true);
+      expect(platform.webSockets[0]).toMatchObject({ closedByClient: 1000 });
+    });
+
+    test("Ctrl-C before the relay socket opens closes the dial without a start frame or a probe", async () => {
+      const { exit, platform } = await listen({
+        webSocketOpens: () => "pending",
+        drive: (drive) =>
+          Effect.gen(function* () {
+            yield* until(() => drive.platform.webSockets.length === 1);
+            // Still dialling, short of the 30s unreachable timeout.
+            yield* TestClock.adjust("29 seconds");
+            yield* tick;
+          }),
+      });
+
+      expect(Exit.hasInterrupts(exit)).toBe(true);
+      expect(platform.webSockets).toHaveLength(1);
+      expect(platform.webSockets[0]).toMatchObject({ sent: [], pings: 0, isClosed: true });
+      expect(captured.out).toBe("");
+    });
+
+    test("Ctrl-C lets an in-flight forward finish before exiting", async () => {
+      const { promise: handled, resolve: answer } = Promise.withResolvers<Response>();
+      await listen({
+        mode: "agent",
+        respond: () => handled,
+        drive: (drive) =>
+          Effect.gen(function* () {
+            yield* ready(drive);
+            captured.clear();
+            drive.socket().receive(eventFrame('{"type":"user.created"}'));
+            yield* until(() => drive.platform.requests.length === 1);
+            const stopping = yield* Effect.forkChild(Fiber.interrupt(drive.fiber));
+            yield* tick;
+            expect(drive.socket().closedByClient).toBe(1000);
+            answer(new Response("late", { status: 200 }));
+            yield* Fiber.join(stopping);
+          }),
+      });
+
+      expect(JSON.parse(captured.out)).toMatchObject({ type: "event", forward_status: 200 });
+    });
+
+    test("Ctrl-C stops waiting on a hung forward after 2s", async () => {
+      const { exit } = await listen({
+        respond: () => new Promise<Response>(() => {}),
+        drive: (drive) =>
+          Effect.gen(function* () {
+            yield* ready(drive);
+            drive.socket().receive(eventFrame('{"type":"user.created"}'));
+            yield* until(() => drive.platform.requests.length === 1);
+            const stopping = yield* Effect.forkChild(Fiber.interrupt(drive.fiber));
+            yield* until(() => drive.socket().isClosed);
+            yield* tick;
+            expect(stopping.pollUnsafe()).toBeUndefined();
+            yield* TestClock.adjust("2 seconds");
+            yield* Fiber.join(stopping);
+          }),
+      });
+
+      expect(Exit.hasInterrupts(exit)).toBe(true);
+    });
   });
 });

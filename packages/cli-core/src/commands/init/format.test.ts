@@ -1,65 +1,18 @@
-import { test, expect, describe, beforeEach, afterEach } from "bun:test";
-import { join } from "node:path";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { test, expect, describe, afterEach } from "bun:test";
+import { Exit } from "effect";
+import { _resetMode } from "../../startup/mode.ts";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import { fakePlatform, type ProcessResult, type SpawnedCommand } from "../../test/lib/platform.ts";
 import { runFormatters } from "./format.ts";
-import type { ProjectContext } from "./frameworks/types.js";
+import type { ProjectContext } from "./frameworks/types.ts";
 
-type SpawnArgs = readonly string[];
-
-const origSpawn = Bun.spawn;
-const origWhich = Bun.which;
-const origSpawnSync = Bun.spawnSync;
-
-type SpawnImpl = (
-  cmd: SpawnArgs,
-  opts?: { cwd?: string; stdout?: unknown; stderr?: unknown },
-) => { exited: Promise<number> };
-
-const bunOverrides = Bun as unknown as {
-  spawn: SpawnImpl;
-  which: (bin: string) => string | null;
-  spawnSync: (cmd: string[]) => { exitCode: number };
-};
-
-function setSpawn(impl: SpawnImpl) {
-  bunOverrides.spawn = impl;
-  if (bunOverrides.spawn !== impl) {
-    throw new Error("Failed to mock Bun.spawn — property may be non-writable");
-  }
-}
-function restoreSpawn() {
-  bunOverrides.spawn = origSpawn as unknown as SpawnImpl;
-}
-
-function mockWhich(present: ReadonlySet<string>) {
-  const impl = (bin: string) => (present.has(bin) ? `/usr/local/bin/${bin}` : null);
-  bunOverrides.which = impl;
-  if (bunOverrides.which !== impl) {
-    throw new Error("Failed to mock Bun.which — property may be non-writable");
-  }
-}
-function restoreWhich() {
-  bunOverrides.which = origWhich;
-}
-
-function mockSpawnSync(yarnDlxExitCode: number) {
-  const impl = (cmd: string[]) => {
-    if (cmd[0] === "yarn" && cmd[1] === "dlx") return { exitCode: yarnDlxExitCode };
-    return { exitCode: 0 };
-  };
-  bunOverrides.spawnSync = impl;
-  if (bunOverrides.spawnSync !== impl) {
-    throw new Error("Failed to mock Bun.spawnSync — property may be non-writable");
-  }
-}
-function restoreSpawnSync() {
-  bunOverrides.spawnSync = origSpawnSync as unknown as (cmd: string[]) => { exitCode: number };
-}
+const CWD = "/project";
+const BIN = "/usr/bin";
 
 /** Minimal ProjectContext suitable for driving runFormatters. */
-function makeCtx(overrides: Partial<ProjectContext> & { cwd: string }): ProjectContext {
+function makeCtx(overrides: Partial<ProjectContext>): ProjectContext {
   return {
+    cwd: CWD,
     framework: {
       name: "next",
       sdk: "@clerk/nextjs",
@@ -76,48 +29,79 @@ function makeCtx(overrides: Partial<ProjectContext> & { cwd: string }): ProjectC
   };
 }
 
+const isYarnProbe = ({ command, args }: SpawnedCommand) =>
+  command === "yarn" && args[0] === "dlx" && args[1] === "--help";
+
+/**
+ * Run the formatters with `onPath` runners installed (all four by default),
+ * succeeding with the formatter command lines that were spawned.
+ */
+async function format(
+  ctx: ProjectContext,
+  files: string[],
+  {
+    onPath = ["bunx", "npx", "pnpm", "yarn"],
+    spawn,
+  }: {
+    onPath?: string[];
+    spawn?: (command: SpawnedCommand) => ProcessResult | undefined;
+  } = {},
+) {
+  const binaries = onPath.map((name) => `${BIN}/${name}`);
+  const platform = fakePlatform({
+    env: { PATH: BIN },
+    files: Object.fromEntries(binaries.map((path) => [path, ""])),
+    executables: binaries,
+    spawn,
+  });
+  const exit = await runCommandEffect(runFormatters(ctx, files), platform.layer, "agent");
+  expect(exit).toStrictEqual(Exit.succeed(undefined));
+  return {
+    calls: platform.spawned.filter((c) => !isYarnProbe(c)).map((c) => [c.command, ...c.args]),
+    spawned: platform.spawned,
+  };
+}
+
+const PRETTIER_X = [
+  "npx",
+  "--package",
+  "prettier@latest",
+  "--",
+  "prettier",
+  "--ignore-unknown",
+  "--write",
+  "x.ts",
+];
+const BIOME_X = [
+  "npx",
+  "--package",
+  "@biomejs/biome@latest",
+  "--",
+  "biome",
+  "format",
+  "--write",
+  "x.ts",
+];
+
 describe("runFormatters", () => {
-  let tempDir: string;
-  let spawnCalls: SpawnArgs[];
-
-  beforeEach(async () => {
-    tempDir = await mkdtemp(join(tmpdir(), "clerk-format-"));
-    spawnCalls = [];
-    setSpawn((cmd) => {
-      spawnCalls.push(cmd);
-      return { exited: Promise.resolve(0) };
-    });
-    mockWhich(new Set(["bunx", "npx", "pnpm", "yarn"]));
-    mockSpawnSync(0);
-  });
-
-  afterEach(async () => {
-    restoreSpawn();
-    restoreWhich();
-    restoreSpawnSync();
-    await rm(tempDir, { recursive: true, force: true });
-  });
+  afterEach(() => _resetMode());
 
   test("no-op when files is empty", async () => {
-    const ctx = makeCtx({ cwd: tempDir, deps: { prettier: "3.0.0" } });
-    await runFormatters(ctx, []);
-    expect(spawnCalls).toHaveLength(0);
+    const { calls } = await format(makeCtx({ deps: { prettier: "3.0.0" } }), []);
+    expect(calls).toHaveLength(0);
   });
 
   test("no-op when no supported formatter is in deps", async () => {
-    const ctx = makeCtx({ cwd: tempDir, deps: { next: "15.0.0" } });
-    await runFormatters(ctx, ["a.ts"]);
-    expect(spawnCalls).toHaveLength(0);
+    const { calls } = await format(makeCtx({ deps: { next: "15.0.0" } }), ["a.ts"]);
+    expect(calls).toHaveLength(0);
   });
 
   test("runs prettier via the package-manager's preferred runner (bun → bunx)", async () => {
-    const ctx = makeCtx({
-      cwd: tempDir,
-      packageManager: "bun",
-      deps: { prettier: "3.0.0" },
-    });
-    await runFormatters(ctx, ["src/a.ts", "src/b.ts"]);
-    expect(spawnCalls).toEqual([
+    const { calls, spawned } = await format(
+      makeCtx({ packageManager: "bun", deps: { prettier: "3.0.0" } }),
+      ["src/a.ts", "src/b.ts"],
+    );
+    expect(calls).toEqual([
       [
         "bunx",
         "--package",
@@ -130,176 +114,89 @@ describe("runFormatters", () => {
         "src/b.ts",
       ],
     ]);
+    expect(spawned.at(-1)?.cwd).toBe(CWD);
   });
 
   test("runs biome via pnpm dlx when packageManager is pnpm", async () => {
-    const ctx = makeCtx({
-      cwd: tempDir,
-      packageManager: "pnpm",
-      deps: { "@biomejs/biome": "1.9.0" },
-    });
-    await runFormatters(ctx, ["src/a.ts"]);
+    const { calls } = await format(
+      makeCtx({ packageManager: "pnpm", deps: { "@biomejs/biome": "1.9.0" } }),
+      ["src/a.ts"],
+    );
     // pnpm dlx fetches the package into an isolated store (no pin needed) and
     // runs its `biome` bin.
-    expect(spawnCalls).toEqual([
+    expect(calls).toEqual([
       ["pnpm", "dlx", "@biomejs/biome@latest", "format", "--write", "src/a.ts"],
     ]);
   });
 
   test("runs both prettier and biome when both are in deps, in FORMATTERS order", async () => {
-    const ctx = makeCtx({
-      cwd: tempDir,
-      packageManager: "npm",
-      deps: { prettier: "3.0.0", "@biomejs/biome": "1.9.0" },
-    });
-    await runFormatters(ctx, ["x.ts"]);
-    expect(spawnCalls).toEqual([
-      [
-        "npx",
-        "--package",
-        "prettier@latest",
-        "--",
-        "prettier",
-        "--ignore-unknown",
-        "--write",
-        "x.ts",
-      ],
-      ["npx", "--package", "@biomejs/biome@latest", "--", "biome", "format", "--write", "x.ts"],
-    ]);
+    const { calls } = await format(
+      makeCtx({ packageManager: "npm", deps: { prettier: "3.0.0", "@biomejs/biome": "1.9.0" } }),
+      ["x.ts"],
+    );
+    expect(calls).toEqual([PRETTIER_X, BIOME_X]);
   });
 
   test("falls back to the first available runner when the pm's runner is missing", async () => {
     // Project says bun, but only npx/pnpm are on PATH.
-    mockWhich(new Set(["npx", "pnpm"]));
-    const ctx = makeCtx({
-      cwd: tempDir,
-      packageManager: "bun",
-      deps: { prettier: "3.0.0" },
-    });
-    await runFormatters(ctx, ["x.ts"]);
-    expect(spawnCalls).toEqual([
-      [
-        "npx",
-        "--package",
-        "prettier@latest",
-        "--",
-        "prettier",
-        "--ignore-unknown",
-        "--write",
-        "x.ts",
-      ],
-    ]);
+    const { calls } = await format(
+      makeCtx({ packageManager: "bun", deps: { prettier: "3.0.0" } }),
+      ["x.ts"],
+      { onPath: ["npx", "pnpm"] },
+    );
+    expect(calls).toEqual([PRETTIER_X]);
   });
 
   test("skips silently when no runners are on PATH", async () => {
-    mockWhich(new Set());
-    const ctx = makeCtx({
-      cwd: tempDir,
-      packageManager: "bun",
-      deps: { prettier: "3.0.0" },
-    });
-    await runFormatters(ctx, ["x.ts"]);
-    expect(spawnCalls).toHaveLength(0);
+    const { calls } = await format(
+      makeCtx({ packageManager: "bun", deps: { prettier: "3.0.0" } }),
+      ["x.ts"],
+      { onPath: [] },
+    );
+    expect(calls).toHaveLength(0);
   });
 
   test("excludes yarn when yarn dlx probe fails (Yarn Classic)", async () => {
-    mockWhich(new Set(["yarn"]));
-    mockSpawnSync(1); // yarn dlx --help exits non-zero
-    const ctx = makeCtx({
-      cwd: tempDir,
-      packageManager: "yarn",
-      deps: { prettier: "3.0.0" },
-    });
-    await runFormatters(ctx, ["x.ts"]);
-    expect(spawnCalls).toHaveLength(0);
+    const { calls } = await format(
+      makeCtx({ packageManager: "yarn", deps: { prettier: "3.0.0" } }),
+      ["x.ts"],
+      { onPath: ["yarn"], spawn: (c) => (isYarnProbe(c) ? { exitCode: 1 } : undefined) },
+    );
+    expect(calls).toHaveLength(0);
   });
 
   test("swallows spawn errors (best-effort) and continues to later formatters", async () => {
-    const attempted: SpawnArgs[] = [];
-    setSpawn((cmd) => {
-      attempted.push(cmd);
-      if (cmd.includes("prettier")) {
-        throw new Error("spawn failed");
-      }
-      return { exited: Promise.resolve(0) };
-    });
-    const ctx = makeCtx({
-      cwd: tempDir,
-      packageManager: "npm",
-      deps: { prettier: "3.0.0", "@biomejs/biome": "1.9.0" },
-    });
-    // Should not throw even though prettier spawn blows up.
-    await runFormatters(ctx, ["x.ts"]);
-    expect(attempted).toEqual([
-      [
-        "npx",
-        "--package",
-        "prettier@latest",
-        "--",
-        "prettier",
-        "--ignore-unknown",
-        "--write",
-        "x.ts",
-      ],
-      ["npx", "--package", "@biomejs/biome@latest", "--", "biome", "format", "--write", "x.ts"],
-    ]);
+    const { calls } = await format(
+      makeCtx({ packageManager: "npm", deps: { prettier: "3.0.0", "@biomejs/biome": "1.9.0" } }),
+      ["x.ts"],
+      { spawn: (c) => (c.args.includes("prettier") ? { notFound: true } : undefined) },
+    );
+    expect(calls).toEqual([PRETTIER_X, BIOME_X]);
   });
 
   test("ignores non-zero exit code from formatter (best-effort)", async () => {
-    setSpawn((cmd) => {
-      spawnCalls.push(cmd);
-      return { exited: Promise.resolve(1) };
-    });
-    const ctx = makeCtx({
-      cwd: tempDir,
-      packageManager: "npm",
-      deps: { prettier: "3.0.0", "@biomejs/biome": "1.9.0" },
-    });
-    await runFormatters(ctx, ["x.ts"]);
+    const { calls } = await format(
+      makeCtx({ packageManager: "npm", deps: { prettier: "3.0.0", "@biomejs/biome": "1.9.0" } }),
+      ["x.ts"],
+      { spawn: () => ({ exitCode: 1 }) },
+    );
     // Both formatters attempted despite prettier exiting non-zero.
-    expect(spawnCalls).toEqual([
-      [
-        "npx",
-        "--package",
-        "prettier@latest",
-        "--",
-        "prettier",
-        "--ignore-unknown",
-        "--write",
-        "x.ts",
-      ],
-      ["npx", "--package", "@biomejs/biome@latest", "--", "biome", "format", "--write", "x.ts"],
-    ]);
+    expect(calls).toEqual([PRETTIER_X, BIOME_X]);
   });
 
   test("no-op when ctx.deps is empty", async () => {
-    const ctx = makeCtx({
-      cwd: tempDir,
-      packageManager: "bun",
-      deps: {},
-    });
-    await runFormatters(ctx, ["x.ts"]);
-    expect(spawnCalls).toHaveLength(0);
+    const { calls } = await format(makeCtx({ packageManager: "bun", deps: {} }), ["x.ts"]);
+    expect(calls).toHaveLength(0);
   });
 
   test("pins the package so the runner can't resolve a project-local bin", async () => {
-    let seenCwd: string | undefined;
-    setSpawn((cmd, opts?: { cwd?: string }) => {
-      seenCwd = opts?.cwd;
-      spawnCalls.push(cmd);
-      return { exited: Promise.resolve(0) };
-    });
-    const ctx = makeCtx({
-      cwd: tempDir,
-      packageManager: "bun",
-      deps: { prettier: "3.0.0" },
-    });
-    await runFormatters(ctx, ["x.ts"]);
+    const { calls } = await format(
+      makeCtx({ packageManager: "bun", deps: { prettier: "3.0.0" } }),
+      ["x.ts"],
+    );
 
-    const cmd = spawnCalls[0]!;
     // The bin only appears after the `--`, never as a bare argv the runner
     // could resolve from node_modules/.bin.
-    expect(cmd.slice(0, 4)).toEqual(["bunx", "--package", "prettier@latest", "--"]);
-    expect(seenCwd).toBe(tempDir);
+    expect(calls[0]!.slice(0, 4)).toEqual(["bunx", "--package", "prettier@latest", "--"]);
   });
 });

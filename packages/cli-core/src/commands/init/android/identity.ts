@@ -1,7 +1,13 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { CliError, ERROR_CODE, EXIT_CODE, errorMessage } from "../../../lib/errors.ts";
-import { log } from "../../../lib/log.ts";
+import { Effect, Option, Stream } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { errorMessage } from "../../../startup/errors.ts";
+import { AndroidIdentityRequiredError } from "../../../lib/errors.ts";
+import { optionalEnv } from "../../../lib/environment.ts";
+import { Log } from "../../../lib/log.ts";
+import { pathLookup } from "../../../lib/package-manager.ts";
+import { isFile } from "./discovery.ts";
 import { setupError, NATIVE_APPLICATIONS_DASHBOARD } from "./types.ts";
 
 /** Uppercase, colon-separated SHA-256 fingerprints, deduplicated and sorted. */
@@ -23,6 +29,13 @@ export function normalizeFingerprints(values: readonly string[]): string[] {
   ].sort();
 }
 
+/** {@link normalizeFingerprints}, failing with the setup error a malformed value throws. */
+export const fingerprintsOf = (values: readonly string[]) =>
+  Effect.try({
+    try: () => normalizeFingerprints(values),
+    catch: (cause) => cause as ReturnType<typeof setupError>,
+  });
+
 export interface DebugKeystore {
   /** `custom-signing`: the debug build type signs with something other than the default keystore. */
   status: "found" | "no-keystore" | "no-keytool" | "failed" | "custom-signing";
@@ -34,25 +47,56 @@ export interface DebugKeystore {
   keytool?: string;
   detail?: string;
 }
-export type DebugKeystoreReader = (signal?: AbortSignal) => Promise<DebugKeystore>;
+/** The environment variables that say where Android Studio and a JDK keep their files. */
+export type AndroidEnvironment = Partial<
+  Record<
+    | "ANDROID_USER_HOME"
+    | "ANDROID_SDK_HOME"
+    | "JAVA_HOME"
+    | "ProgramFiles"
+    | "ProgramFiles(x86)"
+    | "LOCALAPPDATA",
+    string
+  >
+>;
+
+const ANDROID_ENVIRONMENT = [
+  "ANDROID_USER_HOME",
+  "ANDROID_SDK_HOME",
+  "JAVA_HOME",
+  "ProgramFiles",
+  "ProgramFiles(x86)",
+  "LOCALAPPDATA",
+] as const;
+
+/** The variables in {@link AndroidEnvironment}, as this run sees them. */
+export const androidEnvironment = Effect.gen(function* () {
+  const env: AndroidEnvironment = {};
+  for (const name of ANDROID_ENVIRONMENT) {
+    const value = yield* optionalEnv(name);
+    if (Option.isSome(value)) env[name] = value.value;
+  }
+  return env;
+});
 
 /** Where Android Studio and Gradle keep the per-machine debug signing certificate. */
-export function debugKeystorePath(env: NodeJS.ProcessEnv = process.env): string {
+export function debugKeystorePath(env: AndroidEnvironment): string {
   const home =
     env.ANDROID_USER_HOME ||
     (env.ANDROID_SDK_HOME ? join(env.ANDROID_SDK_HOME, ".android") : join(homedir(), ".android"));
   return join(home, "debug.keystore");
 }
 
-/** Where `keytool` can be, in order: PATH, JAVA_HOME, then the JDK Android Studio bundles. */
+/**
+ * Where `keytool` can be besides PATH, in order: JAVA_HOME, then the JDK Android Studio bundles.
+ */
 export function keytoolCandidates(
-  env: NodeJS.ProcessEnv = process.env,
+  env: AndroidEnvironment,
   platform: NodeJS.Platform = process.platform,
 ): string[] {
   const windows = platform === "win32";
   const exe = windows ? "keytool.exe" : "keytool";
   const candidates = [
-    Bun.which("keytool", env.PATH === undefined ? undefined : { PATH: env.PATH }) ?? undefined,
     env.JAVA_HOME && join(env.JAVA_HOME, "bin", exe),
     ...(windows
       ? [
@@ -73,87 +117,106 @@ export function keytoolCandidates(
   return candidates.filter((candidate): candidate is string => !!candidate);
 }
 
-/** Every `keytool` on disk, in the order of `keytoolCandidates`. */
-export async function findKeytools(env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
+/** Every `keytool` on disk: the first on PATH, then those of {@link keytoolCandidates}. */
+export const findKeytools = Effect.fn("android.findKeytools")(function* (env: AndroidEnvironment) {
+  const onPath = yield* (yield* pathLookup)("keytool", { first: true });
   const found: string[] = [];
-  for (const candidate of keytoolCandidates(env))
-    if (await Bun.file(candidate).exists()) found.push(candidate);
+  for (const candidate of [...onPath, ...keytoolCandidates(env)])
+    if (yield* isFile(candidate)) found.push(candidate);
   return found;
-}
+});
 
-async function runKeytool(
-  keytool: string,
-  keystore: string,
-  signal?: AbortSignal,
-): Promise<DebugKeystore> {
-  try {
-    const child = Bun.spawn(
-      [
-        keytool,
-        "-list",
-        "-v",
-        "-keystore",
-        keystore,
-        "-alias",
-        "androiddebugkey",
-        "-storepass",
-        "android",
-        "-keypass",
-        "android",
-      ],
-      { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 30_000, signal },
-    );
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    log.debug(`android: ${keytool} -list exited ${code} for ${keystore}`);
-    const match = /SHA256:\s*([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){31})/.exec(stdout);
-    const sha1 = /SHA1:\s*([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){19})/.exec(stdout);
-    if (code !== 0 || !match)
-      return {
-        status: "failed",
-        keystore,
-        keytool,
-        detail: (stderr || stdout).trim().split("\n").slice(-3).join(" "),
-      };
+const runKeytool = Effect.fnUntraced(function* (keytool: string, keystore: string) {
+  const log = yield* Log;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const run = Effect.scoped(
+    Effect.gen(function* () {
+      const handle = yield* spawner.spawn(
+        ChildProcess.make(
+          keytool,
+          [
+            "-list",
+            "-v",
+            "-keystore",
+            keystore,
+            "-alias",
+            "androiddebugkey",
+            "-storepass",
+            "android",
+            "-keypass",
+            "android",
+          ],
+          { stdin: "ignore" },
+        ),
+      );
+      const [stdout, stderr, code] = yield* Effect.all(
+        [
+          Stream.mkString(Stream.decodeText(handle.stdout)),
+          Stream.mkString(Stream.decodeText(handle.stderr)),
+          handle.exitCode,
+        ],
+        { concurrency: "unbounded" },
+      );
+      return { stdout, stderr, code: code as number };
+    }),
+  );
+  const exit = yield* run.pipe(Effect.timeoutOption("30 seconds"), Effect.result);
+  if (exit._tag === "Failure")
     return {
-      status: "found",
+      status: "failed",
       keystore,
       keytool,
-      fingerprint: match[1]!.toUpperCase(),
-      ...(sha1 ? { sha1: sha1[1]!.toUpperCase() } : {}),
-    };
-  } catch (error) {
-    signal?.throwIfAborted();
-    return { status: "failed", keystore, keytool, detail: errorMessage(error) };
-  }
-}
+      detail: errorMessage(exit.failure),
+    } satisfies DebugKeystore as DebugKeystore;
+  if (Option.isNone(exit.success))
+    return {
+      status: "failed",
+      keystore,
+      keytool,
+      detail: "",
+    } satisfies DebugKeystore as DebugKeystore;
+  const { stdout, stderr, code } = exit.success.value;
+  yield* log.debug(`android: ${keytool} -list exited ${code} for ${keystore}`);
+  const match = /SHA256:\s*([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){31})/.exec(stdout);
+  const sha1 = /SHA1:\s*([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){19})/.exec(stdout);
+  if (code !== 0 || !match)
+    return {
+      status: "failed",
+      keystore,
+      keytool,
+      detail: (stderr || stdout).trim().split("\n").slice(-3).join(" "),
+    } satisfies DebugKeystore as DebugKeystore;
+  return {
+    status: "found",
+    keystore,
+    keytool,
+    fingerprint: match[1]!.toUpperCase(),
+    ...(sha1 ? { sha1: sha1[1]!.toUpperCase() } : {}),
+  } satisfies DebugKeystore as DebugKeystore;
+});
 
 /**
- * Reads the SHA-256 fingerprint of the debug certificate with `keytool`. Never throws. The first
+ * Reads the SHA-256 fingerprint of the debug certificate with `keytool`. Never fails. The first
  * `keytool` on disk isn't always one that runs: macOS ships `/usr/bin/keytool` as a stub that
  * fails without a system JDK, so every candidate is tried until one reads the keystore, and the
  * first failure is reported when none does.
  */
-export function debugKeystoreReader(env: NodeJS.ProcessEnv = process.env): DebugKeystoreReader {
-  return async (signal) => {
-    const keystore = debugKeystorePath(env);
-    if (!(await Bun.file(keystore).exists())) return { status: "no-keystore", keystore };
-    const keytools = await findKeytools(env);
-    if (!keytools.length) return { status: "no-keytool", keystore };
-    let failed: DebugKeystore | undefined;
-    for (const keytool of keytools) {
-      const result = await runKeytool(keytool, keystore, signal);
-      if (result.status === "found") return result;
-      failed ??= result;
-    }
-    return failed!;
-  };
-}
-
-export const readDebugKeystore: DebugKeystoreReader = debugKeystoreReader();
+export const readDebugKeystore = Effect.fn("android.readDebugKeystore")(function* () {
+  const env = yield* androidEnvironment;
+  const keystore = debugKeystorePath(env);
+  if (!(yield* isFile(keystore)))
+    return { status: "no-keystore", keystore } satisfies DebugKeystore as DebugKeystore;
+  const keytools = yield* findKeytools(env);
+  if (!keytools.length)
+    return { status: "no-keytool", keystore } satisfies DebugKeystore as DebugKeystore;
+  let failed: DebugKeystore | undefined;
+  for (const keytool of keytools) {
+    const result = yield* runKeytool(keytool, keystore);
+    if (result.status === "found") return result;
+    failed ??= result;
+  }
+  return failed!;
+});
 
 export interface IdentityDiscovery {
   applicationId: string;
@@ -181,7 +244,11 @@ export function debugKeystoreNote(debug: DebugKeystore): string | undefined {
   }
 }
 
-export async function discoverIdentity(
+/**
+ * The applicationId and signing fingerprints to register. `readKeystore` false leaves the debug
+ * keystore unread (a dry run, or doctor without keytool).
+ */
+export const discoverIdentity = Effect.fn("android.discoverIdentity")(function* (
   selection: {
     applicationId: string;
     applicationIdSource: IdentityDiscovery["applicationIdSource"];
@@ -189,17 +256,16 @@ export async function discoverIdentity(
     debugSigning?: "default" | "custom";
   },
   explicitFingerprints: readonly string[] | undefined,
-  readKeystore: DebugKeystoreReader | false,
-  signal?: AbortSignal,
-): Promise<IdentityDiscovery> {
-  const explicit = normalizeFingerprints(explicitFingerprints ?? []);
+  readKeystore: boolean,
+) {
+  const explicit = yield* fingerprintsOf(explicitFingerprints ?? []);
   const customSigning = selection.debugSigning === "custom";
   const debug: DebugKeystore = customSigning
-    ? { status: "custom-signing", keystore: debugKeystorePath() }
+    ? { status: "custom-signing", keystore: debugKeystorePath(yield* androidEnvironment) }
     : readKeystore
-      ? await readKeystore(signal)
-      : { status: "no-keystore", keystore: debugKeystorePath() };
-  const fingerprints = normalizeFingerprints([
+      ? yield* readDebugKeystore()
+      : { status: "no-keystore", keystore: debugKeystorePath(yield* androidEnvironment) };
+  const fingerprints = yield* fingerprintsOf([
     ...explicit,
     ...(debug.fingerprint ? [debug.fingerprint] : []),
   ]);
@@ -214,8 +280,8 @@ export async function discoverIdentity(
     explicit,
     debug,
     issues,
-  };
-}
+  } satisfies IdentityDiscovery;
+});
 
 export function describeIdentity(identity: IdentityDiscovery) {
   return {
@@ -232,17 +298,19 @@ export function describeIdentity(identity: IdentityDiscovery) {
 }
 
 /** Setup can't register the app without a signing certificate fingerprint; say how to supply one. */
-export class IdentityRequired extends CliError {
-  constructor(public identity: IdentityDiscovery) {
-    super(
-      [
-        `No signing certificate fingerprint is known for ${identity.applicationId}, and Clerk serves assetlinks.json for passkeys from the registered fingerprints.`,
-        ...identity.issues,
-      ].join(" "),
-      { code: ERROR_CODE.USAGE_ERROR, exitCode: EXIT_CODE.USAGE },
-    );
-  }
+export function identityRequired(identity: IdentityDiscovery): AndroidIdentityRequiredError {
+  return new AndroidIdentityRequiredError({
+    message: [
+      `No signing certificate fingerprint is known for ${identity.applicationId}, and Clerk serves assetlinks.json for passkeys from the registered fingerprints.`,
+      ...identity.issues,
+    ].join(" "),
+    identity,
+  });
 }
+
+/** The identity an {@link AndroidIdentityRequiredError} carries. */
+export const requiredIdentity = (error: AndroidIdentityRequiredError) =>
+  error.identity as IdentityDiscovery;
 
 /** The message for a registration that exists without this machine's fingerprint. */
 export function missingFingerprintsMessage(

@@ -6,7 +6,7 @@
  * installs and point the user at `clerk mcp install`, which replaces them.
  */
 
-import { isRecord } from "../../../lib/objects.ts";
+import { isRecord } from "../../../startup/objects.ts";
 
 /** The binary the legacy bridge entries launch. */
 const LEGACY_COMMAND = "clerk";

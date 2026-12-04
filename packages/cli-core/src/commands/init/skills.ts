@@ -16,17 +16,18 @@
  * and installs only the rest.
  */
 
-import { isHuman } from "../../mode.js";
-import { log } from "../../lib/log.js";
-import { confirm } from "../../lib/prompts.js";
-import { resolveSkillsRunner, runSkillsAdd } from "../../lib/skills.js";
-import type { ProjectContext } from "./frameworks/types.js";
+import { Effect, Option } from "effect";
+import { Mode } from "../../lib/mode.ts";
+import { Log } from "../../lib/log.ts";
+import { answeredByYes, Prompts } from "../../lib/prompts.ts";
+import { Skills } from "../../lib/skills.ts";
+import type { ProjectContext } from "./frameworks/types.ts";
 import {
   type DetectOptions,
   type ExistingSkills,
   describeSkillSource,
   findExistingSkills,
-} from "./skills-detect.js";
+} from "./skills-detect.ts";
 
 /** Upstream skills from clerk/skills — installed on every project. */
 const DEFAULT_UPSTREAM_SKILLS = [
@@ -101,85 +102,96 @@ export interface SkillsInstallResult {
 /** The skills still to install: everything when the host agent wasn't checked. */
 export function skillsToInstall(
   requested: readonly string[],
-  existing: ExistingSkills | undefined,
+  existing: Option.Option<ExistingSkills>,
 ): string[] {
-  return existing ? existing.missing : [...requested];
+  return Option.match(existing, {
+    onNone: () => [...requested],
+    onSome: ({ missing }) => missing,
+  });
 }
 
-/** One status line about skills the host agent already had, or `undefined` when none. */
+/** One status line about skills the host agent already had, or `None` when none. */
 export function formatExistingSkillsMessage(
-  existing: ExistingSkills | undefined,
-): string | undefined {
-  if (!existing || existing.present.length === 0) return undefined;
-  const { host, present, missing } = existing;
-  const sources = [...new Set(present.map(({ source }) => describeSkillSource(source)))];
-  const from = `from ${sources.join(" and ")}`;
-  if (missing.length === 0) {
-    return `Skipping agent skills: ${host.displayName} already has all ${present.length} Clerk skills (${from}).`;
-  }
-  return `${host.displayName} already has ${present.length} of ${present.length + missing.length} Clerk skills (${from}). Missing: ${missing.join(", ")}.`;
+  existing: Option.Option<ExistingSkills>,
+): Option.Option<string> {
+  return Option.flatMap(existing, ({ host, present, missing }) => {
+    if (present.length === 0) return Option.none();
+    const sources = [...new Set(present.map(({ source }) => describeSkillSource(source)))];
+    const from = `from ${sources.join(" and ")}`;
+    if (missing.length === 0) {
+      return Option.some(
+        `Skipping agent skills: ${host.displayName} already has all ${present.length} Clerk skills (${from}).`,
+      );
+    }
+    return Option.some(
+      `${host.displayName} already has ${present.length} of ${present.length + missing.length} Clerk skills (${from}). Missing: ${missing.join(", ")}.`,
+    );
+  });
 }
 
-export async function installSkills(
+export const installSkills = Effect.fn("init.installSkills")(function* (
   cwd: string,
   frameworkDep: string | undefined,
   packageManager: ProjectContext["packageManager"] | undefined,
   skipPrompt: boolean,
   detect: Omit<DetectOptions, "cwd"> = {},
-): Promise<SkillsInstallResult> {
+) {
+  const { isHuman } = yield* Mode;
+  const skills = yield* Skills;
+  const log = yield* Log;
   const upstreamSkills = resolveUpstreamSkills(frameworkDep);
   const frameworkSkills = getFrameworkSkills(frameworkDep);
 
-  const existing = await findExistingSkills(upstreamSkills, { cwd, ...detect });
+  const existing = yield* findExistingSkills(upstreamSkills, { cwd, ...detect });
   const toInstall = skillsToInstall(upstreamSkills, existing);
   const result = (
     outcome: SkillsInstallResult["outcome"],
     installed: string[] = [],
   ): SkillsInstallResult => ({
     outcome,
-    agent: existing?.host.id,
+    agent: Option.getOrUndefined(existing)?.host.id,
     installed,
-    alreadyPresent: existing?.present ?? [],
+    alreadyPresent: Option.match(existing, { onNone: () => [], onSome: ({ present }) => present }),
   });
 
   const existingMessage = formatExistingSkillsMessage(existing);
-  if (existingMessage) {
-    log.blank();
-    log.info(existingMessage);
+  if (Option.isSome(existingMessage)) {
+    yield* log.blank;
+    yield* log.info(existingMessage.value);
   }
   if (toInstall.length === 0) return result("already-present");
 
   const partial = toInstall.length < upstreamSkills.length;
   const label = partial ? toInstall.join(" + ") : formatSkillsSummary(frameworkSkills);
 
-  if (isHuman() && !skipPrompt) {
-    const install = await confirm({
-      message: partial
-        ? `Install agent skills? (${label})`
-        : formatSkillsPromptMessage(frameworkSkills),
-      default: true,
-    });
-    if (!install) return result("declined");
-  }
+  // `skipPrompt` is `-y` or agent mode, which install without asking.
+  const install = yield* (yield* Prompts).confirm({
+    message: partial
+      ? `Install agent skills? (${label})`
+      : formatSkillsPromptMessage(frameworkSkills),
+    default: true,
+    answeredBy: answeredByYes(skipPrompt || !isHuman),
+  });
+  if (!install) return result("declined");
 
-  const interactive = isHuman() && !skipPrompt;
+  const interactive = isHuman && !skipPrompt;
 
   // Detect runner after the user accepts — no point probing PATH if they decline.
-  const runner = await resolveSkillsRunner(packageManager, interactive);
-  if (!runner) return result("unavailable");
+  const runner = yield* skills.resolveRunner(packageManager, interactive);
+  if (Option.isNone(runner)) return result("unavailable");
 
-  log.debug(`skills: upstream install — ${toInstall.join(", ")}`);
-  const upstreamOk = await runSkillsAdd(
-    runner,
+  yield* log.debug(`skills: upstream install — ${toInstall.join(", ")}`);
+  const upstreamOk = yield* skills.add({
+    runner: runner.value,
     cwd,
-    UPSTREAM_SKILLS_SOURCE,
-    toInstall,
+    source: UPSTREAM_SKILLS_SOURCE,
+    skills: toInstall,
     interactive,
     label,
-  );
+  });
   if (!upstreamOk) return result("failed");
 
-  log.blank();
-  log.success("Agent skills installed. AI agents now have Clerk context in this project.");
+  yield* log.blank;
+  yield* log.success("Agent skills installed. AI agents now have Clerk context in this project.");
   return result("installed", toInstall);
-}
+});

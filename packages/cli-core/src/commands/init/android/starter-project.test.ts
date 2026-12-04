@@ -1,8 +1,6 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { readdir, readFile, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { mkdtemp } from "node:fs/promises";
+import { Effect } from "effect";
 import { CLERK_ANDROID_MINIMUM_VERSION } from "./sdk.ts";
 import { inspectAndroidProject } from "./project.ts";
 import { planAndroidSetup } from "./plan.ts";
@@ -15,12 +13,17 @@ import {
   writeAndroidStarter,
 } from "./starter-project.ts";
 import { isUnchangedStarter, planStarter } from "./starter.ts";
+import {
+  androidProject,
+  projectEntries,
+  readProjectFile,
+  runAndroid,
+  runAndroidExit,
+  writeProjectFile,
+  type AndroidScenario,
+} from "./test-helpers.ts";
 
 const project = { name: "MyApp", applicationId: "com.example.myapp" };
-const roots: string[] = [];
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
 
 describe("starterProjectFiles", () => {
   const files = starterProjectFiles(project);
@@ -70,91 +73,88 @@ describe("starterProjectFiles", () => {
 });
 
 describe("writeAndroidStarter", () => {
-  async function write(keep: string[] = roots) {
-    const cwd = await mkdtemp(join(tmpdir(), "clerk-android-starter-"));
-    keep.push(cwd);
-    const dir = join(cwd, "MyApp");
-    await writeAndroidStarter(dir, project);
-    return dir;
+  /** Writes the starter into `MyApp` under a new in-memory project, answering the run. */
+  async function write(scenario?: AndroidScenario) {
+    const { root } = androidProject();
+    const dir = join(root, "MyApp");
+    const run = await runAndroidExit(writeAndroidStarter(dir, project), { root }, scenario);
+    if (run.exit._tag === "Failure") throw run.failure;
+    return { ...run, root, dir };
   }
+  const inspect = (root: string) =>
+    inspectAndroidProject({
+      root: join(root, "MyApp"),
+      sdk: "ui",
+      minimumVersion: CLERK_ANDROID_MINIMUM_VERSION,
+    });
+  // Git answers in the new project as if it weren't inside a repository yet.
+  const freshGit: AndroidScenario["spawn"] = ({ command, args }) =>
+    command !== "git"
+      ? undefined
+      : args[0] === "rev-parse"
+        ? { exitCode: 128, stderr: "not a git repository" }
+        : { exitCode: 0 };
 
   describe("writes every file", () => {
-    // Written once for the whole table, outside the per-test cleanup.
-    const kept: string[] = [];
-    let dir: string;
+    // Written once for the whole table.
+    let root: string;
     beforeAll(async () => {
-      dir = await write(kept);
-    });
-    afterAll(async () => {
-      await Promise.all(kept.map((root) => rm(root, { recursive: true, force: true })));
+      ({ root } = await write());
     });
 
-    test.each(Object.keys(starterProjectFiles(project)))("%s", async (path) => {
-      expect(await Bun.file(join(dir, path)).exists()).toBe(true);
+    test.each(Object.keys(starterProjectFiles(project)))("%s", (path) => {
+      expect(readProjectFile(root, join("MyApp", path))).toBeDefined();
     });
   });
 
   test("writes the executable wrapper and an initial commit", async () => {
-    // The initial commit is best effort and skipped without a commit identity, which CI
-    // runners don't configure, so give this one an identity through the environment.
-    const identity = {
-      GIT_AUTHOR_NAME: "t",
-      GIT_AUTHOR_EMAIL: "t@t",
-      GIT_COMMITTER_NAME: "t",
-      GIT_COMMITTER_EMAIL: "t@t",
-    };
-    const saved = Object.fromEntries(Object.keys(identity).map((key) => [key, process.env[key]]));
-    Object.assign(process.env, identity);
-    let dir: string;
-    try {
-      dir = await write();
-    } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
-    }
-    expect((await stat(join(dir, "gradlew"))).mode & 0o777).toBe(0o755);
-    expect((await stat(join(dir, "gradlew.bat"))).mode & 0o777).toBe(0o644);
-    // The initial commit records the executable bit, so a clone can run ./gradlew too.
-    const index = await Bun.$`git ls-files -s gradlew`.cwd(dir).quiet().nothrow();
-    expect(index.stdout.toString()).toStartWith("100755 ");
-    expect((await stat(join(dir, "gradle/wrapper/gradle-wrapper.jar"))).size).toBeGreaterThan(
-      40_000,
-    );
-    expect(await readFile(join(dir, "gradlew.bat"), "utf8")).toContain("gradle-wrapper.jar");
-    const log = await Bun.$`git log --oneline`.cwd(dir).quiet().nothrow();
-    expect(log.stdout.toString()).toContain("Initial commit");
-    expect((await Bun.$`git status --porcelain`.cwd(dir).quiet()).stdout.toString()).toBe("");
+    const { dir, root, modes, spawned } = await write({ spawn: freshGit });
+    expect(modes.get(join(dir, "gradlew"))).toBe(0o755);
+    expect(modes.get(join(dir, "gradlew.bat"))).toBe(0o644);
+    expect(
+      readProjectFile(root, "MyApp/gradle/wrapper/gradle-wrapper.jar")!.length,
+    ).toBeGreaterThan(40_000);
+    expect(readProjectFile(root, "MyApp/gradlew.bat")).toContain("gradle-wrapper.jar");
+    // The repository is created in the new project and gets an initial commit of every file.
+    const git = spawned.filter(({ command }) => command === "git");
+    expect(git.map(({ args }) => args)).toEqual([
+      ["rev-parse", "--is-inside-work-tree"],
+      ["init", "-q"],
+      ["add", "-A"],
+      ["-c", "commit.gpgsign=false", "commit", "-q", "-m", "Initial commit"],
+    ]);
+    expect(git.every(({ cwd }) => cwd === dir)).toBe(true);
   });
 
   test("writes the project without Git on PATH, just with no repository", async () => {
-    const empty = await mkdtemp(join(tmpdir(), "clerk-no-git-"));
-    roots.push(empty);
-    const path = process.env.PATH;
-    process.env.PATH = empty;
-    try {
-      const dir = await write();
-      expect(await readdir(dir)).toContain("app");
-      expect(await readdir(dir)).not.toContain(".git");
-    } finally {
-      process.env.PATH = path;
-    }
+    const { root, spawned } = await write({
+      spawn: ({ command }) => (command === "git" ? { notFound: true } : undefined),
+    });
+    expect(projectEntries(root, "MyApp")).toContain("app");
+    expect(projectEntries(root, "MyApp")).not.toContain(".git");
+    expect(spawned.filter(({ args }) => args[0] === "add" || args.includes("commit"))).toEqual([]);
   });
 
   test("refuses an existing directory and cleans up after a failure", async () => {
-    const dir = await write();
-    await expect(writeAndroidStarter(dir, project)).rejects.toThrow();
-    expect(await readdir(dir)).toContain("app");
+    const { root, dir } = await write();
+    const again = await runAndroidExit(writeAndroidStarter(dir, project), { root });
+    expect(again.exit._tag).toBe("Failure");
+    expect(projectEntries(root, "MyApp")).toContain("app");
   });
 
   test("is the unchanged starter setup recognizes, and gets the sign-in screen with the UI artifact", async () => {
-    const dir = await write();
-    const inspection = await inspectAndroidProject({
-      root: dir,
-      sdk: "ui",
-      minimumVersion: CLERK_ANDROID_MINIMUM_VERSION,
-    });
+    const { root } = await write();
+    const { inspection, unchanged, plan } = await runAndroid(
+      Effect.gen(function* () {
+        const inspection = yield* inspect(root);
+        return {
+          inspection,
+          unchanged: yield* isUnchangedStarter(inspection),
+          plan: yield* planStarter(inspection, true),
+        };
+      }),
+      { root },
+    );
     expect(inspection.selection).toMatchObject({
       module: "app",
       gradlePath: ":app",
@@ -162,8 +162,7 @@ describe("writeAndroidStarter", () => {
       applicationId: "com.example.myapp",
     });
     expect(inspection.kotlin).toMatchObject({ version: STARTER_VERSIONS.kotlin, applied: "yes" });
-    expect(await isUnchangedStarter(inspection)).toBe(true);
-    const plan = await planStarter(inspection, true);
+    expect(unchanged).toBe(true);
     expect(plan.tasks).toEqual(["optional-sign-in-ui"]);
     expect(plan.actions[0]).toMatchObject({
       type: "modify",
@@ -184,29 +183,29 @@ describe("writeAndroidStarter", () => {
   });
 
   test("a customized or already converted MainActivity is left alone", async () => {
-    const dir = await write();
-    const activity = join(dir, "app/src/main/java/com/example/myapp/MainActivity.kt");
-    await Bun.write(activity, signInMainActivity("com.example.myapp", "MyApp"));
-    const converted = await inspectAndroidProject({
-      root: dir,
-      sdk: "ui",
-      minimumVersion: CLERK_ANDROID_MINIMUM_VERSION,
+    const { root } = await write();
+    const activity = "MyApp/app/src/main/java/com/example/myapp/MainActivity.kt";
+    const look = Effect.gen(function* () {
+      const inspection = yield* inspect(root);
+      return {
+        unchanged: yield* isUnchangedStarter(inspection),
+        withUI: yield* planStarter(inspection, true),
+        withoutUI: yield* planStarter(inspection, false),
+      };
     });
-    expect(await isUnchangedStarter(converted)).toBe(false);
-    expect((await planStarter(converted, true)).actions[0]).toMatchObject({ type: "skip" });
-    await Bun.write(
+    writeProjectFile(root, activity, signInMainActivity("com.example.myapp", "MyApp"));
+    const converted = await runAndroid(look, { root });
+    expect(converted.unchanged).toBe(false);
+    expect(converted.withUI.actions[0]).toMatchObject({ type: "skip" });
+    writeProjectFile(
+      root,
       activity,
       starterMainActivity("com.example.myapp", "MyApp").replace("Hello $name!", "Hi $name"),
     );
-    const custom = await inspectAndroidProject({
-      root: dir,
-      sdk: "ui",
-      minimumVersion: CLERK_ANDROID_MINIMUM_VERSION,
-    });
-    expect(await isUnchangedStarter(custom)).toBe(false);
-    const plan = await planStarter(custom, true);
-    expect(plan.actions).toEqual([]);
-    expect(plan.reason).toContain("unchanged Compose starter");
-    expect((await planStarter(custom, false)).reason).toBeUndefined();
+    const custom = await runAndroid(look, { root });
+    expect(custom.unchanged).toBe(false);
+    expect(custom.withUI.actions).toEqual([]);
+    expect(custom.withUI.reason).toContain("unchanged Compose starter");
+    expect(custom.withoutUI.reason).toBeUndefined();
   });
 });

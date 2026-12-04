@@ -1,12 +1,18 @@
-import { readdirSync } from "node:fs";
-import { confirm, text } from "../../../lib/prompts.ts";
-import { select } from "../../../lib/listage.ts";
-import { log } from "../../../lib/log.ts";
-import { CliError, ERROR_CODE, throwUsageError, throwUserAbort } from "../../../lib/errors.ts";
-import { setTelemetryStage } from "../../../lib/telemetry.ts";
-import { interruptSignal } from "../../../lib/signals.ts";
-import { outro } from "../../../lib/spinner.ts";
-import { stopNativeProgress, withNativeSpinner } from "../native/progress.ts";
+import { Cause, Effect, Option } from "effect";
+import { ERROR_CODE } from "../../../startup/errors.ts";
+import {
+  IOSIdentityRequiredError,
+  IOSPublishableKeyMismatchError,
+  IOSSelectionRequiredError,
+  IOSSetupError,
+  UsageError,
+  UserAbortError,
+} from "../../../lib/errors.ts";
+import { Log } from "../../../lib/log.ts";
+import { answeredByYes, Prompts } from "../../../lib/prompts.ts";
+import { Telemetry } from "../../../lib/telemetry.ts";
+import { Output } from "../../../lib/ui.ts";
+import { stopNativeProgress, withNativeProgress, withNativeSpinner } from "../native/progress.ts";
 import {
   applicationRequired as nativeApplicationRequired,
   setupInterrupted,
@@ -15,52 +21,26 @@ import {
 import { isUnchangedStarter } from "./starter.ts";
 import { planAppleSetup } from "./plan.ts";
 import { sdkLinked } from "./sdk.ts";
-import { inspectSelectedProject } from "./xcode.ts";
+import { parse } from "./types.ts";
 import { signedByPersonalTeam } from "./teams.ts";
-import { nonDefaultXcodeNote } from "./xcode-tools.ts";
-import { SelectionNeeded } from "./discovery.ts";
-import { IdentityRequired, describeIdentity } from "./identity.ts";
-import { profileLabel } from "../../../lib/config.ts";
+import { inspectSelectedProject, Xcode } from "./xcode.ts";
+import type { IdentityPrompt } from "./identity.ts";
+import { profileLabel } from "../../../startup/config.ts";
 import {
-  PublishableKeyMismatch,
   checkConfiguredKeys,
   describeMismatch,
   type ConfiguredKeyCheck,
   type LinkedApplication,
   type RetryCommand,
 } from "./configured-key.ts";
-import { nativeAPI } from "./remote.ts";
 import {
   applySetup,
   describePreview,
   prepareSetup,
   type ApplyResult,
-  type Dependencies,
   type SetupOptions,
   type SetupPreview,
 } from "./workflow.ts";
-
-let xcodeInstalled: boolean | undefined;
-/** Native setup drives Xcode; without it (off macOS, or with only the Command Line Tools) init prints the manual steps. */
-export function canSetUpXcode(): boolean {
-  if (process.platform !== "darwin") return false;
-  xcodeInstalled ??= (() => {
-    try {
-      const { exitCode } = Bun.spawnSync(["xcodebuild", "-version"], {
-        stdout: "ignore",
-        stderr: "ignore",
-        timeout: 10_000,
-      });
-      // A JSON project can use an Xcode in /Applications that xcode-select doesn't point at.
-      return (
-        exitCode === 0 || readdirSync("/Applications").some((name) => /^Xcode.*\.app$/.test(name))
-      );
-    } catch {
-      return false;
-    }
-  })();
-  return xcodeInstalled;
-}
 
 // Tested recipe baseline. Xcode resolves the newest compatible release in this major.
 export const CLERK_SWIFT_MINIMUM_VERSION = "1.5.8";
@@ -94,48 +74,53 @@ export function setupNextSteps(
   ];
 }
 
-export function printSetupPreview(preview: SetupPreview): void {
+export const printSetupPreview = Effect.fn("ios.printSetupPreview")(function* (
+  preview: SetupPreview,
+) {
+  const log = yield* Log;
   const { selection } = preview.inspection.input;
-  log.info(
+  yield* log.info(
     `\nSet up ${selection.targetName} (${preview.inspection.contexts.map((c) => c.selection.configuration).join(", ")})`,
   );
-  const xcodeNote = nonDefaultXcodeNote();
-  if (xcodeNote) log.info(`  ${xcodeNote}`);
+  const xcodeNote = yield* (yield* Xcode).nonDefaultNote;
+  if (xcodeNote) yield* log.info(`  ${xcodeNote}`);
   for (const action of preview.local.actions) {
     if (action.type === "skip") {
-      if (!sdkLinked(action)) log.warn(action.skipReason);
-    } else log.info(`  ${action.type === "create" ? "Create" : "Update"} ${action.path}`);
+      if (!sdkLinked(action)) yield* log.warn(action.skipReason);
+    } else yield* log.info(`  ${action.type === "create" ? "Create" : "Update"} ${action.path}`);
   }
   if (preview.remote) {
-    log.info(`  Clerk app: ${preview.remote.context.applicationId}`);
-    log.info(
+    yield* log.info(`  Clerk app: ${preview.remote.context.applicationId}`);
+    yield* log.info(
       `  Native identity: ${preview.remote.context.appIdPrefix}.${preview.remote.context.bundleIdentifier}${preview.discovery?.prefixSource === "signing-team" ? " (App ID Prefix from the signing team; pass --app-id-prefix to change it)" : ""}`,
     );
     if (preview.remote.actions.includes("register-application"))
-      log.info("  Register the native app in Clerk");
-    if (preview.remote.actions.includes("enable-native-api")) log.info("  Enable Native API");
+      yield* log.info("  Register the native app in Clerk");
+    if (preview.remote.actions.includes("enable-native-api"))
+      yield* log.info("  Enable Native API");
   }
-  for (const warning of preview.discovery?.warnings ?? []) log.warn(warning);
-  if (preview.appleRequested) log.info("  Configure native Sign in with Apple");
-  if (preview.appleWarning) log.warn(preview.appleWarning);
-  if (preview.personalTeamNote) log.warn(preview.personalTeamNote);
-  for (const note of preview.personalTeamConflicts) log.warn(note);
-  if (preview.dirtyFiles.length) log.info("  Existing edits will be preserved in backups.");
+  for (const warning of preview.discovery?.warnings ?? []) yield* log.warn(warning);
+  if (preview.appleRequested) yield* log.info("  Configure native Sign in with Apple");
+  if (preview.appleWarning) yield* log.warn(preview.appleWarning);
+  if (preview.personalTeamNote) yield* log.warn(preview.personalTeamNote);
+  for (const note of preview.personalTeamConflicts) yield* log.warn(note);
+  if (preview.dirtyFiles.length) yield* log.info("  Existing edits will be preserved in backups.");
   if (preview.capabilities?.status === "manual")
-    log.warn(preview.capabilities.reason ?? "Some capabilities need manual setup.");
+    yield* log.warn(preview.capabilities.reason ?? "Some capabilities need manual setup.");
   if (preview.inspection.uncheckedConfigurations.length)
-    log.warn(
+    yield* log.warn(
       `Other configurations need review: ${preview.inspection.uncheckedConfigurations.join(", ")}`,
     );
   if (!preview.starter?.tasks.length)
-    log.info("  Swift integration remains: initialize Clerk and connect your sign-in flow.");
-}
+    yield* log.info("  Swift integration remains: initialize Clerk and connect your sign-in flow.");
+});
 
-export function printSetupResult(
+export const printSetupResult = Effect.fn("ios.printSetupResult")(function* (
   result: ApplyResult,
   starter?: StarterProjectSummary & { personalTeam: boolean },
-): void {
-  if (result.message) log.warn(result.message);
+) {
+  const log = yield* Log;
+  if (result.message) yield* log.warn(result.message);
   const completed = result.handoff.completed;
   const summary = [
     completed.some((item) => item.id === "sdk-linkage") && "SDK linked",
@@ -145,21 +130,22 @@ export function printSetupResult(
     result.apple === "verified" && "Apple sign-in configured",
     completed.some((item) => item.id === "initialize-clerk") && "starter initialized",
   ].filter(Boolean);
-  if (summary.length) log.success(summary.join(" · "));
-  for (const item of result.handoff.remaining) log.warn(item.detail);
+  if (summary.length) yield* log.success(summary.join(" · "));
+  for (const item of result.handoff.remaining) yield* log.warn(item.detail);
   if (result.recovery?.needsReview.length)
-    log.warn(`Review interrupted edits: ${result.recovery.needsReview.join(", ")}`);
-  log.info("\nNext steps:");
-  for (const step of setupNextSteps(result, starter)) log.info(`  • ${step}`);
-}
+    yield* log.warn(`Review interrupted edits: ${result.recovery.needsReview.join(", ")}`);
+  yield* log.info("\nNext steps:");
+  for (const step of setupNextSteps(result, starter)) yield* log.info(`  • ${step}`);
+});
 
 /** Says, before setup is confirmed, what the app's publishable key check found when it needs attention. */
-function printConfiguredKeyNotes(
+const printConfiguredKeyNotes = Effect.fn("ios.printConfiguredKeyNotes")(function* (
   checks: ConfiguredKeyCheck[],
   linked: LinkedApplication,
   /** The configuration setup runs against development first: Debug, or `--xcode-configuration`. */
   primary: string,
-): void {
+) {
+  const log = yield* Log;
   const current = profileLabel(linked);
   // One line per reason, so Debug and Release sharing one unreadable call print it once.
   const unverified = new Map<string, string[]>();
@@ -167,16 +153,16 @@ function printConfiguredKeyNotes(
     if (check.status === "unverified")
       unverified.set(check.reason, [...(unverified.get(check.reason) ?? []), check.configuration]);
   for (const [reason, configurations] of unverified)
-    log.info(
+    yield* log.info(
       `  Publishable key not checked against ${current} (${configurations.join(", ")}): ${reason}.`,
     );
   // Release builds usually use production, so only the primary configuration is called out.
   const first = checks.find((check) => check.configuration === primary);
   if (first?.status === "verified" && first.instance === "production")
-    log.warn(
+    yield* log.warn(
       `${first.configuration} passes Clerk.configure ${current}'s production publishable key (from ${first.source}), so it signs in against production; clerk init sets up the development instance.`,
     );
-}
+});
 
 /** The `application-required` status, naming the Xcode project setup configures. */
 export function applicationRequired(
@@ -212,40 +198,56 @@ export interface AppleInitOptions {
 export type { StarterProjectSummary } from "../native/status.ts";
 export { setupInterrupted } from "../native/status.ts";
 
+/** Asks for the Bundle ID or App ID Prefix, offering the signing team's prefix when there is one. */
+const identityPrompt =
+  (prompts: Prompts["Service"]): IdentityPrompt =>
+  (field, message, suggestion) =>
+    Effect.gen(function* () {
+      if (
+        suggestion &&
+        (yield* prompts.select({
+          message,
+          choices: [
+            { name: `${suggestion} (signing team)`, value: true },
+            { name: "Enter a different App ID Prefix", value: false },
+          ],
+        }))
+      )
+        return suggestion;
+      return (yield* prompts.text({
+        message: suggestion
+          ? "Enter the 10-character App ID Prefix from Apple Developer:"
+          : message,
+        validate: (value) =>
+          field === "appIdPrefix"
+            ? /^[A-Z0-9]{10}$/.test(value?.trim() ?? "")
+              ? undefined
+              : "Enter the 10-character App ID Prefix from Apple Developer."
+            : /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(value ?? "")
+              ? undefined
+              : "Enter the final Bundle ID.",
+      })).trim();
+    });
+
 /**
  * Sets up an existing Xcode app. `applicationId` is the app `clerk init` already
  * linked; a dry run passes none and never authenticates or reads remote state.
  */
-export async function runAppleInit(
+const setUpApple = Effect.fn("ios.appleInit")(function* (
   options: AppleInitOptions,
   applicationId: string | undefined,
-  dependencies: Dependencies = {},
-): Promise<void> {
-  stopNativeProgress();
+  report: (status: object, indent?: number) => Effect.Effect<void, never, Log>,
+  linked: LinkedApplication | undefined,
+  retryCommand: RetryCommand,
+) {
+  const log = yield* Log;
+  const output = yield* Output;
+  const prompts = yield* Prompts;
+  const telemetry = yield* Telemetry;
+  yield* stopNativeProgress;
   const json = options.json === true;
   // As elsewhere in init, agent mode implies --yes.
   const interactive = !options.agent && !options.yes;
-  const signal = interruptSignal();
-  const newApp = options.starterProject;
-  // Whether this run already printed its JSON status, so an error doesn't print a second one.
-  let reported = false;
-  const report = (status: object, indent?: number) => {
-    reported = true;
-    log.data(JSON.stringify({ ...status, ...(newApp && { starter: newApp }) }, null, indent));
-  };
-  const linked: LinkedApplication | undefined = applicationId
-    ? {
-        appId: applicationId,
-        ...(options.link?.appName && { appName: options.link.appName }),
-        scope: options.link?.scope ?? options.root,
-        relinkEffect:
-          options.link?.relinkEffect ??
-          `this switches the link for ${options.link?.scope ?? options.root}`,
-      }
-    : undefined;
-  const retryCommand: RetryCommand =
-    options.retryCommand ??
-    ((appId) => `clerk init --app ${appId ?? "<app_id>"}${json ? " --json" : ""} --relink`);
   const setup: SetupOptions = {
     root: options.root,
     project: options.xcodeProject,
@@ -259,11 +261,10 @@ export async function runAppleInit(
     resolvePackages: !options.dryRun,
     inspectOnly: options.dryRun,
     checkAppleConnection: !options.dryRun,
-    signal,
     chooseApp:
       interactive && !options.dryRun
-        ? async (choices) =>
-            select({
+        ? (choices) =>
+            prompts.select({
               message: "Which app would you like to set up?",
               choices: choices.map((choice) => ({
                 name: `${choice.targetName} (${choice.project})`,
@@ -273,207 +274,225 @@ export async function runAppleInit(
         : undefined,
     progress: (message) => log.info(message),
   };
-  try {
-    setTelemetryStage("ios_inspect");
-    if (!applicationId) {
-      const preview = await prepareSetup(
-        { ...setup, capabilities: false, signInWithApple: false },
-        dependencies,
+  yield* telemetry.setStage("ios_inspect");
+  if (!applicationId) {
+    const preview = yield* prepareSetup({ ...setup, capabilities: false, signInWithApple: false });
+    // Capabilities and Apple setup need the chosen application, so a dry run says they're deferred.
+    const deferred = `its capabilities${options.signInWithApple ? " and native Sign in with Apple" : ""}`;
+    if (json)
+      yield* log.data(
+        JSON.stringify(
+          {
+            mode: "read-only",
+            ...describePreview(preview),
+            ...(options.signInWithApple
+              ? { apple: "Requested; planned once a Clerk application is chosen" }
+              : {}),
+          },
+          null,
+          2,
+        ),
       );
-      // Capabilities and Apple setup need the chosen application, so a dry run says they're deferred.
-      const deferred = `its capabilities${options.signInWithApple ? " and native Sign in with Apple" : ""}`;
-      if (json)
-        log.data(
-          JSON.stringify(
-            {
-              mode: "read-only",
-              ...describePreview(preview),
-              ...(options.signInWithApple
-                ? { apple: "Requested; planned once a Clerk application is chosen" }
-                : {}),
-            },
-            null,
-            2,
-          ),
-        );
-      else {
-        printSetupPreview(preview);
-        log.info(`Run clerk init to choose a Clerk application and configure ${deferred}.`);
-        await outro("Inspection complete; no setup applied");
-      }
-      return;
+    else {
+      yield* printSetupPreview(preview);
+      yield* log.info(`Run clerk init to choose a Clerk application and configure ${deferred}.`);
+      yield* output.outro("Inspection complete; no setup applied");
     }
-    const inspection = await withNativeSpinner("Inspecting Xcode project...", async () =>
-      inspectSelectedProject(setup, dependencies.run),
-    );
-    stopNativeProgress();
-    setup.inspection = inspection;
-    const starter = await isUnchangedStarter(inspection);
-    // Before setup's prompts and changes: an app built against another application would
-    // otherwise be registered on the linked one. A new or unchanged starter gets the linked
-    // application's key from setup itself, so it has nothing to check.
-    let configuredKeys: ConfiguredKeyCheck[] | undefined;
-    if (linked && !newApp && !starter)
-      configuredKeys = await checkConfiguredKeys(
-        inspection,
-        linked,
-        dependencies.api ?? nativeAPI,
-        retryCommand,
-      );
-    // The signing team decides what the app can use, on every run. A Personal Team can't use Sign
-    // in with Apple, and a Mac app has no simulator to fall back to, so it also can't keep
-    // Associated Domains. Xcode's account list says which teams are Personal Teams.
-    const personalTeam = signedByPersonalTeam(inspection, dependencies.xcodeTeams);
-    if (personalTeam) {
-      if (options.signInWithApple)
-        throwUsageError(
-          "Sign in with Apple needs a paid Apple Developer Program team, and this app is signed by a Personal Team. Choose a paid team in Xcode, or drop --sign-in-with-apple.",
-        );
-      setup.signInWithApple = false;
-      setup.personalTeam = true;
-    }
-    let installedProducts: "core" | "ui" | undefined;
-    if (!options.appleSdk && !options.prebuiltAuthUi) {
-      for (const products of ["ui", "core"] as const) {
-        const action = planAppleSetup({ ...inspection.input, products }).actions[0];
-        if (action?.type === "skip" && sdkLinked(action)) {
-          installedProducts = products;
-          setup.products = products;
-          break;
-        }
-      }
-    }
-    // A new starter has no screens of its own yet, so its sign-in screen defaults to on: --yes
-    // takes that default as the prompt below offers it. ClerkKit alone has no sign-in screen, and
-    // an agent still needs the user to ask for UI changes (see the handoff).
-    if (
-      options.starterProject &&
-      starter &&
-      !interactive &&
-      !options.agent &&
-      options.prebuiltAuthUi == null &&
-      setup.products === "ui"
-    )
-      setup.signInUI = true;
-    if (interactive) {
-      log.success(
-        `Found ${inspection.input.selection.sdk === "macosx" ? "macOS" : "iOS"} app: ${inspection.input.selection.targetName}`,
-      );
-      if (!options.appleSdk && !options.prebuiltAuthUi && !installedProducts && !starter)
-        setup.products = await select({
-          message: "Which Clerk SDK products should this app use?",
-          choices: [
-            { name: "ClerkKit + ClerkKitUI (prebuilt authentication UI)", value: "ui" as const },
-            { name: "ClerkKit (custom authentication UI)", value: "core" as const },
-          ],
-        });
-      if (options.prebuiltAuthUi == null && starter && setup.products === "ui")
-        setup.signInUI = await confirm({
-          message: "Add Clerk’s prebuilt sign-in screen?",
-          // A new starter has no screens of its own yet.
-          default: options.starterProject != null,
-        });
-      if (setup.signInWithApple == null)
-        setup.signInWithApple = await confirm({
-          message: "Enable native Sign in with Apple?",
-          default: false,
-        });
-    }
-    setup.remote = {
-      applicationId,
-      bundleIdentifier: options.bundleId,
-      appIdPrefix: options.appIdPrefix?.trim(),
-    };
-    setTelemetryStage("ios_plan");
-    const preview = await prepareSetup(setup, {
-      ...dependencies,
-      promptIdentity:
-        dependencies.promptIdentity ??
-        (interactive
-          ? async (field, message, suggestion) => {
-              if (
-                suggestion &&
-                (await select({
-                  message,
-                  choices: [
-                    { name: `${suggestion} (signing team)`, value: true },
-                    { name: "Enter a different App ID Prefix", value: false },
-                  ],
-                }))
-              )
-                return suggestion;
-              return (
-                await text({
-                  message: suggestion
-                    ? "Enter the 10-character App ID Prefix from Apple Developer:"
-                    : message,
-                  validate: (value) =>
-                    field === "appIdPrefix"
-                      ? /^[A-Z0-9]{10}$/.test(value?.trim() ?? "") ||
-                        "Enter the 10-character App ID Prefix from Apple Developer."
-                      : /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(value ?? "") ||
-                        "Enter the final Bundle ID.",
-                })
-              ).trim();
-            }
-          : undefined),
-    });
-    stopNativeProgress();
-    if (!json) {
-      printSetupPreview(preview);
-      if (configuredKeys && linked)
-        printConfiguredKeyNotes(
-          configuredKeys,
-          linked,
-          inspection.contexts[0]!.selection.configuration,
-        );
-    }
-    if (
-      interactive &&
-      !options.starterProject &&
-      !(await confirm({ message: "Apply this setup?", default: true }))
-    )
-      throwUserAbort();
-    setTelemetryStage("ios_apply");
-    const result = await applySetup(preview, dependencies, signal);
-    stopNativeProgress();
-    if (json) report({ ...result, ...(configuredKeys && { configuredKeys }) }, 2);
-    else
-      printSetupResult(
-        result,
-        options.starterProject && { ...options.starterProject, personalTeam },
-      );
-    if (result.status === "incomplete")
-      throw new CliError(
-        result.message ??
-          "Native setup is incomplete. Review the reported step and rerun clerk init.",
-        { code: ERROR_CODE.IOS_SETUP_BLOCKED },
-      );
-    setTelemetryStage("done");
-    if (!json)
-      await outro(
-        result.status === "manual-steps-required"
-          ? "Setup needs attention"
-          : result.status === "requires-source-integration"
-            ? "Project setup complete; Swift integration remains"
-            : "CLI setup complete; app verification remains",
-      );
-  } catch (error) {
-    if (json && error instanceof PublishableKeyMismatch && linked)
-      report(describeMismatch(error, linked, retryCommand));
-    else if (json && error instanceof IdentityRequired)
-      report({
-        status: "input-required",
-        appIntegrationComplete: false,
-        identity: describeIdentity(error.discovery),
-      });
-    else if (json && error instanceof SelectionNeeded)
-      report({
-        status: "selection-required",
-        choices: error.choices,
-        appIntegrationComplete: false,
-      });
-    else if (json && newApp && !reported) report(setupInterrupted(newApp, error), 2);
-    throw error;
+    return;
   }
-}
+  const inspection = yield* withNativeSpinner(
+    "Inspecting Xcode project...",
+    inspectSelectedProject(setup),
+  );
+  yield* stopNativeProgress;
+  setup.inspection = inspection;
+  const starter = yield* isUnchangedStarter(inspection);
+  // Before setup's prompts and changes: an app built against another application would
+  // otherwise be registered on the linked one. A new or unchanged starter gets the linked
+  // application's key from setup itself, so it has nothing to check.
+  const configuredKeys =
+    linked && !options.starterProject && !starter
+      ? yield* checkConfiguredKeys(inspection, linked, retryCommand)
+      : undefined;
+  // The signing team decides what the app can use, on every run. A Personal Team can't use Sign
+  // in with Apple, and a Mac app has no simulator to fall back to, so it also can't keep
+  // Associated Domains. Xcode's account list says which teams are Personal Teams.
+  const personalTeam = signedByPersonalTeam(inspection, (yield* (yield* Xcode).defaults).teams);
+  if (personalTeam) {
+    if (options.signInWithApple)
+      return yield* new UsageError({
+        message:
+          "Sign in with Apple needs a paid Apple Developer Program team, and this app is signed by a Personal Team. Choose a paid team in Xcode, or drop --sign-in-with-apple.",
+      });
+    setup.signInWithApple = false;
+    setup.personalTeam = true;
+  }
+  let installedProducts: "core" | "ui" | undefined;
+  if (!options.appleSdk && !options.prebuiltAuthUi) {
+    for (const products of ["ui", "core"] as const) {
+      const action = (yield* parse(() => planAppleSetup({ ...inspection.input, products })))
+        .actions[0];
+      if (action?.type === "skip" && sdkLinked(action)) {
+        installedProducts = products;
+        setup.products = products;
+        break;
+      }
+    }
+  }
+  // A new starter has no screens of its own yet, so its sign-in screen defaults to on: --yes
+  // takes that default as the prompt below offers it. ClerkKit alone has no sign-in screen, and
+  // an agent still needs the user to ask for UI changes (see the handoff).
+  if (
+    options.starterProject &&
+    starter &&
+    !interactive &&
+    !options.agent &&
+    options.prebuiltAuthUi == null &&
+    setup.products === "ui"
+  )
+    setup.signInUI = true;
+  if (interactive) {
+    yield* log.success(
+      `Found ${inspection.input.selection.sdk === "macosx" ? "macOS" : "iOS"} app: ${inspection.input.selection.targetName}`,
+    );
+    // `--prebuilt-auth-ui` needs ClerkKitUI, so it settles the products as `--apple-sdk ui` would.
+    if (!options.prebuiltAuthUi && !installedProducts && !starter)
+      setup.products = yield* prompts.select({
+        message: "Which Clerk SDK products should this app use?",
+        choices: [
+          { name: "ClerkKit + ClerkKitUI (prebuilt authentication UI)", value: "ui" as const },
+          { name: "ClerkKit (custom authentication UI)", value: "core" as const },
+        ],
+        answeredBy: { flag: "--apple-sdk", value: Option.fromNullishOr(options.appleSdk) },
+      });
+    if (starter && setup.products === "ui")
+      setup.signInUI = yield* prompts.confirm({
+        message: "Add Clerk’s prebuilt sign-in screen?",
+        // A new starter has no screens of its own yet.
+        default: options.starterProject != null,
+        answeredBy: {
+          flag: "--prebuilt-auth-ui",
+          value: Option.fromNullishOr(options.prebuiltAuthUi),
+        },
+      });
+    // Answered by `--sign-in-with-apple`, or no when a Personal Team signs the app.
+    setup.signInWithApple = yield* prompts.confirm({
+      message: "Enable native Sign in with Apple?",
+      default: false,
+      answeredBy: {
+        flag: "--sign-in-with-apple",
+        value: Option.fromNullishOr(setup.signInWithApple),
+      },
+    });
+  }
+  setup.remote = {
+    applicationId,
+    bundleIdentifier: options.bundleId,
+    appIdPrefix: options.appIdPrefix?.trim(),
+  };
+  if (interactive) setup.promptIdentity = identityPrompt(prompts);
+  yield* telemetry.setStage("ios_plan");
+  const preview = yield* prepareSetup(setup);
+  yield* stopNativeProgress;
+  if (!json) {
+    yield* printSetupPreview(preview);
+    if (configuredKeys && linked)
+      yield* printConfiguredKeyNotes(
+        configuredKeys,
+        linked,
+        inspection.contexts[0]!.selection.configuration,
+      );
+  }
+  if (
+    !options.starterProject &&
+    !(yield* prompts.confirm({
+      message: "Apply this setup?",
+      default: true,
+      // `--yes` and agent mode apply without asking.
+      answeredBy: answeredByYes(!interactive),
+    }))
+  )
+    return yield* new UserAbortError();
+  yield* telemetry.setStage("ios_apply");
+  const result = yield* applySetup(preview);
+  yield* stopNativeProgress;
+  if (json) yield* report({ ...result, ...(configuredKeys && { configuredKeys }) }, 2);
+  else
+    yield* printSetupResult(
+      result,
+      options.starterProject && { ...options.starterProject, personalTeam },
+    );
+  if (result.status === "incomplete")
+    return yield* new IOSSetupError({
+      message:
+        result.message ??
+        "Native setup is incomplete. Review the reported step and rerun clerk init.",
+      code: ERROR_CODE.IOS_SETUP_BLOCKED,
+    });
+  yield* telemetry.setStage("done");
+  if (!json)
+    yield* output.outro(
+      result.status === "manual-steps-required"
+        ? "Setup needs attention"
+        : result.status === "requires-source-integration"
+          ? "Project setup complete; Swift integration remains"
+          : "CLI setup complete; app verification remains",
+    );
+});
+
+/**
+ * Native Apple setup for `clerk init`, which closes init's frame itself. With
+ * `--json`, a run stopped for a choice only the caller can make reports it as
+ * data before failing.
+ */
+export const appleInit = (options: AppleInitOptions, applicationId: string | undefined) => {
+  const newApp = options.starterProject;
+  // Whether this run already printed its JSON status, so an error doesn't print a second one.
+  let reported = false;
+  const report = (status: object, indent?: number) =>
+    Effect.flatMap(Log, (log) => {
+      reported = true;
+      return log.data(
+        JSON.stringify({ ...status, ...(newApp && { starter: newApp }) }, null, indent),
+      );
+    });
+  const json = options.json === true;
+  const linked: LinkedApplication | undefined = applicationId
+    ? {
+        appId: applicationId,
+        ...(options.link?.appName && { appName: options.link.appName }),
+        scope: options.link?.scope ?? options.root,
+        relinkEffect:
+          options.link?.relinkEffect ??
+          `this switches the link for ${options.link?.scope ?? options.root}`,
+      }
+    : undefined;
+  const retryCommand: RetryCommand =
+    options.retryCommand ??
+    ((appId) => `clerk init --app ${appId ?? "<app_id>"}${json ? " --json" : ""} --relink`);
+  return setUpApple(options, applicationId, report, linked, retryCommand).pipe(
+    Effect.tapCause((cause) =>
+      Effect.gen(function* () {
+        if (!json || Cause.hasInterruptsOnly(cause)) return;
+        const error = Cause.squash(cause);
+        if (error instanceof IOSPublishableKeyMismatchError && linked)
+          yield* report(describeMismatch(error, linked, retryCommand));
+        else if (error instanceof IOSIdentityRequiredError)
+          yield* report({
+            status: "input-required",
+            appIntegrationComplete: false,
+            identity: error.identity,
+          });
+        else if (error instanceof IOSSelectionRequiredError)
+          yield* report({
+            status: "selection-required",
+            choices: error.choices,
+            appIntegrationComplete: false,
+          });
+        else if (newApp && !reported) yield* report(setupInterrupted(newApp, error), 2);
+      }),
+    ),
+    withNativeProgress,
+    Effect.provide(Xcode.layer),
+  );
+};

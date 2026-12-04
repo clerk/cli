@@ -2,15 +2,6 @@ import { mkdtemp, cp, rm, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { parseEnv } from "node:util";
-// NOTE: These helpers are imported from the CLI source (the SUT). This couples
-// the test to the product code for env var name detection. We accept this
-// trade-off because the detection logic is stable and the alternative
-// (hardcoding per-framework env var names in each fixture config) adds
-// maintenance burden without meaningfully improving test independence.
-import {
-  detectPublishableKeyName,
-  detectSecretKeyName,
-} from "../../../packages/cli-core/src/lib/framework.ts";
 import { fixtures, type FixtureName } from "../fixtures.manifest.ts";
 import type { FixtureConfig } from "./types.ts";
 import { log } from "./logger.ts";
@@ -121,6 +112,38 @@ async function runClerkInit(projectDir: string, configDir: string): Promise<void
   assertSuccess("clerk init failed", result);
 }
 
+/**
+ * Publishable key names by the fixture dependency that selects them, most
+ * specific first (`expo` and the Vite frameworks also depend on `react`).
+ * Kept here rather than imported from the CLI so the fixture checks the names
+ * `clerk init` writes instead of trusting the CLI's own detection.
+ */
+const PUBLISHABLE_KEY_NAMES: ReadonlyArray<readonly [dep: string, name: string]> = [
+  ["next", "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY"],
+  ["astro", "PUBLIC_CLERK_PUBLISHABLE_KEY"],
+  ["nuxt", "NUXT_PUBLIC_CLERK_PUBLISHABLE_KEY"],
+  ["expo", "EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY"],
+  ["@tanstack/react-start", "VITE_CLERK_PUBLISHABLE_KEY"],
+  ["react-router", "VITE_CLERK_PUBLISHABLE_KEY"],
+  ["vue", "VITE_CLERK_PUBLISHABLE_KEY"],
+  ["react", "VITE_CLERK_PUBLISHABLE_KEY"],
+];
+
+/** The publishable and secret key names the fixture's framework reads. */
+async function keyNames(
+  projectDir: string,
+): Promise<{ publishableKeyName: string; secretKeyName: string }> {
+  const pkg: { dependencies?: object; devDependencies?: object } = await Bun.file(
+    join(projectDir, "package.json"),
+  ).json();
+  const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+  const match = PUBLISHABLE_KEY_NAMES.find(([dep]) => dep in deps);
+  return {
+    publishableKeyName: match?.[1] ?? "CLERK_PUBLISHABLE_KEY",
+    secretKeyName: "nuxt" in deps ? "NUXT_CLERK_SECRET_KEY" : "CLERK_SECRET_KEY",
+  };
+}
+
 /** Parse env files written by clerk init into a merged Record<string, string>.
  *  Reads both .env.local and .env since the target depends on the framework. */
 async function parseEnvFiles(projectDir: string): Promise<Record<string, string>> {
@@ -185,14 +208,13 @@ export async function setupFixture(name: FixtureName): Promise<Fixture> {
 
     // Verify clerk init wrote env files and extract keys.
     const envVars = await parseEnvFiles(projectDir);
+    const { publishableKeyName, secretKeyName } = await keyNames(projectDir);
 
-    const publishableKeyName = await detectPublishableKeyName(projectDir);
     publishableKey = envVars[publishableKeyName] ?? "";
     if (!publishableKey) {
       throw new Error(`${publishableKeyName} not found in env files written by clerk init.`);
     }
 
-    const secretKeyName = await detectSecretKeyName(projectDir);
     secretKey = envVars[secretKeyName] ?? "";
     if (!secretKey) {
       throw new Error(`${secretKeyName} not found in env files written by clerk init.`);

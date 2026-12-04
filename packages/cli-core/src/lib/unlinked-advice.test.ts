@@ -1,58 +1,59 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { afterEach, describe, expect, test } from "bun:test";
+import { type Effect, Exit } from "effect";
+import type { MainServices } from "./runtime.ts";
+import { _resetMode } from "../startup/mode.ts";
+import { runCommandEffect } from "../test/lib/command.ts";
+import { fakePlatform } from "../test/lib/platform.ts";
 import { useCaptureLog } from "../test/lib/stubs.ts";
 import { classifyUnlinkedFolder, notLinkedMessage } from "./unlinked-advice.ts";
 
-let folder = "";
+const FOLDER = "/projects/my-app";
+const BREADCRUMB_PATH = `${FOLDER}/.clerk/keyless.json`;
+const SDK_FILE_PATH = `${FOLDER}/.clerk/.tmp/keyless.json`;
 
-beforeEach(async () => {
-  folder = await mkdtemp(join(tmpdir(), "clerk-unlinked-advice-test-"));
+const INIT_BREADCRUMB = JSON.stringify({
+  claimToken: "tok_init",
+  createdAt: "2026-11-02T00:00:00.000Z",
 });
 
-afterEach(async () => {
-  await rm(folder, { recursive: true, force: true });
+const SDK_FILE = JSON.stringify({
+  claimUrl: "https://dashboard.clerk.com/apps/claim?token=tok_sdk",
+  publishableKey: "pk_test_sdk",
+  secretKey: "sk_test_sdk",
 });
 
-async function writeInitBreadcrumb(dir: string): Promise<void> {
-  await mkdir(join(dir, ".clerk"), { recursive: true });
-  await Bun.write(
-    join(dir, ".clerk", "keyless.json"),
-    JSON.stringify({ claimToken: "tok_init", createdAt: "2026-11-02T00:00:00.000Z" }),
-  );
+/**
+ * Run `program` over a folder holding `files`, returning its value and the files afterwards.
+ */
+async function run<A>(
+  program: Effect.Effect<A, never, MainServices>,
+  files: Record<string, string> = {},
+) {
+  const platform = fakePlatform({ files });
+  const exit = await runCommandEffect(program, platform.layer, "agent");
+  if (!Exit.isSuccess(exit)) throw new Error(`failed: ${String(exit.cause)}`);
+  return { value: exit.value, files: platform.files };
 }
 
-const SDK_FILE = [".clerk", ".tmp", "keyless.json"] as const;
+const classify = (files: Record<string, string> = {}) => run(classifyUnlinkedFolder(FOLDER), files);
 
-async function writeSdkKeylessFile(dir: string, content?: string): Promise<void> {
-  await mkdir(join(dir, ".clerk", ".tmp"), { recursive: true });
-  await Bun.write(
-    join(dir, ...SDK_FILE),
-    content ??
-      JSON.stringify({
-        claimUrl: "https://dashboard.clerk.com/apps/claim?token=tok_sdk",
-        publishableKey: "pk_test_sdk",
-        secretKey: "sk_test_sdk",
-      }),
-  );
-}
+afterEach(() => {
+  _resetMode();
+});
 
 describe("classifyUnlinkedFolder", () => {
   useCaptureLog();
 
   test("a folder with neither keyless file is plain", async () => {
-    expect(await classifyUnlinkedFolder(folder)).toBe("plain");
+    expect((await classify()).value).toBe("plain");
   });
 
   test("a clerk init breadcrumb with a claim token is init_app", async () => {
-    await writeInitBreadcrumb(folder);
-    expect(await classifyUnlinkedFolder(folder)).toBe("init_app");
+    expect((await classify({ [BREADCRUMB_PATH]: INIT_BREADCRUMB })).value).toBe("init_app");
   });
 
   test("an SDK keyless file with an https claim link and no breadcrumb is sdk_app", async () => {
-    await writeSdkKeylessFile(folder);
-    expect(await classifyUnlinkedFolder(folder)).toBe("sdk_app");
+    expect((await classify({ [SDK_FILE_PATH]: SDK_FILE })).value).toBe("sdk_app");
   });
 
   test.each([
@@ -62,39 +63,46 @@ describe("classifyUnlinkedFolder", () => {
   ])(
     "an SDK keyless file with %s is plain, because clerk open has nothing to open",
     async (_label, content) => {
-      await writeSdkKeylessFile(folder, content);
+      const { value, files } = await classify({ [SDK_FILE_PATH]: content });
 
-      expect(await classifyUnlinkedFolder(folder)).toBe("plain");
-      expect(await Bun.file(join(folder, ...SDK_FILE)).exists()).toBe(true);
+      expect(value).toBe("plain");
+      expect(files[SDK_FILE_PATH]).toBe(content);
     },
   );
 
   test("the breadcrumb wins when both files exist, because clerk link can claim it", async () => {
-    await writeInitBreadcrumb(folder);
-    await writeSdkKeylessFile(folder);
-    expect(await classifyUnlinkedFolder(folder)).toBe("init_app");
+    const { value } = await classify({
+      [BREADCRUMB_PATH]: INIT_BREADCRUMB,
+      [SDK_FILE_PATH]: SDK_FILE,
+    });
+
+    expect(value).toBe("init_app");
   });
 
   test("a malformed breadcrumb is left on disk and does not count as init_app", async () => {
-    const path = join(folder, ".clerk", "keyless.json");
-    await mkdir(join(folder, ".clerk"), { recursive: true });
-    await Bun.write(path, JSON.stringify({ unexpected: true }));
+    const malformed = JSON.stringify({ unexpected: true });
+    const { value, files } = await classify({ [BREADCRUMB_PATH]: malformed });
 
-    expect(await classifyUnlinkedFolder(folder)).toBe("plain");
-    expect(await Bun.file(path).exists()).toBe(true);
+    expect(value).toBe("plain");
+    expect(files[BREADCRUMB_PATH]).toBe(malformed);
   });
 });
 
 describe("notLinkedMessage", () => {
+  useCaptureLog();
+
   test("plain keeps today's text with the caller's rerun command", async () => {
-    expect(await notLinkedMessage(folder, "clerk deploy status")).toBe(
+    expect((await run(notLinkedMessage(FOLDER, "clerk deploy status"))).value).toBe(
       "No Clerk project linked to this directory. Run `clerk link`, then rerun `clerk deploy status`.",
     );
   });
 
   test("init_app says clerk link claims the app", async () => {
-    await writeInitBreadcrumb(folder);
-    expect(await notLinkedMessage(folder, "clerk deploy")).toBe(
+    const { value } = await run(notLinkedMessage(FOLDER, "clerk deploy"), {
+      [BREADCRUMB_PATH]: INIT_BREADCRUMB,
+    });
+
+    expect(value).toBe(
       "This folder holds a claim token a signed-out `clerk init` wrote to `.clerk/keyless.json`. " +
         "If no account owns that application yet, `clerk link` claims it into your account. " +
         "Run `clerk link` to link this folder, then rerun `clerk deploy`.",
@@ -102,8 +110,11 @@ describe("notLinkedMessage", () => {
   });
 
   test("sdk_app says a person claims it with clerk open first", async () => {
-    await writeSdkKeylessFile(folder);
-    expect(await notLinkedMessage(folder, "clerk deploy")).toBe(
+    const { value } = await run(notLinkedMessage(FOLDER, "clerk deploy"), {
+      [SDK_FILE_PATH]: SDK_FILE,
+    });
+
+    expect(value).toBe(
       "This folder holds a claim link a Clerk SDK wrote to `.clerk/.tmp/keyless.json`. " +
         "If no account owns that application yet, a person must run `clerk open` to claim it in the Dashboard. " +
         "Then run `clerk link` and choose it (agents: `clerk auth login` if needed, then `clerk apps list --json` and `clerk link --app <app_id>`), " +

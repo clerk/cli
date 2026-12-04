@@ -16,12 +16,13 @@
  * user, which is why the export joins.
  */
 
-import { log } from "../../../lib/log.ts";
-import { withGutter, withSpinner } from "../../../lib/spinner.ts";
+import { Effect } from "effect";
+import { Log } from "../../../lib/log.ts";
+import { Output } from "../../../lib/ui.ts";
 import type { UserLine } from "../lib/run-store.ts";
 import { printTarget } from "../lib/target.ts";
-import { exportValue, withDbClient, type DbClient } from "../lib/db.ts";
-import { finishExport, startExportRun } from "./shared.ts";
+import { exportValue, withDbClient, type DbClient, type DbQueryError } from "../lib/db.ts";
+import { finishExport, runExport, startExportRun } from "./shared.ts";
 import {
   promptDbUrl,
   resolveDbUrl,
@@ -82,9 +83,12 @@ function toSnakeCase(field: string): string {
  * SQLite has no `information_schema`, so it goes through `PRAGMA` — and the
  * PRAGMA takes the table name inline rather than as a bind parameter.
  */
-async function tableColumns(client: DbClient, table: string): Promise<Set<string>> {
+const tableColumns = Effect.fn("migrate.betterauth.tableColumns")(function* (
+  client: DbClient,
+  table: string,
+) {
   if (client.dbType === "sqlite") {
-    const rows = await client.query<{ name: string }>(`PRAGMA table_info(${client.quote(table)})`);
+    const rows = yield* client.query<{ name: string }>(`PRAGMA table_info(${client.quote(table)})`);
     return new Set(rows.map((row) => row.name));
   }
   if (client.dbType === "postgres") {
@@ -92,7 +96,7 @@ async function tableColumns(client: DbClient, table: string): Promise<Set<string
     // export's unqualified SELECT will. `current_schema()` is only the first
     // schema there that exists, which misses tables in `public` whenever a
     // schema named after the role comes first.
-    const rows = await client.query<{ column_name: string }>(
+    const rows = yield* client.query<{ column_name: string }>(
       `SELECT attname AS column_name FROM pg_attribute
        WHERE attrelid = to_regclass(quote_ident(${client.placeholder(1)}::text))
          AND attnum > 0 AND NOT attisdropped`,
@@ -100,14 +104,14 @@ async function tableColumns(client: DbClient, table: string): Promise<Set<string
     );
     return new Set(rows.map((row) => row.column_name));
   }
-  const rows = await client.query<{ column_name?: string; COLUMN_NAME?: string }>(
+  const rows = yield* client.query<{ column_name?: string; COLUMN_NAME?: string }>(
     `SELECT column_name FROM information_schema.columns
      WHERE table_name = ${client.placeholder(1)} AND table_schema = DATABASE()`,
     [table],
   );
   // MySQL 8 answers with an upper-case column label.
   return new Set(rows.map((row) => row.column_name ?? row.COLUMN_NAME ?? ""));
-}
+});
 
 /** Table names to try, in order: Better Auth's default, then `usePlural: true`. */
 const TABLE_CANDIDATES = [
@@ -134,9 +138,11 @@ function resolveColumn(columns: Set<string>, snake: boolean): (field: string) =>
  * plugin columns it has. Selecting a column that is not there fails the whole
  * query, so nothing is assumed.
  */
-export async function detectSchema(client: DbClient): Promise<BetterAuthSchema> {
+export const detectSchema = Effect.fn("migrate.betterauth.detectSchema")(function* (
+  client: DbClient,
+): Effect.fn.Return<BetterAuthSchema, DbQueryError> {
   for (const [userTable, accountTable] of TABLE_CANDIDATES) {
-    const columns = await tableColumns(client, userTable);
+    const columns = yield* tableColumns(client, userTable);
     // A table without Better Auth's verified column is some other `user`
     // table, so the plural one is tried next.
     if (!columns.has("emailVerified") && !columns.has("email_verified")) continue;
@@ -145,7 +151,7 @@ export async function detectSchema(client: DbClient): Promise<BetterAuthSchema> 
     const plugins = new Set(PLUGIN_COLUMNS.filter((field) => columns.has(column(field))));
     // No account table: keep the user table's casing, and let the query's
     // "no such table" error say what is missing.
-    const accountColumns = await tableColumns(client, accountTable);
+    const accountColumns = yield* tableColumns(client, accountTable);
     const accountSnake =
       accountColumns.size === 0
         ? snake
@@ -162,7 +168,7 @@ export async function detectSchema(client: DbClient): Promise<BetterAuthSchema> 
     accountColumn: (field) => field,
     plugins: new Set(),
   };
-}
+});
 
 /**
  * Builds the SELECT, including only the plugin columns that exist. Each column
@@ -264,15 +270,10 @@ export function buildBetterAuthExport(
     });
   }
 
-  if (conflicts > 0) {
-    log.warn(
-      `Exported ${conflicts} user${conflicts === 1 ? "" : "s"} without a password: more than one credential ` +
-        "account with different password hashes. They reset it, or sign in another way; keep one account each in Better Auth and export again to bring the password.",
-    );
-  }
-
   return {
     users,
+    /** Users exported without a password, for {@link conflictWarning}. */
+    conflicts,
     coverage: [
       { label: "have an email address", count: counts.email },
       { label: "have a verified email", count: counts.emailVerified },
@@ -284,6 +285,14 @@ export function buildBetterAuthExport(
   };
 }
 
+/** What the export says about users whose credential accounts disagree on the hash. */
+export function conflictWarning(conflicts: number): string {
+  return (
+    `Exported ${conflicts} user${conflicts === 1 ? "" : "s"} without a password: more than one credential ` +
+    "account with different password hashes. They reset it, or sign in another way; keep one account each in Better Auth and export again to bring the password."
+  );
+}
+
 const BETTERAUTH_DB = {
   platform: "betterauth",
   envVar: "BETTERAUTH_DB_URL",
@@ -291,35 +300,56 @@ const BETTERAUTH_DB = {
   hint: "Postgres, MySQL, libsql://… or a SQLite file — whichever your Better Auth install uses.",
 } as const satisfies ResolveConfig;
 
+export const exportBetterAuthProgram = Effect.fn("migrate.export.betterauth")(function* (
+  options: DbExportOptions,
+) {
+  const log = yield* Log;
+  const output = yield* Output;
+  const dbUrl = yield* resolveDbUrl(options, BETTERAUTH_DB);
+
+  return yield* output.withGutter(
+    "Exporting users from Better Auth",
+    Effect.gen(function* () {
+      if (!options.json) yield* printTarget({ platform: "betterauth" });
+      const {
+        value: { rows, plugins },
+      } = yield* withInputRetry(
+        dbUrl,
+        promptDbUrl(BETTERAUTH_DB),
+        (connectionString) =>
+          output.withSpinner(
+            "Reading the user table...",
+            withDbClient(connectionString, "betterauth", (client) =>
+              Effect.gen(function* () {
+                const schema = yield* detectSchema(client);
+                const rows = yield* client.query<BetterAuthRow>(
+                  buildBetterAuthQuery(client, schema),
+                );
+                return { rows, plugins: schema.plugins };
+              }),
+            ),
+          ),
+        options,
+      );
+
+      yield* log.info(
+        plugins.size > 0
+          ? `Detected plugin columns: ${[...plugins].join(", ")}.`
+          : "No plugin columns detected; exporting the core user fields.",
+      );
+
+      const run = yield* startExportRun(options, { platform: "betterauth" });
+      const lines: UserLine[] = [];
+      const { users, coverage, conflicts } = buildBetterAuthExport(rows, (line) =>
+        lines.push(line),
+      );
+      for (const line of lines) yield* run.append(line);
+      if (conflicts > 0) yield* log.warn(conflictWarning(conflicts));
+      return yield* finishExport({ run, options, users, coverage });
+    }),
+  );
+});
+
 export async function exportBetterAuth(options: DbExportOptions): Promise<void> {
-  const dbUrl = await resolveDbUrl(options, BETTERAUTH_DB);
-
-  await withGutter("Exporting users from Better Auth", async () => {
-    if (!options.json) printTarget({ platform: "betterauth" });
-    const {
-      value: { rows, plugins },
-    } = await withInputRetry(
-      dbUrl,
-      async () => promptDbUrl(BETTERAUTH_DB),
-      async (connectionString) =>
-        withSpinner("Reading the user table...", async () =>
-          withDbClient(connectionString, "betterauth", async (client) => {
-            const schema = await detectSchema(client);
-            const rows = await client.query<BetterAuthRow>(buildBetterAuthQuery(client, schema));
-            return { rows, plugins: schema.plugins };
-          }),
-        ),
-      options,
-    );
-
-    log.info(
-      plugins.size > 0
-        ? `Detected plugin columns: ${[...plugins].join(", ")}.`
-        : "No plugin columns detected; exporting the core user fields.",
-    );
-
-    const run = await startExportRun(options, { platform: "betterauth" });
-    const { users, coverage } = buildBetterAuthExport(rows, run.append);
-    finishExport({ run, options, users, coverage });
-  });
+  await runExport(exportBetterAuthProgram(options));
 }

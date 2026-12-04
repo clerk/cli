@@ -1,27 +1,27 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { describe, expect, test } from "bun:test";
 import { CLERK_ANDROID_MINIMUM_VERSION } from "./sdk.ts";
 import { inspectAndroidProject } from "./project.ts";
 import { generatedApplication, kotlinPackage, planAndroidSetup } from "./plan.ts";
-import { createAndroidFixture, FIXTURE_KEY } from "./test-helpers.ts";
+import {
+  createAndroidFixture,
+  FIXTURE_KEY,
+  readProjectFile,
+  runAndroid,
+  writeProjectFile,
+} from "./test-helpers.ts";
 
-const roots: string[] = [];
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
+/** Inspect the in-memory project at `root`, as `clerk init` does before planning. */
+const inspect = (root: string, sdk: "core" | "ui" = "core") =>
+  runAndroid(inspectAndroidProject({ root, sdk, minimumVersion: CLERK_ANDROID_MINIMUM_VERSION }), {
+    root,
+  });
 async function plan(
   options: Parameters<typeof createAndroidFixture>[0] = {},
   key: string | null = FIXTURE_KEY,
   sdk: "core" | "ui" = "core",
 ) {
   const root = await createAndroidFixture(options);
-  roots.push(root);
-  const inspection = await inspectAndroidProject({
-    root,
-    sdk,
-    minimumVersion: CLERK_ANDROID_MINIMUM_VERSION,
-  });
+  const inspection = await inspect(root, sdk);
   return { root, inspection, plan: planAndroidSetup(inspection, key ?? undefined) };
 }
 const content = (actions: ReturnType<typeof planAndroidSetup>["actions"], path: string) => {
@@ -73,15 +73,8 @@ describe("Android setup plan", () => {
   test("a rerun plans nothing", async () => {
     const { root, plan: first } = await plan();
     for (const action of first.actions)
-      if (action.type !== "skip")
-        await writeFile(join(root, action.path), action.content).catch(async () => {
-          await Bun.write(join(root, action.path), action.content);
-        });
-    const inspection = await inspectAndroidProject({
-      root,
-      sdk: "core",
-      minimumVersion: CLERK_ANDROID_MINIMUM_VERSION,
-    });
+      if (action.type !== "skip") writeProjectFile(root, action.path, action.content);
+    const inspection = await inspect(root);
     const rerun = planAndroidSetup(inspection, FIXTURE_KEY);
     expect(rerun.actions.every((action) => action.type === "skip")).toBe(true);
     expect(rerun.sdk).toMatchObject({ skipReason: expect.stringContaining("already declared") });
@@ -91,12 +84,8 @@ describe("Android setup plan", () => {
   test("registers a generated Application that initializes Clerk but left the manifest", async () => {
     const { root, plan: first } = await plan();
     const path = "app/src/main/java/com/example/myapp/ClerkApplication.kt";
-    await Bun.write(join(root, path), content(first.actions, path)!);
-    const inspection = await inspectAndroidProject({
-      root,
-      sdk: "core",
-      minimumVersion: CLERK_ANDROID_MINIMUM_VERSION,
-    });
+    writeProjectFile(root, path, content(first.actions, path)!);
+    const inspection = await inspect(root);
     expect(inspection.application).toMatchObject({ initialized: "managed", registered: false });
     const result = planAndroidSetup(inspection, FIXTURE_KEY);
     expect(result.actions.find((action) => action.path === path)).toMatchObject({ type: "skip" });
@@ -180,20 +169,16 @@ describe("Android setup plan", () => {
 
   test("an unreadable minSdk is noted and everything else is still planned", async () => {
     const root = await createAndroidFixture();
-    roots.push(root);
-    const path = join(root, "app/build.gradle.kts");
-    await writeFile(
+    const path = "app/build.gradle.kts";
+    writeProjectFile(
+      root,
       path,
-      (await Bun.file(path).text()).replace(
+      readProjectFile(root, path)!.replace(
         "minSdk = 24",
         "minSdk = libs.versions.minSdk.get().toInt()",
       ),
     );
-    const inspection = await inspectAndroidProject({
-      root,
-      sdk: "core",
-      minimumVersion: CLERK_ANDROID_MINIMUM_VERSION,
-    });
+    const inspection = await inspect(root);
     const result = planAndroidSetup(inspection, FIXTURE_KEY);
     expect(content(result.actions, "app/build.gradle.kts")).toContain("clerk-android-api:1.3.0");
     expect(result.postInstructions.some((line) => line.includes("minSdk could not be read"))).toBe(
@@ -207,12 +192,7 @@ describe("Android setup plan", () => {
       minSdk: 21,
       clerk: { product: "core", version: "1.1.7" },
     });
-    roots.push(root);
-    const inspection = await inspectAndroidProject({
-      root,
-      sdk: "core",
-      minimumVersion: CLERK_ANDROID_MINIMUM_VERSION,
-    });
+    const inspection = await inspect(root);
     const result = planAndroidSetup(inspection, FIXTURE_KEY, {
       skipDependencies: "Clerk 1.1.7 is below the baseline.",
     });
@@ -229,21 +209,17 @@ describe("Android setup plan", () => {
 
   test("skips a commented-out application or manifest element when editing the manifest", async () => {
     const root = await createAndroidFixture();
-    roots.push(root);
-    const path = join(root, "app/src/main/AndroidManifest.xml");
-    const source = await Bun.file(path).text();
-    await writeFile(
+    const path = "app/src/main/AndroidManifest.xml";
+    const source = readProjectFile(root, path)!;
+    writeProjectFile(
+      root,
       path,
       source.replace(
         "<manifest ",
         '<!-- <manifest xmlns:android="x"> <application android:name=".Old" /> -->\n<manifest ',
       ),
     );
-    const inspection = await inspectAndroidProject({
-      root,
-      sdk: "core",
-      minimumVersion: CLERK_ANDROID_MINIMUM_VERSION,
-    });
+    const inspection = await inspect(root);
     const manifest = content(
       planAndroidSetup(inspection, FIXTURE_KEY).actions,
       "app/src/main/AndroidManifest.xml",
@@ -261,24 +237,21 @@ describe("Android setup plan", () => {
     expect(kotlinPackage("com.example.myapp")).toBe("com.example.myapp");
     expect(generatedApplication("com.example.object")).toContain("package com.example.`object`\n");
     const root = await createAndroidFixture({ application: "custom", internetPermission: true });
-    roots.push(root);
-    const build = join(root, "app/build.gradle.kts");
-    await writeFile(
-      build,
-      (await Bun.file(build).text()).replace('"com.example.myapp"', '"com.example.object"'),
-    );
-    await mkdir(join(root, "app/src/main/java/com/example/object"), { recursive: true });
-    await writeFile(
-      join(root, "app/src/main/java/com/example/object/CustomApp.kt"),
-      (
-        await Bun.file(join(root, "app/src/main/java/com/example/myapp/CustomApp.kt")).text()
-      ).replace("package com.example.myapp", "package com.example.`object`"),
-    );
-    const inspection = await inspectAndroidProject({
+    const build = "app/build.gradle.kts";
+    writeProjectFile(
       root,
-      sdk: "core",
-      minimumVersion: CLERK_ANDROID_MINIMUM_VERSION,
-    });
+      build,
+      readProjectFile(root, build)!.replace('"com.example.myapp"', '"com.example.object"'),
+    );
+    writeProjectFile(
+      root,
+      "app/src/main/java/com/example/object/CustomApp.kt",
+      readProjectFile(root, "app/src/main/java/com/example/myapp/CustomApp.kt")!.replace(
+        "package com.example.myapp",
+        "package com.example.`object`",
+      ),
+    );
+    const inspection = await inspect(root);
     const source = content(
       planAndroidSetup(inspection, FIXTURE_KEY).actions,
       "app/src/main/java/com/example/object/CustomApp.kt",

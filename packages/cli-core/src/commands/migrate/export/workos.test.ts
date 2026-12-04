@@ -1,18 +1,30 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Cause, Clock, Effect, Exit } from "effect";
 // Colour is on or off depending on the runner, so rows are compared bare.
 import { stripVTControlCharacters as stripAnsi } from "node:util";
-import type { UserLine } from "../lib/run-store.ts";
-import { formatSection } from "./shared.ts";
-import { CliError, EXIT_CODE } from "../../../lib/errors.ts";
+import { toFailure } from "../../../lib/errors.ts";
+import type { MainServices } from "../../../lib/runtime.ts";
+import { _setConfigDir } from "../../../startup/config.ts";
+import { EXIT_CODE } from "../../../startup/errors.ts";
+import type { Failure } from "../../../startup/failure.ts";
+import { _resetMode } from "../../../startup/mode.ts";
+import {
+  failureOf,
+  fakePlatform,
+  jsonResponse,
+  notARepo,
+  type FakePlatformOptions,
+  type RecordedRequest,
+} from "../../../test/lib/platform.ts";
 import { useCaptureLog } from "../../../test/lib/stubs.ts";
 import { setAssumeYes } from "../lib/assume-yes.ts";
+import type { UserLine } from "../lib/run-store.ts";
+import { driveEffect } from "../test-helpers.ts";
+import { formatSection } from "./shared.ts";
 import {
   buildIdentityReport,
   buildWorkOsExport,
-  exportWorkOs,
+  exportWorkOsProgram,
   fetchAllWorkOsIdentities,
   fetchAllWorkOsUsers,
   fetchWorkOsIdentities,
@@ -20,47 +32,27 @@ import {
   mapWorkOsUserToExport,
   resolveWithIdentities,
   resolveWorkOsApiKey,
+  type WorkOsExportOptions,
   type WorkOsIdentity,
 } from "./workos.ts";
 
 const captured = useCaptureLog();
 
 const API_KEY = "sk_test";
+const CWD = "/project";
+const CONFIG_DIR = "/fake-clerk";
+/** Where runs land for the project at `CWD`. */
+const RUNS_DIR = `${CWD}/.clerk/migrate`;
 
-let workDir: string;
-let originalCwd: string;
-let originalFetch: typeof globalThis.fetch;
-let requests: string[];
-
-let originalMode: string | undefined;
-
-beforeAll(() => {
-  originalMode = process.env.CLERK_MODE;
-  originalCwd = process.cwd();
-  originalFetch = globalThis.fetch;
-  workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "clerk-migrate-expworkos-")));
-  process.chdir(workDir);
-});
-
-afterAll(() => {
-  if (originalMode === undefined) delete process.env.CLERK_MODE;
-  else process.env.CLERK_MODE = originalMode;
-  globalThis.fetch = originalFetch;
-  process.chdir(originalCwd);
-  fs.rmSync(workDir, { recursive: true, force: true });
-});
+type Respond = (request: RecordedRequest) => Response | undefined;
 
 beforeEach(() => {
-  // Tests that need a prompt set human mode themselves; without this a leaked
-  // "human" from an earlier test stops a later one on the destination prompt.
-  process.env.CLERK_MODE = "agent";
-  requests = [];
-  fs.rmSync(path.join(workDir, ".clerk"), { recursive: true, force: true });
-  fs.rmSync(path.join(workDir, "exports"), { recursive: true, force: true });
+  _setConfigDir(CONFIG_DIR);
 });
 
 afterEach(() => {
-  globalThis.fetch = originalFetch;
+  _setConfigDir(undefined);
+  _resetMode();
 });
 
 const workosUser = (i: number, overrides: Record<string, unknown> = {}) => ({
@@ -73,192 +65,276 @@ const workosUser = (i: number, overrides: Record<string, unknown> = {}) => ({
 });
 
 /**
- * Stubs one users page per entry in `pages`, chaining the cursor, plus an
- * identities response per user id in `identities`.
+ * A fake WorkOS: one users page per entry in `pages`, chaining the cursor,
+ * plus an identities response per user id in `identities`.
  */
-function stubWorkOs(
-  pages: Record<string, unknown>[][],
-  identities: Record<string, WorkOsIdentity[] | "fail"> = {},
-) {
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const url = input.toString();
-    requests.push(url);
-
+const workOs =
+  (
+    pages: Record<string, unknown>[][],
+    identities: Record<string, WorkOsIdentity[] | "fail"> = {},
+  ): Respond =>
+  (request) => {
+    const url = request.url;
     const identityMatch = /\/users\/([^/]+)\/identities/.exec(url);
     if (identityMatch) {
       const entry = identities[identityMatch[1] as string];
       if (entry === "fail") return new Response("nope", { status: 500 });
-      return Response.json(entry ?? []);
+      return jsonResponse(entry ?? []);
     }
 
     const after = new URL(url).searchParams.get("after");
     const index = after ? Number(after.replace("cursor", "")) : 0;
     const isLast = index >= pages.length - 1;
-    return Response.json({
+    return jsonResponse({
       data: pages[index] ?? [],
       list_metadata: { after: isLast ? null : `cursor${index + 1}` },
     });
-  }) as unknown as typeof fetch;
+  };
+
+/** Every request answered 401, as a revoked key would be. */
+const rejected: Respond = () => jsonResponse({ message: "Unauthorized" }, 401);
+
+/**
+ * Wraps `served` so the first `times` requests matching `pattern` answer 429,
+ * with a short Retry-After so the backoff takes milliseconds.
+ */
+function throttle(served: Respond, pattern: RegExp, times: number): Respond {
+  let throttled = 0;
+  return (request) => {
+    if (pattern.test(request.url) && throttled < times) {
+      throttled++;
+      return new Response("Too Many Requests", { status: 429, headers: { "retry-after": "0.01" } });
+    }
+    return served(request);
+  };
 }
 
 /**
- * Wraps the stubbed fetch so the first `times` requests matching `pattern`
- * answer 429, with a short Retry-After so the backoff takes milliseconds.
+ * A fake platform answering with `respond`, outside any git checkout, so
+ * runs land in `RUNS_DIR`.
  */
-function throttle(pattern: RegExp, times: number) {
-  const served = globalThis.fetch;
-  let throttled = 0;
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    if (pattern.test(input.toString()) && throttled < times) {
-      throttled++;
-      requests.push(input.toString());
-      return new Response("Too Many Requests", { status: 429, headers: { "retry-after": "0.01" } });
-    }
-    return served(input, init);
-  }) as unknown as typeof fetch;
+function setup(
+  options: Omit<FakePlatformOptions, "respond" | "spawn"> & { respond?: Respond } = {},
+) {
+  const platform = fakePlatform({ ...options, spawn: notARepo });
+  const drive = <A, E>(
+    program: Effect.Effect<A, E, MainServices>,
+    mode: "human" | "agent" = "agent",
+  ) => driveEffect(program, platform.layer, { mode });
+  /** The URL of every request sent, in order. */
+  const requests = () => platform.requests.map((request) => request.url);
+  return { platform, drive, requests };
+}
+
+/** A reported failure, with the fields any kind may carry readable without narrowing. */
+type ReportedFailure = Failure & { code?: string | null; exitCode?: number };
+
+const errorOf = <A, E>(exit: Exit.Exit<A, E>) => toFailure(failureOf(exit)) as ReportedFailure;
+
+/** The value a program succeeded with; a failure fails the test with its message. */
+function valueOf<A, E>(exit: Exit.Exit<A, E>): A {
+  if (Exit.isFailure(exit)) throw new Error(`expected success: ${errorOf(exit).message}`);
+  return exit.value;
 }
 
 describe("resolveWorkOsApiKey", () => {
   test("prefers the flag", async () => {
-    expect(await resolveWorkOsApiKey({ apiKey: "sk_flag" }, {})).toBe("sk_flag");
+    const { drive } = setup({ env: { WORKOS_API_KEY: "sk_env" } });
+    expect(valueOf(await drive(resolveWorkOsApiKey({ apiKey: "sk_flag" })))).toBe("sk_flag");
   });
 
   test("falls back to the environment", async () => {
-    expect(await resolveWorkOsApiKey({}, { WORKOS_API_KEY: "sk_env" })).toBe("sk_env");
+    const { drive } = setup({ env: { WORKOS_API_KEY: "sk_env" } });
+    expect(valueOf(await drive(resolveWorkOsApiKey({})))).toBe("sk_env");
   });
 
   test("a blank flag falls back to the environment", async () => {
-    expect(await resolveWorkOsApiKey({ apiKey: "  " }, { WORKOS_API_KEY: "sk_env" })).toBe(
-      "sk_env",
-    );
+    const { drive } = setup({ env: { WORKOS_API_KEY: "sk_env" } });
+    expect(valueOf(await drive(resolveWorkOsApiKey({ apiKey: "  " })))).toBe("sk_env");
   });
 
-  // Tests run non-TTY, the same signal an agent gives.
   test("names the flag and the variable when neither supplied one", async () => {
-    await expect(resolveWorkOsApiKey({}, {})).rejects.toThrow(
-      /Missing: --api-key \(or WORKOS_API_KEY\)\./,
-    );
+    const exit = await setup().drive(resolveWorkOsApiKey({}));
+    expect(errorOf(exit).message).toMatch(/Missing: --api-key \(or WORKOS_API_KEY\)\./);
+    expect(errorOf(exit).exitCode).toBe(EXIT_CODE.USAGE);
   });
 
   test("does not prompt under --json, even with a human at the TTY", async () => {
-    process.env.CLERK_MODE = "human";
-    await expect(resolveWorkOsApiKey({ json: true }, {})).rejects.toThrow(/cannot prompt here/);
+    const exit = await setup().drive(resolveWorkOsApiKey({ json: true }), "human");
+    expect(errorOf(exit).message).toMatch(/cannot prompt here/);
   });
 
   // `-y` is "do not prompt", at a terminal too, as for every other export.
   test("does not prompt for a missing key under -y", async () => {
-    process.env.CLERK_MODE = "human";
     setAssumeYes(true);
     try {
-      await expect(resolveWorkOsApiKey({}, {})).rejects.toThrow(/cannot prompt here/);
+      const exit = await setup().drive(resolveWorkOsApiKey({}), "human");
+      expect(errorOf(exit).message).toMatch(/cannot prompt here/);
     } finally {
       setAssumeYes(false);
     }
+  });
+
+  test("asks for the key at a terminal, and trims the answer", async () => {
+    const { drive } = setup({ passwords: ["  sk_typed  "] });
+    expect(valueOf(await drive(resolveWorkOsApiKey({}), "human"))).toBe("sk_typed");
+    expect(captured.err).toContain("WorkOS needs a secret API key");
   });
 });
 
 describe("fetchWorkOsPage", () => {
   test("asks for the documented page size", async () => {
-    stubWorkOs([[]]);
-    await fetchWorkOsPage(API_KEY);
-    expect(requests[0]).toContain("limit=100");
+    const { drive, requests } = setup({ respond: workOs([[]]) });
+    valueOf(await drive(fetchWorkOsPage(API_KEY)));
+    expect(requests()[0]).toContain("limit=100");
+  });
+
+  test("sends the key as a bearer token", async () => {
+    const { drive, platform } = setup({ respond: workOs([[]]) });
+    valueOf(await drive(fetchWorkOsPage(API_KEY)));
+    expect(platform.requests[0]?.headers.authorization).toBe(`Bearer ${API_KEY}`);
   });
 
   test("explains a rejection instead of surfacing a raw status", async () => {
-    globalThis.fetch = (async () =>
-      Response.json({ message: "Unauthorized" }, { status: 401 })) as unknown as typeof fetch;
-
-    await expect(fetchWorkOsPage(API_KEY)).rejects.toThrow(
-      /WorkOS returned 401 listing users: Unauthorized/,
-    );
+    const exit = await setup({ respond: rejected }).drive(fetchWorkOsPage(API_KEY));
+    expect(errorOf(exit).message).toMatch(/WorkOS returned 401 listing users: Unauthorized/);
+    expect(errorOf(exit).exitCode).toBe(EXIT_CODE.USAGE);
   });
 
   // The usual cause is a publishable key, or a key from the other environment.
   test("points at the key itself", async () => {
-    globalThis.fetch = (async () => new Response("{}", { status: 401 })) as unknown as typeof fetch;
-    await expect(fetchWorkOsPage(API_KEY)).rejects.toThrow(/secret key/);
+    const exit = await setup({ respond: () => new Response("{}", { status: 401 }) }).drive(
+      fetchWorkOsPage(API_KEY),
+    );
+    expect(errorOf(exit).message).toMatch(/secret key/);
+  });
+
+  // An outage is not fixed by another key, so it is not a usage error.
+  test("reports a server error as a plain failure", async () => {
+    const exit = await setup({
+      respond: () => new Response("<html>down</html>", { status: 503 }),
+    }).drive(fetchWorkOsPage(API_KEY));
+    expect(errorOf(exit).message).toMatch(/WorkOS returned 503 listing users: <html>down<\/html>/);
+    expect(errorOf(exit).exitCode).toBe(EXIT_CODE.GENERAL);
+  });
+
+  // As `response.json()` does: the parse error itself, not an empty page.
+  test("a page that is not JSON fails as the parse", async () => {
+    const exit = await setup({
+      respond: () => new Response("<html>proxy</html>", { status: 200 }),
+    }).drive(fetchWorkOsPage(API_KEY));
+    if (Exit.isSuccess(exit)) throw new Error("expected a failure");
+    const defect = Cause.squash(exit.cause);
+    expect(defect).toBeInstanceOf(SyntaxError);
+    expect((defect as Error).message).toBe("JSON Parse error: Unrecognized token '<'");
   });
 });
 
 describe("fetchAllWorkOsUsers", () => {
   test("follows the cursor until it comes back null", async () => {
-    stubWorkOs([
-      Array.from({ length: 100 }, (_, i) => workosUser(i)),
-      Array.from({ length: 4 }, (_, i) => workosUser(100 + i)),
-    ]);
+    const { drive, requests } = setup({
+      respond: workOs([
+        Array.from({ length: 100 }, (_, i) => workosUser(i)),
+        Array.from({ length: 4 }, (_, i) => workosUser(100 + i)),
+      ]),
+    });
 
-    const all = await fetchAllWorkOsUsers({ apiKey: API_KEY });
+    const all = valueOf(await drive(fetchAllWorkOsUsers({ apiKey: API_KEY })));
 
     expect(all).toHaveLength(104);
-    expect(requests).toHaveLength(2);
-    expect(requests[1]).toContain("after=cursor1");
+    expect(requests()).toHaveLength(2);
+    expect(requests()[1]).toContain("after=cursor1");
   });
 
   // A 429 used to end the export and drop the pages already read.
   test("backs off on a 429 while paging, and carries on", async () => {
-    stubWorkOs([[workosUser(0)], [workosUser(1)]]);
-    throttle(/after=cursor1/, 2);
+    const { drive, requests } = setup({
+      respond: throttle(workOs([[workosUser(0)], [workosUser(1)]]), /after=cursor1/, 2),
+    });
 
-    const all = await fetchAllWorkOsUsers({ apiKey: API_KEY });
+    const all = valueOf(await drive(fetchAllWorkOsUsers({ apiKey: API_KEY })));
 
     expect(all).toHaveLength(2);
-    expect(requests.filter((url) => url.includes("after=cursor1"))).toHaveLength(3);
+    expect(requests().filter((url) => url.includes("after=cursor1"))).toHaveLength(3);
   });
 
   test("stops with the reason once paging runs out of retries", async () => {
-    stubWorkOs([[workosUser(0)], [workosUser(1)]]);
-    throttle(/after=cursor1/, 100);
+    const exit = await setup({
+      respond: throttle(workOs([[workosUser(0)], [workosUser(1)]]), /after=cursor1/, 100),
+    }).drive(fetchAllWorkOsUsers({ apiKey: API_KEY }));
 
-    await expect(fetchAllWorkOsUsers({ apiKey: API_KEY })).rejects.toThrow(
+    expect(errorOf(exit).message).toMatch(
       /WorkOS kept rate-limiting the API \(429, 5 retries\)\. Nothing was exported\./,
     );
+    expect(errorOf(exit).exitCode).toBe(EXIT_CODE.GENERAL);
   });
 
   // Cursor pagination has no record ceiling, so a full page that happens to be
   // the last one must not read as "there is more".
   test("stops on a full final page", async () => {
-    stubWorkOs([Array.from({ length: 100 }, (_, i) => workosUser(i))]);
-    expect(await fetchAllWorkOsUsers({ apiKey: API_KEY })).toHaveLength(100);
-    expect(requests).toHaveLength(1);
+    const { drive, requests } = setup({
+      respond: workOs([Array.from({ length: 100 }, (_, i) => workosUser(i))]),
+    });
+    expect(valueOf(await drive(fetchAllWorkOsUsers({ apiKey: API_KEY })))).toHaveLength(100);
+    expect(requests()).toHaveLength(1);
   });
 
   test("stops when WorkOS hands back the cursor it was given", async () => {
-    globalThis.fetch = (async (input: string | URL | Request) => {
-      requests.push(input.toString());
-      return Response.json({ data: [workosUser(0)], list_metadata: { after: "stuck" } });
-    }) as unknown as typeof fetch;
+    const { drive, requests } = setup({
+      respond: () => jsonResponse({ data: [workosUser(0)], list_metadata: { after: "stuck" } }),
+    });
 
-    await expect(fetchAllWorkOsUsers({ apiKey: API_KEY })).rejects.toThrow(
-      /same pagination cursor twice \(stuck\)/,
-    );
-    expect(requests).toHaveLength(2);
+    const exit = await drive(fetchAllWorkOsUsers({ apiKey: API_KEY }));
+
+    expect(errorOf(exit).message).toMatch(/same pagination cursor twice \(stuck\)/);
+    expect(requests()).toHaveLength(2);
+  });
+
+  // A non-TTY run gets no spinner, so it is told where paging has got to every
+  // ten pages; a human run sees the spinner instead.
+  test.each<["human" | "agent", boolean]>([
+    ["agent", true],
+    ["human", false],
+  ])("in %s mode, prints a progress line every ten pages: %p", async (mode, prints) => {
+    const { drive } = setup({
+      respond: workOs(Array.from({ length: 11 }, (_, page) => [workosUser(page)])),
+    });
+
+    expect(valueOf(await drive(fetchAllWorkOsUsers({ apiKey: API_KEY }), mode))).toHaveLength(11);
+    expect(captured.err.includes("Fetched 11 users from WorkOS so far...")).toBe(prints);
   });
 
   test("reuses a page already fetched rather than asking twice", async () => {
-    stubWorkOs([[workosUser(0)]]);
-    const firstPage = await fetchWorkOsPage(API_KEY);
-    requests = [];
+    const { drive, requests } = setup({ respond: workOs([[workosUser(0)]]) });
+    const firstPage = valueOf(await drive(fetchWorkOsPage(API_KEY)));
+    expect(requests()).toHaveLength(1);
 
-    expect(await fetchAllWorkOsUsers({ apiKey: API_KEY, firstPage })).toHaveLength(1);
-    expect(requests).toHaveLength(0);
+    expect(valueOf(await drive(fetchAllWorkOsUsers({ apiKey: API_KEY, firstPage })))).toHaveLength(
+      1,
+    );
+    expect(requests()).toHaveLength(1);
   });
 });
 
 describe("resolveWithIdentities", () => {
   test("is on when the flag asked for it", async () => {
-    expect(await resolveWithIdentities({ withIdentities: true }, 10)).toBe(true);
+    expect(valueOf(await setup().drive(resolveWithIdentities({ withIdentities: true }, 10)))).toBe(
+      true,
+    );
   });
 
   // The fan-out is one request per user and nothing it returns can be
   // imported, so it is never the default.
   test("is off without the flag when there is nobody to ask", async () => {
-    expect(await resolveWithIdentities({}, 10)).toBe(false);
+    expect(valueOf(await setup().drive(resolveWithIdentities({}, 10)))).toBe(false);
   });
 
   test("is off when `--no-with-identities` said so, even under -y", async () => {
     setAssumeYes(true);
     try {
-      expect(await resolveWithIdentities({ withIdentities: false }, 10)).toBe(false);
+      expect(
+        valueOf(await setup().drive(resolveWithIdentities({ withIdentities: false }, 10))),
+      ).toBe(false);
     } finally {
       setAssumeYes(false);
     }
@@ -267,37 +343,44 @@ describe("resolveWithIdentities", () => {
   // One request per user, for nothing the import can use: `-y` takes the
   // prompt's default rather than committing to it unasked.
   test("is off under -y, which takes the prompt's default", async () => {
-    process.env.CLERK_MODE = "human";
     setAssumeYes(true);
     try {
-      expect(await resolveWithIdentities({}, 10)).toBe(false);
+      expect(valueOf(await setup().drive(resolveWithIdentities({}, 10), "human"))).toBe(false);
     } finally {
       setAssumeYes(false);
     }
   });
 
   test("is off under --json, even with a human at the TTY", async () => {
-    process.env.CLERK_MODE = "human";
-    expect(await resolveWithIdentities({ json: true }, 10)).toBe(false);
+    expect(valueOf(await setup().drive(resolveWithIdentities({ json: true }, 10), "human"))).toBe(
+      false,
+    );
   });
 
   test("does not ask when there are no users to ask about", async () => {
-    process.env.CLERK_MODE = "human";
-    expect(await resolveWithIdentities({}, 0)).toBe(false);
+    expect(valueOf(await setup().drive(resolveWithIdentities({}, 0), "human"))).toBe(false);
+  });
+
+  test("asks a human at the terminal", async () => {
+    const { drive } = setup({ confirms: [true] });
+    expect(valueOf(await drive(resolveWithIdentities({}, 10), "human"))).toBe(true);
   });
 });
 
 describe("fetchAllWorkOsIdentities", () => {
   test("collects each user's providers", async () => {
-    stubWorkOs([[]], {
-      user_00: [{ provider: "GoogleOAuth", idp_id: "g1", type: "OAuth" }],
-      user_01: [],
+    const { drive } = setup({
+      respond: workOs([[]], {
+        user_00: [{ provider: "GoogleOAuth", idp_id: "g1", type: "OAuth" }],
+        user_01: [],
+      }),
     });
 
-    const { identities, failed } = await fetchAllWorkOsIdentities({
-      apiKey: API_KEY,
-      users: [workosUser(0), workosUser(1)],
-    });
+    const { identities, failed } = valueOf(
+      await drive(
+        fetchAllWorkOsIdentities({ apiKey: API_KEY, users: [workosUser(0), workosUser(1)] }),
+      ),
+    );
 
     expect(identities.get("user_00")).toEqual([
       { provider: "GoogleOAuth", idp_id: "g1", type: "OAuth" },
@@ -309,12 +392,34 @@ describe("fetchAllWorkOsIdentities", () => {
   // "Lookup failed" and "has no providers" are different facts, and flattening
   // the first into the second would put a wrong number in the report.
   test("leaves a failed lookup absent rather than empty, and counts it", async () => {
-    stubWorkOs([[]], { user_00: "fail", user_01: [] });
+    const { drive } = setup({ respond: workOs([[]], { user_00: "fail", user_01: [] }) });
 
-    const { identities, failed } = await fetchAllWorkOsIdentities({
-      apiKey: API_KEY,
-      users: [workosUser(0), workosUser(1)],
+    const { identities, failed } = valueOf(
+      await drive(
+        fetchAllWorkOsIdentities({ apiKey: API_KEY, users: [workosUser(0), workosUser(1)] }),
+      ),
+    );
+
+    expect(identities.has("user_00")).toBe(false);
+    expect(identities.get("user_01")).toEqual([]);
+    expect(failed).toBe(1);
+  });
+
+  // Main's lookup threw on the parse, which counted as one failed lookup.
+  test("counts an identities answer that is not JSON as a failed lookup", async () => {
+    const served = workOs([[]], { user_01: [] });
+    const { drive } = setup({
+      respond: (request) =>
+        request.url.includes("user_00/identities")
+          ? new Response("<html>proxy</html>", { status: 200 })
+          : served(request),
     });
+
+    const { identities, failed } = valueOf(
+      await drive(
+        fetchAllWorkOsIdentities({ apiKey: API_KEY, users: [workosUser(0), workosUser(1)] }),
+      ),
+    );
 
     expect(identities.has("user_00")).toBe(false);
     expect(identities.get("user_01")).toEqual([]);
@@ -323,26 +428,32 @@ describe("fetchAllWorkOsIdentities", () => {
 
   // A 429 used to count the user as not readable on the first try.
   test("backs off on a 429 rather than counting the user as not readable", async () => {
-    stubWorkOs([[]], { user_00: [{ provider: "GitHubOAuth", idp_id: "g", type: "OAuth" }] });
-    throttle(/user_00\/identities/, 2);
-
-    const { identities, failed } = await fetchAllWorkOsIdentities({
-      apiKey: API_KEY,
-      users: [workosUser(0)],
+    const { drive } = setup({
+      respond: throttle(
+        workOs([[]], { user_00: [{ provider: "GitHubOAuth", idp_id: "g", type: "OAuth" }] }),
+        /user_00\/identities/,
+        2,
+      ),
     });
+
+    const { identities, failed } = valueOf(
+      await drive(fetchAllWorkOsIdentities({ apiKey: API_KEY, users: [workosUser(0)] })),
+    );
 
     expect(identities.get("user_00")).toHaveLength(1);
     expect(failed).toBe(0);
   });
 
   test("counts a user not readable only once its retries run out", async () => {
-    stubWorkOs([[]], { user_01: [] });
-    throttle(/user_00\/identities/, 100);
-
-    const { identities, failed } = await fetchAllWorkOsIdentities({
-      apiKey: API_KEY,
-      users: [workosUser(0), workosUser(1)],
+    const { drive } = setup({
+      respond: throttle(workOs([[]], { user_01: [] }), /user_00\/identities/, 100),
     });
+
+    const { identities, failed } = valueOf(
+      await drive(
+        fetchAllWorkOsIdentities({ apiKey: API_KEY, users: [workosUser(0), workosUser(1)] }),
+      ),
+    );
 
     expect(identities.has("user_00")).toBe(false);
     expect(identities.get("user_01")).toEqual([]);
@@ -351,9 +462,9 @@ describe("fetchAllWorkOsIdentities", () => {
 });
 
 test("fetchWorkOsIdentities keeps the user ID inside its path segment", async () => {
-  stubWorkOs([[]]);
-  await fetchWorkOsIdentities(API_KEY, "user_01/../x?y#z");
-  expect(requests[0]).toBe(
+  const { drive, requests } = setup({ respond: workOs([[]]) });
+  valueOf(await drive(fetchWorkOsIdentities(API_KEY, "user_01/../x?y#z")));
+  expect(requests()[0]).toBe(
     "https://api.workos.com/user_management/users/user_01%2F..%2Fx%3Fy%23z/identities",
   );
 });
@@ -361,43 +472,45 @@ test("fetchWorkOsIdentities keeps the user ID inside its path segment", async ()
 // A key revoked partway would otherwise mark every later user unreadable and
 // let the export finish as if it had worked.
 test("fetchAllWorkOsIdentities stops on a rejected key rather than counting it", async () => {
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    requests.push(input.toString());
-    return Response.json({ message: "Unauthorized" }, { status: 401 });
-  }) as unknown as typeof fetch;
+  const { drive, requests } = setup({ respond: rejected });
   const users = Array.from({ length: 50 }, (_, i) => workosUser(i));
 
-  const error = (await fetchAllWorkOsIdentities({ apiKey: API_KEY, users }).catch(
-    (e: unknown) => e,
-  )) as CliError;
+  const exit = await drive(fetchAllWorkOsIdentities({ apiKey: API_KEY, users }));
 
-  expect(error).toBeInstanceOf(CliError);
-  expect(error.exitCode).toBe(EXIT_CODE.USAGE);
-  expect(requests.length).toBeLessThan(users.length);
+  expect(errorOf(exit).exitCode).toBe(EXIT_CODE.USAGE);
+  expect(requests().length).toBeLessThan(users.length);
 });
 
 // At 20 a second, 400 queued users would otherwise spend 20 seconds taking
 // paced turns only to be skipped.
 test("fetchAllWorkOsIdentities stops at once on a rejected key, without pacing the rest", async () => {
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    requests.push(input.toString());
-    return Response.json({ message: "Unauthorized" }, { status: 401 });
-  }) as unknown as typeof fetch;
+  const { drive } = setup({ respond: rejected });
   const users = Array.from({ length: 400 }, (_, i) => workosUser(i));
 
-  const started = performance.now();
-  await fetchAllWorkOsIdentities({ apiKey: API_KEY, users }).catch(() => {});
+  const elapsed = valueOf(
+    await drive(
+      Effect.gen(function* () {
+        const started = yield* Clock.currentTimeMillis;
+        yield* Effect.result(fetchAllWorkOsIdentities({ apiKey: API_KEY, users }));
+        return (yield* Clock.currentTimeMillis) - started;
+      }),
+    ),
+  );
 
-  expect(performance.now() - started).toBeLessThan(3000);
+  expect(elapsed).toBeLessThan(3000);
 });
 
 test("fetchAllWorkOsIdentities counts a user with no id as failed", async () => {
-  stubWorkOs([[]], { user_00: [] });
+  const { drive } = setup({ respond: workOs([[]], { user_00: [] }) });
 
-  const { identities, failed } = await fetchAllWorkOsIdentities({
-    apiKey: API_KEY,
-    users: [workosUser(0), { ...workosUser(1), id: undefined }],
-  });
+  const { identities, failed } = valueOf(
+    await drive(
+      fetchAllWorkOsIdentities({
+        apiKey: API_KEY,
+        users: [workosUser(0), { ...workosUser(1), id: undefined }],
+      }),
+    ),
+  );
 
   expect(identities.size).toBe(1);
   expect(failed).toBe(1);
@@ -544,92 +657,122 @@ describe("buildWorkOsExport", () => {
   });
 });
 
-/** The envelope the one export run in this project wrote. */
-function onlyExportFile(): string {
-  const dir = path.join(workDir, ".clerk", "migrate");
-  const entries = fs.readdirSync(dir);
-  expect(entries).toHaveLength(1);
-  return path.join(dir, entries[0] as string, "export.json");
-}
-
-/** The users inside that envelope. */
-function exportedUsers(): Record<string, unknown>[] {
-  return (
-    JSON.parse(fs.readFileSync(onlyExportFile(), "utf-8")) as { users: Record<string, unknown>[] }
-  ).users;
+/** Runs an export against `respond`, from `CWD`. */
+function exportWith(
+  respond: Respond,
+  options: WorkOsExportOptions,
+  mode: "human" | "agent" = "agent",
+) {
+  const world = setup({ respond });
+  const result = world.drive(exportWorkOsProgram({ ...options, cwd: CWD }), mode);
+  /** The envelope at `file`, or the one export run's when unset. */
+  const envelope = (file?: string) => {
+    const paths = Object.keys(world.platform.files).filter((p) =>
+      file ? p === `${CWD}/${file}` : p.startsWith(`${RUNS_DIR}/`) && p.endsWith("/export.json"),
+    );
+    expect(paths).toHaveLength(1);
+    return JSON.parse(world.platform.files[paths[0] as string] as string) as {
+      source: string;
+      users: Record<string, unknown>[];
+    };
+  };
+  return { ...world, result, envelope };
 }
 
 describe("exportWorkOs", () => {
   test("writes the default path and reports coverage", async () => {
-    stubWorkOs([[workosUser(0)]]);
+    const { result, envelope } = exportWith(workOs([[workosUser(0)]]), { apiKey: API_KEY });
 
-    await exportWorkOs({ apiKey: API_KEY });
-    expect(JSON.parse(fs.readFileSync(onlyExportFile(), "utf-8"))).toMatchObject({
-      source: "workos",
-    });
-    const written = exportedUsers();
-    expect(written[0]?.id).toBe("user_00");
+    valueOf(await result);
+
+    expect(envelope()).toMatchObject({ source: "workos" });
+    expect(envelope().users[0]?.id).toBe("user_00");
     expect(captured.err).toContain("Field coverage");
   });
 
   test("names the command that consumes the file", async () => {
-    stubWorkOs([[workosUser(0)]]);
-    // The suggestion rides the gutter's Next steps block, which only renders
-    // in human mode.
-    process.env.CLERK_MODE = "human";
     // --output answers the destination prompt, and --with-identities answers
     // the providers question, so human mode stops on neither.
-    await exportWorkOs({ apiKey: API_KEY, output: "exports/mine.json", withIdentities: true });
+    const { result } = exportWith(
+      workOs([[workosUser(0)]]),
+      { apiKey: API_KEY, output: "exports/mine.json", withIdentities: true },
+      "human",
+    );
+    valueOf(await result);
     expect(captured.err).toMatch(/clerk migrate import \d{8}-\d{6}-[0-9a-f]{4}/);
   });
 
   test("--output controls the destination", async () => {
-    stubWorkOs([[workosUser(0)]]);
+    const { result, envelope } = exportWith(workOs([[workosUser(0)]]), {
+      apiKey: API_KEY,
+      output: "tenant.json",
+    });
 
-    await exportWorkOs({ apiKey: API_KEY, output: "tenant.json" });
+    valueOf(await result);
 
-    expect(fs.existsSync(path.join(workDir, "tenant.json"))).toBe(true);
+    expect(envelope("tenant.json").users).toHaveLength(1);
   });
 
   test("skips the per-user identity fan-out unless asked", async () => {
-    stubWorkOs([[workosUser(0), workosUser(1)]]);
+    const { result, requests } = exportWith(workOs([[workosUser(0), workosUser(1)]]), {
+      apiKey: API_KEY,
+      output: "plain.json",
+    });
 
-    await exportWorkOs({ apiKey: API_KEY, output: "plain.json" });
+    valueOf(await result);
 
-    expect(requests.filter((url) => url.includes("/identities"))).toHaveLength(0);
+    expect(requests().filter((url) => url.includes("/identities"))).toHaveLength(0);
   });
 
   test("--with-identities records each user's providers in the file", async () => {
-    stubWorkOs([[workosUser(0)]], { user_00: [{ provider: "GoogleOAuth", idp_id: "g1" }] });
+    const { result, envelope } = exportWith(
+      workOs([[workosUser(0)]], { user_00: [{ provider: "GoogleOAuth", idp_id: "g1" }] }),
+      { apiKey: API_KEY, output: "rich.json", withIdentities: true },
+    );
 
-    await exportWorkOs({ apiKey: API_KEY, output: "rich.json", withIdentities: true });
+    valueOf(await result);
 
-    const written = (
-      JSON.parse(fs.readFileSync(path.join(workDir, "rich.json"), "utf-8")) as {
-        users: Record<string, unknown>[];
-      }
-    ).users;
-    expect(written[0]?.identities).toEqual([{ provider: "GoogleOAuth", idp_id: "g1" }]);
+    expect(envelope("rich.json").users[0]?.identities).toEqual([
+      { provider: "GoogleOAuth", idp_id: "g1" },
+    ]);
   });
 
   // Finding this out after the import means nobody can sign in.
   test("says plainly that no credentials are in the file", async () => {
-    stubWorkOs([[workosUser(0)]]);
-    await exportWorkOs({ apiKey: API_KEY, output: "warned.json" });
+    const { result } = exportWith(workOs([[workosUser(0)]]), {
+      apiKey: API_KEY,
+      output: "warned.json",
+    });
+    valueOf(await result);
     expect(captured.err).toContain("does not return password hashes or TOTP secrets");
+  });
+
+  // Rejected before anything is read, so no run is left behind.
+  test("leaves no run behind when the key is rejected", async () => {
+    const { result, platform } = exportWith(rejected, { apiKey: API_KEY });
+
+    const exit = await result;
+
+    expect(errorOf(exit).message).toMatch(/WorkOS returned 401 listing users/);
+    expect(Object.keys(platform.files).some((p) => p.startsWith(RUNS_DIR))).toBe(false);
   });
 });
 
 describe("fetchWorkOsIdentities", () => {
   test("accepts the bare array the endpoint returns", async () => {
-    stubWorkOs([[]], { user_00: [{ provider: "GoogleOAuth" }] });
-    expect(await fetchWorkOsIdentities(API_KEY, "user_00")).toEqual([{ provider: "GoogleOAuth" }]);
+    const { drive } = setup({ respond: workOs([[]], { user_00: [{ provider: "GoogleOAuth" }] }) });
+    expect(valueOf(await drive(fetchWorkOsIdentities(API_KEY, "user_00")))).toEqual([
+      { provider: "GoogleOAuth" },
+    ]);
   });
 
   // A move to WorkOS's usual envelope must not read as "no providers".
   test("accepts a { data } envelope too", async () => {
-    globalThis.fetch = (async () =>
-      Response.json({ data: [{ provider: "AppleOAuth" }] })) as unknown as typeof fetch;
-    expect(await fetchWorkOsIdentities(API_KEY, "user_00")).toEqual([{ provider: "AppleOAuth" }]);
+    const { drive } = setup({
+      respond: () => jsonResponse({ data: [{ provider: "AppleOAuth" }] }),
+    });
+    expect(valueOf(await drive(fetchWorkOsIdentities(API_KEY, "user_00")))).toEqual([
+      { provider: "AppleOAuth" },
+    ]);
   });
 });

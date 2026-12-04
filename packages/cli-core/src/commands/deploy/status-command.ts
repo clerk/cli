@@ -1,10 +1,11 @@
-import { isAgent } from "../../mode.ts";
-import { CliError, ERROR_CODE, EXIT_CODE } from "../../lib/errors.ts";
-import { log } from "../../lib/log.ts";
-import { interruptedExitCode } from "../../lib/signals.ts";
-import { sleep } from "../../lib/sleep.ts";
-import { withSpinner } from "../../lib/spinner.ts";
-import { declareSoftExitOutcome } from "../../lib/telemetry.ts";
+import { Effect } from "effect";
+import { EXIT_CODE } from "../../startup/errors.ts";
+import { NotLinkedError } from "../../lib/errors.ts";
+import { Log } from "../../lib/log.ts";
+import { MainLayer, runCliEffect } from "../../lib/runtime.ts";
+import { Telemetry } from "../../lib/telemetry.ts";
+import { Output } from "../../lib/ui.ts";
+import { Mode } from "../../lib/mode.ts";
 import {
   appleProjectNextStep,
   deployComponentLabels,
@@ -16,173 +17,182 @@ import {
   buildDeployStatusReport,
   buildInterruptedDeployStatusReport,
   deployNextStep,
-  loadProductionDomain,
-  resolveDeployContext,
-  resolveDeployState,
-  triggerDeployStatusCheck,
-  waitForDeployStatus,
   type DeployNextStep,
   type DeployState,
   type DeployStatusOutcome,
   type DeployStatusReport,
+} from "./status-report.ts";
+import {
+  loadProductionDomain,
+  recordDeployObservation,
+  recordDeployPoll,
+  resolveDeployContext,
+  resolveDeployState,
+  triggerDeployStatusCheck,
+  waitForDeployStatus,
 } from "./status.ts";
-import { recordDeployObservation, recordDeployPoll } from "./telemetry.ts";
 import type { DeployContext } from "./state.ts";
 import { notLinkedMessage } from "../../lib/unlinked-advice.ts";
 
-type DeployStatusOptions = {
-  wait?: boolean;
-};
+interface DeployStatusOptions {
+  readonly wait?: boolean;
+  readonly cwd?: string;
+}
 
 const DEPLOY_STATUS_PREFLIGHT_DELAY_MS = 2000;
 
-export async function deployStatus(options: DeployStatusOptions = {}): Promise<void> {
-  // The whole command is covered by one interrupt catch, starting at the first
-  // await. `runProgram` returns early the moment an interrupt latches, so
-  // nothing below this frame runs and any stretch left outside prints nothing
-  // at all — every await here reaches the Platform API or the config file.
-  //
-  // Both of these are read by the catch, so they live outside the `try`:
-  // `state` is what a report can be built from, and `lastPolled` is what the
-  // wait loop established. The loop's own status is local to it and Ctrl-C
-  // rejects out of the next poll before it returns, so without capturing each
-  // poll the report would list components as pending after they verified.
-  let state: DeployState | null = null;
-  let lastPolled: DeployStatusOutcome | undefined;
-  try {
-    const ctx = await resolveDeployContext();
-    // Not an interrupt, so the catch rethrows this untouched.
+/**
+ * `clerk deploy status` as an Effect program: reads the deploy's live state,
+ * waits for DNS verification (always for a person, under `--wait` for an
+ * agent), and prints the report. An unfinished deploy is not a failure: the
+ * report is returned and {@link deployStatusExitCode} turns it into exit 1.
+ */
+export const deployStatusProgram = Effect.fn("deploy.status")(function* (
+  options: DeployStatusOptions = {},
+) {
+  const mode = yield* Mode;
+  const output = yield* Output;
+  const telemetry = yield* Telemetry;
+  const cwd = options.cwd ?? process.cwd();
+
+  // What a report can be built from when Ctrl-C cuts the run short: the
+  // state read, and the last poll the wait loop established. The loop's own
+  // status is local to it and an interrupt discards it, so without capturing
+  // each poll the report would list components as pending after they
+  // verified.
+  const seen: { state: DeployState | null; lastPolled: DeployStatusOutcome | undefined } = {
+    state: null,
+    lastPolled: undefined,
+  };
+
+  const run = Effect.gen(function* () {
+    const ctx = yield* resolveDeployContext(cwd);
     if (!ctx.appId || !ctx.developmentInstanceId) {
-      throw new CliError(await notLinkedMessage(process.cwd(), "clerk deploy status"), {
-        code: ERROR_CODE.NOT_LINKED,
+      return yield* new NotLinkedError({
+        message: yield* notLinkedMessage(cwd, "clerk deploy status"),
       });
     }
 
-    const preflightTriggered = await runPreflightDeployStatusCheck(ctx);
-    state = await resolveDeployState(ctx);
+    const preflightTriggered = yield* runPreflightDeployStatusCheck(ctx);
+    const state = yield* resolveDeployState(ctx);
+    seen.state = state;
     // Recorded at each observation rather than from the final report: Ctrl-C
     // is reported by the signal handler, which reads the stage as it stands
-    // when the interrupt lands, and the catch below runs too late for it.
-    recordDeployObservation(state);
-    const shouldWait = options.wait === true || !isAgent();
+    // when the interrupt lands.
+    yield* recordDeployObservation(state);
+    const shouldWait = options.wait === true || !mode.isAgent;
 
     let outcome: DeployStatusOutcome | null = null;
     if (state.kind === "active" && shouldWait) {
-      const active = state;
-      outcome = await runWait(active, {
-        triggerCheck: !preflightTriggered,
-        onStatus: (polled) => {
-          lastPolled = polled;
-          recordDeployPoll(active.snapshot, polled);
+      const { snapshot } = state;
+      outcome = yield* waitForDeployStatus(
+        snapshot.appId,
+        snapshot.productionDomainId ?? snapshot.domain,
+        snapshot.domain,
+        {
+          onStatus: (polled) =>
+            Effect.suspend(() => {
+              seen.lastPolled = polled;
+              return recordDeployPoll(snapshot, polled);
+            }),
+          onVerified: mode.isAgent
+            ? Effect.void
+            : output.success(deployComponentLabels("dns", snapshot.domain).done),
         },
-      });
+        { triggerCheck: !preflightTriggered },
+      );
     }
 
     const report = buildDeployStatusReport(state, outcome);
-
-    emitReport(report);
-    process.exitCode = report.complete ? EXIT_CODE.SUCCESS : EXIT_CODE.GENERAL;
+    yield* emitReport(report);
     // The check ran and answered; the deploy just isn't finished. The exit
     // code stays 1 so `clerk deploy status && ./cutover.sh` still stops, but
     // telemetry records what happened rather than reading the 1 as a failure.
     //
     // Declared after the report is built, so a run that failed before it had
-    // an answer declares nothing and stays an error. And this function backs
-    // the `status` subcommand alone — routing the wizard through it would
-    // make every unfinished wizard pass declare `incomplete` too.
-    if (!report.complete) declareSoftExitOutcome("incomplete");
-  } catch (error) {
-    if (interruptedExitCode() === null) throw error;
-    // Report what was established, then rethrow. The report carries the last
-    // observation — the pre-wait read, or the latest poll — rather than a
-    // hardcoded "not verified", so it says the same thing telemetry recorded.
-    // The last poll here is never `complete`: a complete poll returns before
-    // reaching the abortable backoff sleep, so an interrupt has nothing in
-    // flight to reject. The exit code stays 130 either way, so
-    // `clerk deploy status && ./cutover.sh` still stops.
-    emitReport(buildInterruptedReport(state, lastPolled));
-    throw error;
-  }
+    // an answer declares nothing and stays an error.
+    if (!report.complete) yield* telemetry.declareSoftExitOutcome("incomplete");
+    return report;
+  });
+
+  // Report what was established, then let the interrupt through. The report
+  // carries the last observation — the state read, or the latest poll —
+  // rather than a hardcoded "not verified", so it says the same thing
+  // telemetry recorded. Before the state read answers there is nothing to
+  // build one from, so the report says "interrupted" rather than claiming a
+  // state. The exit code stays 130 either way, so `clerk deploy status &&
+  // ./cutover.sh` still stops.
+  return yield* run.pipe(
+    Effect.onInterrupt(() =>
+      emitReport(
+        seen.state
+          ? buildDeployStatusReport(seen.state, seen.lastPolled ?? null)
+          : buildInterruptedDeployStatusReport(),
+      ),
+    ),
+  );
+});
+
+/**
+ * The exit code a report sets: 0 once the deploy is complete, else 1.
+ */
+export function deployStatusExitCode(report: DeployStatusReport): number {
+  return report.complete ? EXIT_CODE.SUCCESS : EXIT_CODE.GENERAL;
 }
 
 /**
- * The best report available when Ctrl-C cut the command short. Before
- * `resolveDeployState` answers there is nothing to build one from, so this
- * falls back to the "interrupted" report rather than claiming a state.
+ * Commander action for `clerk deploy status`.
  */
-function buildInterruptedReport(
-  state: DeployState | null,
-  lastPolled: DeployStatusOutcome | undefined,
-): DeployStatusReport {
-  if (!state) return buildInterruptedDeployStatusReport();
-  return buildDeployStatusReport(state, lastPolled ?? null);
+export async function deployStatus(options: DeployStatusOptions = {}): Promise<void> {
+  const report = await runCliEffect(deployStatusProgram(options), MainLayer);
+  process.exitCode = deployStatusExitCode(report);
 }
 
-async function runPreflightDeployStatusCheck(ctx: DeployContext): Promise<boolean> {
+/**
+ * Trigger a DNS check before the state read and give Clerk a moment to
+ * process it. Returns whether one was triggered, so the wait loop doesn't
+ * trigger another.
+ */
+const runPreflightDeployStatusCheck = Effect.fn("deploy.status.preflight")(function* (
+  ctx: DeployContext,
+) {
   if (!ctx.productionInstanceId) return false;
 
-  const domain = await loadProductionDomain(ctx);
+  const domain = yield* loadProductionDomain(ctx.appId);
   if (!domain) return false;
 
-  const domainIdOrName = domain.id ?? domain.name;
-  await triggerDeployStatusCheck(ctx.appId, domainIdOrName);
-  await withSpinner("Waiting for Clerk DNS check to process...", async () =>
-    sleep(DEPLOY_STATUS_PREFLIGHT_DELAY_MS),
+  yield* triggerDeployStatusCheck(ctx.appId, domain.id ?? domain.name);
+  yield* (yield* Output).withSpinner(
+    "Waiting for Clerk DNS check to process...",
+    Effect.sleep(DEPLOY_STATUS_PREFLIGHT_DELAY_MS),
   );
   return true;
-}
+});
 
-async function runWait(
-  state: Extract<DeployState, { kind: "active" }>,
-  options: { triggerCheck?: boolean; onStatus?: (outcome: DeployStatusOutcome) => void } = {},
-): Promise<DeployStatusOutcome> {
-  const { snapshot } = state;
-  const domainIdOrName = snapshot.productionDomainId ?? snapshot.domain;
-  const { onStatus, ...waitOptions } = options;
-  return waitForDeployStatus(
-    snapshot.appId,
-    domainIdOrName,
-    snapshot.domain,
-    {
-      runVerification: async (progressLabel, work) => withSpinner(progressLabel, work),
-      onVerified: () => {
-        if (!isAgent()) log.success(deployComponentLabels("dns", snapshot.domain).done);
-      },
-      onStatus,
-    },
-    waitOptions,
-  );
-}
-
-function emitReport(report: DeployStatusReport): void {
-  if (isAgent()) {
-    log.data(JSON.stringify(report, null, 2));
-    return;
+const emitReport = Effect.fn("deploy.status.emitReport")(function* (report: DeployStatusReport) {
+  if ((yield* Mode).isAgent) {
+    return yield* (yield* Log).data(JSON.stringify(report, null, 2));
   }
-  renderHuman(report);
-}
+  yield* renderHuman(report);
+});
 
-/** Exported so the human rendering can be exercised directly. */
-export function renderHuman(report: DeployStatusReport): void {
-  log.blank();
-  if (report.domain) {
-    log.info(`Deploy status for \`${report.domain}\``);
-  } else {
-    log.info("Deploy status");
-  }
+const renderHuman = Effect.fn("deploy.status.renderHuman")(function* (report: DeployStatusReport) {
+  const log = yield* Log;
+  yield* log.blank;
+  yield* log.info(report.domain ? `Deploy status for \`${report.domain}\`` : "Deploy status");
 
   // Nothing was read, so the empty OAuth and domain rows below would read as
   // "checked, found nothing" rather than "never checked". Only the next action
   // is true here.
   if (report.state === "interrupted") {
-    log.blank();
-    log.info(humanNextAction(deployNextStep(report)));
-    log.blank();
+    yield* log.blank;
+    yield* log.info(humanNextAction(deployNextStep(report)));
+    yield* log.blank;
     return;
   }
 
   if (report.domainStatus) {
-    log.info(
+    yield* log.info(
       `  Domain   DNS: ${report.domainStatus.dns}  SSL: ${report.domainStatus.ssl}  Email DNS: ${report.domainStatus.mail}`,
     );
   }
@@ -193,11 +203,11 @@ export function renderHuman(report: DeployStatusReport): void {
     const oauthStatus = report.oauth.complete
       ? "complete"
       : `pending: ${report.oauth.pending.join(", ") || "none"}`;
-    log.info(`  OAuth    ${oauthStatus}`);
+    yield* log.info(`  OAuth    ${oauthStatus}`);
   }
 
   if (report.oauth.unsupported.length > 0) {
-    log.warn(
+    yield* log.warn(
       `  ${report.oauth.unsupported.length} OAuth provider(s) enabled in dev are not supported by automated deploy: ${report.oauth.unsupported.join(", ")}. Configure them from the Clerk Dashboard.`,
     );
   }
@@ -206,19 +216,19 @@ export function renderHuman(report: DeployStatusReport): void {
   // JSON, so print the records themselves before the sentence that refers to
   // them.
   if (report.pendingDnsRecords.length > 0) {
-    log.blank();
+    yield* log.blank;
     const targets = report.pendingDnsRecords.map((record) => ({
       host: record.host,
       value: record.value,
       required: record.required,
     }));
-    for (const line of dnsRecords(targets, { afterCheck: true })) log.info(line);
+    for (const line of dnsRecords(targets, { afterCheck: true })) yield* log.info(line);
   }
 
-  log.blank();
-  log.info(humanNextAction(deployNextStep(report)));
-  log.blank();
-}
+  yield* log.blank;
+  yield* log.info(humanNextAction(deployNextStep(report)));
+  yield* log.blank;
+});
 
 /**
  * The line a person sees under `clerk deploy status`. Rendered from the same

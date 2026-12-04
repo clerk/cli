@@ -43,7 +43,7 @@ function telemetryEvents() {
 // Dynamic import per the harness rule: config.ts transitively imports mocked
 // modules, so it must load after the harness registers its mocks.
 async function markNoticeAlreadyShown() {
-  const { markTelemetryNoticeShown } = await import("../../lib/config.ts");
+  const { markTelemetryNoticeShown } = await import("../../startup/config.ts");
   await markTelemetryNoticeShown();
 }
 
@@ -361,10 +361,6 @@ test("agent-mode first run also gets the notice and sends nothing", async () => 
   } finally {
     if (originalCi === undefined) delete process.env.CI;
     else process.env.CI = originalCi;
-    // --mode agent sets the mocked mode module's state, which the harness does
-    // not reset between tests in the same file — restore it.
-    const { setMode } = await import("../../mode.ts");
-    setMode("human");
   }
 });
 

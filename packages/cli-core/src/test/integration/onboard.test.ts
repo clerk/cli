@@ -13,6 +13,7 @@ import {
   clerk,
   getInstance,
   MOCK_APP,
+  MOCK_APP_B,
 } from "./lib/harness.ts";
 
 const h = useIntegrationTestHarness();
@@ -132,5 +133,84 @@ test.each(ONBOARD_CASES)(
 
     const plapiCalls = http.requests.filter((r) => r.url.includes("/applications/"));
     expect(plapiCalls.length).toBeGreaterThan(0);
+  },
+);
+
+/**
+ * A folder a signed-out `clerk init` set up: its claim token, and the app the token claims.
+ */
+const CLAIM_TOKEN_FILE = JSON.stringify({
+  claimToken: "tok_init",
+  createdAt: "2026-11-02T00:00:00.000Z",
+});
+const CLAIM_ROUTE = "/v1/platform/accountless_applications/claim";
+
+async function writeClaimToken(content = CLAIM_TOKEN_FILE): Promise<void> {
+  await Bun.write(join(h.tempDir, ".clerk", "keyless.json"), content);
+}
+
+test("the clerk link command itself claims the app a signed-out clerk init created", async () => {
+  await writeClaimToken();
+  http.mock({
+    [CLAIM_ROUTE]: MOCK_APP,
+    [`/applications/${MOCK_APP.application_id}`]: MOCK_APP,
+  });
+
+  const { stderr } = await clerk("--mode", "agent", "link");
+
+  expect(stderr).toContain(`Claimed and linked application: \`${MOCK_APP.name}\``);
+  const claim = http.requests.find((request) => request.url.includes(CLAIM_ROUTE));
+  expect(JSON.parse(claim?.body ?? "{}")).toMatchObject({ token: "tok_init" });
+  const config = await readConfig();
+  expect(config.profiles["github.com/test/project"]?.appId).toBe(MOCK_APP.application_id);
+  const env = parseEnvFile(await Bun.file(join(h.tempDir, ".env.local")).text(), ".env.local");
+  expect(env.get("CLERK_SECRET_KEY")).toBe(getInstance(MOCK_APP, "development").secret_key);
+  expect(await Bun.file(join(h.tempDir, ".clerk", "keyless.json")).exists()).toBe(false);
+});
+
+test.each([
+  ["no token file", null],
+  ["a malformed token file", JSON.stringify({ unexpected: true })],
+])("the clerk link command with %s doesn't claim and follows today's flow", async (_, content) => {
+  if (content !== null) await writeClaimToken(content);
+  await Bun.write(
+    join(h.tempDir, ".env"),
+    `CLERK_PUBLISHABLE_KEY=${getInstance(MOCK_APP_B, "development").publishable_key}\n`,
+  );
+  // Autolink lists the account's applications; none holds the folder's key.
+  http.mock({ "/v1/platform/applications": [MOCK_APP] });
+
+  const result = await clerk.raw("--mode", "agent", "link");
+
+  expect(result.exitCode).toBe(2);
+  expect(result.stderr).toContain("Cannot select an application in agent mode");
+  expect(http.requests.some((request) => request.url.includes(CLAIM_ROUTE))).toBe(false);
+});
+
+// Only these commands check the folder's keys after a claim; `clerk init`, `clerk migrate`
+// and `clerk doctor` sign in without the check.
+test.each([[["auth", "login"]], [["login"]], [["auth", "signin"]]])(
+  "`clerk %p` signs in with the claim key check on",
+  async (args) => {
+    await writeClaimToken();
+    await Bun.write(join(h.tempDir, ".env.local"), "CLERK_PUBLISHABLE_KEY=pk_test_other\n");
+    http.mock({
+      "/oauth/token": {
+        access_token: "fresh_token",
+        token_type: "Bearer",
+        expires_in: 3600,
+        refresh_token: "fresh_refresh",
+      },
+      "/oauth/userinfo": { sub: "user_123", email: "test@example.com" },
+      [CLAIM_ROUTE]: MOCK_APP,
+      "/v1/platform/applications": [MOCK_APP],
+    });
+
+    const { stderr } = await clerk(...args);
+
+    expect(stderr).toContain(
+      "but .env.local holds a publishable key for a different application, so this folder wasn't linked",
+    );
+    expect((await readConfig()).profiles).toStrictEqual({});
   },
 );

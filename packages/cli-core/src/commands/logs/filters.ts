@@ -6,14 +6,15 @@
  * resolved or a request is made. The API's numeric limits on payload paths
  * (count, depth, value length) and whether a path exists for the type are left
  * to the API, whose 422 lists the allowed paths and tracks its own limits.
+ * The time range flags are checked here too, for the same reason.
  */
 
-import { throwUsageError } from "../../lib/errors.ts";
-import type { Example } from "../../lib/help.ts";
-import { log } from "../../lib/log.ts";
-
-export const FILTER_MATCH_CHOICES = ["all", "any"] as const;
-export type FilterMatch = (typeof FILTER_MATCH_CHOICES)[number];
+import { Clock, Effect } from "effect";
+import { UsageError } from "../../lib/errors.ts";
+import { Log } from "../../lib/log.ts";
+import type { Example } from "../../startup/help.ts";
+import type { FilterMatch } from "./options.ts";
+import type { TimeRangeOptions } from "./time.ts";
 
 export type LogFilterOptions = {
   type?: string;
@@ -72,41 +73,45 @@ function isUserId(value: string): boolean {
 
 type PayloadFilter = { path: string; value: string };
 
-function parsePayloadFilter(raw: string): PayloadFilter {
+const usage = (message: string, examples?: Example[]) =>
+  new UsageError({ message, ...(examples ? { examples } : {}) });
+
+const parsePayloadFilter = Effect.fnUntraced(function* (raw: string) {
   const separator = raw.indexOf("=");
   if (separator === -1) {
-    throwUsageError(
+    return yield* usage(
       `Invalid --payload-filter "${raw}". Use <path>=<value>, like --payload-filter user_id=user_123.`,
     );
   }
   const path = raw.slice(0, separator).trim();
   const value = raw.slice(separator + 1);
   if (!path) {
-    throwUsageError(`Invalid --payload-filter "${raw}". The path before "=" can't be empty.`);
+    return yield* usage(`Invalid --payload-filter "${raw}". The path before "=" can't be empty.`);
   }
-  checkPayloadPath(path, "--payload-filter");
+  yield* checkPayloadPath(path, "--payload-filter");
   if (!value) {
-    throwUsageError(`Invalid --payload-filter "${raw}". The value after "=" can't be empty.`);
+    return yield* usage(`Invalid --payload-filter "${raw}". The value after "=" can't be empty.`);
   }
-  return { path, value };
-}
+  return { path, value } satisfies PayloadFilter;
+});
 
-function checkPayloadPath(path: string, flag: string): void {
-  if (path.split(".").some((segment) => segment === "")) {
-    throwUsageError(`Invalid ${flag} path "${path}". Use dot-separated field names, like a.b.`);
-  }
-}
+const checkPayloadPath = (path: string, flag: string) =>
+  path.split(".").some((segment) => segment === "")
+    ? Effect.fail(usage(`Invalid ${flag} path "${path}". Use dot-separated field names, like a.b.`))
+    : Effect.void;
 
 /**
  * The query parameters for the filter flags, or a usage error for a
  * combination the API would reject.
  */
-export function resolveFilters(options: LogFilterOptions): LogFilters {
+export const resolveFilters = Effect.fn("logs.resolveFilters")(function* (
+  options: LogFilterOptions,
+) {
   // The API treats an empty value like a missing one, so `--user "$UNSET"`
   // would list every log instead of failing.
   for (const [flag, key] of STRING_FILTERS) {
     if (options[key]?.trim() === "") {
-      throwUsageError(`${flag} needs a value; it was given an empty string.`);
+      return yield* usage(`${flag} needs a value; it was given an empty string.`);
     }
   }
 
@@ -118,57 +123,49 @@ export function resolveFilters(options: LogFilterOptions): LogFilters {
       ["--actor", actor],
       ["--subject", subject],
     ] as const) {
-      if (value) throwUsageError(`--user can't be combined with ${flag}.`);
+      if (value) return yield* usage(`--user can't be combined with ${flag}.`);
     }
     if (!isUserId(user)) {
-      throwUsageError(`Invalid --user value "${user}". Use a user ID, like user_123.`);
+      return yield* usage(`Invalid --user value "${user}". Use a user ID, like user_123.`);
     }
   }
   if (identifier) {
-    if (actor) throwUsageError("--identifier can't be combined with --actor.");
-    if (subject) throwUsageError("--identifier can't be combined with --subject.");
+    if (actor) return yield* usage("--identifier can't be combined with --actor.");
+    if (subject) return yield* usage("--identifier can't be combined with --subject.");
     if (isUserId(identifier)) {
-      throwUsageError(
+      return yield* usage(
         `--identifier takes an email address, phone number, username or web3 wallet. Use --user ${identifier} to filter by user ID.`,
       );
     }
   }
   if (type?.includes("*") && type.indexOf("*") !== type.length - 1) {
-    throwUsageError(
+    return yield* usage(
       `Invalid --type value "${type}". A wildcard (*) is only allowed at the end, like sign_in.*.`,
     );
   }
 
-  const payloadFilters = (options.payloadFilter ?? []).map(parsePayloadFilter);
+  const payloadFilters = yield* Effect.forEach(options.payloadFilter ?? [], parsePayloadFilter);
   const fields = options.fields
     ?.split(",")
     .map((field) => field.trim())
     .filter(Boolean);
   if (options.fields !== undefined && !fields?.length) {
-    throwUsageError("--fields needs at least one payload path, like --fields user_id,username.");
+    return yield* usage(
+      "--fields needs at least one payload path, like --fields user_id,username.",
+    );
   }
 
   if (payloadFilters.length > 0 && !type) {
-    throwUsageError(
-      `--payload-filter requires --type. ${FIND_TYPE_HINT}`,
-      undefined,
-      undefined,
-      TYPE_EXAMPLES,
-    );
+    return yield* usage(`--payload-filter requires --type. ${FIND_TYPE_HINT}`, TYPE_EXAMPLES);
   }
   if (fields && !type) {
-    throwUsageError(
-      `--fields requires --type. ${FIND_TYPE_HINT}`,
-      undefined,
-      undefined,
-      TYPE_EXAMPLES,
-    );
+    return yield* usage(`--fields requires --type. ${FIND_TYPE_HINT}`, TYPE_EXAMPLES);
   }
   if (fields) {
-    for (const field of fields) checkPayloadPath(field, "--fields");
+    for (const field of fields) yield* checkPayloadPath(field, "--fields");
   }
   if (fields && options.match === "any") {
-    throwUsageError(
+    return yield* usage(
       "--fields can't be combined with --match any, since logs of other types could match.",
     );
   }
@@ -187,8 +184,35 @@ export function resolveFilters(options: LogFilterOptions): LogFilters {
   // The API still accepts end_user_facing_only but ignores it, so the flag
   // filters nothing. It stays so existing scripts don't break.
   if (options.endUserOnly) {
-    log.warn("`--end-user-only` is deprecated and has no effect.");
+    yield* Log.use((log) => log.warn("`--end-user-only` is deprecated and has no effect."));
     params.push(["end_user_facing_only", "true"]);
   }
   return params;
-}
+});
+
+/** `event_time_after` / `event_time_before`, inclusive Unix milliseconds. */
+export type TimeRange = { after?: number; before?: number };
+
+/**
+ * The API's time bounds, or a usage error for a range that can't match
+ * anything. `--since` counts back from `now`, the CLI's clock unless given.
+ */
+export const resolveTimeRange = Effect.fn("logs.resolveTimeRange")(function* (
+  options: TimeRangeOptions,
+  now?: number,
+) {
+  if (options.since !== undefined && options.from !== undefined) {
+    return yield* usage("Pass either --since or --from, not both.");
+  }
+
+  const after =
+    options.since !== undefined
+      ? (now ?? (yield* Clock.currentTimeMillis)) - options.since
+      : options.from;
+  const before = options.to;
+  if (after !== undefined && before !== undefined && after > before) {
+    const start = options.since !== undefined ? "--since" : "--from";
+    return yield* usage(`${start} must start before --to.`);
+  }
+  return { after, before } satisfies TimeRange;
+});

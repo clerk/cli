@@ -21,18 +21,18 @@ clerk open --print            # Print the URL instead of opening a browser
 
 ## Behavior
 
-1. Resolves the linked profile for the current directory (`resolveProfile(cwd)` from [`lib/config.ts`](../../lib/config.ts)).
-2. **Linked** — builds `{dashboardUrl}/apps/{appId}/instances/{instanceId}/{subpath?}` via `buildDashboardUrl()` and opens it. Always targets the **development** instance; throws `INSTANCE_NOT_FOUND` if the profile has none.
+1. Resolves the linked profile for the current directory (`CliConfig.resolveProfile(cwd)` from [`lib/config.ts`](../../lib/config.ts)). The command runs on the Effect service graph ([`dashboard.ts`](./dashboard.ts)); `index.ts` loads it lazily.
+2. **Linked** — builds `{dashboardUrl}/apps/{appId}/instances/{instanceId}/{subpath?}` via `Environment.dashboardInstanceUrl()` and opens it. Always targets the **development** instance; throws `INSTANCE_NOT_FOUND` if the profile has none.
 3. **Not linked** — falls through to the accountless path below instead of failing outright.
 
 An unknown `subpath` (not in [`dashboard-paths.ts`](./dashboard-paths.ts)'s allowlist) is not blocked, just warned about — the CLI opens it anyway since the allowlist can't keep up with every dashboard route.
 
 ### Unclaimed accountless applications
 
-`clerk link` cannot help an accountless application that has never been claimed — there is no application in any account yet to link to. For that case `open` instead looks for the application's **claim link**, via [`keyless-claim.ts`](./keyless-claim.ts), checking (in order):
+`clerk link` cannot help an accountless application that has never been claimed — there is no application in any account yet to link to. For that case `open` instead looks for the application's **claim link**, via `Keyless.claimDestination()` in [`lib/keyless.ts`](../../lib/keyless.ts), checking (in order):
 
 1. `.clerk/.tmp/keyless.json` — an SDK that self-provisioned keys (e.g. `next dev` with none configured) writes its own full `claimUrl` here.
-2. `.clerk/keyless.json` — the legacy-named breadcrumb `clerk init --accountless` writes (see [`lib/keyless.ts`](../../lib/keyless.ts)'s `readKeylessBreadcrumb`), holding just the claim token; the URL is rebuilt as `{dashboardUrl}/apps/claim?token={claimToken}`.
+2. `.clerk/keyless.json` — the legacy-named breadcrumb `clerk init --accountless` writes (see `Keyless.read`), holding just the claim token; the URL is rebuilt as `{dashboardUrl}/apps/claim?token={claimToken}` by `Environment.claimUrl()`.
 
 If a claim link is found, `open` opens/prints/emits **that** URL instead of a dashboard deep-link — an unclaimed app has no `/apps/{appId}/instances/{instanceId}` page to go to. The local secret key (resolved the same way as [`whoami`](../whoami/README.md), via the legacy-named `resolveKeylessTarget()`) is used, best-effort, to look up the instance id/environment type from `GET /v1/instance` purely to decorate the output; a missing or invalid key there never blocks opening the claim link itself.
 
@@ -59,4 +59,4 @@ When **no** claim link can be found at all, the error differs depending on what 
 - **Agent mode** (`isAgent()`) — a JSON object on stdout, `opened: false` either way:
   - Linked: `{ url, appId, appName, instanceId, instanceLabel, subpath, opened }`.
   - Accountless: `{ url, accountless: true, keyless: true, claimSource, instanceId, environmentType, subpath: null, opened: false }` — `keyless` is a deprecated alias of `accountless`, kept for agents that still parse the legacy key (same treatment as `whoami`'s JSON output).
-- **Human mode** — `intro`/`outro` framing, the target app or claim-link context on stderr, then attempts `openBrowser()`. On failure, prints the URL as a fallback instead of failing the command.
+- **Human mode** — `intro`/`outro` framing, the target app or claim-link context on stderr, then attempts to open it through the `Browser` service. On failure, prints the URL as a fallback instead of failing the command.

@@ -1,23 +1,18 @@
 import { createOption, createArgument } from "@commander-js/extra-typings";
 import type { Program } from "../../cli-program.ts";
-import { parseIntegerOption, collectOptionValues } from "../../lib/option-parsers.ts";
-import { create } from "./create.ts";
-import { list } from "./list.ts";
-import { usersMenu } from "./menu.ts";
-import { open } from "./open.ts";
+import { parseIntegerOption, collectOptionValues } from "../../startup/option-parsers.ts";
+import type { CreateUserOptions } from "./create.ts";
+import type { UsersListOptions } from "./list.ts";
+import type { UsersActionTargeting } from "./menu.ts";
+import type { UsersOpenOptions } from "./open.ts";
 
-export type { UsersActionTargeting, UsersAction } from "./registry.ts";
-export {
-  registerUsersAction,
-  listUsersActions,
-  __resetUsersActionRegistryForTesting,
-} from "./registry.ts";
-
+// Every handler runs on Effect, so each is loaded on demand and other
+// commands don't pay Effect's startup cost.
 const users = {
-  create,
-  list,
-  menu: usersMenu,
-  open,
+  create: async (options: CreateUserOptions) => (await import("./create.ts")).create(options),
+  list: async (options: UsersListOptions) => (await import("./list.ts")).list(options),
+  menu: async (targeting: UsersActionTargeting) => (await import("./menu.ts")).usersMenu(targeting),
+  open: async (options: UsersOpenOptions) => (await import("./open.ts")).open(options),
 };
 
 const USER_LIST_ORDER_BY_FIELDS = [

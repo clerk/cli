@@ -8,7 +8,11 @@ import {
   prepareSetup,
 } from "../../packages/cli-core/src/commands/init/ios/workflow.ts";
 import { inspectSelectedProject } from "../../packages/cli-core/src/commands/init/ios/xcode.ts";
-import type { NativeAPI } from "../../packages/cli-core/src/commands/init/ios/remote.ts";
+import {
+  type NativeAPI,
+  runOnHost,
+} from "../../packages/cli-core/src/commands/init/ios/native-platform-test-helpers.ts";
+import { Effect } from "effect";
 
 // A `clerk init --starter` project through actual Xcode setup and build; no real Clerk API calls.
 for (const platform of ["ios", "macos"] as const) {
@@ -17,7 +21,9 @@ for (const platform of ["ios", "macos"] as const) {
     const projectRoot = join(root, "MyApp");
     const bundleIdentifier = "com.example.MyApp";
     const teamId = "TEST123456";
-    await writeStarterProject(projectRoot, { name: "MyApp", bundleIdentifier, teamId, platform });
+    await runOnHost(
+      writeStarterProject(projectRoot, { name: "MyApp", bundleIdentifier, teamId, platform }),
+    );
     const registrations: Awaited<ReturnType<NativeAPI["listIOSApplications"]>> = [];
     const api: NativeAPI = {
       async listApplications() {
@@ -59,12 +65,14 @@ for (const platform of ["ios", "macos"] as const) {
       capabilities: true,
       // What `clerk init --starter` passes: the starter's team as the App ID Prefix.
       remote: { applicationId: "app_fixture", appIdPrefix: teamId },
-      progress: (message: string) => console.log(`${platform}: ${message}`),
+      progress: (message: string) => Effect.sync(() => console.log(`${platform}: ${message}`)),
     };
-    const inspection = await inspectSelectedProject({ ...options, resolvePackages: false });
-    if (!(await isUnchangedStarter(inspection)))
+    const inspection = await runOnHost(
+      inspectSelectedProject({ ...options, resolvePackages: false }),
+    );
+    if (!(await runOnHost(isUnchangedStarter(inspection))))
       throw new Error("Setup doesn't recognize the generated starter");
-    const preview = await prepareSetup(options, { api });
+    const preview = await runOnHost(prepareSetup(options), { api });
     if (
       preview.discovery?.bundleSource !== "xcode" ||
       preview.discovery.bundleIdentifier !== bundleIdentifier ||
@@ -74,7 +82,7 @@ for (const platform of ["ios", "macos"] as const) {
         `Identity discovery did not complete: ${JSON.stringify({ bundleSource: preview.discovery?.bundleSource, prefixSource: preview.discovery?.prefixSource, issues: preview.discovery?.issues })}`,
       );
     if (preview.starter?.actions.length !== 2) throw new Error("Starter recipe unavailable");
-    const result = await applySetup(preview, { api });
+    const result = await runOnHost(applySetup(preview), { api });
     if (result.packages !== "resolved" || result.remote !== "verified")
       throw new Error(result.message ?? "Setup failed");
     if (result.capabilities.status !== "configured")

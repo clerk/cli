@@ -4,42 +4,44 @@
  * `--no-probe` skips OpenClaw's default test-connect on add — the hosted
  * server requires OAuth, and the user hasn't signed in yet, so probing would
  * fail an otherwise valid registration. Removal via `openclaw mcp unset <name>`
- * (errors on a missing name, but the factory's presence check skips the CLI
- * in that case). The file-backed base reads `~/.openclaw/openclaw.json` —
- * server map nested at `mcp.servers.<name>` — for `list`/`doctor`.
+ * (errors on a missing name, but the presence check skips the CLI in that
+ * case). `~/.openclaw/openclaw.json` — server map nested at
+ * `mcp.servers.<name>` — is read for `list`/`doctor`.
  */
 
-import { makeCliClient } from "./make-cli-client.ts";
-import { makeReadOnlyJsonClient, urlField } from "./make-client.ts";
+import { urlField } from "./descriptors.ts";
 import { userPath } from "./paths.ts";
+import type { McpClient } from "./types.ts";
 
-const openclawFileClient = makeReadOnlyJsonClient({
+export const openclawClient: McpClient = {
   id: "openclaw",
   displayName: "OpenClaw",
   scope: "user",
   activation: (name) =>
     `Run \`openclaw mcp login ${name}\` to sign in to Clerk, then restart OpenClaw.`,
-  topKey: ["mcp", "servers"],
-  encode: (url) => ({ url, transport: "streamable-http", auth: "oauth" }),
-  extractUrl: urlField("url"),
-  configPath: () => userPath(".openclaw", "openclaw.json"),
-});
-
-export const openclawClient = makeCliClient({
-  base: openclawFileClient,
-  binary: "openclaw",
-  installHint: "Install OpenClaw: https://openclaw.ai",
-  addArgs: ({ name, url }) => [
-    "mcp",
-    "add",
-    name,
-    "--url",
-    url,
-    "--transport",
-    "streamable-http",
-    "--auth",
-    "oauth",
-    "--no-probe",
-  ],
-  removeArgs: (name) => ["mcp", "unset", name],
-});
+  config: {
+    format: "json",
+    path: (paths) => userPath(paths, ".openclaw", "openclaw.json"),
+    topKey: ["mcp", "servers"],
+    encode: (url) => ({ url, transport: "streamable-http", auth: "oauth" }),
+    extractUrl: urlField("url"),
+    writable: false,
+  },
+  cli: {
+    binary: "openclaw",
+    installHint: "Install OpenClaw: https://openclaw.ai",
+    addArgs: ({ name, url }) => [
+      "mcp",
+      "add",
+      name,
+      "--url",
+      url,
+      "--transport",
+      "streamable-http",
+      "--auth",
+      "oauth",
+      "--no-probe",
+    ],
+    removeArgs: (name) => ["mcp", "unset", name],
+  },
+};

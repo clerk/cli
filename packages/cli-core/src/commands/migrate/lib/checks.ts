@@ -16,11 +16,9 @@
  * Each rejected user gets the first reason that applies to them, so the counts
  * add up to the file.
  */
-import { isClerkInstanceId } from "./target.ts";
-import { plural } from "./plural.ts";
 
+import { Effect } from "effect";
 import type { UserSettingsJSON } from "../../../lib/fapi.ts";
-import type { SpinnerControls } from "../../../lib/spinner.ts";
 import { isEnabled, isRequired, type AttributeName } from "../../users/interactive/attributes.ts";
 import { splitIdentifiers } from "../import-users.ts";
 import type { User } from "../types.ts";
@@ -43,9 +41,10 @@ import {
   findUsersWithOnlyDisabledProviders,
   getUserProviders,
 } from "./supabase-providers.ts";
-import type { ClerkTarget } from "./target.ts";
+import { type ClerkTarget, isClerkInstanceId } from "./target.ts";
 import type { ValidationFailure } from "./transform.ts";
 import { lookupUsers, type LookedUpUser } from "./user-lookup.ts";
+import { plural } from "./plural.ts";
 
 export type Reject = {
   sourceId: string;
@@ -131,6 +130,8 @@ export type CheckInput = {
    * sending `skip_legal_checks`. Without it they are rejected.
    */
   skipLegalChecks?: boolean;
+  /** Relabels the spinner the checks run under, as the lookups progress. */
+  update?: (message: string) => Effect.Effect<void>;
   /** Unverified identifiers are created reserved, so they meet a requirement. */
   reserveUnverified?: boolean;
   /**
@@ -156,7 +157,6 @@ export type CheckInput = {
    * does not decide what they reserved.
    */
   adoptedSourceIds?: Set<string>;
-  spinner?: SpinnerControls;
 };
 
 // --- Hash shapes -----------------------------------------------------------
@@ -692,10 +692,10 @@ function sentIdentifiers(user: User, reserveUnverified: boolean) {
  * collides is attached after the user exists, fails on its own, and is noted
  * on the user's line rather than failing them.
  */
-async function findInstanceDuplicates(
+const findInstanceDuplicates = Effect.fn("migrate.findInstanceDuplicates")(function* (
   users: User[],
   input: CheckInput,
-): Promise<Map<string, string>> {
+) {
   const byExternalId = new Map<string, string>();
   const byEmail = new Map<string, string>();
   const byPhone = new Map<string, string>();
@@ -713,7 +713,7 @@ async function findInstanceDuplicates(
 
   // The four lookups run at once, so they share one count.
   const progress = { done: 0, total: 0 };
-  const lookup = async (
+  const lookup = (
     filter: "external_id" | "email_address" | "phone_number" | "username",
     values: Iterable<string>,
   ) =>
@@ -722,19 +722,20 @@ async function findInstanceDuplicates(
       values: [...values],
       secretKey: input.secretKey,
       schedule: input.schedule,
-      spinner: input.spinner,
+      ...(input.update ? { update: input.update } : {}),
       label: "Checking for users already in the instance",
       progress,
     });
 
-  const found: LookedUpUser[] = (
-    await Promise.all([
+  const found: LookedUpUser[] = (yield* Effect.all(
+    [
       lookup("external_id", byExternalId.keys()),
       lookup("email_address", byEmail.keys()),
       lookup("phone_number", byPhone.keys()),
       lookup("username", byUsername.keys()),
-    ])
-  ).flat();
+    ],
+    { concurrency: "unbounded" },
+  )).flat();
 
   const reasons = new Map<string, string>();
 
@@ -768,7 +769,7 @@ async function findInstanceDuplicates(
     }
   }
   return reasons;
-}
+});
 
 /** Supabase users whose every provider is off in Clerk: they could never sign in. */
 function findDisabledProviderRejects(input: CheckInput): Map<string, string> {
@@ -1111,7 +1112,7 @@ function placeholderWarning(count: number): string[] {
  */
 export const ALREADY_IMPORTED = "already in the instance, with this source ID";
 
-export async function checkImport(input: CheckInput): Promise<ImportChecks> {
+export const checkImport = Effect.fn("migrate.checkImport")(function* (input: CheckInput) {
   const skipped: Reject[] = [];
   const rejects: Reject[] = input.failures.map((failure) => ({
     sourceId: failure.userId,
@@ -1248,7 +1249,7 @@ export async function checkImport(input: CheckInput): Promise<ImportChecks> {
 
   const instanceDuplicates =
     candidates.length > 0
-      ? await findInstanceDuplicates(candidates, input)
+      ? yield* findInstanceDuplicates(candidates, input)
       : new Map<string, string>();
   const unique: User[] = [];
   for (const user of candidates) {
@@ -1331,5 +1332,5 @@ export async function checkImport(input: CheckInput): Promise<ImportChecks> {
     ),
     ...(quota ? { quota } : {}),
     settingsUnavailable: input.settings === null,
-  };
-}
+  } satisfies ImportChecks;
+});

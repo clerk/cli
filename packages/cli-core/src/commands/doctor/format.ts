@@ -1,4 +1,4 @@
-import { dim, green, yellow, red } from "../../lib/color.ts";
+import { dim, green, yellow, red } from "../../startup/color.ts";
 import type { CheckResult, CheckStatus } from "./types.ts";
 
 const STATUS_ICON: Record<CheckStatus, string> = {

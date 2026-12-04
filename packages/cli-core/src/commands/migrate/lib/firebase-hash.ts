@@ -8,7 +8,7 @@
  */
 
 import { scryptSync } from "node:crypto";
-import { throwUsageError } from "../../../lib/errors.ts";
+import { throwUsageError } from "../../../startup/errors.ts";
 import type { FirebaseHashConfig } from "../types.ts";
 
 /** The `--firebase-*` flags, keyed by their option name, with their environment variables. */

@@ -1,56 +1,138 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { CliError, ERROR_CODE } from "../../../lib/errors.ts";
-import * as listage from "../../../lib/listage.ts";
-import { log } from "../../../lib/log.ts";
-import * as coordinator from "./coordinator.ts";
-import * as xcodeTools from "./xcode-tools.ts";
-import * as teams from "./teams.ts";
-import {
-  promptAppleStarter,
-  StarterInputRequired,
-  type AppleStarterOptions,
-} from "./starter-bootstrap.ts";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { basename, dirname, join } from "node:path";
+import { Effect } from "effect";
+import { ERROR_CODE } from "../../../startup/errors.ts";
+import { NativeStarterInputError, UsageError } from "../../../lib/errors.ts";
+import { failureOf, type ProcessResult, type SpawnedCommand } from "../../../test/lib/platform.ts";
+import { useCaptureLog } from "../../../test/lib/stubs.ts";
+import { describeStarterInput } from "../native/starter-input.ts";
+import { runNative, runNativeExit, type NativeScenario } from "./native-platform-test-helpers.ts";
+import { nativeProject, type NativeProject } from "./native-project-test-helpers.ts";
+import { promptAppleStarter, type AppleStarterOptions } from "./starter-bootstrap.ts";
+import type { AppleTeam } from "./teams.ts";
 
 const PAID = { id: "COMPANY001", name: "Acme", personal: false };
 const OTHER_PAID = { id: "COMPANY002", name: "Globex", personal: false };
 const PERSONAL = { id: "PERSONAL01", name: "Sean Perez", personal: true };
 
-let tmp: string;
-const spies: { mockRestore(): void }[] = [];
+const captured = useCaptureLog();
 
-function xcode(defaults: teams.XcodeDefaults) {
-  spies.push(spyOn(teams, "readXcodeDefaults").mockReturnValue(defaults));
+/** What Xcode answers: its settings, and `xcodebuild -version` per developer directory. */
+interface XcodeState {
+  teams: AppleTeam[];
+  bundleIdentifierPrefix?: string;
+  /** The selected Xcode's `xcodebuild -version`. */
+  selected: ProcessResult;
+  /** What the first `xcodebuild -version`, the starter's runnability check, answers instead. */
+  selectedFailure?: string;
+  /** Other installed Xcodes, by developer directory. */
+  installed: Record<string, ProcessResult>;
 }
 
-const run = (options: Partial<AppleStarterOptions>, platform: "ios" | "macos" = "ios") =>
-  promptAppleStarter(tmp, platform, { skipConfirm: true, ...options });
+let project: NativeProject;
+let cwd: string;
+let xcode: XcodeState;
 
 beforeEach(() => {
-  tmp = mkdtempSync(join(tmpdir(), "clerk-apple-starter-"));
-  spies.push(spyOn(coordinator, "canSetUpXcode").mockReturnValue(true));
+  project = nativeProject();
+  cwd = project.root;
+  // The fake FileSystem's makeDirectory records nothing, so the folder the starter creates
+  // appears to SafeFiles when the starter first resolves it to write its files.
+  project.onCall = (call) => {
+    if (call.method === "realPath" && dirname(call.path) === cwd && !written(basename(call.path)))
+      void project.mkdir(call.path);
+  };
   // The selected Xcode runs and is new enough.
-  spies.push(spyOn(xcodeTools, "selectedXcodeFailure").mockResolvedValue(undefined));
-  spies.push(spyOn(xcodeTools, "compatibleXcode").mockResolvedValue(undefined));
+  xcode = { teams: [], selected: { stdout: "Xcode 27.0\nBuild version 27A1\n" }, installed: {} };
 });
 
-afterEach(() => {
-  for (const spy of spies.splice(0)) spy.mockRestore();
-  rmSync(tmp, { recursive: true, force: true });
-});
+function xcodeDefaults(state: Pick<XcodeState, "teams" | "bundleIdentifierPrefix">) {
+  Object.assign(xcode, state);
+}
+
+/** Installs an Xcode at `developerDir` answering `version`, listed under /Applications. */
+function install(developerDir: string, version: ProcessResult) {
+  xcode.installed[developerDir] = version;
+  project.files[join(developerDir, "usr/bin/xcodebuild")] = "";
+}
+
+/** `xcodebuild -version` per developer directory, and Xcode's settings through `defaults` and `plutil`. */
+async function processes({ command, args, env }: SpawnedCommand): Promise<ProcessResult> {
+  if (command === "xcodebuild" && args[0] === "-version") {
+    const developerDir = env?.DEVELOPER_DIR;
+    if (developerDir)
+      return xcode.installed[developerDir] ?? { exitCode: 1, stderr: "no Xcode here" };
+    const failure = xcode.selectedFailure;
+    xcode.selectedFailure = undefined;
+    return failure === undefined ? xcode.selected : { exitCode: 1, stderr: failure };
+  }
+  if (command === "defaults") return { stdout: "<plist/>" };
+  if (command === "plutil") {
+    const key = args[1];
+    if (key === "IDEProvisioningTeamByIdentifier")
+      return {
+        stdout: JSON.stringify({
+          account: xcode.teams.map((team) => ({
+            teamID: team.id,
+            teamName: team.name,
+            isFreeProvisioningTeam: team.personal,
+          })),
+        }),
+      };
+    if (key === "IDETemplateOptions.bundleIdentifierPrefix" && xcode.bundleIdentifierPrefix)
+      return { stdout: xcode.bundleIdentifierPrefix };
+    return { exitCode: 1, stderr: `Could not extract value for ${key}` };
+  }
+  return { exitCode: 1, stderr: `${command} is not scripted` };
+}
+
+const starter = <E = never>(
+  options: Partial<AppleStarterOptions<E>>,
+  platform: "ios" | "macos" = "ios",
+) => promptAppleStarter(cwd, platform, { skipConfirm: true, ...options });
+
+const run = async <E = never>(
+  options: Partial<AppleStarterOptions<E>>,
+  platform: "ios" | "macos" = "ios",
+  scenario: NativeScenario = {},
+) => runNative(starter(options, platform), { project }, { processes, ...scenario });
+
+/** The run's failure, and what the CLI reports for it. */
+async function failure<E = never>(
+  options: Partial<AppleStarterOptions<E>>,
+  platform: "ios" | "macos" = "ios",
+  scenario: NativeScenario = {},
+) {
+  const { exit, error } = await runNativeExit(
+    starter(options, platform),
+    { project },
+    { processes, ...scenario },
+  );
+  expect(exit._tag).toBe("Failure");
+  return { error: failureOf(exit), reported: error! };
+}
+
+/** Whether anything was written under `directory` in the working directory. */
+const written = (directory: string) =>
+  Object.keys(project.files).some((path) => path.startsWith(`${join(cwd, directory)}/`));
+
+const read = (path: string) => project.files[join(cwd, path)] ?? "";
+
+/** Make `directory` exist in the working directory. */
+function makeDirectory(directory: string) {
+  project.files[join(cwd, directory, "keep.txt")] = "mine";
+}
 
 describe("promptAppleStarter", () => {
   test("writes the project with the flags' identity", async () => {
-    xcode({ teams: [PAID] });
+    xcodeDefaults({ teams: [PAID] });
     const result = await run({
       name: "MyApp",
       bundleId: "com.example.MyApp",
       teamId: "COMPANY001",
     });
     expect(result).toEqual({
-      projectDir: join(tmp, "MyApp"),
+      projectDir: join(cwd, "MyApp"),
       projectName: "MyApp",
       apple: {
         platform: "ios",
@@ -59,100 +141,116 @@ describe("promptAppleStarter", () => {
         personalTeam: false,
       },
     });
-    const pbxproj = readFileSync(join(tmp, "MyApp/MyApp.xcodeproj/project.pbxproj"), "utf8");
+    const pbxproj = read("MyApp/MyApp.xcodeproj/project.pbxproj");
     expect(pbxproj).toContain("DEVELOPMENT_TEAM = COMPANY001;");
     expect(pbxproj).toContain("PRODUCT_BUNDLE_IDENTIFIER = com.example.MyApp;");
   });
 
   test("defaults the name and the Bundle ID from Xcode's Organization Identifier", async () => {
-    xcode({ teams: [PAID], bundleIdentifierPrefix: "com.acme" });
+    xcodeDefaults({ teams: [PAID], bundleIdentifierPrefix: "com.acme" });
     const result = await run({});
     expect(result.projectName).toBe("MyClerkApp");
     expect(result.apple.bundleIdentifier).toBe("com.acme.MyClerkApp");
   });
 
   test("turns underscores in --name into hyphens for the default Bundle ID", async () => {
-    xcode({ teams: [PAID], bundleIdentifierPrefix: "com.acme" });
+    xcodeDefaults({ teams: [PAID], bundleIdentifierPrefix: "com.acme" });
     const result = await run({ name: "My_App" });
     expect(result.apple.bundleIdentifier).toBe("com.acme.My-App");
-    expect(readFileSync(join(tmp, "My_App/My_App.xcodeproj/project.pbxproj"), "utf8")).toContain(
+    expect(read("My_App/My_App.xcodeproj/project.pbxproj")).toContain(
       'PRODUCT_BUNDLE_IDENTIFIER = "com.acme.My-App";',
     );
   });
 
   test("asks for --bundle-id when Xcode's Organization Identifier isn't a valid prefix", async () => {
-    xcode({ teams: [PAID], bundleIdentifierPrefix: "com.acme." });
-    await expect(run({ name: "MyApp" })).rejects.toMatchObject({
+    xcodeDefaults({ teams: [PAID], bundleIdentifierPrefix: "com.acme." });
+    const { reported } = await failure({ name: "MyApp" });
+    expect(reported).toMatchObject({
       exitCode: 2,
       message: expect.stringContaining("--bundle-id is required"),
     });
-    expect(existsSync(join(tmp, "MyApp"))).toBe(false);
+    expect(written("MyApp")).toBe(false);
   });
 
   test.each([
     ["ios", "runs the app in the simulator"],
     ["macos", "runs the app on this Mac without Associated Domains"],
   ] as const)("explains what a Personal Team allows on %s", async (platform, note) => {
-    xcode({ teams: [PERSONAL] });
-    const info = spyOn(log, "info");
-    spies.push(info);
+    xcodeDefaults({ teams: [PERSONAL] });
     await run({ bundleId: "com.example.MyApp" }, platform);
-    expect(info.mock.calls.flat().join("\n")).toContain(note);
+    expect(captured.err).toContain(note);
   });
 
   test("skips a default name that's taken", async () => {
-    xcode({ teams: [PAID], bundleIdentifierPrefix: "com.acme" });
-    mkdirSync(join(tmp, "MyClerkApp"));
+    xcodeDefaults({ teams: [PAID], bundleIdentifierPrefix: "com.acme" });
+    makeDirectory("MyClerkApp");
     expect((await run({})).projectName).toBe("MyClerkApp2");
   });
 
+  test("asks again for a typed name whose folder exists, which the prompt's listing missed", async () => {
+    xcodeDefaults({ teams: [PAID], bundleIdentifierPrefix: "com.acme" });
+    makeDirectory("Taken");
+    // The stand-in terminal skips the prompt's own check, as a listing that misses a folder
+    // (a case-only match on a case-insensitive disk) would.
+    const names = ["Taken", "Demo"];
+    const asked: string[] = [];
+    const result = await run({ skipConfirm: false, teamId: "COMPANY001" }, "ios", {
+      mode: "human",
+      text: async ({ message, default: suggested }) => {
+        asked.push(message);
+        return message === "App name:" ? names.shift()! : (suggested ?? "");
+      },
+    });
+
+    expect(asked).toEqual(["App name:", "App name:", "Bundle ID:"]);
+    expect(result.projectName).toBe("Demo");
+    expect(read("Taken/Taken.xcodeproj/project.pbxproj")).toBe("");
+  });
+
   test("uses the only paid team when it isn't asked", async () => {
-    xcode({ teams: [PAID, PERSONAL] });
+    xcodeDefaults({ teams: [PAID, PERSONAL] });
     expect((await run({ bundleId: "com.example.MyApp" })).apple.teamId).toBe("COMPANY001");
   });
 
   test("uses a Personal Team when it's the only team", async () => {
-    xcode({ teams: [PERSONAL] });
+    xcodeDefaults({ teams: [PERSONAL] });
     const { apple } = await run({ bundleId: "com.example.MyApp" });
     expect(apple).toMatchObject({ teamId: "PERSONAL01", personalTeam: true });
   });
 
   test("marks a --team-id that Xcode lists as a Personal Team", async () => {
-    xcode({ teams: [PAID, PERSONAL] });
+    xcodeDefaults({ teams: [PAID, PERSONAL] });
     const { apple } = await run({ bundleId: "com.example.MyApp", teamId: "PERSONAL01" });
     expect(apple.personalTeam).toBe(true);
   });
 
   test("accepts a --team-id Xcode doesn't list", async () => {
-    xcode({ teams: [] });
+    xcodeDefaults({ teams: [] });
     const { apple } = await run({ bundleId: "com.example.MyApp", teamId: "UNLISTED01" });
     expect(apple).toMatchObject({ teamId: "UNLISTED01", personalTeam: false });
   });
 
   test("creates a macOS app", async () => {
-    xcode({ teams: [PAID] });
+    xcodeDefaults({ teams: [PAID] });
     const result = await run({ bundleId: "com.example.MyApp" }, "macos");
     expect(result.apple.platform).toBe("macos");
-    expect(
-      readFileSync(join(tmp, "MyClerkApp/MyClerkApp.xcodeproj/project.pbxproj"), "utf8"),
-    ).toContain("SDKROOT = macosx;");
+    expect(read("MyClerkApp/MyClerkApp.xcodeproj/project.pbxproj")).toContain("SDKROOT = macosx;");
   });
 
   test.each([
     ["two paid teams", [PAID, OTHER_PAID], "Choose the Apple Developer team with --team-id"],
     ["no team", [], "No Apple Developer team found in Xcode"],
   ] as const)("asks for --team-id with %s", async (_, list, message) => {
-    xcode({ teams: [...list] });
-    await expect(run({ bundleId: "com.example.MyApp" })).rejects.toMatchObject({
-      exitCode: 2,
-      message: expect.stringContaining(message),
-    });
-    expect(existsSync(join(tmp, "MyClerkApp"))).toBe(false);
+    xcodeDefaults({ teams: [...list] });
+    const { reported } = await failure({ bundleId: "com.example.MyApp" });
+    expect(reported).toMatchObject({ exitCode: 2, message: expect.stringContaining(message) });
+    expect(written("MyClerkApp")).toBe(false);
   });
 
   test("asks for --bundle-id when Xcode has no Organization Identifier", async () => {
-    xcode({ teams: [PAID] });
-    await expect(run({})).rejects.toMatchObject({
+    xcodeDefaults({ teams: [PAID] });
+    const { reported } = await failure({});
+    expect(reported).toMatchObject({
       exitCode: 2,
       message: expect.stringContaining("--bundle-id is required"),
     });
@@ -170,68 +268,62 @@ describe("promptAppleStarter", () => {
     ["Bundle ID", { bundleId: "myapp" }, 'Invalid --bundle-id "myapp"'],
     ["Team ID", { bundleId: "com.example.MyApp", teamId: "abc" }, 'Invalid --team-id "abc"'],
   ] as const)("rejects an invalid %s before writing anything", async (_, options, message) => {
-    xcode({ teams: [PAID] });
-    await expect(run(options)).rejects.toMatchObject({
-      exitCode: 2,
-      message: expect.stringContaining(message),
-    });
-    expect(existsSync(join(tmp, "my-app"))).toBe(false);
-    expect(existsSync(join(tmp, "ClerkKit"))).toBe(false);
-    expect(existsSync(join(tmp, "MyClerkApp"))).toBe(false);
+    xcodeDefaults({ teams: [PAID] });
+    const { reported } = await failure(options);
+    expect(reported).toMatchObject({ exitCode: 2, message: expect.stringContaining(message) });
+    expect(written("my-app")).toBe(false);
+    expect(written("ClerkKit")).toBe(false);
+    expect(written("MyClerkApp")).toBe(false);
   });
 
   test("rejects Sign in with Apple on a Personal Team before writing anything", async () => {
-    xcode({ teams: [PERSONAL] });
-    await expect(
-      run({ bundleId: "com.example.MyApp", signInWithApple: true }),
-    ).rejects.toMatchObject({
+    xcodeDefaults({ teams: [PERSONAL] });
+    const { reported } = await failure({ bundleId: "com.example.MyApp", signInWithApple: true });
+    expect(reported).toMatchObject({
       exitCode: 2,
       message: expect.stringContaining(
         "Sign in with Apple needs a paid Apple Developer Program team",
       ),
     });
-    expect(existsSync(join(tmp, "MyClerkApp"))).toBe(false);
+    expect(written("MyClerkApp")).toBe(false);
   });
 
   test("refuses a name whose directory exists", async () => {
-    xcode({ teams: [PAID] });
-    mkdirSync(join(tmp, "MyApp"));
-    await expect(run({ name: "MyApp", bundleId: "com.example.MyApp" })).rejects.toMatchObject({
-      message: expect.stringContaining("already exists"),
-    });
+    xcodeDefaults({ teams: [PAID] });
+    makeDirectory("MyApp");
+    const { reported } = await failure({ name: "MyApp", bundleId: "com.example.MyApp" });
+    expect(reported.message).toContain("already exists");
   });
 
   describe("beforeWrite", () => {
     test("runs once the answers are valid, before the app is written", async () => {
-      xcode({ teams: [PAID] });
-      let written: boolean | undefined;
+      xcodeDefaults({ teams: [PAID] });
+      let wroteFirst: boolean | undefined;
       let checked: string | undefined;
       await run({
         name: "MyApp",
         bundleId: "com.example.MyApp",
-        beforeWrite: async (projectDir) => {
-          checked = projectDir;
-          written = existsSync(projectDir);
-        },
+        beforeWrite: (projectDir) =>
+          Effect.sync(() => {
+            checked = projectDir;
+            wroteFirst = written("MyApp");
+          }),
       });
-      expect(checked).toBe(join(tmp, "MyApp"));
-      expect(written).toBe(false);
-      expect(existsSync(join(tmp, "MyApp/MyApp.xcodeproj/project.pbxproj"))).toBe(true);
+      expect(checked).toBe(join(cwd, "MyApp"));
+      expect(wroteFirst).toBe(false);
+      expect(read("MyApp/MyApp.xcodeproj/project.pbxproj")).not.toBe("");
     });
 
-    test("a throw from it writes nothing", async () => {
-      xcode({ teams: [PAID] });
-      const failure = new Error("link decision required");
-      await expect(
-        run({
-          name: "MyApp",
-          bundleId: "com.example.MyApp",
-          beforeWrite: async () => {
-            throw failure;
-          },
-        }),
-      ).rejects.toBe(failure);
-      expect(existsSync(join(tmp, "MyApp"))).toBe(false);
+    test("a failure from it writes nothing", async () => {
+      xcodeDefaults({ teams: [PAID] });
+      const refused = new UsageError({ message: "link decision required" });
+      const { error } = await failure({
+        name: "MyApp",
+        bundleId: "com.example.MyApp",
+        beforeWrite: () => Effect.fail(refused),
+      });
+      expect(error).toBe(refused);
+      expect(written("MyApp")).toBe(false);
     });
 
     test.each([
@@ -244,118 +336,115 @@ describe("promptAppleStarter", () => {
         field: "teamId",
       },
     ])("doesn't run for $name", async ({ options: { teams: listed, ...options }, field }) => {
-      xcode({ teams: listed ? [...listed] : [PAID] });
-      mkdirSync(join(tmp, "Taken"));
+      xcodeDefaults({ teams: listed ? [...listed] : [PAID] });
+      makeDirectory("Taken");
       let ran = false;
-      const error = await run({
+      const { error } = await failure({
         bundleId: "com.example.MyApp",
         ...options,
-        beforeWrite: async () => {
-          ran = true;
-        },
-      }).catch((caught: unknown) => caught);
-      expect(error).toBeInstanceOf(StarterInputRequired);
-      expect((error as StarterInputRequired).describe().field).toBe(field);
+        beforeWrite: () =>
+          Effect.sync(() => {
+            ran = true;
+          }),
+      });
+      expect(error).toBeInstanceOf(NativeStarterInputError);
+      expect(describeStarterInput(error as NativeStarterInputError).field).toBe(field);
       expect(ran).toBe(false);
     });
   });
 
+  // Xcode's settings list paid teams first, so the Personal Team comes last.
   test("labels each team once, marking a Personal Team simulator-only", async () => {
-    xcode({ teams: [PAID, { ...PERSONAL, name: "Sean Perez (Personal Team)" }, OTHER_PAID] });
+    xcodeDefaults({
+      teams: [PAID, { ...PERSONAL, name: "Sean Perez (Personal Team)" }, OTHER_PAID],
+    });
     let labels: string[] = [];
-    spies.push(
-      spyOn(listage, "select").mockImplementation(async (config) => {
-        labels = config.choices.map((choice) => (choice as { name: string }).name);
-        return PAID as never;
-      }),
-    );
-
-    await run({ skipConfirm: false, name: "MyApp", bundleId: "com.example.MyApp" });
+    await run({ skipConfirm: false, name: "MyApp", bundleId: "com.example.MyApp" }, "ios", {
+      mode: "human",
+      select: async (config) => {
+        labels = config.choices.map((choice) => choice.name);
+        return config.choices.find((choice) => choice.name.startsWith("Acme"))!.value;
+      },
+    });
 
     expect(labels).toEqual([
       "Acme · COMPANY001",
-      "Sean Perez (Personal Team) · PERSONAL01 · simulator only",
       "Globex · COMPANY002",
+      "Sean Perez (Personal Team) · PERSONAL01 · simulator only",
       "Enter a Team ID",
     ]);
   });
 
   test.each([
-    [
-      "no Xcode 26 is installed",
-      () => Promise.reject(new Error("too old")),
-      "needs Xcode 26 or later. Install it",
-    ],
-    [
-      "an older Xcode is selected",
-      () => Promise.resolve("/Applications/Xcode-26.app/Contents/Developer"),
-      "sudo xcode-select -s /Applications/Xcode-26.app/Contents/Developer",
-    ],
-    [
-      "the newer Xcode's path has a space",
-      () => Promise.resolve("/Applications/Xcode 26.app/Contents/Developer"),
-      "sudo xcode-select -s '/Applications/Xcode 26.app/Contents/Developer'`",
-    ],
-  ] as const)("stops before writing when %s", async (_, selection, message) => {
-    xcode({ teams: [PAID] });
-    spies.push(spyOn(xcodeTools, "compatibleXcode").mockImplementation(selection));
-    await expect(run({ name: "MyApp", bundleId: "com.example.MyApp" })).rejects.toMatchObject({
-      message: expect.stringContaining(message),
-    });
-    expect(existsSync(join(tmp, "MyApp"))).toBe(false);
+    {
+      name: "no Xcode 26 is installed",
+      installed: undefined,
+      message: "needs Xcode 26 or later. Install it",
+    },
+    {
+      name: "an older Xcode is selected",
+      installed: "/Applications/Xcode-26.app/Contents/Developer",
+      message: "sudo xcode-select -s /Applications/Xcode-26.app/Contents/Developer",
+    },
+    {
+      name: "the newer Xcode's path has a space",
+      installed: "/Applications/Xcode 26.app/Contents/Developer",
+      message: "sudo xcode-select -s '/Applications/Xcode 26.app/Contents/Developer'`",
+    },
+  ])("stops before writing when $name", async ({ installed, message }) => {
+    xcodeDefaults({ teams: [PAID] });
+    xcode.selected = { stdout: "Xcode 25.0\nBuild version 25A1\n" };
+    if (installed) install(installed, { stdout: "Xcode 26.0\nBuild version 26A1\n" });
+    const { reported } = await failure({ name: "MyApp", bundleId: "com.example.MyApp" });
+    expect(reported.message).toContain(message);
+    expect(written("MyApp")).toBe(false);
   });
 
   test("stops before writing when the selected Xcode can't run", async () => {
-    xcode({ teams: [PAID] });
-    spies.push(
-      spyOn(xcodeTools, "selectedXcodeFailure").mockResolvedValue(
-        "You have not agreed to the Xcode license agreements.",
-      ),
-    );
-    await expect(run({ name: "MyApp", bundleId: "com.example.MyApp" })).rejects.toMatchObject({
-      message: expect.stringContaining("You have not agreed to the Xcode license agreements."),
-    });
-    expect(existsSync(join(tmp, "MyApp"))).toBe(false);
+    xcodeDefaults({ teams: [PAID] });
+    xcode.selectedFailure = "You have not agreed to the Xcode license agreements.";
+    const { reported } = await failure({ name: "MyApp", bundleId: "com.example.MyApp" });
+    expect(reported.message).toContain("You have not agreed to the Xcode license agreements.");
+    expect(written("MyApp")).toBe(false);
   });
 
   test("leaves the Command Line Tools to the Xcode search", async () => {
-    xcode({ teams: [PAID] });
-    spies.push(
-      spyOn(xcodeTools, "selectedXcodeFailure").mockResolvedValue(
-        "xcode-select: error: tool 'xcodebuild' requires Xcode, but active developer directory '/Library/Developer/CommandLineTools' is a command line tools instance",
-      ),
-    );
+    xcodeDefaults({ teams: [PAID] });
+    xcode.selectedFailure =
+      "xcode-select: error: tool 'xcodebuild' requires Xcode, but active developer directory '/Library/Developer/CommandLineTools' is a command line tools instance";
     const result = await run({ name: "MyApp", bundleId: "com.example.MyApp" });
     expect(result.projectName).toBe("MyApp");
   });
 
   test("keeps the license fix for an installed Xcode", async () => {
-    xcode({ teams: [PAID] });
-    const license = new CliError(
-      "/Applications/Xcode.app needs its license accepted. Open it once, then rerun clerk init.",
-      { code: ERROR_CODE.IOS_SETUP_BLOCKED },
-    );
-    spies.push(spyOn(xcodeTools, "compatibleXcode").mockRejectedValue(license));
-    await expect(run({ name: "MyApp", bundleId: "com.example.MyApp" })).rejects.toBe(license);
-    expect(existsSync(join(tmp, "MyApp"))).toBe(false);
+    xcodeDefaults({ teams: [PAID] });
+    xcode.selected = { stdout: "Xcode 25.0\nBuild version 25A1\n" };
+    install("/Applications/Xcode.app/Contents/Developer", {
+      exitCode: 69,
+      stderr: "You have not agreed to the Xcode license agreements.",
+    });
+    const { reported } = await failure({ name: "MyApp", bundleId: "com.example.MyApp" });
+    expect(reported).toMatchObject({
+      code: ERROR_CODE.IOS_SETUP_BLOCKED,
+      message: expect.stringContaining("/Applications/Xcode.app needs its license accepted."),
+    });
+    expect(written("MyApp")).toBe(false);
   });
 
   test("needs Xcode", async () => {
-    spies.push(spyOn(coordinator, "canSetUpXcode").mockReturnValue(false));
-    await expect(run({ name: "MyApp" })).rejects.toMatchObject({
-      message: expect.stringContaining("needs Xcode on macOS"),
-    });
+    const { reported } = await failure({ name: "MyApp" }, "ios", { xcode: false });
+    expect(reported.message).toContain("needs Xcode on macOS");
   });
 
   describe("answers only the user can give", () => {
     async function inputRequired(options: Partial<AppleStarterOptions>) {
-      const error = await run(options).catch((caught: unknown) => caught);
-      expect(error).toBeInstanceOf(StarterInputRequired);
-      return (error as StarterInputRequired).describe();
+      const { error } = await failure(options);
+      expect(error).toBeInstanceOf(NativeStarterInputError);
+      return describeStarterInput(error as NativeStarterInputError);
     }
 
     test("with --json, asks for the name instead of defaulting it", async () => {
-      xcode({ teams: [PAID], bundleIdentifierPrefix: "com.acme" });
+      xcodeDefaults({ teams: [PAID], bundleIdentifierPrefix: "com.acme" });
 
       expect(await inputRequired({ requireName: true })).toEqual({
         field: "name",
@@ -364,11 +453,11 @@ describe("promptAppleStarter", () => {
         issue: "--name is required for a new app with --json.",
         suggestion: "MyClerkApp",
       });
-      expect(existsSync(join(tmp, "MyClerkApp"))).toBe(false);
+      expect(written("MyClerkApp")).toBe(false);
     });
 
     test("names the --name rule a name breaks", async () => {
-      xcode({ teams: [PAID] });
+      xcodeDefaults({ teams: [PAID] });
 
       expect(await inputRequired({ name: "SwiftUI" })).toMatchObject({
         field: "name",
@@ -377,21 +466,19 @@ describe("promptAppleStarter", () => {
     });
 
     test("an existing folder asks for another name and keeps its error code", async () => {
-      xcode({ teams: [PAID] });
-      mkdirSync(join(tmp, "MyApp"));
+      xcodeDefaults({ teams: [PAID] });
+      makeDirectory("MyApp");
 
-      const error = await run({ name: "MyApp", bundleId: "com.example.MyApp" }).catch(
-        (caught: unknown) => caught,
-      );
-      expect(error).toMatchObject({ code: ERROR_CODE.PROJECT_DIR_EXISTS, exitCode: 1 });
-      expect((error as StarterInputRequired).describe()).toMatchObject({
+      const { error, reported } = await failure({ name: "MyApp", bundleId: "com.example.MyApp" });
+      expect(reported).toMatchObject({ code: ERROR_CODE.PROJECT_DIR_EXISTS, exitCode: 1 });
+      expect(describeStarterInput(error as NativeStarterInputError)).toMatchObject({
         field: "name",
         flag: "--name",
       });
     });
 
     test("offers the paid teams when more than one could sign the app", async () => {
-      xcode({ teams: [PAID, OTHER_PAID, PERSONAL], bundleIdentifierPrefix: "com.acme" });
+      xcodeDefaults({ teams: [PAID, OTHER_PAID, PERSONAL], bundleIdentifierPrefix: "com.acme" });
 
       expect(await inputRequired({ name: "MyApp" })).toMatchObject({
         field: "teamId",
@@ -426,7 +513,7 @@ describe("promptAppleStarter", () => {
     ])(
       "$label offers the teams that could sign it",
       async ({ label: _label, listed, choices, ...options }) => {
-        xcode({ teams: [...listed] });
+        xcodeDefaults({ teams: [...listed] });
 
         expect(
           await inputRequired({ name: "MyApp", bundleId: "com.example.MyApp", ...options }),
@@ -451,7 +538,7 @@ describe("promptAppleStarter", () => {
     ])(
       "$label with no team to offer leaves choices out",
       async ({ label: _label, listed, ...options }) => {
-        xcode({ teams: [...listed] });
+        xcodeDefaults({ teams: [...listed] });
 
         const input = await inputRequired({
           name: "MyApp",
@@ -464,12 +551,175 @@ describe("promptAppleStarter", () => {
     );
 
     test("asks for a Bundle ID when Xcode can't suggest one", async () => {
-      xcode({ teams: [PAID] });
+      xcodeDefaults({ teams: [PAID] });
 
       expect(await inputRequired({ name: "MyApp" })).toMatchObject({
         field: "bundleId",
         flag: "--bundle-id",
       });
     });
+  });
+});
+
+describe("the starter's flags answer its prompts", () => {
+  let asked: string[];
+  beforeEach(() => {
+    asked = [];
+  });
+  /** Prompts that record their message and refuse to be answered. */
+  const unanswered = (mode: "human" | "agent"): NativeScenario => ({
+    mode,
+    text: async ({ message }) => {
+      asked.push(message);
+      throw new Error("unexpected prompt");
+    },
+    select: async ({ message }) => {
+      asked.push(message);
+      throw new Error("unexpected prompt");
+    },
+  });
+
+  test.each([
+    { flag: "--name", options: {}, message: "App name:" },
+    { flag: "--bundle-id", options: { name: "MyApp" }, message: "Bundle ID:" },
+    {
+      flag: "--team-id",
+      options: { name: "MyApp", bundleId: "com.example.MyApp" },
+      message: "Apple Developer team:",
+    },
+  ])("in agent mode without $flag, names the flag", async ({ flag, options, message }) => {
+    xcodeDefaults({ teams: [PAID, OTHER_PAID] });
+
+    const { error } = await failure({ skipConfirm: false, ...options }, "ios", unanswered("agent"));
+
+    expect(error).toStrictEqual(
+      new UsageError({ message: `Cannot prompt in agent mode: "${message}". Pass ${flag}.` }),
+    );
+    expect(asked).toEqual([]);
+    expect(written("MyApp")).toBe(false);
+  });
+
+  test("valid flags answer every prompt without asking", async () => {
+    xcodeDefaults({ teams: [PAID, OTHER_PAID] });
+
+    const result = await run(
+      { skipConfirm: false, name: "MyApp", bundleId: "com.example.MyApp", teamId: "COMPANY002" },
+      "ios",
+      unanswered("human"),
+    );
+
+    expect(asked).toEqual([]);
+    expect(result).toMatchObject({
+      projectName: "MyApp",
+      apple: { bundleIdentifier: "com.example.MyApp", teamId: "COMPANY002", personalTeam: false },
+    });
+  });
+
+  test.each<{
+    flag: string;
+    options: Partial<AppleStarterOptions>;
+    input: Record<string, unknown> & { issue: string };
+  }>([
+    {
+      flag: "--name",
+      options: { name: "my-app" },
+      input: {
+        field: "name",
+        question: "What would you like to name your app?",
+        issue:
+          'Invalid --name "my-app": App name must start with a letter and use only letters, numbers, and underscores, like MyApp.',
+      },
+    },
+    {
+      flag: "--name",
+      options: { name: " MyApp" },
+      input: {
+        field: "name",
+        question: "What would you like to name your app?",
+        issue:
+          'Invalid --name " MyApp": App name must start with a letter and use only letters, numbers, and underscores, like MyApp.',
+      },
+    },
+    ...[
+      ["--name", "name", "What would you like to name your app?", { name: "" }],
+      [
+        "--bundle-id",
+        "bundleId",
+        "What Bundle ID should your app use?",
+        { name: "MyApp", bundleId: "" },
+      ],
+      [
+        "--team-id",
+        "teamId",
+        "Which Apple Developer team should sign your app?",
+        { name: "MyApp", bundleId: "com.example.MyApp", teamId: "" },
+      ],
+    ].map(([flag, field, question, options]) => ({
+      flag: flag as string,
+      options: options as { name: string },
+      input: {
+        field,
+        question,
+        issue: expect.stringContaining(`Invalid ${flag as string} ""`),
+        ...(field === "teamId" && { choices: [PAID, PERSONAL] }),
+      },
+    })),
+    {
+      flag: "--bundle-id",
+      options: { name: "MyApp", bundleId: "myapp" },
+      input: {
+        field: "bundleId",
+        question: "What Bundle ID should your app use?",
+        issue:
+          'Invalid --bundle-id "myapp": Enter a reverse-DNS Bundle ID of up to 255 characters, like com.example.MyApp.',
+      },
+    },
+    {
+      flag: "--team-id",
+      options: { name: "MyApp", bundleId: "com.example.MyApp", teamId: "nope" },
+      input: {
+        field: "teamId",
+        question: "Which Apple Developer team should sign your app?",
+        issue:
+          'Invalid --team-id "nope": use the 10-character Team ID from Xcode › Settings › Accounts.',
+        choices: [PAID, PERSONAL],
+      },
+    },
+  ])(
+    "an invalid $flag ($options.name) is the starter's input error, at a terminal too",
+    async ({ flag, options, input }) => {
+      xcodeDefaults({ teams: [PAID, PERSONAL] });
+
+      const { error, reported } = await failure(
+        { skipConfirm: false, ...options },
+        "ios",
+        unanswered("human"),
+      );
+
+      expect(error).toBeInstanceOf(NativeStarterInputError);
+      const described: object = describeStarterInput(error as NativeStarterInputError);
+      expect(described).toEqual({ ...input, flag });
+      expect(reported).toMatchObject({ exitCode: 2, message: input.issue });
+      expect(asked).toEqual([]);
+      expect(written("MyApp")).toBe(false);
+    },
+  );
+
+  test("a taken --name keeps project_dir_exists at a terminal", async () => {
+    xcodeDefaults({ teams: [PAID] });
+    makeDirectory("MyApp");
+
+    const { error, reported } = await failure(
+      { skipConfirm: false, name: "MyApp" },
+      "ios",
+      unanswered("human"),
+    );
+
+    expect(reported).toMatchObject({ code: ERROR_CODE.PROJECT_DIR_EXISTS, exitCode: 1 });
+    expect(describeStarterInput(error as NativeStarterInputError)).toMatchObject({
+      field: "name",
+      issue: "Directory 'MyApp' already exists. Pick a different name or remove it first.",
+    });
+    expect(asked).toEqual([]);
   });
 });

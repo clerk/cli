@@ -15,7 +15,7 @@ import {
   type Node,
 } from "typescript/unstable/ast";
 
-const CONFIG_MODULE_PATH = "../../../lib/config.ts";
+const CONFIG_MODULE_PATH = "../../../startup/config.ts";
 
 function isFunctionBoundary(node: Node): boolean {
   return (

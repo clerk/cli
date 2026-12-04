@@ -1,9 +1,10 @@
 import { DOMParser, XMLSerializer } from "@xmldom/xmldom";
 import { capabilitySettings } from "./project.ts";
 import { basename, dirname, isAbsolute, posix, relative, resolve } from "node:path";
-import { lstat, realpath } from "node:fs/promises";
+import { Effect } from "effect";
+import { SafeFiles, type SafeFilesError } from "../../../lib/safe-files.ts";
 import type { FileAction } from "../frameworks/types.ts";
-import { containedPath, snapshotFile, type FileSnapshot } from "./files.ts";
+import { containedPath, snapshotFile, type FileSnapshot, type SafeFileStep } from "./files.ts";
 import type { Inspection } from "./xcode.ts";
 import { otherTargetSettings, type Selection } from "./plan.ts";
 
@@ -129,16 +130,16 @@ export function capabilityXML(source: string, domain?: string, apple = false, ma
   );
 }
 
-/** The entitlements file one configuration signs with, or undefined when it has none. Throws when it can't be read. */
-export async function readEntitlements(
+/** The entitlements file one configuration signs with, or undefined when it has none. Fails when it can't be read. */
+export const readEntitlements = Effect.fn("ios.readEntitlements")(function* (
   context: Inspection["contexts"][number],
-): Promise<string | undefined> {
+) {
   const path = context.settings.CODE_SIGN_ENTITLEMENTS?.trim();
   if (!path) return undefined;
   const sourceRoot =
     context.settings.SRCROOT ?? resolve(context.selection.root, dirname(context.selection.project));
-  return (await snapshotFile(context.selection.root, resolve(sourceRoot, path))).source;
-}
+  return (yield* snapshotFile(context.selection.root, resolve(sourceRoot, path))).source;
+});
 
 /** Whether entitlements already grant a web-credentials domain and/or Sign in with Apple. Throws on XML it can't read. */
 export function hasCapabilities(source: string, domain?: string, apple = false): boolean {
@@ -177,25 +178,26 @@ export function personalTeamConflictNote(file: string, conflicts: string[]): str
  * like the target when there are several; a file anywhere else isn't in its navigator. Without
  * such a folder inside the project root, the file goes at SRCROOT.
  */
-async function entitlementsFolder(
+const entitlementsFolder = Effect.fnUntraced(function* (
   folders: string[],
   selection: Selection,
   sourceRoot: string,
-): Promise<string> {
+): Effect.fn.Return<string, SafeFilesError, SafeFiles> {
+  const files = yield* SafeFiles;
   const usable: string[] = [];
   for (const folder of folders) {
     // Xcode reads "$" as a build variable; containedPath below keeps the folder inside the project.
     const parts = folder.split("/");
     if (parts.some((part) => !part || part === "." || part === ".." || /[$\p{Cc}]/u.test(part)))
       continue;
-    const location = await containedPath(
+    const location = yield* containedPath(
       selection.root,
       relative(selection.root, resolve(sourceRoot, folder)),
-    ).catch(() => undefined);
-    if (location && (await lstat(location)).isDirectory()) usable.push(folder);
+    ).pipe(Effect.orElseSucceed(() => undefined));
+    if (location && (yield* files.stat(location)).directory) usable.push(folder);
   }
   return usable.find((folder) => basename(folder) === selection.targetName) ?? usable[0] ?? "";
-}
+});
 
 interface CapabilityPlan {
   status: "planned" | "satisfied" | "manual";
@@ -207,28 +209,36 @@ interface CapabilityPlan {
   appleEntitlement: boolean;
 }
 
-async function planCapabilities(
-  inspection: Inspection,
-  projectSource: string,
-  frontendHost?: string,
-  apple = false,
-  overlay: Map<string, FileAction> = new Map(),
-  associatedDomain = true,
-): Promise<CapabilityPlan> {
-  const { selection, managedBy, projectFormat } = inspection.input;
-  const scope = `${selection.targetName}, ${selection.configuration}, ${selection.sdk}; an existing entitlement file also affects every context that uses that file`;
-  const manual = (reason: string): CapabilityPlan => ({
+const capabilityScope = ({ selection }: Inspection["input"]) =>
+  `${selection.targetName}, ${selection.configuration}, ${selection.sdk}; an existing entitlement file also affects every context that uses that file`;
+
+function manualPlan(inspection: Inspection, projectSource: string, reason: string): CapabilityPlan {
+  return {
     status: "manual",
-    scope,
+    scope: capabilityScope(inspection.input),
     reason,
     projectSource,
     actions: [],
     snapshots: [],
     appleEntitlement: false,
-  });
-  if (managedBy !== "xcode")
-    return manual("Configure capabilities in the generator specification or Xcode.");
-  try {
+  };
+}
+
+const planCapabilities = Effect.fn("ios.planCapabilities")(
+  function* (
+    inspection: Inspection,
+    projectSource: string,
+    frontendHost?: string,
+    apple = false,
+    overlay: Map<string, FileAction> = new Map(),
+    associatedDomain = true,
+  ): SafeFileStep<CapabilityPlan> {
+    const files = yield* SafeFiles;
+    const { selection, managedBy, projectFormat } = inspection.input;
+    const scope = capabilityScope(inspection.input);
+    const manual = (reason: string) => manualPlan(inspection, projectSource, reason);
+    if (managedBy !== "xcode")
+      return manual("Configure capabilities in the generator specification or Xcode.");
     const adapter = capabilitySettings(projectSource, projectFormat, selection);
     const { settings } = adapter;
     const sourceRoot =
@@ -283,10 +293,11 @@ async function planCapabilities(
           const value = other.CODE_SIGN_ENTITLEMENTS?.trim();
           if (!value) continue;
           const resolved = resolve(other.SRCROOT ?? sourceRoot, value);
-          if ((await realpath(resolved).catch(() => resolved)) === resolve(selection.root, path))
+          const real = yield* files.realPath(resolved).pipe(Effect.orElseSucceed(() => resolved));
+          if (real === resolve(selection.root, path))
             return manual("The entitlement file is shared with another target.");
         }
-        snapshot = await snapshotFile(selection.root, path);
+        snapshot = yield* snapshotFile(selection.root, path);
         snapshots.push(snapshot);
       } else {
         if (!/^[a-zA-Z0-9_-]+$/.test(selection.targetId))
@@ -296,7 +307,11 @@ async function planCapabilities(
         if (Object.keys(settings).some((key) => key.startsWith("CODE_SIGN_ENTITLEMENTS[")))
           return manual("Conditional entitlement routes require setup in Xcode.");
         const name = selection.targetName.replace(/[^a-zA-Z0-9_-]/g, "_") || selection.targetId;
-        const folder = await entitlementsFolder(adapter.synchronizedFolders, selection, sourceRoot);
+        const folder = yield* entitlementsFolder(
+          adapter.synchronizedFolders,
+          selection,
+          sourceRoot,
+        );
         const filename = posix.join(folder, `${name}${mac ? "-macOS" : ""}.entitlements`);
         path = relative(selection.root, resolve(sourceRoot, filename));
         if (
@@ -310,14 +325,16 @@ async function planCapabilities(
           )
         )
           return manual("The proposed entitlement file is already referenced by another target.");
-        try {
-          await lstat(resolve(selection.root, path));
+        const exists = yield* files.isSymbolicLink(resolve(selection.root, path)).pipe(
+          Effect.as(true),
+          Effect.catch((error) =>
+            error.code === "ENOENT" ? Effect.succeed(false) : Effect.fail(error),
+          ),
+        );
+        if (exists)
           return manual(
             "The proposed new entitlement file already exists; attach or review it in Xcode.",
           );
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        }
         adapter.set(`CODE_SIGN_ENTITLEMENTS[sdk=${mac ? "macosx*" : "iphone*"}]`, filename);
         changedProject = true;
       }
@@ -345,15 +362,33 @@ async function planCapabilities(
       snapshots,
       appleEntitlement: apple,
     };
-  } catch {
-    return manual(
-      "The entitlement file or project cannot be edited with this recipe; configure capabilities in Xcode.",
-    );
-  }
-}
+  },
+  // Anything the recipe can't read or parse leaves capabilities to Xcode.
+  (
+    plan,
+    ...[inspection, projectSource]: [
+      Inspection,
+      string,
+      string?,
+      boolean?,
+      Map<string, FileAction>?,
+      boolean?,
+    ]
+  ) => {
+    const fallback = () =>
+      Effect.succeed(
+        manualPlan(
+          inspection,
+          projectSource,
+          "The entitlement file or project cannot be edited with this recipe; configure capabilities in Xcode.",
+        ),
+      );
+    return plan.pipe(Effect.catch(fallback), Effect.catchDefect(fallback));
+  },
+);
 
 // One project edit and one write per entitlement file, even when configurations share it.
-export async function planAllCapabilities(
+export const planAllCapabilities = Effect.fn("ios.planAllCapabilities")(function* (
   inspection: Inspection,
   projectSource: string,
   frontendHost?: string,
@@ -368,7 +403,7 @@ export async function planAllCapabilities(
   })[] = [];
   let source = projectSource;
   for (const context of inspection.contexts) {
-    const plan = await planCapabilities(
+    const plan = yield* planCapabilities(
       {
         ...inspection,
         settings: context.settings,
@@ -411,4 +446,4 @@ export async function planAllCapabilities(
     appleEntitlement: apple && !manual.length,
     contexts,
   };
-}
+});

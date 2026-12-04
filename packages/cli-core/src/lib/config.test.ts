@@ -1,401 +1,726 @@
-import { test, expect, describe, beforeEach, afterEach, spyOn } from "bun:test";
-import { join } from "node:path";
-import { mkdtemp, rm } from "node:fs/promises";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
+import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option, PlatformError } from "effect";
+import { fakeEnvironment, inMemoryFileSystem } from "../test/lib/platform.ts";
+import { useCaptureLog } from "../test/lib/stubs.ts";
+import { _setConfigDir, readConfig, setProfile, writeConfig } from "../startup/config.ts";
+import { CliConfig } from "./config.ts";
+import { ConfigError } from "./errors.ts";
+import { Git } from "./git.ts";
+import { HostCapability } from "./host-execution.ts";
+import { setLogLevel } from "../startup/log.ts";
+import { Log } from "./log.ts";
 
-const {
-  readConfig,
-  writeConfig,
-  getAuth,
-  setAuth,
-  clearAuth,
-  getProfile,
-  setProfile,
-  listProfiles,
-  resolveProfile,
-  resolveInstanceId,
-  resolveAppContext,
-  resolveFetchedApplicationInstance,
-  ensureMachineUuid,
-  getTelemetryDisabled,
-  getTelemetryNoticeShown,
-  markTelemetryNoticeShown,
-  setTelemetryDisabled,
-  setEnvironment,
-  _setConfigDir,
-} = await import("./config.ts");
-type Profile =
-  Awaited<ReturnType<typeof getProfile>> extends infer T ? Exclude<T, undefined> : never;
-const plapiModule = await import("./plapi.ts");
+const CONFIG_DIR = "/fake-clerk";
+const CONFIG_PATH = `${CONFIG_DIR}/config.json`;
 
-describe("config", () => {
-  let tempDir: string;
-  let fetchApplicationSpy: ReturnType<typeof spyOn>;
+/**
+ * A Git that finds no repository anywhere.
+ */
+const noGit = Layer.succeed(
+  Git,
+  Git.of({
+    repoRoot: () => Effect.succeedNone,
+    repoIdentifier: () => Effect.succeedNone,
+    normalizedRemote: () => Effect.succeedNone,
+    ensureGitignoreEntry: () => Effect.void,
+    hasUncommittedChanges: () => Effect.succeed(false),
+    fileStatus: () => Effect.succeed("unknown"),
+    tracks: () => Effect.succeed(false),
+  }),
+);
 
-  beforeEach(async () => {
-    tempDir = await mkdtemp(join(tmpdir(), "clerk-config-test-"));
-    _setConfigDir(tempDir);
-    fetchApplicationSpy = spyOn(plapiModule, "fetchApplication");
+const configLayer = (
+  fs: FileSystem.FileSystem,
+  options: { envName?: string; configDir?: string } = {},
+) =>
+  CliConfig.layer.pipe(
+    Layer.provide(Layer.succeed(FileSystem.FileSystem, fs)),
+    Layer.provide(noGit),
+    Layer.provide(HostCapability.layer),
+    Layer.provide(
+      fakeEnvironment({
+        envName: options.envName ?? "production",
+        configDir: Option.fromNullishOr(options.configDir),
+      }),
+    ),
+    Layer.provide(Log.layer),
+  );
+
+const run = <A, E>(
+  fs: FileSystem.FileSystem,
+  program: Effect.Effect<A, E, CliConfig>,
+  options: { envName?: string; configDir?: string } = {},
+) => Effect.runPromise(Effect.exit(program.pipe(Effect.provide(configLayer(fs, options)))));
+
+const config = Effect.gen(function* () {
+  return yield* CliConfig;
+});
+
+const read = Effect.gen(function* () {
+  return yield* (yield* CliConfig).read;
+});
+
+const flags = Effect.gen(function* () {
+  const config = yield* CliConfig;
+  return {
+    telemetryDisabled: yield* config.telemetryDisabled,
+    telemetryNoticeShown: yield* config.telemetryNoticeShown,
+  };
+});
+
+describe("CliConfig", () => {
+  const captured = useCaptureLog();
+
+  beforeEach(() => {
+    _setConfigDir(CONFIG_DIR);
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     _setConfigDir(undefined);
-    fetchApplicationSpy.mockRestore();
-    await rm(tempDir, { recursive: true, force: true });
+    setLogLevel("info");
   });
 
-  test("readConfig returns defaults when no file exists", async () => {
-    const config = await readConfig();
-    expect(config).toEqual({ profiles: {} });
+  test("a missing file reads as the default config", async () => {
+    expect(await run(inMemoryFileSystem({}), read)).toStrictEqual(Exit.succeed({ profiles: {} }));
   });
 
-  test("writeConfig and readConfig roundtrip", async () => {
-    const config = {
-      auth: { production: { userId: "user_123" } },
-      profiles: {
-        "/path/to/project": {
-          workspaceId: "org_abc",
-          appId: "app_def",
-          instances: { development: "ins_ghi" },
+  test("unreadable JSON reads as the default config", async () => {
+    expect(await run(inMemoryFileSystem({ [CONFIG_PATH]: "{not json" }), read)).toStrictEqual(
+      Exit.succeed({ profiles: {} }),
+    );
+  });
+
+  test("migrates the legacy bare auth object", async () => {
+    const exit = await run(
+      inMemoryFileSystem({
+        [CONFIG_PATH]: JSON.stringify({ auth: { userId: "user_1" }, profiles: {} }),
+      }),
+      read,
+    );
+
+    expect(exit).toStrictEqual(
+      Exit.succeed({
+        profiles: {},
+        environment: undefined,
+        auth: { production: { userId: "user_1" } },
+      }),
+    );
+  });
+
+  test("path is the config file in the configured directory", async () => {
+    const path = CliConfig.use((c) => Effect.succeed(c.path));
+
+    expect(await run(inMemoryFileSystem({}), path)).toStrictEqual(Exit.succeed(CONFIG_PATH));
+    expect(await run(inMemoryFileSystem({}), path, { configDir: "/elsewhere" })).toStrictEqual(
+      Exit.succeed("/elsewhere/config.json"),
+    );
+  });
+
+  test("logs the config read", async () => {
+    setLogLevel("debug");
+
+    await run(inMemoryFileSystem({}), read);
+
+    expect(captured.err).toContain(`config: reading ${CONFIG_PATH}`);
+  });
+
+  test("both telemetry flags default to false", async () => {
+    expect(await run(inMemoryFileSystem({}), flags)).toStrictEqual(
+      Exit.succeed({ telemetryDisabled: false, telemetryNoticeShown: false }),
+    );
+  });
+
+  test("exposes the stored telemetry flags", async () => {
+    const exit = await run(
+      inMemoryFileSystem({
+        [CONFIG_PATH]: JSON.stringify({ telemetryDisabled: true, telemetryNoticeShown: true }),
+      }),
+      flags,
+    );
+
+    expect(exit).toStrictEqual(
+      Exit.succeed({ telemetryDisabled: true, telemetryNoticeShown: true }),
+    );
+  });
+
+  test("a failure to check for the file is a ConfigError", async () => {
+    const fs = FileSystem.makeNoop({
+      exists: (path) =>
+        Effect.fail(
+          PlatformError.systemError({
+            _tag: "PermissionDenied",
+            module: "FileSystem",
+            method: "exists",
+            pathOrDescriptor: path,
+          }),
+        ),
+    });
+
+    const exit = await run(fs, Effect.flip(read));
+
+    const error = Exit.isSuccess(exit) ? exit.value : undefined;
+    expect(error).toBeInstanceOf(ConfigError);
+    expect(error?.path).toBe(CONFIG_PATH);
+  });
+
+  test("a config dir moves the file", async () => {
+    const files: Record<string, string> = {};
+
+    await run(
+      inMemoryFileSystem(files),
+      Effect.flatMap(config, (c) => c.setAuth({ userId: "user_1" })),
+      { configDir: "/elsewhere" },
+    );
+
+    expect(Object.keys(files)).toStrictEqual(["/elsewhere/config.json"]);
+  });
+
+  test("writes pretty JSON with a trailing newline, logged under --verbose", async () => {
+    setLogLevel("debug");
+    const files: Record<string, string> = {};
+
+    await run(
+      inMemoryFileSystem(files),
+      Effect.flatMap(config, (c) => c.write({ profiles: {} })),
+    );
+
+    expect(files[CONFIG_PATH]).toBe('{\n  "profiles": {}\n}\n');
+    expect(captured.err).toContain(`config: writing ${CONFIG_PATH}`);
+  });
+
+  test("writes beside the config file and renames it into place", async () => {
+    const files: Record<string, string> = { [CONFIG_PATH]: '{"profiles":{}}' };
+    const fs = inMemoryFileSystem(files);
+    const written: string[] = [];
+    const recording = FileSystem.FileSystem.of({
+      ...fs,
+      writeFileString: (path, data, options) => {
+        written.push(path);
+        return fs.writeFileString(path, data, options);
+      },
+    });
+
+    await run(
+      recording,
+      Effect.flatMap(config, (c) => c.write({ profiles: {}, telemetryNoticeShown: true })),
+    );
+
+    expect(written).toHaveLength(1);
+    expect(written[0]).not.toBe(CONFIG_PATH);
+    expect(written[0]?.startsWith(`${CONFIG_PATH}.`)).toBe(true);
+    expect(Object.keys(files)).toEqual([CONFIG_PATH]);
+    expect(JSON.parse(files[CONFIG_PATH] ?? "")).toStrictEqual({
+      profiles: {},
+      telemetryNoticeShown: true,
+    });
+  });
+
+  test("a failed rename is a ConfigError and leaves no temporary file", async () => {
+    const files: Record<string, string> = {};
+
+    const exit = await run(
+      inMemoryFileSystem(files, [], [CONFIG_PATH]),
+      Effect.flip(Effect.flatMap(config, (c) => c.write({ profiles: {} }))),
+    );
+
+    const error = Exit.isSuccess(exit) ? exit.value : undefined;
+    expect(error).toBeInstanceOf(ConfigError);
+    expect(Object.keys(files)).toEqual([]);
+  });
+
+  test("writes through a symlinked config file and keeps the link", async () => {
+    const files: Record<string, string> = { "/dotfiles/config.json": '{"profiles":{}}' };
+    const links: Record<string, string> = { [CONFIG_PATH]: "/dotfiles/config.json" };
+
+    await run(
+      inMemoryFileSystem(files, [], [], [], links),
+      Effect.flatMap(config, (c) => c.write({ profiles: {}, telemetryNoticeShown: true })),
+    );
+
+    expect(links).toStrictEqual({ [CONFIG_PATH]: "/dotfiles/config.json" });
+    expect(Object.keys(files)).toEqual(["/dotfiles/config.json"]);
+    expect(JSON.parse(files["/dotfiles/config.json"] ?? "")).toStrictEqual({
+      profiles: {},
+      telemetryNoticeShown: true,
+    });
+  });
+
+  test("creates the target of a dangling config link, as a write through it would", async () => {
+    const files: Record<string, string> = {};
+    const links: Record<string, string> = { [CONFIG_PATH]: "/dotfiles/config.json" };
+
+    await run(
+      inMemoryFileSystem(files, [], [], [], links),
+      Effect.flatMap(config, (c) => c.write({ profiles: {} })),
+    );
+
+    expect(links).toStrictEqual({ [CONFIG_PATH]: "/dotfiles/config.json" });
+    expect(files).toStrictEqual({ "/dotfiles/config.json": '{\n  "profiles": {}\n}\n' });
+  });
+
+  test("keeps the config file's mode", async () => {
+    const files: Record<string, string> = { [CONFIG_PATH]: '{"profiles":{}}' };
+    const modes: Record<string, number> = { [CONFIG_PATH]: 0o600 };
+
+    await run(
+      inMemoryFileSystem(files, [], [], [], {}, modes),
+      Effect.flatMap(config, (c) => c.write({ profiles: {} })),
+    );
+
+    expect(Object.keys(files)).toEqual([CONFIG_PATH]);
+    expect(modes).toStrictEqual({ [CONFIG_PATH]: 0o600 });
+  });
+
+  test.each([
+    ["0600", 0o600],
+    ["0640", 0o640],
+  ])("the temporary file is created at the config's mode %s, never wider", async (_, mode) => {
+    const files: Record<string, string> = { [CONFIG_PATH]: '{"profiles":{}}' };
+    const fs = inMemoryFileSystem(files, [], [], [], {}, { [CONFIG_PATH]: mode });
+    // The mode each write leaves its file at, before anything else runs.
+    const written: Array<[string, number]> = [];
+    const observed = FileSystem.FileSystem.of({
+      ...fs,
+      writeFileString: (path, data, options) =>
+        fs.writeFileString(path, data, options).pipe(
+          Effect.andThen(fs.stat(path)),
+          Effect.map((info) => written.push([path, info.mode])),
+          Effect.orDie,
+        ),
+    });
+
+    await run(
+      observed,
+      Effect.flatMap(config, (c) => c.write({ profiles: {} })),
+    );
+
+    expect(written).toHaveLength(1);
+    expect(written[0]?.[0]).not.toBe(CONFIG_PATH);
+    expect(written[0]?.[1]).toBe(mode);
+  });
+
+  test("a new config file keeps the default mode", async () => {
+    const files: Record<string, string> = {};
+    const modes: Record<string, number> = {};
+
+    await run(
+      inMemoryFileSystem(files, [], [], [], {}, modes),
+      Effect.flatMap(config, (c) => c.write({ profiles: {} })),
+    );
+
+    expect(Object.keys(files)).toEqual([CONFIG_PATH]);
+    expect(modes).toStrictEqual({});
+  });
+
+  test("an interrupted write leaves no temporary file", async () => {
+    const files: Record<string, string> = { [CONFIG_PATH]: '{"profiles":{}}' };
+    const fs = inMemoryFileSystem(files);
+
+    const exit = await Effect.runPromise(
+      Effect.gen(function* () {
+        const renaming = yield* Deferred.make<void>();
+        const stalled = FileSystem.FileSystem.of({
+          ...fs,
+          rename: () => Deferred.succeed(renaming, undefined).pipe(Effect.andThen(Effect.never)),
+        });
+        const fiber = yield* Effect.forkChild(
+          Effect.flatMap(config, (c) => c.write({ profiles: {} })).pipe(
+            Effect.provide(configLayer(stalled)),
+          ),
+        );
+        yield* Deferred.await(renaming);
+        expect(Object.keys(files)).toHaveLength(2);
+        yield* Fiber.interrupt(fiber);
+        return yield* Fiber.await(fiber);
+      }),
+    );
+
+    expect(Exit.hasInterrupts(exit)).toBe(true);
+    expect(Object.keys(files)).toEqual([CONFIG_PATH]);
+  });
+
+  test("setAuth records the active environment's account beside the others", async () => {
+    const files = {
+      [CONFIG_PATH]: JSON.stringify({ profiles: {}, auth: { production: { userId: "user_1" } } }),
+    };
+
+    await run(
+      inMemoryFileSystem(files),
+      Effect.flatMap(config, (c) => c.setAuth({ userId: "user_2" })),
+      { envName: "staging" },
+    );
+
+    expect(JSON.parse(files[CONFIG_PATH]!)).toStrictEqual({
+      profiles: {},
+      auth: { production: { userId: "user_1" }, staging: { userId: "user_2" } },
+    });
+  });
+
+  test("setEnvironment persists the chosen environment beside the rest of the config", async () => {
+    const files = {
+      [CONFIG_PATH]: JSON.stringify({ profiles: {}, auth: { production: { userId: "user_1" } } }),
+    };
+
+    const exit = await run(
+      inMemoryFileSystem(files),
+      Effect.flatMap(config, (c) => c.setEnvironment("staging")),
+    );
+
+    expect(exit).toStrictEqual(Exit.void);
+    expect(JSON.parse(files[CONFIG_PATH]!)).toStrictEqual({
+      profiles: {},
+      auth: { production: { userId: "user_1" } },
+      environment: "staging",
+    });
+  });
+
+  test("auth reads only the active environment's account", async () => {
+    const files = {
+      [CONFIG_PATH]: JSON.stringify({ profiles: {}, auth: { production: { userId: "user_1" } } }),
+    };
+    const auth = Effect.flatMap(config, (c) => c.auth);
+
+    expect(await run(inMemoryFileSystem(files), auth)).toStrictEqual(
+      Exit.succeed(Option.some({ userId: "user_1" })),
+    );
+    expect(await run(inMemoryFileSystem(files), auth, { envName: "staging" })).toStrictEqual(
+      Exit.succeed(Option.none()),
+    );
+  });
+
+  test("clearAuth removes only the active environment's account", async () => {
+    const files = {
+      [CONFIG_PATH]: JSON.stringify({
+        profiles: {},
+        auth: { production: { userId: "user_1" }, staging: { userId: "user_2" } },
+      }),
+    };
+
+    await run(
+      inMemoryFileSystem(files),
+      Effect.flatMap(config, (c) => c.clearAuth),
+      { envName: "staging" },
+    );
+
+    expect(JSON.parse(files[CONFIG_PATH]!)).toStrictEqual({
+      profiles: {},
+      auth: { production: { userId: "user_1" } },
+    });
+  });
+
+  test("clearAuth drops the auth section once it is empty", async () => {
+    const files = {
+      [CONFIG_PATH]: JSON.stringify({
+        environment: "production",
+        auth: { production: { userId: "user_1" } },
+        profiles: {},
+      }),
+    };
+
+    await run(
+      inMemoryFileSystem(files),
+      Effect.flatMap(config, (c) => c.clearAuth),
+    );
+
+    expect(files[CONFIG_PATH]).toBe('{\n  "environment": "production",\n  "profiles": {}\n}\n');
+  });
+
+  test("relayEntry reads the entry stored under a key", async () => {
+    const files = {
+      [CONFIG_PATH]: JSON.stringify({ profiles: {}, relay: { tunnel: { token: "c_AbCd123456" } } }),
+    };
+
+    expect(
+      await run(
+        inMemoryFileSystem(files),
+        Effect.flatMap(config, (c) => c.relayEntry("tunnel")),
+      ),
+    ).toStrictEqual(Exit.succeed(Option.some({ token: "c_AbCd123456" })));
+    expect(
+      await run(
+        inMemoryFileSystem(files),
+        Effect.flatMap(config, (c) => c.relayEntry("other")),
+      ),
+    ).toStrictEqual(Exit.succeed(Option.none()));
+  });
+
+  test("relayEntry skips entries without a token", async () => {
+    const files = {
+      [CONFIG_PATH]: JSON.stringify({ profiles: {}, relay: { tunnel: { url: "x" } } }),
+    };
+
+    expect(
+      await run(
+        inMemoryFileSystem(files),
+        Effect.flatMap(config, (c) => c.relayEntry("tunnel")),
+      ),
+    ).toStrictEqual(Exit.succeed(Option.none()));
+  });
+
+  test("setRelayEntry replaces one key and keeps the others", async () => {
+    const files = {
+      [CONFIG_PATH]: JSON.stringify({
+        profiles: {},
+        relay: { tunnel: { token: "c_old0000000" }, other: { token: "c_keep000000" } },
+      }),
+    };
+
+    await run(
+      inMemoryFileSystem(files),
+      Effect.flatMap(config, (c) => c.setRelayEntry("tunnel", { token: "c_new0000000" })),
+    );
+
+    expect(JSON.parse(files[CONFIG_PATH]!)).toStrictEqual({
+      profiles: {},
+      relay: { tunnel: { token: "c_new0000000" }, other: { token: "c_keep000000" } },
+    });
+  });
+
+  test("setRelayEntry creates the relay section", async () => {
+    const files: Record<string, string> = {};
+
+    await run(
+      inMemoryFileSystem(files),
+      Effect.flatMap(config, (c) => c.setRelayEntry("tunnel", { token: "c_AbCd123456" })),
+    );
+
+    expect(JSON.parse(files[CONFIG_PATH]!)).toStrictEqual({
+      profiles: {},
+      relay: { tunnel: { token: "c_AbCd123456" } },
+    });
+  });
+
+  test("setTelemetryDisabled(true) persists the opt-out and sheds the machine id", async () => {
+    const files = {
+      [CONFIG_PATH]: JSON.stringify({ profiles: {}, machineUuid: "uuid_1" }),
+    };
+
+    await run(
+      inMemoryFileSystem(files),
+      Effect.flatMap(config, (c) => c.setTelemetryDisabled(true)),
+    );
+
+    expect(JSON.parse(files[CONFIG_PATH]!)).toStrictEqual({
+      profiles: {},
+      telemetryDisabled: true,
+    });
+    expect(await run(inMemoryFileSystem(files), flags)).toStrictEqual(
+      Exit.succeed({ telemetryDisabled: true, telemetryNoticeShown: false }),
+    );
+  });
+
+  test("setTelemetryDisabled(false) removes the flag entirely", async () => {
+    const files = {
+      [CONFIG_PATH]: JSON.stringify({ profiles: {}, telemetryDisabled: true }),
+    };
+
+    await run(
+      inMemoryFileSystem(files),
+      Effect.flatMap(config, (c) => c.setTelemetryDisabled(false)),
+    );
+
+    expect(JSON.parse(files[CONFIG_PATH]!)).toStrictEqual({ profiles: {} });
+  });
+
+  test("removeProfile removes only the profile under the path", async () => {
+    const files = {
+      [CONFIG_PATH]: JSON.stringify({
+        profiles: {
+          "github.com/acme/web": {
+            workspaceId: "",
+            appId: "app_1",
+            instances: { development: "ins_1" },
+          },
+          "/elsewhere": { workspaceId: "", appId: "app_2", instances: { development: "ins_1" } },
         },
+        auth: { production: { userId: "user_1" } },
+      }),
+    };
+
+    await run(
+      inMemoryFileSystem(files),
+      Effect.flatMap(config, (c) => c.removeProfile("github.com/acme/web")),
+    );
+
+    expect(JSON.parse(files[CONFIG_PATH]!)).toStrictEqual({
+      profiles: {
+        "/elsewhere": { workspaceId: "", appId: "app_2", instances: { development: "ins_1" } },
+      },
+      auth: { production: { userId: "user_1" } },
+    });
+  });
+
+  test("removeProfile leaves the config unchanged when nothing is linked under the path", async () => {
+    const original = {
+      profiles: {
+        "/elsewhere": { workspaceId: "", appId: "app_2", instances: { development: "ins_1" } },
       },
     };
-    await writeConfig(config);
-    const result = await readConfig();
-    expect(result.auth).toEqual(config.auth);
-    expect(result.profiles).toEqual(config.profiles);
+    const files = { [CONFIG_PATH]: JSON.stringify(original) };
+
+    await run(
+      inMemoryFileSystem(files),
+      Effect.flatMap(config, (c) => c.removeProfile("/missing")),
+    );
+
+    expect(JSON.parse(files[CONFIG_PATH]!)).toStrictEqual(original);
   });
 
-  test("readConfig migrates legacy auth format", async () => {
-    // Write old-format config directly
-    const legacyConfig = {
-      auth: { userId: "user_legacy" },
-      profiles: {},
-    };
-    await Bun.write(`${tempDir}/config.json`, JSON.stringify(legacyConfig));
-    const result = await readConfig();
-    expect(result.auth).toEqual({ production: { userId: "user_legacy" } });
-  });
-
-  test("setAuth and getAuth", async () => {
-    expect(await getAuth()).toBeUndefined();
-    await setAuth({ userId: "user_456" });
-    expect(await getAuth()).toEqual({ userId: "user_456" });
-  });
-
-  test("clearAuth removes auth", async () => {
-    await setAuth({ userId: "user_789" });
-    await clearAuth();
-    expect(await getAuth()).toBeUndefined();
-  });
-
-  test("setProfile and getProfile", async () => {
-    const profile = {
-      workspaceId: "org_abc",
-      appId: "app_def",
-      instances: { development: "ins_ghi" },
-    };
-    await setProfile("/projects/my-app", profile);
-    expect(await getProfile("/projects/my-app")).toEqual(profile);
-    expect(await getProfile("/projects/other")).toBeUndefined();
-  });
-
-  test("listProfiles returns all profiles", async () => {
-    await setProfile("/projects/app-a", {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_1" },
-    });
-    await setProfile("/projects/app-b", {
-      workspaceId: "org_2",
-      appId: "app_2",
-      instances: { development: "ins_2" },
-    });
-    const profiles = await listProfiles();
-    expect(Object.keys(profiles)).toEqual(["/projects/app-a", "/projects/app-b"]);
-  });
-
-  test("resolveProfile finds exact match", async () => {
-    await setProfile("/projects/my-app", {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_1" },
-    });
-    const result = await resolveProfile("/projects/my-app");
-    expect(result?.path).toBe("/projects/my-app");
-    expect(result?.profile.appId).toBe("app_1");
-  });
-
-  test("resolveProfile walks up parent directories", async () => {
-    await setProfile("/projects/my-app", {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_1" },
-    });
-    const result = await resolveProfile("/projects/my-app/src/components");
-    expect(result?.path).toBe("/projects/my-app");
-  });
-
-  test("resolveProfile returns undefined when no match", async () => {
-    const result = await resolveProfile("/some/random/path");
-    expect(result).toBeUndefined();
-  });
-
-  describe("resolveInstanceId", () => {
-    const profile: Profile = {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev", production: "ins_prod" },
-    };
-
-    test("defaults to development when no flag", () => {
-      expect(resolveInstanceId(profile)).toEqual({ id: "ins_dev", label: "development" });
-    });
-
-    test("resolves dev alias", () => {
-      expect(resolveInstanceId(profile, "dev")).toEqual({ id: "ins_dev", label: "development" });
-    });
-
-    test("resolves development alias", () => {
-      expect(resolveInstanceId(profile, "development")).toEqual({
-        id: "ins_dev",
-        label: "development",
-      });
-    });
-
-    test("resolves prod alias", () => {
-      expect(resolveInstanceId(profile, "prod")).toEqual({ id: "ins_prod", label: "production" });
-    });
-
-    test("resolves production alias", () => {
-      expect(resolveInstanceId(profile, "production")).toEqual({
-        id: "ins_prod",
-        label: "production",
-      });
-    });
-
-    test("passes through literal instance ID", () => {
-      expect(resolveInstanceId(profile, "ins_custom")).toEqual({
-        id: "ins_custom",
-        label: "ins_custom",
-      });
-    });
-
-    test("throws when production not configured", () => {
-      const devOnly: Profile = {
-        workspaceId: "org_1",
-        appId: "app_1",
-        instances: { development: "ins_dev" },
-      };
-      expect(() => resolveInstanceId(devOnly, "prod")).toThrow("No production instance configured");
-    });
-  });
-
-  describe("resolveAppContext (linked profile)", () => {
-    test("uses appName as appLabel when available", async () => {
-      const cwd = process.cwd();
-      await setProfile(cwd, {
-        workspaceId: "org_1",
-        appId: "app_1",
-        appName: "My Cool App",
-        instances: { development: "ins_dev" },
-      });
-
-      const ctx = await resolveAppContext({});
-      expect(ctx.appLabel).toBe("My Cool App");
-      expect(ctx.appId).toBe("app_1");
-    });
-
-    test("falls back to appId when appName is not set", async () => {
-      const cwd = process.cwd();
-      await setProfile(cwd, {
-        workspaceId: "org_1",
-        appId: "app_1",
-        instances: { development: "ins_dev" },
-      });
-
-      const ctx = await resolveAppContext({});
-      expect(ctx.appLabel).toBe("app_1");
-    });
-
-    test("resolves via explicit cwd instead of process.cwd()", async () => {
-      const projectDir = join(tempDir, "child-project");
-      await setProfile(projectDir, {
-        workspaceId: "org_1",
-        appId: "app_in_child",
-        instances: { development: "ins_dev" },
-      });
-
-      const ctx = await resolveAppContext({ cwd: projectDir });
-      expect(ctx.appId).toBe("app_in_child");
-    });
-  });
-
-  describe("resolveFetchedApplicationInstance", () => {
-    const app = {
-      application_id: "app_123",
-      instances: [
-        {
-          instance_id: "ins_dev",
-          environment_type: "development",
-          publishable_key: "pk_test_123",
+  test("moveProfile re-keys the profile under the new path", async () => {
+    const files = {
+      [CONFIG_PATH]: JSON.stringify({
+        profiles: {
+          "/repo": { workspaceId: "", appId: "app_1", instances: { development: "ins_1" } },
+          "/elsewhere": { workspaceId: "", appId: "app_2", instances: { development: "ins_2" } },
         },
-        {
-          instance_id: "ins_custom_123",
-          environment_type: "staging",
-          publishable_key: "pk_test_custom_123",
-        },
-      ],
+      }),
     };
 
-    test("selects a literal existing instance id from fetched application data", () => {
-      const result = resolveFetchedApplicationInstance("app_123", app, "ins_custom_123");
+    await run(
+      inMemoryFileSystem(files),
+      Effect.flatMap(config, (c) => c.moveProfile("/repo", "github.com/acme/web")),
+    );
 
-      expect(result).toMatchObject({
-        found: true,
-        instanceId: "ins_custom_123",
-        instanceLabel: "staging",
-      });
-      if (result.found) {
-        expect(result.instance.instance_id).toBe("ins_custom_123");
-      }
-    });
-
-    test("labels a production instance targeted by literal id as production", () => {
-      const prodApp = {
-        application_id: "app_123",
-        instances: [
-          {
-            instance_id: "ins_prod_123",
-            environment_type: "production",
-            publishable_key: "pk_live_123",
-          },
-        ],
-      };
-
-      const result = resolveFetchedApplicationInstance("app_123", prodApp, "ins_prod_123");
-
-      expect(result).toMatchObject({
-        found: true,
-        instanceId: "ins_prod_123",
-        instanceLabel: "production",
-      });
-    });
-
-    test("returns explicit missing state for unknown literal instance ids", () => {
-      const result = resolveFetchedApplicationInstance("app_123", app, "ins_missing_123");
-
-      expect(result).toEqual({
-        found: false,
-        instanceId: "ins_missing_123",
-        instanceLabel: "ins_missing_123",
-      });
+    expect(JSON.parse(files[CONFIG_PATH]!)).toStrictEqual({
+      profiles: {
+        "/elsewhere": { workspaceId: "", appId: "app_2", instances: { development: "ins_2" } },
+        "github.com/acme/web": {
+          workspaceId: "",
+          appId: "app_1",
+          instances: { development: "ins_1" },
+        },
+      },
     });
   });
 
-  describe("resolveAppContext (explicit app)", () => {
-    test("resolves a literal existing instance id from fetched application data", async () => {
-      fetchApplicationSpy.mockResolvedValue({
-        application_id: "app_123",
-        name: "My App",
-        instances: [
-          {
-            instance_id: "ins_custom_123",
-            environment_type: "staging",
-            publishable_key: "pk_test_custom_123",
-          },
-        ],
-      });
+  test("moveProfile doesn't write when nothing is linked under the old path", async () => {
+    const original = JSON.stringify({ profiles: {} }, null, 4);
+    const files = { [CONFIG_PATH]: original };
 
-      await expect(
-        resolveAppContext({ app: "app_123", instance: "ins_custom_123" }),
-      ).resolves.toEqual({
-        appId: "app_123",
-        appLabel: "My App",
-        instanceId: "ins_custom_123",
-        instanceLabel: "staging",
-      });
-    });
+    await run(
+      inMemoryFileSystem(files),
+      Effect.flatMap(config, (c) => c.moveProfile("/missing", "github.com/acme/web")),
+    );
 
-    test("throws INSTANCE_NOT_FOUND when --instance does not match any fetched instance", async () => {
-      fetchApplicationSpy.mockResolvedValue({
-        application_id: "app_123",
-        name: "My App",
-        instances: [
-          {
-            instance_id: "ins_real_123",
-            environment_type: "staging",
-            publishable_key: "pk_test_real_123",
-          },
-        ],
-      });
-
-      await expect(
-        resolveAppContext({ app: "app_123", instance: "ins_missing_123" }),
-      ).rejects.toMatchObject({
-        code: "instance_not_found",
-      });
-    });
+    expect(files[CONFIG_PATH]).toBe(original);
   });
 
-  describe("telemetry config", () => {
-    test("ensureMachineUuid generates once and persists", async () => {
-      const first = await ensureMachineUuid();
-      expect(first).toMatch(/^[0-9a-f-]{36}$/);
-      const second = await ensureMachineUuid();
-      expect(second).toBe(first);
+  describe("compatibility with the legacy config", () => {
+    let configDir: string;
+
+    beforeEach(async () => {
+      configDir = await mkdtemp(join(tmpdir(), "clerk-config-effect-"));
+      _setConfigDir(configDir);
     });
 
-    test("machineUuid survives readConfig round-trip with other fields", async () => {
-      const uuid = await ensureMachineUuid();
-      await setEnvironment("production");
-      const config = await readConfig();
-      expect(config.machineUuid).toBe(uuid);
+    afterEach(async () => {
+      await rm(configDir, { recursive: true, force: true });
     });
 
-    test("markTelemetryNoticeShown returns true exactly once", async () => {
-      expect(await markTelemetryNoticeShown()).toBe(true);
-      expect(await markTelemetryNoticeShown()).toBe(false);
+    const realFs = () =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          return yield* FileSystem.FileSystem;
+        }).pipe(Effect.provide(BunFileSystem.layer)),
+      );
+
+    test("auth the Effect path wrote is read back by the legacy reader", async () => {
+      await run(
+        await realFs(),
+        Effect.flatMap(config, (c) => c.setAuth({ userId: "user_effect" })),
+      );
+
+      expect((await readConfig()).auth).toStrictEqual({ production: { userId: "user_effect" } });
     });
 
-    test("getTelemetryNoticeShown peeks without mutating", async () => {
-      expect(await getTelemetryNoticeShown()).toBe(false);
-      expect(await getTelemetryNoticeShown()).toBe(false);
-      await markTelemetryNoticeShown();
-      expect(await getTelemetryNoticeShown()).toBe(true);
+    test("auth the Effect path cleared is gone for the legacy reader", async () => {
+      await writeConfig({ profiles: {}, auth: { production: { userId: "user_legacy" } } });
+
+      await run(
+        await realFs(),
+        Effect.flatMap(config, (c) => c.clearAuth),
+      );
+
+      expect((await readConfig()).auth).toBeUndefined();
     });
 
-    test("setTelemetryDisabled(true) persists and getTelemetryDisabled reads it", async () => {
-      expect(await getTelemetryDisabled()).toBe(false);
-      await setTelemetryDisabled(true);
-      expect(await getTelemetryDisabled()).toBe(true);
-      const config = await readConfig();
-      expect(config.telemetryDisabled).toBe(true);
+    test("a profile the Effect path removed is gone for the legacy reader", async () => {
+      const profile = { workspaceId: "", appId: "app_1", instances: { development: "ins_1" } };
+      await setProfile("/project", profile);
+      await setProfile("/other", profile);
+
+      await run(
+        await realFs(),
+        Effect.flatMap(config, (c) => c.removeProfile("/project")),
+      );
+
+      expect((await readConfig()).profiles).toStrictEqual({ "/other": profile });
     });
 
-    test("setTelemetryDisabled(false) removes the flag entirely", async () => {
-      await setTelemetryDisabled(true);
-      await setTelemetryDisabled(false);
-      expect(await getTelemetryDisabled()).toBe(false);
-      const config = await readConfig();
-      expect(config.telemetryDisabled).toBeUndefined();
+    test("a write through a symlinked config on disk keeps the link and updates its target", async () => {
+      const real = join(configDir, "dotfiles", "config.json");
+      await mkdir(dirname(real));
+      await writeFile(real, '{"profiles":{}}');
+      await symlink(real, join(configDir, "config.json"));
+
+      await run(
+        await realFs(),
+        Effect.flatMap(config, (c) => c.setAuth({ userId: "user_effect" })),
+      );
+
+      expect((await lstat(join(configDir, "config.json"))).isSymbolicLink()).toBe(true);
+      expect((await readConfig()).auth).toStrictEqual({ production: { userId: "user_effect" } });
+      expect(await readdir(dirname(real))).toEqual(["config.json"]);
     });
 
-    test("telemetryDisabled survives a round-trip with other config writes", async () => {
-      await setTelemetryDisabled(true);
-      await setEnvironment("production");
-      expect(await getTelemetryDisabled()).toBe(true);
+    test("a write on disk keeps the config file's mode", async () => {
+      await writeConfig({ profiles: {} });
+      await chmod(join(configDir, "config.json"), 0o600);
+
+      await run(
+        await realFs(),
+        Effect.flatMap(config, (c) => c.setAuth({ userId: "user_effect" })),
+      );
+
+      expect((await stat(join(configDir, "config.json"))).mode & 0o777).toBe(0o600);
     });
 
-    test("disabling telemetry sheds the machine identity", async () => {
-      const before = await ensureMachineUuid();
-      await setTelemetryDisabled(true);
-      const config = await readConfig();
-      expect(config.machineUuid).toBeUndefined();
+    test("a failed write on disk is a ConfigError and leaves no temporary file", async () => {
+      // A folder in the config's place makes the rename fail.
+      await mkdir(join(configDir, "config.json"));
 
-      await setTelemetryDisabled(false);
-      const after = await ensureMachineUuid();
-      expect(after).not.toBe(before);
+      const exit = await run(
+        await realFs(),
+        Effect.flip(Effect.flatMap(config, (c) => c.write({ profiles: {} }))),
+      );
+
+      expect(Exit.isSuccess(exit) ? exit.value : undefined).toBeInstanceOf(ConfigError);
+      expect(await readdir(configDir)).toEqual(["config.json"]);
+    });
+
+    test("auth the legacy path wrote is read by the Effect path", async () => {
+      await writeConfig({ profiles: {}, auth: { production: { userId: "user_legacy" } } });
+
+      expect(
+        await run(
+          await realFs(),
+          Effect.flatMap(config, (c) => c.auth),
+        ),
+      ).toStrictEqual(Exit.succeed(Option.some({ userId: "user_legacy" })));
     });
   });
 });

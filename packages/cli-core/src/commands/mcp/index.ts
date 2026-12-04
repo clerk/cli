@@ -1,19 +1,7 @@
 import { createOption } from "@commander-js/extra-typings";
 import type { Program } from "../../cli-program.ts";
-import { collectOptionValues } from "../../lib/option-parsers.ts";
-import { mcpInstall } from "./install.ts";
-import { mcpList } from "./list.ts";
-import { mcpRun } from "./run.ts";
-import { mcpUninstall } from "./uninstall.ts";
+import { collectOptionValues } from "../../startup/option-parsers.ts";
 import { CLIENT_ID_CHOICES } from "./clients/registry.ts";
-
-export const mcp = {
-  install: mcpInstall,
-  list: mcpList,
-  run: mcpRun,
-  uninstall: mcpUninstall,
-};
-export { CLIENT_ID_CHOICES, CLIENT_IDS } from "./clients/registry.ts";
 
 export function registerMcp(program: Program): void {
   const mcpCmd = program
@@ -52,14 +40,22 @@ export function registerMcp(program: Program): void {
         description: "Install into specific clients",
       },
     ])
-    .action(async (options) => mcp.install(options));
+    .action(async (options) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { mcpInstall } = await import("./install.ts");
+      await mcpInstall(options);
+    });
 
   mcpCmd
     .command("list")
     .description("List Clerk MCP entries registered across detected clients")
     .option("--json", "Output as JSON")
     .setExamples([{ command: "clerk mcp list", description: "List Clerk entries everywhere" }])
-    .action(async (options) => mcp.list(options));
+    .action(async (options) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { mcpList } = await import("./list.ts");
+      await mcpList(options);
+    });
 
   // Removed in 4.0 — hidden, and kept only so editors still launching the
   // 3.x bridge get an error pointing at `clerk mcp install`. Any 3.x argv
@@ -69,7 +65,11 @@ export function registerMcp(program: Program): void {
     .description("Removed — re-run `clerk mcp install` to switch to the HTTP-based server")
     .allowUnknownOption()
     .allowExcessArguments()
-    .action(async () => mcp.run());
+    .action(async () => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { mcpRun } = await import("./run.ts");
+      await mcpRun();
+    });
 
   mcpCmd
     .command("uninstall")
@@ -97,5 +97,9 @@ export function registerMcp(program: Program): void {
         description: "Remove from Claude Code only",
       },
     ])
-    .action(async (options) => mcp.uninstall(options));
+    .action(async (options) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { mcpUninstall } = await import("./uninstall.ts");
+      await mcpUninstall(options);
+    });
 }

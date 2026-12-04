@@ -1,24 +1,26 @@
-import { readdir } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
-import { CliError, ERROR_CODE, EXIT_CODE } from "../../../lib/errors.ts";
-import { containedPath, snapshotFile, type FileSnapshot } from "./files.ts";
+import { Effect, FileSystem } from "effect";
+import { AndroidSelectionRequiredError } from "../../../lib/errors.ts";
+import type { PromptError } from "../../../lib/prompts.ts";
+import { SafeFiles } from "../../../lib/safe-files.ts";
+import { safeFilesAsInitStepError } from "../native/files.ts";
+import { containedPath, snapshotFile } from "./files.ts";
 import { catalogAccessor, maskCode, parseCatalog, usesAccessor, type Catalog } from "./gradle.ts";
-import { unsupported } from "./types.ts";
+import { parse, unsupported } from "./types.ts";
 
 export interface ModuleChoice {
   /** The module directory, relative to the project root (`.` for a single-module root). */
   module: string;
   buildPath: string;
 }
-export type ChooseModule = (choices: ModuleChoice[]) => Promise<ModuleChoice>;
-export class SelectionNeeded extends CliError {
-  constructor(public choices: ModuleChoice[]) {
-    super(
-      `Choose an Android application module with --android-module: ${choices.map((choice) => choice.module).join(", ")}.`,
-      { code: ERROR_CODE.USAGE_ERROR, exitCode: EXIT_CODE.USAGE },
-    );
-  }
-}
+export type ChooseModule = (choices: ModuleChoice[]) => Effect.Effect<ModuleChoice, PromptError>;
+
+/** No single application module was found or chosen; `choices` lists what was found, for `--json`. */
+const selectionNeeded = (choices: ModuleChoice[]) =>
+  new AndroidSelectionRequiredError({
+    message: `Choose an Android application module with --android-module: ${choices.map((choice) => choice.module).join(", ")}.`,
+    choices,
+  });
 
 const SKIPPED_DIRECTORIES = new Set([
   ".git",
@@ -45,92 +47,112 @@ export function appliesApplicationPlugin(build: string, catalog?: Catalog): bool
   );
 }
 
+/** Whether `path` is a regular file, following symbolic links; anything unreadable is not. */
+export const isFile = (path: string) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+    fs.stat(path).pipe(
+      Effect.map((info) => info.type === "File"),
+      Effect.orElseSucceed(() => false),
+    ),
+  );
+
 /** The module's one build script, or undefined when it has none. Two scripts are unsupported. */
-async function buildScriptPath(root: string, module: string): Promise<string | undefined> {
+const buildScriptPath = Effect.fnUntraced(function* (root: string, module: string) {
   const candidates: string[] = [];
   for (const name of ["build.gradle.kts", "build.gradle"]) {
     const path = modulePath(module, name);
-    if (await Bun.file(join(root, path)).exists()) candidates.push(path);
+    if (yield* isFile(join(root, path))) candidates.push(path);
   }
   if (candidates.length > 1)
-    throw unsupported(`${module} has both build.gradle.kts and build.gradle.`);
+    return yield* unsupported(`${module} has both build.gradle.kts and build.gradle.`);
   return candidates[0];
-}
+});
 
 /**
  * Android application modules under the root: directories with `src/main/AndroidManifest.xml`
  * whose build script applies the application plugin. Library modules and build output are skipped.
  */
-export async function findApplicationModules(
+export const findApplicationModules = Effect.fn("android.findApplicationModules")(function* (
   root: string,
   catalog?: Catalog,
-): Promise<ModuleChoice[]> {
-  if (!catalog && (await Bun.file(join(root, "gradle/libs.versions.toml")).exists()))
-    catalog = parseCatalog((await snapshotFile(root, "gradle/libs.versions.toml")).source);
+) {
+  const files = yield* SafeFiles;
+  if (!catalog && (yield* isFile(join(root, "gradle/libs.versions.toml")))) {
+    const { source } = yield* snapshotFile(root, "gradle/libs.versions.toml");
+    catalog = yield* parse(() => parseCatalog(source));
+  }
   const found: ModuleChoice[] = [];
-  const visit = async (dir: string, depth: number): Promise<void> => {
+  const visit = Effect.fnUntraced(function* (
+    dir: string,
+    depth: number,
+  ): Effect.fn.Return<
+    void,
+    | Effect.Error<ReturnType<typeof buildScriptPath>>
+    | Effect.Error<ReturnType<typeof snapshotFile>>,
+    FileSystem.FileSystem | SafeFiles
+  > {
     const module = relative(root, dir) || ".";
-    if (await Bun.file(join(dir, MANIFEST)).exists()) {
-      const buildPath = await buildScriptPath(root, module);
+    if (yield* isFile(join(dir, MANIFEST))) {
+      const buildPath = yield* buildScriptPath(root, module);
       if (buildPath) {
-        const build = (await snapshotFile(root, buildPath)).source;
+        const build = (yield* snapshotFile(root, buildPath)).source;
         if (appliesApplicationPlugin(build, catalog)) found.push({ module, buildPath });
       }
     }
     if (depth >= 3) return;
-    const entries = await readdir(dir, { withFileTypes: true });
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    const entries = yield* safeFilesAsInitStepError(files.readDirectory(dir));
+    for (const entry of [...entries].sort((a, b) => a.name.localeCompare(b.name))) {
       // Symbolic links are never followed; the files module refuses to edit through them.
-      if (!entry.isDirectory() || SKIPPED_DIRECTORIES.has(entry.name) || entry.name === "src")
-        continue;
-      await visit(join(dir, entry.name), depth + 1);
+      if (!entry.directory || SKIPPED_DIRECTORIES.has(entry.name) || entry.name === "src") continue;
+      yield* visit(join(dir, entry.name), depth + 1);
     }
-  };
-  await visit(root, 0);
+  });
+  yield* visit(root, 0);
   return found;
-}
+});
 
-export async function selectModule(
+export const selectModule = Effect.fn("android.selectModule")(function* (
   root: string,
   catalog: Catalog | undefined,
   supplied?: string,
   choose?: ChooseModule,
-): Promise<ModuleChoice & { build: FileSnapshot }> {
+) {
   let choice: ModuleChoice;
   if (supplied) {
-    const contained = await containedPath(root, supplied === "." ? "." : supplied).catch(
-      (error: unknown) => {
-        if (supplied === ".") return root;
-        throw error;
-      },
-    );
+    const contained =
+      supplied === "."
+        ? yield* containedPath(root, ".").pipe(Effect.orElseSucceed(() => root))
+        : yield* containedPath(root, supplied);
     const module = relative(root, contained).split(sep).join("/") || ".";
-    if (!(await Bun.file(join(root, modulePath(module, MANIFEST))).exists()))
-      throw unsupported(`--android-module ${supplied} has no src/main/AndroidManifest.xml.`);
-    const buildPath = await buildScriptPath(root, module);
-    if (!buildPath) throw unsupported(`--android-module ${supplied} has no Gradle build script.`);
+    if (!(yield* isFile(join(root, modulePath(module, MANIFEST)))))
+      return yield* unsupported(
+        `--android-module ${supplied} has no src/main/AndroidManifest.xml.`,
+      );
+    const buildPath = yield* buildScriptPath(root, module);
+    if (!buildPath)
+      return yield* unsupported(`--android-module ${supplied} has no Gradle build script.`);
     choice = { module, buildPath };
   } else {
-    const candidates = await findApplicationModules(root, catalog);
+    const candidates = yield* findApplicationModules(root, catalog);
     // Nothing to choose between, and --android-module would be refused for the same reason, so
     // this is a layout to hand to the manual steps rather than a selection to ask for.
     if (!candidates.length)
-      throw unsupported(
+      return yield* unsupported(
         "No Android application module was found: nothing applies com.android.application directly or through the version catalog (a convention plugin may apply it).",
       );
     if (candidates.length === 1) choice = candidates[0]!;
     else {
-      if (!choose) throw new SelectionNeeded(candidates);
-      const picked = await choose(candidates);
+      if (!choose) return yield* selectionNeeded(candidates);
+      const picked = yield* choose(candidates);
       const match = candidates.find((item) => item.module === picked.module);
-      if (!match) throw new SelectionNeeded(candidates);
+      if (!match) return yield* selectionNeeded(candidates);
       choice = match;
     }
   }
-  const build = await snapshotFile(root, choice.buildPath);
+  const build = yield* snapshotFile(root, choice.buildPath);
   if (!appliesApplicationPlugin(build.source, catalog))
-    throw unsupported(
+    return yield* unsupported(
       `${choice.buildPath} doesn't apply com.android.application; select an application module.`,
     );
   return { ...choice, build };
-}
+});

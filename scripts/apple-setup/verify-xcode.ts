@@ -4,7 +4,10 @@ import { join } from "node:path";
 import { createIOSFixture } from "../../packages/cli-core/src/commands/init/ios/test-helpers.ts";
 import type { IOSApplication } from "../../packages/cli-core/src/lib/plapi.ts";
 import { AUTH_UI_BODY, AUTH_UI_STATE } from "../../packages/cli-core/src/commands/init/ios/plan.ts";
-import type { NativeAPI } from "../../packages/cli-core/src/commands/init/ios/remote.ts";
+import {
+  runOnHost,
+  type NativeAPI,
+} from "../../packages/cli-core/src/commands/init/ios/native-platform-test-helpers.ts";
 import { doctor } from "../../packages/cli-core/src/commands/init/ios/doctor.ts";
 import {
   applySetup,
@@ -102,19 +105,19 @@ for (const platform of ["ios", "macos"] as const) {
     ]);
     if (entryCode !== 0 || JSON.parse(entryOutput).files.length !== 1)
       throw new Error("Public init dry run failed.");
-    const preview = await prepareSetup(options, dependencies);
+    const preview = await runOnHost(prepareSetup(options), dependencies);
     const selection = preview.inspection.input.selection;
     if (selection.sdk !== (platform === "ios" ? "iphoneos" : "macosx"))
       throw new Error("Incorrect inferred platform.");
     if (preview.local.actions[0]?.type !== "modify") throw new Error("SDK edit was not planned.");
     // Real pre-install Doctor, before any Swift package dependencies are attached.
-    const report = await doctor(options, dependencies);
+    const report = await runOnHost(doctor(options), dependencies);
     if (
       report.appIntegrationComplete ||
       report.checks.find((check) => check.name === "SDK project linkage")?.status !== "warn"
     )
       throw new Error("Doctor overstated the fixture's readiness.");
-    const result = await applySetup(preview, dependencies);
+    const result = await runOnHost(applySetup(preview), dependencies);
     const backup = result.backups.at(-1);
     if (result.local !== "updated" || result.remote !== "verified" || !backup)
       throw new Error("Fixture setup did not complete.");

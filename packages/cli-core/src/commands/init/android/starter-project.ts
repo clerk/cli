@@ -1,8 +1,12 @@
-import { chmod, mkdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { Effect, FileSystem, Option } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { InitStepError } from "../../../lib/errors.ts";
+import { SafeFiles } from "../../../lib/safe-files.ts";
 import wrapperJar from "./starter/gradle-wrapper.jar" with { type: "file" };
 import gradlewScript from "./starter/gradlew" with { type: "file" };
 import gradlewBatch from "./starter/gradlew.bat" with { type: "file" };
+import { safeFilesAsInitStepError } from "../native/files.ts";
 import { createFile } from "./files.ts";
 import { CLERK_ANDROID_MIN_SDK } from "./sdk.ts";
 
@@ -449,73 +453,83 @@ const WRAPPER_FILES: { path: string; source: string; mode: number }[] = [
   { path: "gradle/wrapper/gradle-wrapper.jar", source: wrapperJar, mode: 0o644 },
 ];
 
-/** Whether `directory` is inside a Git work tree already, in which case no repository is made. */
-async function insideGitRepository(directory: string): Promise<boolean> {
-  try {
-    const child = Bun.spawn(["git", "rev-parse", "--is-inside-work-tree"], {
-      cwd: directory,
-      env: process.env,
-      stdout: "ignore",
-      stderr: "ignore",
-      timeout: 5_000,
-    });
-    return (await child.exited) === 0;
-  } catch {
-    // Git isn't installed; a new project doesn't need it.
-    return false;
-  }
-}
+/**
+ * `git ${args}` in `directory`, answering whether it exited 0. A missing Git, a failed spawn, or
+ * a run past `timeout` reads as false.
+ */
+const git = (directory: string, args: string[], timeout: `${number} seconds`) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const handle = yield* spawner.spawn(
+        ChildProcess.make("git", args, {
+          cwd: directory,
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+        }),
+      );
+      return yield* handle.exitCode;
+    }),
+  ).pipe(
+    Effect.timeoutOption(timeout),
+    Effect.map(Option.exists((code) => code === 0)),
+    Effect.orElseSucceed(() => false),
+  );
 
 /**
  * `git init` plus an initial commit, so the setup that follows edits tracked files Git can restore
  * and leaves no backups behind. Best effort: a missing Git, or no commit identity, is no reason to
  * fail a new project.
  */
-async function initializeRepository(directory: string): Promise<void> {
-  const run = async (args: string[]) => {
-    const child = Bun.spawn(["git", ...args], {
-      cwd: directory,
-      env: process.env,
-      stdout: "ignore",
-      stderr: "ignore",
-      timeout: 15_000,
-    });
-    return (await child.exited) === 0;
-  };
-  try {
-    if (!(await run(["init", "-q"]))) return;
-    if (!(await run(["add", "-A"]))) return;
-    await run(["-c", "commit.gpgsign=false", "commit", "-q", "-m", "Initial commit"]);
-  } catch {
-    // Git isn't installed.
-  }
-}
+const initializeRepository = Effect.fnUntraced(function* (directory: string) {
+  if (!(yield* git(directory, ["init", "-q"], "15 seconds"))) return;
+  if (!(yield* git(directory, ["add", "-A"], "15 seconds"))) return;
+  yield* git(
+    directory,
+    ["-c", "commit.gpgsign=false", "commit", "-q", "-m", "Initial commit"],
+    "15 seconds",
+  );
+});
+
+/** The CLI's own embedded copy of a wrapper file; in the compiled CLI, an embedded file. */
+const embedded = (source: string) =>
+  Effect.tryPromise({
+    try: async () => Bun.file(source).bytes(),
+    catch: (cause) => new InitStepError({ cause }),
+  });
 
 /**
  * Writes a new starter into `directory`, which must not exist yet, and initializes a Git
  * repository with an initial commit there unless it's already inside one. A failure removes the
  * partly written directory, so a retry starts clean.
  */
-export async function writeAndroidStarter(
+export const writeAndroidStarter = Effect.fn("android.writeAndroidStarter")(function* (
   directory: string,
   project: AndroidStarterProject,
-): Promise<void> {
-  await mkdir(directory);
-  try {
-    for (const [path, content] of Object.entries(starterProjectFiles(project))) {
-      await mkdir(join(directory, dirname(path)), { recursive: true });
-      await createFile(directory, path, content);
-    }
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const files = yield* SafeFiles;
+  const fileError = (cause: unknown) => new InitStepError({ cause });
+  yield* fs.makeDirectory(directory).pipe(Effect.mapError(fileError));
+  yield* Effect.gen(function* () {
+    // The project's own files are created exclusively, through the same checks setup edits with.
+    yield* safeFilesAsInitStepError(files.makeDirectory(directory));
+    for (const [path, content] of Object.entries(starterProjectFiles(project)))
+      yield* createFile(directory, path, content);
     for (const { path, source, mode } of WRAPPER_FILES) {
-      await mkdir(join(directory, dirname(path)), { recursive: true });
-      await Bun.write(join(directory, path), Bun.file(source));
-      // Set after the copy, and before the initial commit records it: in the compiled CLI the
-      // source is an embedded file, and Bun.write ignores `mode` when copying one.
-      await chmod(join(directory, path), mode);
+      const destination = join(directory, path);
+      yield* fs
+        .makeDirectory(dirname(destination), { recursive: true })
+        .pipe(Effect.mapError(fileError));
+      yield* fs.writeFile(destination, yield* embedded(source)).pipe(Effect.mapError(fileError));
+      // Set after the copy, and before the initial commit records it: a new file gets the default
+      // mode less the umask, and gradlew has to be executable.
+      yield* fs.chmod(destination, mode).pipe(Effect.mapError(fileError));
     }
-    if (!(await insideGitRepository(directory))) await initializeRepository(directory);
-  } catch (error) {
-    await rm(directory, { recursive: true, force: true });
-    throw error;
-  }
-}
+    if (!(yield* git(directory, ["rev-parse", "--is-inside-work-tree"], "5 seconds")))
+      yield* initializeRepository(directory);
+  }).pipe(
+    Effect.tapError(() => Effect.ignore(fs.remove(directory, { recursive: true, force: true }))),
+  );
+});

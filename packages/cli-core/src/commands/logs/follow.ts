@@ -16,24 +16,22 @@
  * Backend API isn't allowed; log drains do that.
  */
 
-import { setTimeout as delay } from "node:timers/promises";
-
+import { Cause, Clock, Effect, Exit, Result } from "effect";
+import { HttpClientError, HttpClientRequest } from "effect/http";
 import { resolveBapiSecretKey } from "../../lib/bapi-command.ts";
-import { bold, cyan, dim } from "../../lib/color.ts";
-import {
-  ApiError,
-  CliError,
-  ERROR_CODE,
-  errorMessage,
-  throwUsageError,
-  withApiContext,
-} from "../../lib/errors.ts";
-import type { ApiResponse } from "../../lib/fetch.ts";
-import { isInsideGutter, log } from "../../lib/log.ts";
-import { interruptSignal } from "../../lib/signals.ts";
-import { intro, outro } from "../../lib/spinner.ts";
-import { isAgent } from "../../mode.ts";
-import { resolveFilters } from "./filters.ts";
+import { Bapi } from "../../lib/bapi.ts";
+import { Environment } from "../../lib/environment.ts";
+import { BapiRequestError, failureMessage, UsageError, withBapiContext } from "../../lib/errors.ts";
+import { normalizeApiPath, type PassthroughResponse } from "../../lib/fetch.ts";
+import { Log } from "../../lib/log.ts";
+import { Mode } from "../../lib/mode.ts";
+import { MainLayer, runCliEffect } from "../../lib/runtime.ts";
+import { Output } from "../../lib/ui.ts";
+import { bold, cyan, dim } from "../../startup/color.ts";
+import { parseApiBody } from "../../startup/errors.ts";
+import { isInsideGutter } from "../../startup/log.ts";
+import { resolveFilters, resolveTimeRange } from "./filters.ts";
+import { resolveListView } from "./grouped.ts";
 import {
   buildListPath,
   DEFAULT_LIMIT,
@@ -41,22 +39,18 @@ import {
   MAX_PAGE_SIZE,
   MAX_REQUESTS,
   readLogsPage,
-  type FetchLogsOutcome,
+  repeatedCursor,
   type ListQuery,
   type LogsListOptions,
-  type LogsPageRequest,
 } from "./list.ts";
-import { resolveListView } from "./grouped.ts";
 import {
   formatLogLocation,
   formatLogTime,
   formatPayload,
+  LOGS_API_VERSION,
   logColumnHeaders,
-  logsRequest,
-  type Log,
-  type LogListPage,
+  type Log as LogEntry,
 } from "./shared.ts";
-import { resolveTimeRange } from "./time.ts";
 
 export type LogsFollowOptions = LogsListOptions & { follow?: boolean };
 
@@ -87,52 +81,39 @@ export const LOOKBACK_MS = 10_000;
  */
 export const MAX_DELAY_MS = 5 * 60_000;
 
-/** The clock, the timer and the stop signal, injectable so tests don't wait in real time. */
-export type FollowDeps = {
-  now: () => number;
-  /** Waits `ms`, settling early (resolve or reject) once `signal` aborts. */
-  sleep: (ms: number, signal: AbortSignal) => Promise<void>;
-  /**
-   * Ends the follow. Defaults to the CLI's {@link interruptSignal}: Ctrl-C is
-   * handled by the CLI's own handler, which aborts it and exits 130.
-   */
-  signal?: AbortSignal;
-};
-
-const defaultDeps: FollowDeps = {
-  now: () => Date.now(),
-  sleep: async (ms, signal) => delay(ms, undefined, { signal }).catch(() => {}),
-};
-
 /**
  * The poll interval, or a usage error for a flag `--follow` can't honor.
  * Raised before a key is resolved or a request is made.
  */
-export function resolveFollowOptions(options: LogsFollowOptions): number {
+export const resolveFollowOptions = Effect.fn("logs.follow.resolveOptions")(function* (
+  options: LogsFollowOptions,
+) {
   // A follow has no end, so an upper bound would stop it from ever printing
   // anything new.
   if (options.to !== undefined) {
-    throwUsageError("--follow can't be combined with --to, since new logs are always later.");
+    return yield* new UsageError({
+      message: "--follow can't be combined with --to, since new logs are always later.",
+    });
   }
   // The backfill always starts at the newest logs, which is where following
   // picks up; a cursor points somewhere older.
   if (options.cursor !== undefined) {
-    throwUsageError("--follow can't be combined with --cursor.");
+    return yield* new UsageError({ message: "--follow can't be combined with --cursor." });
   }
   // A group summarizes a flow that may still be going, and the grouped view
   // only pages forward from the newest, so it has no meaning for a stream.
   if (options.grouped) {
-    throwUsageError("--follow can't be combined with --grouped.");
+    return yield* new UsageError({ message: "--follow can't be combined with --grouped." });
   }
   // Rejects --group-type and --status, which need --grouped.
-  resolveListView(options);
+  yield* resolveListView(options);
 
   const interval = options.interval ?? DEFAULT_FOLLOW_INTERVAL_MS;
   if (interval < MIN_FOLLOW_INTERVAL_MS) {
-    throwUsageError("--interval must be at least 1s.");
+    return yield* new UsageError({ message: "--interval must be at least 1s." });
   }
   return interval;
-}
+});
 
 /**
  * Which logs have been printed, as far as the next poll can return them: the
@@ -173,13 +154,13 @@ export class FollowWindow {
   }
 
   /** Whether `entry`, returned by a poll from `from`, hasn't been printed yet. */
-  isNew(entry: Log, from: number = this.after): boolean {
+  isNew(entry: LogEntry, from: number = this.after): boolean {
     // An older log can only be one printed before its ID was let go.
     return entry.event_time >= from && !this.seen.has(entry.id);
   }
 
   /** Record `entry` as printed. */
-  mark(entry: Log): void {
+  mark(entry: LogEntry): void {
     this.seen.set(entry.id, entry.event_time);
     if (this.newest === undefined || entry.event_time > this.newest) this.newest = entry.event_time;
   }
@@ -201,34 +182,31 @@ export class FollowWindow {
   }
 }
 
-/** When the API sent `response`, from its `Date` header (whole seconds, rounded down). */
-function responseTime(response: ApiResponse): number | undefined {
-  const date = Date.parse(response.headers.get("date") ?? "");
+/** When the API sent a response, from its `Date` header (whole seconds, rounded down). */
+function responseTime(response: PassthroughResponse): number | undefined {
+  const date = Date.parse(response.headers.date ?? "");
   return Number.isNaN(date) ? undefined : date;
 }
 
 /** API pages come newest first; a stream reads oldest first. */
-function chronological(logs: Log[]): Log[] {
+function chronological(logs: LogEntry[]): LogEntry[] {
   return logs.toReversed().sort((a, b) => a.event_time - b.event_time);
 }
 
 /** Whether a failed request is worth retrying: network trouble, a 5xx or a 429. */
 export function isTransientError(error: unknown): boolean {
-  if (error instanceof ApiError) return error.status === 429 || error.status >= 500;
-  // The CLI's own checks (an unexpected body, a repeated cursor) won't change
-  // on a retry, and an abort is a stop, not a failure.
-  if (error instanceof CliError) return false;
-  if (error instanceof Error && error.name === "AbortError") return false;
-  // What's left is the request never getting an answer: a refused or reset
-  // connection, DNS, a dropped network, or a request that hit
-  // {@link REQUEST_TIMEOUT_MS} (a `TimeoutError`).
-  return error instanceof Error;
+  if (error instanceof BapiRequestError) return error.status === 429 || error.status >= 500;
+  // The request never getting an answer: a refused or reset connection, DNS,
+  // a dropped network, or a request that hit {@link REQUEST_TIMEOUT_MS}. The
+  // CLI's own checks (an unexpected body, a repeated cursor) won't change on
+  // a retry.
+  return HttpClientError.isHttpClientError(error);
 }
 
 /** Seconds from a 429's `Retry-After` header, if it has a usable one. */
 function retryAfterMs(error: unknown): number | undefined {
-  if (!(error instanceof ApiError) || error.status !== 429) return undefined;
-  const seconds = Number(error.headers?.get("retry-after"));
+  if (!(error instanceof BapiRequestError) || error.status !== 429) return undefined;
+  const seconds = Number(error.headers?.["retry-after"]);
   return Number.isFinite(seconds) && seconds > 0 ? seconds * 1_000 : undefined;
 }
 
@@ -239,116 +217,139 @@ export function retryDelayMs(error: unknown, attempt: number): number {
   return requested === undefined ? backoff : Math.min(requested, MAX_RETRY_DELAY_MS);
 }
 
-function describeFailure(error: unknown): string {
-  if (error instanceof ApiError) return `${error.status}: ${error.message}`;
-  return errorMessage(error);
+function describeFailure(error: FollowRequestError): string {
+  if (error instanceof BapiRequestError) {
+    return `${error.status}: ${parseApiBody(error.status, error.body).message}`;
+  }
+  return failureMessage(error);
 }
 
+/** What one follow request can fail with, after its retries. */
+type FollowRequestError = BapiRequestError | HttpClientError.HttpClientError;
+
 /**
- * A page request that retries transient failures, warning before each wait,
- * until it succeeds, fails for good, or `signal` aborts. Each attempt is
- * abandoned after {@link REQUEST_TIMEOUT_MS} and retried. A follow is meant to
- * outlast a short outage, so it gives up only after {@link RETRY_GIVE_UP_MS}
- * of failures with no successful request in between, with the last error.
+ * A request abandoned after {@link REQUEST_TIMEOUT_MS}, as a failed connection
+ * whose cause is the `TimeoutError` an aborted `fetch` rejects with. A follow
+ * that gives up on it reports "The operation timed out.", not the
+ * `BapiTimeoutError` other commands report for a slow request.
  */
-function retryingRequest(
+export const requestTimeoutError = (url: string) =>
+  new HttpClientError.HttpClientError({
+    reason: new HttpClientError.TransportError({
+      request: HttpClientRequest.get(url),
+      cause: new DOMException("The operation timed out.", "TimeoutError"),
+    }),
+  });
+
+/**
+ * One `GET` at the pinned API version, keeping the response headers for
+ * their `Date`, abandoned after {@link REQUEST_TIMEOUT_MS} like a request that
+ * never got an answer.
+ */
+const sendRequest = Effect.fn("logs.follow.sendRequest")(function* (
+  path: string,
   secretKey: string,
-  deps: FollowDeps,
-  signal: AbortSignal,
-): LogsPageRequest {
+) {
+  const { bapiBaseUrl } = yield* Environment;
+  const bapi = yield* Bapi;
+  return yield* bapi
+    .passthrough("GET", path, secretKey, undefined, { apiVersion: LOGS_API_VERSION })
+    .pipe(
+      Effect.timeoutOrElse({
+        duration: REQUEST_TIMEOUT_MS,
+        orElse: () => Effect.fail(requestTimeoutError(`${bapiBaseUrl}${normalizeApiPath(path)}`)),
+      }),
+    );
+});
+
+/**
+ * A request that retries transient failures, warning before each wait, until
+ * it succeeds or fails for good. Each attempt is abandoned after
+ * {@link REQUEST_TIMEOUT_MS} and retried. A follow is meant to outlast a short
+ * outage, so it gives up only after {@link RETRY_GIVE_UP_MS} of failures with
+ * no successful request in between, with the last error.
+ */
+function retryingRequest(secretKey: string) {
   // When the current run of failures started. Shared by every request, so a
   // failure that alternates between pages still counts as one outage.
   let failingSince: number | undefined;
-  return async (path) => {
+  return Effect.fn("logs.follow.retryingRequest")(function* (path: string) {
+    const log = yield* Log;
     for (let attempt = 1; ; attempt++) {
-      try {
-        const response = await logsRequest(
-          path,
-          secretKey,
-          AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
-        );
+      const outcome = yield* Effect.result(sendRequest(path, secretKey));
+      if (Result.isSuccess(outcome)) {
         failingSince = undefined;
-        return response;
-      } catch (error) {
-        if (signal.aborted || !isTransientError(error)) throw error;
-        failingSince ??= deps.now();
-        if (deps.now() - failingSince >= RETRY_GIVE_UP_MS) {
-          log.warn(`Fetching logs has failed for ${RETRY_GIVE_UP_MS / 60_000} minutes. Giving up.`);
-          throw error;
-        }
-        const wait = retryDelayMs(error, attempt);
-        log.warn(
-          `Fetching logs failed (${describeFailure(error)}). Retrying in ${Math.ceil(wait / 1_000)}s (attempt ${attempt}).`,
-        );
-        await deps.sleep(wait, signal);
-        if (signal.aborted) throw error;
+        return outcome.success;
       }
+      const error = outcome.failure;
+      if (!isTransientError(error)) return yield* Effect.fail(error);
+      const now = yield* Clock.currentTimeMillis;
+      failingSince ??= now;
+      if (now - failingSince >= RETRY_GIVE_UP_MS) {
+        yield* log.warn(
+          `Fetching logs has failed for ${RETRY_GIVE_UP_MS / 60_000} minutes. Giving up.`,
+        );
+        return yield* Effect.fail(error);
+      }
+      const wait = retryDelayMs(error, attempt);
+      yield* log.warn(
+        `Fetching logs failed (${describeFailure(error)}). Retrying in ${Math.ceil(wait / 1_000)}s (attempt ${attempt}).`,
+      );
+      yield* Effect.sleep(wait);
     }
-  };
+  });
 }
 
 /** Where a poll that hit {@link MAX_REQUESTS} stopped, so the next one picks up there. */
 export type PollResume = { after: number; startingAfter: string };
 
-type PollResult = {
-  /** The logs fetched, newest first. */
-  logs: Log[];
-  /** Set when the poll stopped at the request cap with older pages left. */
-  resume?: PollResume;
-  /** A later page's failure, raised once the logs of the earlier pages are printed. */
-  error?: unknown;
-};
-
 /**
  * Every log at or after `after`, newest first, paging while the API says
  * there may be more. Each poll's window is only as old as the lookback, so this
  * is normally one request. A poll that hits {@link MAX_REQUESTS} hands back
- * where it stopped instead of dropping the rest. A stop or a failure mid-poll
- * keeps the pages already fetched, so they still get printed.
+ * where it stopped instead of dropping the rest. A failure mid-poll keeps the
+ * pages already fetched, so they still get printed, and so does a stop: each
+ * page's logs are appended to `logs` as they arrive.
  */
-async function poll(
-  request: LogsPageRequest,
+const poll = Effect.fn("logs.follow.poll")(function* <E, R>(
+  request: (path: string) => Effect.Effect<unknown, E, R>,
   after: number,
   base: ListQuery,
-  signal: AbortSignal,
-  startingAfter?: string,
-): Promise<PollResult> {
+  startingAfter: string | undefined,
+  logs: LogEntry[],
+) {
   const query: ListQuery = { range: { after }, filters: base.filters };
-  const logs: Log[] = [];
   let cursor = startingAfter;
 
   for (let requests = 0; requests < MAX_REQUESTS; requests++) {
-    let page: LogListPage;
-    try {
-      const response = await withApiContext(
-        request(buildListPath(MAX_PAGE_SIZE, cursor, query)),
-        "Failed to follow logs",
-      );
-      page = readLogsPage(response);
-    } catch (error) {
-      if (signal.aborted) return { logs };
-      if (logs.length > 0) return { logs, error };
-      throw error;
+    const attempt = yield* Effect.result(
+      request(buildListPath(MAX_PAGE_SIZE, cursor, query)).pipe(
+        Effect.flatMap((body) => readLogsPage(body)),
+      ),
+    );
+    if (Result.isFailure(attempt)) {
+      if (logs.length > 0) return { logs, error: attempt.failure };
+      return yield* Effect.fail(attempt.failure);
     }
+    const page = attempt.success;
     logs.push(...page.data);
 
     const next = page.cursor?.starting_after ?? undefined;
     if (page.cursor?.next_page_status === "false" || !next) return { logs };
     if (next === cursor) {
-      const error = new CliError(
-        "The Logs API returned the same cursor twice, so paging can't continue.",
-        { code: ERROR_CODE.BAPI_UNEXPECTED_RESPONSE },
-      );
+      const error = repeatedCursor();
       if (logs.length > 0) return { logs, error };
-      throw error;
+      return yield* Effect.fail(error);
     }
     cursor = next;
   }
-  log.warn(
-    `A poll reached ${MAX_REQUESTS} requests. Catching up on the older logs next, so they print after newer ones.`,
+  yield* Log.use((log) =>
+    log.warn(
+      `A poll reached ${MAX_REQUESTS} requests. Catching up on the older logs next, so they print after newer ones.`,
+    ),
   );
-  return { logs, resume: { after, startingAfter: cursor! } };
-}
+  return { logs, resume: { after, startingAfter: cursor! } satisfies PollResume };
+});
 
 /** Minimum column widths of a streamed line; a longer value pushes the rest of its line right. */
 const LINE_WIDTHS = {
@@ -404,7 +405,7 @@ export function formatFollowHeader(showPayload: boolean): string {
   });
 }
 
-export function formatFollowLine(entry: Log, showPayload: boolean, now: Date): string {
+export function formatFollowLine(entry: LogEntry, showPayload: boolean, now: Date): string {
   return streamLine({
     time: formatLogTime(entry.event_time, now),
     type: cyan(entry.type),
@@ -416,81 +417,81 @@ export function formatFollowLine(entry: Log, showPayload: boolean, now: Date): s
   });
 }
 
-export async function follow(
+/**
+ * `clerk logs --follow` as an Effect program. It runs until interrupted:
+ * Ctrl-C interrupts it through `runCliEffect`, which cancels the sleep or the
+ * request in flight and exits 130. Logs already fetched when it lands are
+ * printed first.
+ */
+export const logsFollowProgram = Effect.fn("logs.follow")(function* (
   options: LogsFollowOptions = {},
-  overrides: Partial<FollowDeps> = {},
-): Promise<void> {
-  const deps: FollowDeps = { ...defaultDeps, ...overrides };
-  const json = Boolean(options.json) || isAgent();
+) {
+  const output = yield* Output;
+  const log = yield* Log;
+  const mode = yield* Mode;
+  const json = Boolean(options.json) || mode.isAgent;
   const showPayload = options.fields !== undefined;
-  const interval = resolveFollowOptions(options);
-  const range = resolveTimeRange(options, deps.now());
-  const filters = resolveFilters(options);
-  const secretKey = await resolveBapiSecretKey({
+  const interval = yield* resolveFollowOptions(options);
+  const range = yield* resolveTimeRange(options, yield* Clock.currentTimeMillis);
+  const filters = yield* resolveFilters(options);
+  const secretKey = yield* resolveBapiSecretKey({
     secretKey: options.secretKey,
     app: options.app,
     instance: options.instance,
+    cwd: options.cwd ?? process.cwd(),
   });
 
-  // Ctrl-C is the CLI's interrupt handler's to handle: it aborts this signal,
-  // which cancels the sleep or the request in flight, and exits 130.
-  const signal = overrides.signal ?? interruptSignal();
-  const shouldWrap = !isInsideGutter() && !json;
-  if (shouldWrap) intro("Following logs");
-  let failed = false;
+  const print = (entry: LogEntry) =>
+    json
+      ? log.data(JSON.stringify(entry))
+      : Effect.flatMap(Clock.currentTimeMillis, (now) =>
+          log.info(formatFollowLine(entry, showPayload, new Date(now))),
+        );
 
-  const print = json
-    ? (entry: Log) => log.data(JSON.stringify(entry))
-    : (entry: Log) => log.info(formatFollowLine(entry, showPayload, new Date(deps.now())));
-
-  try {
+  const follow = Effect.gen(function* () {
     if (!json) {
-      log.info(dim("Printing new logs as they arrive. Press Ctrl-C to stop."));
-      log.info(formatFollowHeader(showPayload));
+      yield* log.info(dim("Printing new logs as they arrive. Press Ctrl-C to stop."));
+      yield* log.info(formatFollowHeader(showPayload));
     }
 
-    const retrying = retryingRequest(secretKey, deps, signal);
+    const retrying = retryingRequest(secretKey);
     const query: ListQuery = { range, filters };
 
     // The API's clock as of the latest response, from its `Date` header, or
     // the local clock read before the request without one.
     let latestApiNow: number | undefined;
-    const request: LogsPageRequest = async (path) => {
-      const sentAt = deps.now();
-      const response = await retrying(path);
+    const request = Effect.fn("logs.follow.request")(function* (path: string) {
+      const sentAt = yield* Clock.currentTimeMillis;
+      const response = yield* retrying(path);
       latestApiNow = responseTime(response) ?? sentAt;
       return response;
-    };
+    });
 
     // The API's clock when the backfill started, from its first response's
     // `Date` header (or the local clock, read before the request, without one).
     let serverNow: number | undefined;
-    const startedAt = deps.now();
-    const backfillRequest: LogsPageRequest = async (path) => {
-      const response = await request(path);
-      serverNow ??= responseTime(response);
-      return response;
-    };
-
-    let outcome: FetchLogsOutcome;
-    try {
-      outcome = await fetchLogs(
-        secretKey,
-        options.limit ?? DEFAULT_LIMIT,
-        undefined,
-        query,
-        backfillRequest,
+    const startedAt = yield* Clock.currentTimeMillis;
+    const backfillRequest = (path: string) =>
+      request(path).pipe(
+        Effect.map((response) => {
+          serverNow ??= responseTime(response);
+          return response.body;
+        }),
+        withBapiContext("Failed to list logs"),
       );
-    } catch (error) {
-      if (signal.aborted) return;
-      throw error;
-    }
+
+    // Interrupted mid-backfill, the pages already fetched still get printed.
+    const fetched: LogEntry[] = [];
+    const outcome = yield* fetchLogs<LogEntry, FollowRequestError, Bapi | Environment | Log>(
+      backfillRequest,
+      options.limit ?? DEFAULT_LIMIT,
+      undefined,
+      query,
+      fetched,
+    ).pipe(Effect.onInterrupt(() => Effect.forEach(chronological(fetched), print)));
     const backfill = chronological(outcome.result.data);
-    for (const entry of backfill) print(entry);
-    if (outcome.error) {
-      if (signal.aborted) return;
-      throw outcome.error;
-    }
+    for (const entry of backfill) yield* print(entry);
+    if (outcome.error) return yield* Effect.fail(outcome.error);
 
     // With nothing printed yet, the window ends at the API's clock when the
     // backfill ran, so local clock skew can't open a gap or replay old logs.
@@ -506,36 +507,57 @@ export async function follow(
     );
     for (const entry of backfill) printed.mark(entry);
 
+    const pollRequest = (path: string) =>
+      request(path).pipe(
+        Effect.map((response) => response.body),
+        withBapiContext("Failed to follow logs"),
+      );
+
     let resume: PollResume | undefined;
-    while (!signal.aborted) {
+    while (true) {
       // A poll cut short at the request cap carries on at once.
-      if (!resume) await deps.sleep(interval, signal);
-      if (signal.aborted) break;
+      if (!resume) yield* Effect.sleep(interval);
 
       if (latestApiNow !== undefined) printed.observe(latestApiNow);
       const from = resume?.after ?? printed.after;
-      let result: PollResult;
-      try {
-        result = await poll(request, from, query, signal, resume?.startingAfter);
-      } catch (error) {
-        if (signal.aborted) break;
-        throw error;
-      }
+      const printNew = (logs: LogEntry[]) =>
+        Effect.forEach(chronological(logs), (entry) =>
+          printed.isNew(entry, from)
+            ? Effect.andThen(
+                print(entry),
+                Effect.sync(() => printed.mark(entry)),
+              )
+            : Effect.void,
+        );
 
-      for (const entry of chronological(result.logs)) {
-        if (!printed.isNew(entry, from)) continue;
-        print(entry);
-        printed.mark(entry);
-      }
-      if (result.error !== undefined) throw result.error;
+      const fetchedLogs: LogEntry[] = [];
+      const result = yield* poll(pollRequest, from, query, resume?.startingAfter, fetchedLogs).pipe(
+        Effect.onInterrupt(() => printNew(fetchedLogs)),
+      );
+      yield* printNew(result.logs);
+      if (result.error !== undefined) return yield* Effect.fail(result.error);
       resume = result.resume;
       if (latestApiNow !== undefined) printed.observe(latestApiNow);
       printed.evict(resume?.after);
     }
-  } catch (error) {
-    failed = true;
-    throw error;
-  } finally {
-    if (shouldWrap) await outro(failed ? "Failed" : "Stopped following");
-  }
+  });
+
+  // The frame closes as "Stopped following" on Ctrl-C, which is how a follow
+  // normally ends, and as "Failed" when an error stopped it.
+  if (json || !mode.isHuman || isInsideGutter()) return yield* follow;
+  return yield* Effect.acquireUseRelease(
+    output.intro("Following logs"),
+    () => follow,
+    (_, exit) =>
+      output.outro(
+        Exit.isFailure(exit) && !Cause.hasInterrupts(exit.cause) ? "Failed" : "Stopped following",
+      ),
+  );
+});
+
+/**
+ * Commander action for `clerk logs --follow`.
+ */
+export async function follow(options: LogsFollowOptions = {}): Promise<void> {
+  await runCliEffect(logsFollowProgram(options), MainLayer);
 }

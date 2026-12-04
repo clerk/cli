@@ -1,5 +1,5 @@
-import { lstat, mkdir, readdir, readFile, readlink } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { join } from "node:path";
+import { diskFiles, type FixtureFiles } from "./native-project-test-helpers.ts";
 
 const IDS = {
   project: "AAAAAAAAAAAAAAAAAAAAAAAA",
@@ -270,16 +270,16 @@ ${includeApple ? "<key>com.apple.developer.applesignin</key><array><string>Defau
 `;
 }
 
+/** Write the fixture project at `root` through `files` (the real disk unless given). */
 export async function createIOSFixture(
   root: string,
   options: IOSFixtureOptions = {},
+  files: FixtureFiles = diskFiles,
 ): Promise<void> {
   const project = join(root, "MyApp.xcodeproj");
-  await mkdir(join(project), { recursive: true });
-  await mkdir(join(root, "MyApp"), { recursive: true });
-  await Bun.write(join(project, "project.pbxproj"), pbxproj(options));
-  await Bun.write(join(root, "MyApp", "MyAppApp.swift"), swiftSource(options.complete === true));
-  await Bun.write(
+  await files.write(join(project, "project.pbxproj"), pbxproj(options));
+  await files.write(join(root, "MyApp", "MyAppApp.swift"), swiftSource(options.complete === true));
+  await files.write(
     join(root, "MyApp", "MyApp.entitlements"),
     options.platform === "macos"
       ? macOSEntitlements(options.macOSAppleEntitlement !== false)
@@ -289,24 +289,22 @@ export async function createIOSFixture(
     const platform = options.secondTarget === "watchos" ? "watchos" : "ios";
     const directoryName = platform === "watchos" ? "WatchApp" : "AdminApp";
     const sourceName = platform === "watchos" ? "WatchAppApp.swift" : "AdminAppApp.swift";
-    await mkdir(join(root, directoryName), { recursive: true });
-    await Bun.write(join(root, directoryName, sourceName), secondSwiftSource(platform));
+    await files.write(join(root, directoryName, sourceName), secondSwiftSource(platform));
   }
   if (options.localSecrets) {
     const encodedHost = Buffer.from("native.clerk.example$").toString("base64");
-    await Bun.write(
+    await files.write(
       join(root, "MyApp", "LocalSecrets.plist"),
       `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CLERK_PUBLISHABLE_KEY</key><string>pk_live_${encodedHost}</string></dict></plist>`,
     );
   }
 
   if (options.xcconfig) {
-    await mkdir(join(root, "Config"), { recursive: true });
-    await Bun.write(
+    await files.write(
       join(root, "Config", "Base.xcconfig"),
       "BUNDLE_BASE = com.example\nDEVELOPMENT_TEAM = ABCDE12345\n",
     );
-    await Bun.write(
+    await files.write(
       join(root, "Config", "Target.xcconfig"),
       '#include "Base.xcconfig"\nPRODUCT_BUNDLE_IDENTIFIER = $(BUNDLE_BASE).MyApp\n',
     );
@@ -314,40 +312,19 @@ export async function createIOSFixture(
 
   if (options.includeKey !== false) {
     const encodedHost = Buffer.from("clerk.example.test$").toString("base64");
-    await Bun.write(join(root, ".env"), `CLERK_PUBLISHABLE_KEY=pk_test_${encodedHost}\n`);
+    await files.write(join(root, ".env"), `CLERK_PUBLISHABLE_KEY=pk_test_${encodedHost}\n`);
   }
   if (options.workspace) {
     const workspace = join(root, "MyApp.xcworkspace");
-    await mkdir(workspace, { recursive: true });
-    await Bun.write(
+    await files.write(
       join(workspace, "contents.xcworkspacedata"),
       '<?xml version="1.0" encoding="UTF-8"?><Workspace version="1.0"><FileRef location="group:MyApp.xcodeproj"></FileRef></Workspace>',
     );
   }
-  if (options.generated === "xcodegen") await Bun.write(join(root, "project.yml"), "name: MyApp\n");
+  if (options.generated === "xcodegen")
+    await files.write(join(root, "project.yml"), "name: MyApp\n");
   if (options.generated === "tuist")
-    await Bun.write(join(root, "Project.swift"), "import ProjectDescription\n");
-}
-
-async function digestEntry(root: string, path: string): Promise<string[]> {
-  const info = await lstat(path);
-  const relativePath = relative(root, path).split("\\").join("/") || ".";
-  if (info.isSymbolicLink()) {
-    return [`l:${relativePath}:${info.mode}:${await readlink(path)}`];
-  }
-  if (info.isDirectory()) {
-    const entries = (await readdir(path)).sort();
-    const nested = await Promise.all(
-      entries.map(async (entry) => digestEntry(root, join(path, entry))),
-    );
-    return [`d:${relativePath}:${info.mode}`, ...nested.flat()];
-  }
-  const hash = new Bun.CryptoHasher("sha256").update(await readFile(path)).digest("hex");
-  return [`f:${relativePath}:${info.mode}:${hash}`];
-}
-
-export async function treeDigest(root: string): Promise<string[]> {
-  return digestEntry(root, root);
+    await files.write(join(root, "Project.swift"), "import ProjectDescription\n");
 }
 
 export { IDS as IOS_FIXTURE_IDS };

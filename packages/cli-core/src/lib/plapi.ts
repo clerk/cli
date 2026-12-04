@@ -1,13 +1,37 @@
 /**
- * Platform API (PLAPI) client.
- * Thin HTTP wrapper for Clerk's Platform API endpoints.
+ * Platform API (PLAPI) client, and the PLAPI response types the CLI reads.
  */
 
-import { getPlapiBaseUrl, getCurrentEnvName } from "./environment.ts";
-import { getValidToken } from "./credential-store.ts";
-import { AuthError, CliError, ERROR_CODE, PlapiError } from "./errors.ts";
-import { loggedFetch } from "./fetch.ts";
-import { log } from "./log.ts";
+import {
+  Context,
+  Effect,
+  Layer,
+  Option,
+  Schema,
+  SchemaIssue,
+  SchemaParser,
+  type Types,
+} from "effect";
+import { HttpClientError, HttpClientRequest, type HttpMethod } from "effect/http";
+import {
+  AuthRequiredError,
+  CredentialStoreError,
+  InvalidKeyFormatError,
+  PlapiRequestError,
+  PlapiResponseError,
+  PlapiUnexpectedResponseError,
+  TokenExchangeError,
+} from "./errors.ts";
+import {
+  ClerkHttpClient,
+  isOkStatus,
+  normalizeApiPath,
+  parseJsonOrText,
+  type PassthroughResponse,
+} from "./fetch.ts";
+import { Credentials } from "./credentials.ts";
+import { Environment } from "./environment.ts";
+import { Log } from "./log.ts";
 
 /**
  * Canonical attribution marker written to `applications.from_source` when the
@@ -16,93 +40,38 @@ import { log } from "./log.ts";
  * coordinating with the growth-data team - the value is consumed by dbt
  * models and dashboards downstream.
  */
-const CLI_FROM_SOURCE = "cli";
+export const CLI_FROM_SOURCE = "cli";
 
 /**
- * Validate that a key has the expected prefix and suggest the correct key type
- * if the user mixed them up.
+ * Check that a key has the expected prefix, failing with a hint at the
+ * correct key type when the user mixed them up.
  */
-export function validateKeyPrefix(key: string, expected: "ak_" | "sk_"): void {
-  if (key.startsWith(expected)) return;
-
+export const validateKeyPrefix = (
+  key: string,
+  expected: "ak_" | "sk_",
+): Effect.Effect<void, InvalidKeyFormatError> => {
   const wrongPrefix = expected === "ak_" ? "sk_" : "ak_";
+  if (key.startsWith(expected) || !key.startsWith(wrongPrefix)) return Effect.void;
+
   const expectedLabel = expected === "ak_" ? "Platform API key (ak_...)" : "Secret key (sk_...)";
   const wrongLabel = expected === "ak_" ? "secret key (sk_...)" : "Platform API key (ak_...)";
-
-  if (key.startsWith(wrongPrefix)) {
-    throw new CliError(
-      `Expected a ${expectedLabel}, but received a ${wrongLabel}.\n` +
+  return Effect.fail(
+    new InvalidKeyFormatError({
+      message:
+        `Expected a ${expectedLabel}, but received a ${wrongLabel}.\n` +
         "Get the correct key from: https://dashboard.clerk.com/last-active?path=api-keys",
-      { code: ERROR_CODE.INVALID_KEY_FORMAT },
-    );
-  }
-}
+    }),
+  );
+};
 
-export async function getAuthToken(): Promise<string> {
-  const key = process.env.CLERK_PLATFORM_API_KEY;
-  if (key) {
-    validateKeyPrefix(key, "ak_");
-    log.debug(
-      `plapi: using CLERK_PLATFORM_API_KEY for auth (env=${getCurrentEnvName()}, target=${getPlapiBaseUrl()})`,
-    );
-    return key;
-  }
-
-  // Fall back to OAuth access token from `clerk auth login`
-  const oauthToken = await getValidToken();
-  if (oauthToken) {
-    log.debug(
-      `plapi: using OAuth token from credential store for auth (env=${getCurrentEnvName()}, target=${getPlapiBaseUrl()})`,
-    );
-    return oauthToken;
-  }
-
-  throw new AuthError({
-    reason: "not_logged_in",
-    message: "Not authenticated. Run `clerk auth login` or set CLERK_PLATFORM_API_KEY",
-    docsUrl: "https://clerk.com/docs/guides/development/clerk-environment-variables",
-  });
-}
-
-/**
- * Local wrapper that adds the standard Bearer auth + Accept headers and
- * throws PlapiError on non-ok responses. Debug logging is centralized in
- * `loggedFetch`; don't add inline `log.debug` calls here or in callers.
- */
-async function plapiFetch(
-  method: string,
-  url: URL,
-  init?: { body?: string; idempotencyKey?: string; ifMatch?: string },
-): Promise<Response> {
-  const token = await getAuthToken();
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`,
-    Accept: "application/json",
-  };
-  if (init?.body) headers["Content-Type"] = "application/json";
-  if (init?.idempotencyKey) headers["Idempotency-Key"] = init.idempotencyKey;
-  if (init?.ifMatch) headers["If-Match"] = init.ifMatch;
-  const response = await loggedFetch(url, {
-    tag: "plapi",
-    method,
-    headers,
-    body: init?.body,
-  });
-  if (!response.ok) {
-    throw await PlapiError.fromResponse(response);
-  }
-  return response;
-}
-
-/** Normalize and append `keys` query params, splitting comma-separated values. */
-function appendKeys(url: URL, keys?: string[]): void {
-  if (!keys?.length) return;
-  for (const key of keys) {
-    for (const k of key.split(",")) {
-      const trimmed = k.trim();
-      if (trimmed) url.searchParams.append("keys", trimmed);
-    }
-  }
+/** Normalize `--keys` values into one entry per key, splitting comma-separated values. */
+export function splitConfigKeys(keys?: ReadonlyArray<string>): string[] {
+  return (keys ?? []).flatMap((key) =>
+    key
+      .split(",")
+      .map((k) => k.trim())
+      .filter(Boolean),
+  );
 }
 
 export type ConfigSchemaProperty = {
@@ -126,39 +95,11 @@ export type InstanceConfigSchema = {
   properties?: Record<string, ConfigSchemaProperty>;
 };
 
-export async function fetchInstanceConfigSchema(
-  applicationId: string,
-  instanceId: string,
-  keys?: string[],
-): Promise<InstanceConfigSchema> {
-  const url = new URL(
-    `/v1/platform/applications/${applicationId}/instances/${instanceId}/config/schema`,
-    getPlapiBaseUrl(),
-  );
-  appendKeys(url, keys);
-  const response = await plapiFetch("GET", url);
-  return response.json() as Promise<InstanceConfigSchema>;
-}
-
-export async function fetchInstanceConfig(
-  applicationId: string,
-  instanceId: string,
-  keys?: string[],
-): Promise<Record<string, unknown>> {
-  const url = new URL(
-    `/v1/platform/applications/${applicationId}/instances/${instanceId}/config`,
-    getPlapiBaseUrl(),
-  );
-  appendKeys(url, keys);
-  const response = await plapiFetch("GET", url);
-  return response.json() as Promise<Record<string, unknown>>;
-}
-
 export interface ApplicationInstance {
   instance_id: string;
   environment_type: string;
   secret_key?: string;
-  publishable_key: string;
+  publishable_key?: string;
 }
 
 export interface Application {
@@ -167,10 +108,29 @@ export interface Application {
   instances: ApplicationInstance[];
 }
 
-export type DomainSummary = {
-  id: string;
-  name: string;
+/**
+ * An instance's OAuth application settings. Only the switches MCP server setup
+ * reads are typed; PLAPI returns more, all kept as they arrive.
+ */
+export type OAuthApplicationSettings = Record<string, unknown> & {
+  aud_claim_enabled?: boolean;
+  client_id_metadata_documents_advertised?: boolean;
+  dynamic_oauth_client_registration?: boolean;
 };
+
+/**
+ * A URL registered on an instance as an OAuth resource, the audience Clerk
+ * puts in the access tokens it issues for it.
+ */
+export interface OAuthResource {
+  id: string;
+  uri: string;
+  name: string;
+  mcp_server: boolean;
+  scopes: string[];
+  oauth_application_id: string | null;
+  reserved_oauth_application_id: string | null;
+}
 
 export type DnsRecordType = "CNAME" | "TXT";
 
@@ -194,7 +154,7 @@ export type ApplicationDomain = {
   object: "domain";
   id: string;
   name: string;
-  is_satellite: boolean;
+  is_satellite?: boolean;
   is_provider_domain: boolean;
   frontend_api_url: string;
   accounts_portal_url?: string;
@@ -232,15 +192,13 @@ export type CreateProductionInstanceParams = {
   clone_instance_id?: string;
 };
 
-export type DeployStatus = "complete" | "incomplete";
-
 type DomainCheckStatus = {
   status: string;
   required?: boolean;
 };
 
 export type DomainStatusResponse = {
-  status: DeployStatus;
+  status: "complete" | "incomplete";
   dns?: DomainCheckStatus;
   ssl?: DomainCheckStatus;
   mail?: DomainCheckStatus;
@@ -251,208 +209,6 @@ export type TriggerDNSCheckResponse = DomainStatusResponse & {
   domain_id: string;
   last_run_at: number | null;
 };
-
-export async function fetchApplication(
-  applicationId: string,
-  options?: { includeSecretKeys?: boolean },
-): Promise<Application> {
-  const url = new URL(`/v1/platform/applications/${applicationId}`, getPlapiBaseUrl());
-  url.searchParams.set("include_secret_keys", String(options?.includeSecretKeys ?? true));
-  const response = await plapiFetch("GET", url);
-  return response.json() as Promise<Application>;
-}
-
-export async function listApplicationDomains(
-  applicationId: string,
-): Promise<ListApplicationDomainsResponse> {
-  const url = new URL(`/v1/platform/applications/${applicationId}/domains`, getPlapiBaseUrl());
-  const response = await plapiFetch("GET", url);
-  return response.json() as Promise<ListApplicationDomainsResponse>;
-}
-
-export async function createProductionInstance(
-  applicationId: string,
-  params: CreateProductionInstanceParams,
-): Promise<ProductionInstanceResponse> {
-  const url = new URL(`/v1/platform/applications/${applicationId}/instances`, getPlapiBaseUrl());
-  const response = await plapiFetch("POST", url, { body: JSON.stringify(params) });
-  return response.json() as Promise<ProductionInstanceResponse>;
-}
-
-export async function getApplicationDomainStatus(
-  applicationId: string,
-  domainIdOrName: string,
-): Promise<DomainStatusResponse> {
-  const url = new URL(
-    `/v1/platform/applications/${applicationId}/domains/${domainIdOrName}/status`,
-    getPlapiBaseUrl(),
-  );
-  const response = await plapiFetch("GET", url);
-  return response.json() as Promise<DomainStatusResponse>;
-}
-
-export async function triggerApplicationDomainDNSCheck(
-  applicationId: string,
-  domainIdOrName: string,
-): Promise<TriggerDNSCheckResponse> {
-  const url = new URL(
-    `/v1/platform/applications/${applicationId}/domains/${domainIdOrName}/dns_check`,
-    getPlapiBaseUrl(),
-  );
-  const response = await plapiFetch("POST", url);
-  return response.json() as Promise<TriggerDNSCheckResponse>;
-}
-
-async function sendInstanceConfig(
-  method: "PUT" | "PATCH",
-  applicationId: string,
-  instanceId: string,
-  config: Record<string, unknown>,
-  options?: { destructive?: boolean; dryRun?: boolean; ifMatch?: string },
-): Promise<Record<string, unknown>> {
-  const url = new URL(
-    `/v1/platform/applications/${applicationId}/instances/${instanceId}/config`,
-    getPlapiBaseUrl(),
-  );
-  if (options?.destructive) {
-    url.searchParams.set("destructive", "true");
-  }
-  if (options?.dryRun) {
-    url.searchParams.set("dry_run", "true");
-  }
-  const response = await plapiFetch(method, url, {
-    body: JSON.stringify(config),
-    ifMatch: options?.ifMatch,
-  });
-  return response.json() as Promise<Record<string, unknown>>;
-}
-
-export const putInstanceConfig = async (
-  applicationId: string,
-  instanceId: string,
-  config: Record<string, unknown>,
-  options?: { destructive?: boolean; dryRun?: boolean; ifMatch?: string },
-) => sendInstanceConfig("PUT", applicationId, instanceId, config, options);
-
-export const patchInstanceConfig = async (
-  applicationId: string,
-  instanceId: string,
-  config: Record<string, unknown>,
-  options?: { destructive?: boolean; dryRun?: boolean; ifMatch?: string },
-) => sendInstanceConfig("PATCH", applicationId, instanceId, config, options);
-
-/**
- * An instance's OAuth application settings. Only the switches MCP server setup
- * reads are typed; PLAPI returns more, all kept as they arrive.
- */
-export type OAuthApplicationSettings = Record<string, unknown> & {
-  aud_claim_enabled?: boolean;
-  client_id_metadata_documents_advertised?: boolean;
-  dynamic_oauth_client_registration?: boolean;
-};
-
-/**
- * A URL registered on an instance as an OAuth resource, the audience Clerk
- * puts in the access tokens it issues for it.
- */
-export interface OAuthResource {
-  id: string;
-  uri: string;
-  name: string;
-  mcp_server: boolean;
-  scopes: string[];
-  oauth_application_id: string | null;
-  reserved_oauth_application_id: string | null;
-}
-
-function oauthInstanceUrl(applicationId: string, instanceId: string, path: string): URL {
-  return new URL(
-    `/v1/platform/applications/${applicationId}/instances/${instanceId}/${path}`,
-    getPlapiBaseUrl(),
-  );
-}
-
-export async function fetchOAuthApplicationSettings(
-  applicationId: string,
-  instanceId: string,
-): Promise<OAuthApplicationSettings> {
-  const url = oauthInstanceUrl(applicationId, instanceId, "oauth_application_settings");
-  const response = await plapiFetch("GET", url);
-  return response.json() as Promise<OAuthApplicationSettings>;
-}
-
-export async function patchOAuthApplicationSettings(
-  applicationId: string,
-  instanceId: string,
-  patch: Partial<OAuthApplicationSettings>,
-): Promise<OAuthApplicationSettings> {
-  const url = oauthInstanceUrl(applicationId, instanceId, "oauth_application_settings");
-  const response = await plapiFetch("PATCH", url, { body: JSON.stringify(patch) });
-  return response.json() as Promise<OAuthApplicationSettings>;
-}
-
-const OAUTH_RESOURCES_PAGE_SIZE = 100;
-
-/**
- * Every OAuth resource on an instance, read a page at a time until
- * `total_count` resources have arrived or a page comes back empty.
- */
-export async function listOAuthResources(
-  applicationId: string,
-  instanceId: string,
-): Promise<OAuthResource[]> {
-  const resources: OAuthResource[] = [];
-  for (;;) {
-    const url = oauthInstanceUrl(applicationId, instanceId, "oauth_resources");
-    url.searchParams.set("limit", String(OAUTH_RESOURCES_PAGE_SIZE));
-    url.searchParams.set("offset", String(resources.length));
-    const response = await plapiFetch("GET", url);
-    const page = (await response.json()) as { data: OAuthResource[]; total_count: number };
-    resources.push(...page.data);
-    if (!page.data.length || resources.length >= page.total_count) return resources;
-  }
-}
-
-export async function createOAuthResource(
-  applicationId: string,
-  instanceId: string,
-  params: { uri: string; name: string; mcp_server: boolean },
-): Promise<OAuthResource> {
-  const url = oauthInstanceUrl(applicationId, instanceId, "oauth_resources");
-  const response = await plapiFetch("POST", url, { body: JSON.stringify(params) });
-  return response.json() as Promise<OAuthResource>;
-}
-
-export async function updateOAuthResource(
-  applicationId: string,
-  instanceId: string,
-  resourceId: string,
-  params: { mcp_server: boolean },
-): Promise<OAuthResource> {
-  const url = oauthInstanceUrl(applicationId, instanceId, `oauth_resources/${resourceId}`);
-  const response = await plapiFetch("PATCH", url, { body: JSON.stringify(params) });
-  return response.json() as Promise<OAuthResource>;
-}
-
-export async function createApplication(name: string): Promise<Application> {
-  const url = new URL("/v1/platform/applications", getPlapiBaseUrl());
-  const response = await plapiFetch("POST", url, {
-    body: JSON.stringify({ name, from_source: CLI_FROM_SOURCE }),
-  });
-  return response.json() as Promise<Application>;
-}
-
-export async function claimApplication(token: string, name: string): Promise<Application> {
-  const url = new URL("/v1/platform/accountless_applications/claim", getPlapiBaseUrl());
-  const response = await plapiFetch("POST", url, { body: JSON.stringify({ token, name }) });
-  return response.json() as Promise<Application>;
-}
-
-export async function listApplications(): Promise<Application[]> {
-  const url = new URL("/v1/platform/applications", getPlapiBaseUrl());
-  const response = await plapiFetch("GET", url);
-  return response.json() as Promise<Application[]>;
-}
 
 export type NativeSettings = { object: "native_settings"; api_enabled: boolean };
 export type IOSApplication = {
@@ -471,133 +227,769 @@ export type AndroidApplication = {
   fingerprints: string[];
 };
 
-function nativeUrl(appId: string, instanceId: string, path: string): URL {
-  return new URL(
-    `/v1/platform/applications/${encodeURIComponent(appId)}/instances/${encodeURIComponent(instanceId)}/${path}`,
-    getPlapiBaseUrl(),
-  );
-}
-
-function unexpectedResponse(resource: string): CliError {
-  return new CliError(`Clerk returned an unexpected ${resource} response.`, {
-    code: ERROR_CODE.PLAPI_UNEXPECTED_RESPONSE,
-  });
-}
-
-async function readNativeSettings(response: Response): Promise<NativeSettings> {
-  const value = (await response.json()) as Partial<NativeSettings> | null;
-  if (value?.object !== "native_settings" || typeof value.api_enabled !== "boolean") {
-    throw unexpectedResponse("Native API settings");
-  }
-  return { object: "native_settings", api_enabled: value.api_enabled };
-}
-
-function readIOSApplication(value: unknown): IOSApplication {
-  const app = value as Partial<IOSApplication> | null;
-  if (
-    app?.object !== "ios_application" ||
-    typeof app.id !== "string" ||
-    typeof app.app_id_prefix !== "string" ||
-    typeof app.bundle_id !== "string"
-  ) {
-    throw unexpectedResponse("iOS registration");
-  }
-  return {
-    object: "ios_application",
-    id: app.id,
-    app_id_prefix: app.app_id_prefix,
-    bundle_id: app.bundle_id,
-  };
-}
-
-function readAndroidApplication(value: unknown): AndroidApplication {
-  const app = value as Partial<AndroidApplication> | null;
-  if (
-    app?.object !== "android_application" ||
-    typeof app.id !== "string" ||
-    typeof app.namespace !== "string" ||
-    typeof app.package_name !== "string" ||
-    !Array.isArray(app.fingerprints) ||
-    !app.fingerprints.every((item) => typeof item === "string")
-  ) {
-    throw unexpectedResponse("Android registration");
-  }
-  return {
-    object: "android_application",
-    id: app.id,
-    namespace: app.namespace,
-    package_name: app.package_name,
-    fingerprints: app.fingerprints,
-  };
-}
-
-export async function getNativeSettings(
-  appId: string,
-  instanceId: string,
-): Promise<NativeSettings> {
-  return readNativeSettings(
-    await plapiFetch("GET", nativeUrl(appId, instanceId, "native_settings")),
-  );
-}
-
-export async function enableNativeApi(appId: string, instanceId: string): Promise<NativeSettings> {
-  return readNativeSettings(
-    await plapiFetch("PATCH", nativeUrl(appId, instanceId, "native_settings"), {
-      body: JSON.stringify({ api_enabled: true }),
+const ApplicationShape = Schema.Struct({
+  application_id: Schema.String,
+  name: Schema.optionalKey(Schema.String),
+  instances: Schema.Array(
+    Schema.Struct({
+      instance_id: Schema.String,
+      environment_type: Schema.String,
+      publishable_key: Schema.optionalKey(Schema.String),
+      secret_key: Schema.optionalKey(Schema.String),
     }),
+  ),
+});
+
+// Fails to compile when the schema and the `Application` type drift apart,
+// since `ApplicationValue` below asserts one from the other.
+type ApplicationShapeMatches = Types.Equals<
+  Types.DeepMutable<typeof ApplicationShape.Type>,
+  Application
+>;
+true satisfies ApplicationShapeMatches;
+
+/**
+ * Validates with `shape` but hands back the parsed object itself rather than
+ * a rebuilt one, so fields the CLI doesn't model survive in their original
+ * order and `--json` output stays byte-identical. A failure keeps `shape`'s
+ * own issue, so the error names the field that didn't match.
+ */
+function keptAsParsed<A>(shape: Schema.ConstraintDecoder<unknown>, expected: string) {
+  const decode = SchemaParser.decodeUnknownEffect(shape);
+  return Schema.declareConstructor<A>()(
+    [],
+    () => (u, _ast, options) => Effect.as(decode(u, options), u as A),
+    { expected },
   );
 }
 
-export async function listIOSApplications(
-  appId: string,
-  instanceId: string,
-): Promise<IOSApplication[]> {
-  const response = await plapiFetch("GET", nativeUrl(appId, instanceId, "native_applications/ios"));
-  const apps: unknown = await response.json();
-  if (!Array.isArray(apps)) throw unexpectedResponse("iOS registrations");
-  return apps.map(readIOSApplication);
+const ApplicationValue = keptAsParsed<Application>(ApplicationShape, "Application");
+
+const ApplicationList = Schema.Array(ApplicationValue);
+
+/**
+ * A keyless application claimed into the account. `instances` may be missing:
+ * a sparse response must not turn a claim that succeeded server-side into a
+ * failure.
+ */
+export type ClaimedApplication = Omit<Application, "instances"> & {
+  readonly instances?: Application["instances"];
+};
+
+const SparseApplicationShape = Schema.Struct({
+  application_id: Schema.String,
+  name: Schema.optionalKey(Schema.String),
+  instances: Schema.optionalKey(ApplicationShape.fields.instances),
+});
+
+const ClaimedApplicationValue = keptAsParsed<ClaimedApplication>(
+  SparseApplicationShape,
+  "ClaimedApplication",
+);
+
+/**
+ * A create response. Only the ID is required; `clerk link` links the
+ * instances it carries.
+ */
+export type CreatedApplication = ClaimedApplication;
+
+const CreatedApplicationValue = keptAsParsed<CreatedApplication>(
+  SparseApplicationShape,
+  "CreatedApplication",
+);
+
+const JsonObject = Schema.Record(Schema.String, Schema.Unknown);
+
+/**
+ * An instance's config document. Any object is accepted and kept as parsed,
+ * so `config pull` prints the fields in the order the API sent them.
+ */
+const InstanceConfigValue = keptAsParsed<Record<string, unknown>>(JsonObject, "InstanceConfig");
+
+/**
+ * An instance's config schema, checked only for being an object.
+ */
+const InstanceConfigSchemaValue = keptAsParsed<InstanceConfigSchema>(
+  JsonObject,
+  "InstanceConfigSchema",
+);
+
+/**
+ * An application's domains. Only the fields `clerk deploy status` branches on
+ * are checked; the rest is kept as parsed.
+ */
+const ApplicationDomainList = keptAsParsed<ListApplicationDomainsResponse>(
+  Schema.Struct({
+    data: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        name: Schema.String,
+        is_satellite: Schema.optionalKey(Schema.Boolean),
+      }),
+    ),
+  }),
+  "ListApplicationDomainsResponse",
+);
+
+/**
+ * A created production instance. Only the fields `clerk deploy` branches on
+ * are checked: the ID, and whether Clerk returned a domain yet.
+ */
+const ProductionInstanceValue = keptAsParsed<ProductionInstanceResponse>(
+  Schema.Struct({
+    id: Schema.String,
+    active_domain: Schema.NullOr(
+      Schema.Struct({ id: Schema.String, name: Schema.String, frontend_api_url: Schema.String }),
+    ),
+  }),
+  "ProductionInstanceResponse",
+);
+
+const DomainStatusValue = keptAsParsed<DomainStatusResponse>(
+  Schema.Struct({ status: Schema.String }),
+  "DomainStatusResponse",
+);
+
+// The trigger's response is not read, only checked for being an object.
+const TriggerDNSCheckValue = keptAsParsed<TriggerDNSCheckResponse>(
+  JsonObject,
+  "TriggerDNSCheckResponse",
+);
+
+/**
+ * An instance's OAuth application settings, checked only for being an object
+ * and kept as parsed, so every switch PLAPI sends is reported.
+ */
+const OAuthApplicationSettingsValue = keptAsParsed<OAuthApplicationSettings>(
+  JsonObject,
+  "OAuthApplicationSettings",
+);
+
+// Only the fields `clerk agents mcp` reads unconditionally are checked; the
+// owner IDs are read for being set, and the rest is kept as parsed.
+const OAuthResourceShape = Schema.Struct({
+  id: Schema.String,
+  uri: Schema.String,
+  name: Schema.String,
+  mcp_server: Schema.Boolean,
+  scopes: Schema.Array(Schema.String),
+});
+
+const OAuthResourceValue = keptAsParsed<OAuthResource>(OAuthResourceShape, "OAuthResource");
+
+const OAuthResourcePage = keptAsParsed<{ data: OAuthResource[]; total_count: number }>(
+  Schema.Struct({ data: Schema.Array(OAuthResourceShape), total_count: Schema.Number }),
+  "OAuthResourceList",
+);
+
+const OAUTH_RESOURCES_PAGE_SIZE = 100;
+
+const NativeSettingsValue = Schema.Struct({
+  object: Schema.Literal("native_settings"),
+  api_enabled: Schema.Boolean,
+});
+
+const IOSApplicationValue = Schema.Struct({
+  object: Schema.Literal("ios_application"),
+  id: Schema.String,
+  app_id_prefix: Schema.String,
+  bundle_id: Schema.String,
+});
+
+const AndroidApplicationValue = Schema.Struct({
+  object: Schema.Literal("android_application"),
+  id: Schema.String,
+  namespace: Schema.String,
+  package_name: Schema.String,
+  fingerprints: Schema.Array(Schema.String),
+});
+
+// Fail to compile when the native schemas and the types above drift apart.
+true satisfies Types.Equals<Types.DeepMutable<typeof NativeSettingsValue.Type>, NativeSettings>;
+true satisfies Types.Equals<Types.DeepMutable<typeof IOSApplicationValue.Type>, IOSApplication>;
+true satisfies Types.Equals<
+  Types.DeepMutable<typeof AndroidApplicationValue.Type>,
+  AndroidApplication
+>;
+
+/**
+ * Decode `value` with `schema`, rebuilding it from the checked fields only,
+ * or fail naming `resource`.
+ */
+const decodeResource = <A>(schema: Schema.Decoder<A>, resource: string, value: unknown) =>
+  Schema.decodeUnknownEffect(schema)(value).pipe(
+    Effect.mapError(() => new PlapiUnexpectedResponseError({ resource })),
+  );
+
+/**
+ * Options for writing an instance's config document.
+ */
+export interface InstanceConfigWriteOptions {
+  /** Allow changes that delete resources rather than reset them to defaults. */
+  readonly destructive?: boolean;
+  /** Validate the write server-side without applying it. */
+  readonly dryRun?: boolean;
+  /** Only apply the write if the document is still at this version. */
+  readonly ifMatch?: string;
 }
 
-export async function createIOSApplication(
-  appId: string,
-  instanceId: string,
-  params: { app_id_prefix: string; bundle_id: string },
-  idempotencyKey: string,
-): Promise<IOSApplication> {
-  const response = await plapiFetch(
-    "POST",
-    nativeUrl(appId, instanceId, "native_applications/ios"),
-    {
-      body: JSON.stringify(params),
-      idempotencyKey,
-    },
-  );
-  return readIOSApplication(await response.json());
-}
+/**
+ * Failures from obtaining the bearer token for a PLAPI request.
+ */
+type PlapiAuthError =
+  | AuthRequiredError
+  | InvalidKeyFormatError
+  | CredentialStoreError
+  | TokenExchangeError;
 
-export async function listAndroidApplications(
-  appId: string,
-  instanceId: string,
-): Promise<AndroidApplication[]> {
-  const response = await plapiFetch(
-    "GET",
-    nativeUrl(appId, instanceId, "native_applications/android"),
-  );
-  const apps: unknown = await response.json();
-  if (!Array.isArray(apps)) throw unexpectedResponse("Android registrations");
-  return apps.map(readAndroidApplication);
-}
+/**
+ * Every failure a PLAPI call on this client can produce.
+ */
+export type PlapiFailure =
+  | PlapiAuthError
+  | PlapiRequestError
+  | PlapiResponseError
+  | PlapiUnexpectedResponseError
+  | HttpClientError.HttpClientError;
 
-export async function createAndroidApplication(
-  appId: string,
-  instanceId: string,
-  params: { namespace: "android_app"; package_name: string; fingerprints: string[] },
-  idempotencyKey: string,
-): Promise<AndroidApplication> {
-  const response = await plapiFetch(
-    "POST",
-    nativeUrl(appId, instanceId, "native_applications/android"),
-    { body: JSON.stringify(params), idempotencyKey },
-  );
-  return readAndroidApplication(await response.json());
+/**
+ * Authenticated access to the Platform API.
+ */
+export class Plapi extends Context.Service<Plapi>()("clerk-cli/lib/Plapi", {
+  make: Effect.gen(function* () {
+    const environment = yield* Environment;
+    const credentials = yield* Credentials;
+    const log = yield* Log;
+    const client = (yield* ClerkHttpClient).client("plapi");
+    const target = `env=${environment.envName}, target=${environment.plapiBaseUrl}`;
+
+    // `CLERK_PLATFORM_API_KEY` if set, else the stored OAuth token.
+    const authToken = Effect.gen(function* () {
+      if (Option.isSome(environment.platformApiKey)) {
+        const key = environment.platformApiKey.value;
+        yield* validateKeyPrefix(key, "ak_");
+        yield* log.debug(`plapi: using CLERK_PLATFORM_API_KEY for auth (${target})`);
+        return key;
+      }
+
+      const oauthToken = yield* credentials.validToken;
+      if (Option.isSome(oauthToken)) {
+        yield* log.debug(`plapi: using OAuth token from credential store for auth (${target})`);
+        return oauthToken.value;
+      }
+
+      return yield* new AuthRequiredError({
+        reason: "not_logged_in",
+        message: "Not authenticated. Run `clerk auth login` or set CLERK_PLATFORM_API_KEY",
+        docsUrl: "https://clerk.com/docs/guides/development/clerk-environment-variables",
+      });
+    });
+
+    // Debug logging lives in ClerkHttpClient; don't add it here.
+    const request = Effect.fn("Plapi.request")(function* <A>(
+      method: "GET" | "POST" | "PATCH" | "PUT",
+      path: string,
+      schema: Schema.Decoder<A>,
+      options: {
+        readonly query?: Record<string, string | ReadonlyArray<string>>;
+        readonly body?: unknown;
+        readonly headers?: Record<string, string>;
+      } = {},
+    ) {
+      const target = new URL(path, environment.plapiBaseUrl);
+      for (const [key, value] of Object.entries(options.query ?? {})) {
+        // An array repeats the parameter once per value.
+        for (const item of typeof value === "string" ? [value] : value) {
+          target.searchParams.append(key, item);
+        }
+      }
+      // A string URL keeps the query on `request.url`, so the debug line
+      // shows it.
+      const url = target.toString();
+      const token = yield* authToken;
+      const base = HttpClientRequest.make(method)(url).pipe(
+        HttpClientRequest.bearerToken(token),
+        HttpClientRequest.acceptJson,
+        HttpClientRequest.setHeaders(options.headers ?? {}),
+      );
+      const response = yield* client.execute(
+        options.body === undefined ? base : HttpClientRequest.bodyJsonUnsafe(base, options.body),
+      );
+      if (!isOkStatus(response)) {
+        return yield* new PlapiRequestError({
+          status: response.status,
+          body: yield* response.text,
+          url,
+        });
+      }
+      return yield* Schema.decodeUnknownEffect(schema)(yield* response.json).pipe(
+        Effect.mapError(
+          (error) =>
+            new PlapiResponseError({
+              url,
+              detail: SchemaIssue.makeFormatterDefault()(error.issue),
+            }),
+        ),
+      );
+    });
+
+    const passthrough = Effect.fn("Plapi.passthrough")(function* (
+      method: HttpMethod.HttpMethod,
+      path: string,
+      body?: string,
+    ) {
+      const url = `${environment.plapiBaseUrl}${normalizeApiPath(path)}`;
+      const token = yield* authToken;
+      const base = HttpClientRequest.make(method)(url).pipe(
+        HttpClientRequest.bearerToken(token),
+        HttpClientRequest.acceptJson,
+      );
+      const response = yield* client.execute(
+        body ? HttpClientRequest.bodyText(base, body, "application/json") : base,
+      );
+      const text = yield* response.text;
+      const headers = { ...response.headers };
+      if (!isOkStatus(response)) {
+        return yield* new PlapiRequestError({ status: response.status, body: text, url, headers });
+      }
+      return {
+        status: response.status,
+        headers,
+        body: parseJsonOrText(text),
+        rawBody: text,
+      } satisfies PassthroughResponse;
+    });
+
+    const listApplications = request("GET", "/v1/platform/applications", ApplicationList).pipe(
+      Effect.withSpan("Plapi.listApplications"),
+    );
+
+    const createApplication = Effect.fn("Plapi.createApplication")(function* (name: string) {
+      return yield* request("POST", "/v1/platform/applications", CreatedApplicationValue, {
+        body: { name, from_source: CLI_FROM_SOURCE },
+      });
+    });
+
+    const fetchApplication = Effect.fn("Plapi.fetchApplication")(function* (
+      applicationId: string,
+      options?: { readonly includeSecretKeys?: boolean },
+    ) {
+      return yield* request("GET", `/v1/platform/applications/${applicationId}`, ApplicationValue, {
+        query: { include_secret_keys: String(options?.includeSecretKeys ?? true) },
+      });
+    });
+
+    const claimApplication = Effect.fn("Plapi.claimApplication")(function* (
+      token: string,
+      name: string,
+    ) {
+      return yield* request(
+        "POST",
+        "/v1/platform/accountless_applications/claim",
+        ClaimedApplicationValue,
+        { body: { token, name } },
+      );
+    });
+
+    const instanceConfigPath = (applicationId: string, instanceId: string) =>
+      `/v1/platform/applications/${applicationId}/instances/${instanceId}/config`;
+
+    const fetchInstanceConfig = Effect.fn("Plapi.fetchInstanceConfig")(function* (
+      applicationId: string,
+      instanceId: string,
+      keys?: ReadonlyArray<string>,
+    ) {
+      return yield* request(
+        "GET",
+        instanceConfigPath(applicationId, instanceId),
+        InstanceConfigValue,
+        { query: { keys: splitConfigKeys(keys) } },
+      );
+    });
+
+    const fetchInstanceConfigSchema = Effect.fn("Plapi.fetchInstanceConfigSchema")(function* (
+      applicationId: string,
+      instanceId: string,
+      keys?: ReadonlyArray<string>,
+    ) {
+      return yield* request(
+        "GET",
+        `${instanceConfigPath(applicationId, instanceId)}/schema`,
+        InstanceConfigSchemaValue,
+        { query: { keys: splitConfigKeys(keys) } },
+      );
+    });
+
+    const createProductionInstance = Effect.fn("Plapi.createProductionInstance")(function* (
+      applicationId: string,
+      params: CreateProductionInstanceParams,
+    ) {
+      return yield* request(
+        "POST",
+        `/v1/platform/applications/${applicationId}/instances`,
+        ProductionInstanceValue,
+        { body: params },
+      );
+    });
+
+    const domainPath = (applicationId: string, domainIdOrName: string) =>
+      `/v1/platform/applications/${applicationId}/domains/${domainIdOrName}`;
+
+    const listApplicationDomains = Effect.fn("Plapi.listApplicationDomains")(function* (
+      applicationId: string,
+    ) {
+      return yield* request(
+        "GET",
+        `/v1/platform/applications/${applicationId}/domains`,
+        ApplicationDomainList,
+      );
+    });
+
+    const getApplicationDomainStatus = Effect.fn("Plapi.getApplicationDomainStatus")(function* (
+      applicationId: string,
+      domainIdOrName: string,
+    ) {
+      return yield* request(
+        "GET",
+        `${domainPath(applicationId, domainIdOrName)}/status`,
+        DomainStatusValue,
+      );
+    });
+
+    const triggerApplicationDomainDNSCheck = Effect.fn("Plapi.triggerApplicationDomainDNSCheck")(
+      function* (applicationId: string, domainIdOrName: string) {
+        return yield* request(
+          "POST",
+          `${domainPath(applicationId, domainIdOrName)}/dns_check`,
+          TriggerDNSCheckValue,
+        );
+      },
+    );
+
+    const nativePath = (applicationId: string, instanceId: string, path: string) =>
+      `/v1/platform/applications/${encodeURIComponent(applicationId)}/instances/${encodeURIComponent(instanceId)}/${path}`;
+
+    const getNativeSettings = Effect.fn("Plapi.getNativeSettings")(function* (
+      applicationId: string,
+      instanceId: string,
+    ) {
+      const value = yield* request(
+        "GET",
+        nativePath(applicationId, instanceId, "native_settings"),
+        Schema.Unknown,
+      );
+      return yield* decodeResource(NativeSettingsValue, "Native API settings", value);
+    });
+
+    const listIOSApplications = Effect.fn("Plapi.listIOSApplications")(function* (
+      applicationId: string,
+      instanceId: string,
+    ) {
+      const value = yield* request(
+        "GET",
+        nativePath(applicationId, instanceId, "native_applications/ios"),
+        Schema.Unknown,
+      );
+      const apps = yield* decodeResource(Schema.Array(Schema.Unknown), "iOS registrations", value);
+      return yield* Effect.forEach(apps, (app) =>
+        decodeResource(IOSApplicationValue, "iOS registration", app),
+      );
+    });
+
+    const enableNativeApi = Effect.fn("Plapi.enableNativeApi")(function* (
+      applicationId: string,
+      instanceId: string,
+    ) {
+      const value = yield* request(
+        "PATCH",
+        nativePath(applicationId, instanceId, "native_settings"),
+        Schema.Unknown,
+        { body: { api_enabled: true } },
+      );
+      return yield* decodeResource(NativeSettingsValue, "Native API settings", value);
+    });
+
+    const createIOSApplication = Effect.fn("Plapi.createIOSApplication")(function* (
+      applicationId: string,
+      instanceId: string,
+      params: { readonly app_id_prefix: string; readonly bundle_id: string },
+      idempotencyKey: string,
+    ) {
+      const value = yield* request(
+        "POST",
+        nativePath(applicationId, instanceId, "native_applications/ios"),
+        Schema.Unknown,
+        { body: params, headers: { "Idempotency-Key": idempotencyKey } },
+      );
+      return yield* decodeResource(IOSApplicationValue, "iOS registration", value);
+    });
+
+    const listAndroidApplications = Effect.fn("Plapi.listAndroidApplications")(function* (
+      applicationId: string,
+      instanceId: string,
+    ) {
+      const value = yield* request(
+        "GET",
+        nativePath(applicationId, instanceId, "native_applications/android"),
+        Schema.Unknown,
+      );
+      const apps = yield* decodeResource(
+        Schema.Array(Schema.Unknown),
+        "Android registrations",
+        value,
+      );
+      return yield* Effect.forEach(apps, (app) =>
+        decodeResource(AndroidApplicationValue, "Android registration", app),
+      );
+    });
+
+    const createAndroidApplication = Effect.fn("Plapi.createAndroidApplication")(function* (
+      applicationId: string,
+      instanceId: string,
+      params: {
+        readonly namespace: "android_app";
+        readonly package_name: string;
+        readonly fingerprints: ReadonlyArray<string>;
+      },
+      idempotencyKey: string,
+    ) {
+      const value = yield* request(
+        "POST",
+        nativePath(applicationId, instanceId, "native_applications/android"),
+        Schema.Unknown,
+        { body: params, headers: { "Idempotency-Key": idempotencyKey } },
+      );
+      return yield* decodeResource(AndroidApplicationValue, "Android registration", value);
+    });
+
+    const oauthPath = (applicationId: string, instanceId: string, path: string) =>
+      `/v1/platform/applications/${applicationId}/instances/${instanceId}/${path}`;
+
+    const fetchOAuthApplicationSettings = Effect.fn("Plapi.fetchOAuthApplicationSettings")(
+      function* (applicationId: string, instanceId: string) {
+        return yield* request(
+          "GET",
+          oauthPath(applicationId, instanceId, "oauth_application_settings"),
+          OAuthApplicationSettingsValue,
+        );
+      },
+    );
+
+    const patchOAuthApplicationSettings = Effect.fn("Plapi.patchOAuthApplicationSettings")(
+      function* (
+        applicationId: string,
+        instanceId: string,
+        patch: Partial<OAuthApplicationSettings>,
+      ) {
+        return yield* request(
+          "PATCH",
+          oauthPath(applicationId, instanceId, "oauth_application_settings"),
+          OAuthApplicationSettingsValue,
+          { body: patch },
+        );
+      },
+    );
+
+    const listOAuthResources = Effect.fn("Plapi.listOAuthResources")(function* (
+      applicationId: string,
+      instanceId: string,
+    ) {
+      const resources: OAuthResource[] = [];
+      for (;;) {
+        const page = yield* request(
+          "GET",
+          oauthPath(applicationId, instanceId, "oauth_resources"),
+          OAuthResourcePage,
+          {
+            query: {
+              limit: String(OAUTH_RESOURCES_PAGE_SIZE),
+              offset: String(resources.length),
+            },
+          },
+        );
+        resources.push(...page.data);
+        if (!page.data.length || resources.length >= page.total_count) return resources;
+      }
+    });
+
+    const createOAuthResource = Effect.fn("Plapi.createOAuthResource")(function* (
+      applicationId: string,
+      instanceId: string,
+      params: { readonly uri: string; readonly name: string; readonly mcp_server: boolean },
+    ) {
+      return yield* request(
+        "POST",
+        oauthPath(applicationId, instanceId, "oauth_resources"),
+        OAuthResourceValue,
+        { body: params },
+      );
+    });
+
+    const updateOAuthResource = Effect.fn("Plapi.updateOAuthResource")(function* (
+      applicationId: string,
+      instanceId: string,
+      resourceId: string,
+      params: { readonly mcp_server: boolean },
+    ) {
+      return yield* request(
+        "PATCH",
+        oauthPath(applicationId, instanceId, `oauth_resources/${resourceId}`),
+        OAuthResourceValue,
+        { body: params },
+      );
+    });
+
+    const sendInstanceConfig = (
+      method: "PATCH" | "PUT",
+      applicationId: string,
+      instanceId: string,
+      config: Record<string, unknown>,
+      options: InstanceConfigWriteOptions = {},
+    ) =>
+      request(method, instanceConfigPath(applicationId, instanceId), InstanceConfigValue, {
+        query: {
+          ...(options.destructive ? { destructive: "true" } : {}),
+          ...(options.dryRun ? { dry_run: "true" } : {}),
+        },
+        body: config,
+        headers: options.ifMatch ? { "If-Match": options.ifMatch } : {},
+      });
+
+    const patchInstanceConfig = Effect.fn("Plapi.patchInstanceConfig")(function* (
+      applicationId: string,
+      instanceId: string,
+      config: Record<string, unknown>,
+      options?: InstanceConfigWriteOptions,
+    ) {
+      return yield* sendInstanceConfig("PATCH", applicationId, instanceId, config, options);
+    });
+
+    const putInstanceConfig = Effect.fn("Plapi.putInstanceConfig")(function* (
+      applicationId: string,
+      instanceId: string,
+      config: Record<string, unknown>,
+      options?: InstanceConfigWriteOptions,
+    ) {
+      return yield* sendInstanceConfig("PUT", applicationId, instanceId, config, options);
+    });
+
+    return {
+      /**
+       * `method` on `path` (normalized under `/v1`) with `body`, a JSON
+       * string, sent as is, answering the whole response, as
+       * `clerk api --platform` prints it. A non-ok response fails with its
+       * headers kept.
+       */
+      passthrough,
+      listApplications,
+      createApplication,
+      /**
+       * Fetch one application, including its instances' secret keys unless
+       * `includeSecretKeys` is `false`.
+       */
+      fetchApplication,
+      /**
+       * Claim the keyless application behind `token` into the account.
+       */
+      claimApplication,
+      /**
+       * Fetch an instance's config document, limited to the top-level `keys`
+       * when given (comma-separated values are split).
+       */
+      fetchInstanceConfig,
+      /**
+       * Fetch the JSON schema of an instance's config document, limited to
+       * the top-level `keys` when given.
+       */
+      fetchInstanceConfigSchema,
+      /**
+       * Create an application's production instance on `params.domain`,
+       * cloned from `params.clone_instance_id`. One that already exists
+       * answers 409 `production_instance_exists`.
+       */
+      createProductionInstance,
+      /**
+       * List an application's domains.
+       */
+      listApplicationDomains,
+      /**
+       * Read a domain's aggregate and per-component (DNS, SSL, email DNS,
+       * proxy) verification status.
+       */
+      getApplicationDomainStatus,
+      /**
+       * Start a server-side DNS check for a domain. A check already running
+       * answers 409 `conflict`.
+       */
+      triggerApplicationDomainDNSCheck,
+      /**
+       * Read an instance's Native API settings.
+       */
+      getNativeSettings,
+      /**
+       * List the iOS applications registered on an instance.
+       */
+      listIOSApplications,
+      /**
+       * Turn on an instance's Native API, returning the resulting settings.
+       */
+      enableNativeApi,
+      /**
+       * Register an iOS application (App ID Prefix and Bundle ID) on an
+       * instance. A retry with the same `idempotencyKey` within the server's
+       * window replays the original response instead of registering twice.
+       */
+      createIOSApplication,
+      /**
+       * List the Android applications registered on an instance.
+       */
+      listAndroidApplications,
+      /**
+       * Register an Android application (package name and signing
+       * certificate fingerprints) on an instance. A retry with the same
+       * `idempotencyKey` within the server's window replays the original
+       * response instead of registering twice.
+       */
+      createAndroidApplication,
+      /**
+       * Read an instance's OAuth application settings.
+       */
+      fetchOAuthApplicationSettings,
+      /**
+       * Merge `patch` into an instance's OAuth application settings,
+       * returning the resulting settings.
+       */
+      patchOAuthApplicationSettings,
+      /**
+       * Every OAuth resource on an instance, read a page at a time until
+       * `total_count` resources have arrived or a page comes back empty.
+       */
+      listOAuthResources,
+      /**
+       * Register a URL as an OAuth resource on an instance.
+       */
+      createOAuthResource,
+      /**
+       * Update an instance's OAuth resource, such as marking it as an MCP
+       * server.
+       */
+      updateOAuthResource,
+      /**
+       * Merge `config` into an instance's config document, returning the
+       * resulting document.
+       */
+      patchInstanceConfig,
+      /**
+       * Replace an instance's config document with `config`, returning the
+       * resulting document.
+       */
+      putInstanceConfig,
+    } as const;
+  }),
+}) {
+  static readonly layer: Layer.Layer<
+    Plapi,
+    never,
+    ClerkHttpClient | Credentials | Environment | Log
+  > = Layer.effect(this, this.make);
 }

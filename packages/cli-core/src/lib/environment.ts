@@ -1,186 +1,143 @@
 /**
- * Environment profile management for the Clerk CLI.
+ * The active Clerk infrastructure environment, for the Effect code path.
  *
- * Supports switching between Clerk infrastructure environments (e.g. production, staging).
- * Environment profiles are injected at build time via CLI_ENV_PROFILES and contain
- * the OAuth client ID, OAuth base URL, Platform API URL, and Backend API URL for each env.
- *
- * During local development (when CLI_ENV_PROFILES is not defined), profiles are loaded
- * from .env-profiles.json at the repo root, falling back to hardcoded defaults.
+ * Env overrides are read through Effect `Config`; the active profile set by
+ * `setCurrentEnv()` in the pre-action hook is the fallback, so this layer
+ * must be built after that hook has run.
  */
 
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { log } from "./log.ts";
-
-export interface EnvProfileConfig {
-  oauthClientId: string;
-  oauthBaseUrl: string;
-  platformApiUrl: string;
-  backendApiUrl: string;
-  dashboardUrl?: string;
-  mcpUrl?: string;
-}
-
-/** Clerk's hosted remote MCP server — the default for every environment. */
-const DEFAULT_MCP_URL = "https://mcp.clerk.com/mcp";
+import { Config, ConfigProvider, Context, Effect, Layer, Option } from "effect";
+import {
+  DEFAULT_DASHBOARD_URL,
+  dashboardClaimUrl,
+  dashboardInstanceUrl,
+  DEFAULT_MCP_URL,
+  getAvailableEnvs,
+  getCurrentEnvName,
+  getEnvProfile,
+} from "../startup/environment.ts";
 
 /**
- * Fallback for builds without CLI_ENV_PROFILES or a .env-profiles.json (e.g. a
- * local `bun run build:compile`). Mirrors the production profile that release
- * builds inject; the OAuth client ID is public and ships in every release binary.
+ * The `ConfigProvider` for Effect `Config` reads on the CLI path: the process
+ * environment, or `env` when given. A variable set to `""` reaches the provider
+ * as set; {@link optionalEnv} is what reads a blank one as unset.
  */
-export const DEFAULT_PROFILES: Record<string, EnvProfileConfig> = {
-  production: {
-    oauthClientId: "x7Fzlnxuu5I6UUa4",
-    oauthBaseUrl: "https://clerk.clerk.com",
-    platformApiUrl: "https://api.clerk.com",
-    backendApiUrl: "https://api.clerk.com",
-    dashboardUrl: "https://dashboard.clerk.com",
-    mcpUrl: DEFAULT_MCP_URL,
-  },
-};
-
-let currentEnvName: string | undefined;
-let profilesSourceLogged = false;
-
-function loadFileProfiles(): Record<string, EnvProfileConfig> | undefined {
-  // Try repo root (cwd) first, then fall back to path relative to this source file
-  const candidates = [
-    join(process.cwd(), ".env-profiles.json"),
-    join(import.meta.dir, "..", "..", "..", "..", ".env-profiles.json"),
-  ];
-  for (const path of candidates) {
-    try {
-      const content = readFileSync(path, "utf-8");
-      const profiles = JSON.parse(content) as Record<string, EnvProfileConfig>;
-      if (!profilesSourceLogged) {
-        profilesSourceLogged = true;
-        log.debug(`env: profiles from ${path} (${Object.keys(profiles).join(", ")})`);
-      }
-      return profiles;
-    } catch {
-      continue;
-    }
-  }
-  return undefined;
-}
-
-function getProfiles(): Record<string, EnvProfileConfig> {
-  if (typeof CLI_ENV_PROFILES !== "undefined" && CLI_ENV_PROFILES) {
-    if (!profilesSourceLogged) {
-      profilesSourceLogged = true;
-      log.debug(
-        `env: profiles from compile-time CLI_ENV_PROFILES (${Object.keys(CLI_ENV_PROFILES).join(", ")})`,
-      );
-    }
-    return CLI_ENV_PROFILES;
-  }
-  const fileProfiles = loadFileProfiles();
-  if (fileProfiles) {
-    return fileProfiles;
-  }
-  if (!profilesSourceLogged) {
-    profilesSourceLogged = true;
-    log.debug(
-      `env: profiles from defaults — no CLI_ENV_PROFILES and no .env-profiles.json (${Object.keys(DEFAULT_PROFILES).join(", ")})`,
-    );
-  }
-  return DEFAULT_PROFILES;
-}
-
-/**
- * Set the active environment. Called during CLI initialization from config,
- * or by the switch-env command.
- */
-export function setCurrentEnv(name: string): void {
-  const profiles = getProfiles();
-  if (!profiles[name]) {
-    const available = Object.keys(profiles).join(", ");
-    throw new Error(`Unknown environment "${name}". Available environments: ${available}`);
-  }
-  currentEnvName = name;
-  const profile = profiles[name]!;
-  const platformApiUrl = process.env.CLERK_PLATFORM_API_URL ?? profile.platformApiUrl;
-  log.debug(`env: active environment is "${name}" (platformApiUrl=${platformApiUrl})`);
-}
-
-/** Get the name of the active environment. Defaults to "production". */
-export function getCurrentEnvName(): string {
-  return currentEnvName ?? "production";
-}
-
-/** Get the profile config for the active environment. */
-export function getCurrentEnv(): EnvProfileConfig {
-  const name = getCurrentEnvName();
-  const profiles = getProfiles();
-  return profiles[name] ?? profiles.production!;
-}
-
-/** List all available environment names. */
-export function getAvailableEnvs(): string[] {
-  return Object.keys(getProfiles());
-}
-
-/** Check if an environment name is valid. */
-export function isValidEnv(name: string): boolean {
-  return name in getProfiles();
-}
-
-// ── Derived config from the active environment profile ──────────────────────
-
-export function getOAuthConfig() {
-  const env = getCurrentEnv();
-  const baseUrl = process.env.CLERK_OAUTH_BASE_URL ?? env.oauthBaseUrl;
-  return {
-    clientId: process.env.CLERK_OAUTH_CLIENT_ID ?? env.oauthClientId,
-    // Unless scopes are explicitly set, use the default scopes
-    scopes: process.env.CLERK_OAUTH_SCOPES ?? "",
-    authorizeUrl: new URL("/oauth/authorize", baseUrl).href,
-    tokenUrl: new URL("/oauth/token", baseUrl).href,
-    revokeUrl: new URL("/oauth/token/revoke", baseUrl).href,
-    userinfoUrl: new URL("/oauth/userinfo", baseUrl).href,
-  };
-}
-
-export function getPlapiBaseUrl(): string {
-  return process.env.CLERK_PLATFORM_API_URL ?? getCurrentEnv().platformApiUrl;
-}
-
-export function getBapiBaseUrl(): string {
-  return process.env.CLERK_BACKEND_API_URL ?? getCurrentEnv().backendApiUrl;
-}
-
-export function getDashboardUrl(): string {
-  return (
-    process.env.CLERK_DASHBOARD_URL ?? getCurrentEnv().dashboardUrl ?? "https://dashboard.clerk.com"
+export const envConfigProvider = (env?: Record<string, string>): Layer.Layer<never> =>
+  ConfigProvider.layer(
+    Effect.sync(() => ConfigProvider.fromEnv({ env, preserveEmptyStrings: true })),
   );
+
+/**
+ * An environment variable, `None` when it is unset or blank. A set value is
+ * returned as it is, untrimmed.
+ */
+export const optionalEnv = (name: string): Effect.Effect<Option.Option<string>> =>
+  // A plain string can only be missing, which `option` already absorbs.
+  Config.option(Config.String(name)).pipe(
+    Effect.map(Option.filter((value) => value.trim() !== "")),
+    Effect.orDie,
+  );
+
+/**
+ * The OAuth client the CLI signs in as, and its instance's endpoints.
+ */
+export interface OAuthClient {
+  readonly clientId: string;
+  /**
+   * Requested scopes, from `CLERK_OAUTH_SCOPES`; empty for the client's defaults.
+   */
+  readonly scopes: string;
+  /**
+   * The instance the endpoints live on, from `CLERK_OAUTH_BASE_URL` or the
+   * profile. Not parsed here: `TokenExchange` resolves each endpoint when it
+   * is called, so a malformed override fails only the OAuth requests.
+   */
+  readonly baseUrl: string;
 }
 
 /**
- * Dashboard deep link for one instance of an app, optionally to a page under
- * it (`domains`, `users`, ...). Lives here rather than in the `open` command
- * so copy modules can build links without importing a command's module graph.
+ * {@link Environment} for the environment named `envName`.
  */
-export function buildDashboardUrl(appId: string, instanceId: string, subpath?: string): string {
-  const host = getDashboardUrl().replace(/\/$/, "");
-  const base = `${host}/apps/${appId}/instances/${instanceId}`;
-  if (!subpath) return base;
-  const cleaned = subpath.replace(/^\//, "").replace(/\/$/, "");
-  return cleaned ? `${base}/${cleaned}` : base;
-}
+const makeFor = (envName: string) =>
+  Effect.gen(function* () {
+    const profile = getEnvProfile(envName);
+    const plapiBaseUrl = yield* optionalEnv("CLERK_PLATFORM_API_URL");
+    const bapiBaseUrl = yield* optionalEnv("CLERK_BACKEND_API_URL");
+    const platformApiKey = yield* optionalEnv("CLERK_PLATFORM_API_KEY");
+    const configDir = yield* optionalEnv("CLERK_CONFIG_DIR");
+    const oauthBaseUrl = yield* optionalEnv("CLERK_OAUTH_BASE_URL");
+    const oauthClientId = yield* optionalEnv("CLERK_OAUTH_CLIENT_ID");
+    const oauthScopes = yield* optionalEnv("CLERK_OAUTH_SCOPES");
+    const mcpUrl = yield* optionalEnv("CLERK_MCP_URL");
+    const dashboardOverride = yield* optionalEnv("CLERK_DASHBOARD_URL");
+    const dashboardUrl = Option.getOrElse(
+      dashboardOverride,
+      () => profile.dashboardUrl ?? DEFAULT_DASHBOARD_URL,
+    );
+    const oauth: OAuthClient = {
+      clientId: Option.getOrElse(oauthClientId, () => profile.oauthClientId),
+      scopes: Option.getOrElse(oauthScopes, () => ""),
+      baseUrl: Option.getOrElse(oauthBaseUrl, () => profile.oauthBaseUrl),
+    };
+    return {
+      plapiBaseUrl: Option.getOrElse(plapiBaseUrl, () => profile.platformApiUrl),
+      bapiBaseUrl: Option.getOrElse(bapiBaseUrl, () => profile.backendApiUrl),
+      /**
+       * `CLERK_PLATFORM_API_KEY`, `None` when unset or blank. Its format is
+       * checked where it's used, so a bad key fails only PLAPI requests.
+       */
+      platformApiKey,
+      /**
+       * `CLERK_CONFIG_DIR`, `None` when unset or blank.
+       */
+      configDir,
+      oauth,
+      /**
+       * The dashboard host: `CLERK_DASHBOARD_URL`, else the profile's, else
+       * Clerk's hosted dashboard.
+       */
+      dashboardUrl,
+      /**
+       * The dashboard page for one instance of an app, optionally a page under
+       * it (`users`, `platform/api-keys`, ...).
+       */
+      dashboardInstanceUrl: (appId: string, instanceId: string, subpath?: string) =>
+        dashboardInstanceUrl(dashboardUrl, appId, instanceId, subpath),
+      /**
+       * The one-time claim page for an unclaimed keyless application.
+       */
+      claimUrl: (claimToken: string) => dashboardClaimUrl(dashboardUrl, claimToken),
+      /**
+       * The remote MCP server: `CLERK_MCP_URL` (local worker dev, e.g.
+       * `http://localhost:8787/mcp`) > the profile's `mcpUrl` (carried by
+       * `switch-env`) > Clerk's hosted server, which applies even when a
+       * build-time profile omits `mcpUrl`. Not validated here; `clerk mcp
+       * install` rejects a malformed value.
+       */
+      mcpUrl:
+        Option.getOrElse(mcpUrl, () => "").trim() || profile.mcpUrl?.trim() || DEFAULT_MCP_URL,
+      envName,
+      /**
+       * Every environment this build has a profile for.
+       */
+      availableEnvs: getAvailableEnvs() as ReadonlyArray<string>,
+    } as const;
+  });
 
 /**
- * Remote MCP server URL for the active environment.
- *
- * Resolution: `CLERK_MCP_URL` (local worker dev, e.g.
- * `http://localhost:8787/mcp`) > the active env profile's `mcpUrl`
- * (carried automatically by `switch-env`) > Clerk's hosted server. Always
- * returns a usable URL — the hosted default applies even when a build-time
- * profile omits `mcpUrl`, mirroring `getDashboardUrl`.
+ * Resolved API targets, env overrides, OAuth client and environment name for
+ * this run.
  */
-export function getMcpUrl(): string {
-  const envUrl = process.env.CLERK_MCP_URL?.trim();
-  const profileUrl = getCurrentEnv().mcpUrl?.trim();
-  return envUrl || profileUrl || DEFAULT_MCP_URL;
+export class Environment extends Context.Service<Environment>()("clerk-cli/lib/Environment", {
+  make: Effect.suspend(() => makeFor(getCurrentEnvName())),
+}) {
+  static readonly layer: Layer.Layer<Environment> = Layer.effect(this, this.make);
+
+  /**
+   * The environment named `envName` rather than the active one, e.g. to read
+   * another environment's credentials.
+   */
+  static layerFor(envName: string): Layer.Layer<Environment> {
+    return Layer.effect(this, makeFor(envName));
+  }
 }

@@ -1,24 +1,26 @@
 /**
- * Helpers for invoking the external `skills` CLI.
+ * Installing agent skills with the external `skills` CLI, on the Effect code
+ * path.
  *
- * The external `skills` CLI handles agent auto-detection and scope
- * selection: in interactive mode we hand off entirely (no `--agent` / `-y`),
- * so the user gets the native picker. In non-interactive mode we pass
- * `-y -g` so it runs unattended with global scope and auto-detected agents.
+ * The `skills` CLI handles agent auto-detection and scope selection: in
+ * interactive mode we hand off entirely (no `--agent` / `-y`), so the user
+ * gets the native picker. In non-interactive mode we pass `-y -g` so it runs
+ * unattended with global scope and auto-detected agents.
  */
 
-import { dim } from "./color.js";
-import { log } from "./log.js";
-import { select } from "./listage.js";
+import { Context, Effect, Layer, Option } from "effect";
+import { dim } from "../startup/color.ts";
+import { isNonEmpty } from "./helpers/arrays.ts";
+import { Log } from "./log.ts";
 import {
-  type Runner,
-  detectAvailableRunners,
+  PackageManagers,
   preferredRunner,
+  type Runner,
   runnerCommand,
   runnerForPackageManager,
-} from "./runners.js";
-import { isNonEmpty } from "./helpers/arrays.js";
-import type { PackageManager } from "./package-manager.js";
+} from "./package-manager.ts";
+import type { PackageManager } from "../startup/package-manager.ts";
+import { Prompts } from "./prompts.ts";
 
 /**
  * Build the runner-agnostic argv for `skills add <source> ...`. The caller
@@ -32,8 +34,6 @@ import type { PackageManager } from "./package-manager.js";
  * installed agents, scope picker) by omitting `--agent` and `-y`.
  * Non-interactive: pass `-y -g` so it runs unattended with global scope
  * and auto-detected agents.
- *
- * Exported for tests.
  */
 export function buildSkillsArgs(
   source: string,
@@ -46,84 +46,102 @@ export function buildSkillsArgs(
 }
 
 /**
- * Run a single `skills add ...` invocation. Returns true on success, false
- * on any failure (spawn error, non-zero exit). Failures print a yellow
- * warning but never throw, skills are optional and shouldn't tear down
- * a successful scaffold.
+ * One `skills add` invocation for {@link Skills} `add`.
  */
-export async function runSkillsAdd(
-  runner: Runner,
-  cwd: string,
-  source: string,
-  skillNames: readonly string[],
-  interactive: boolean,
-  label: string,
-): Promise<boolean> {
-  const command = runnerCommand(runner, "skills", buildSkillsArgs(source, skillNames, interactive));
-  const displayCommand = `${runner.display} skills add ${source}`;
-
-  log.blank();
-  log.info(`Installing \`${label}\` with \`${runner.display}\`...`);
-
-  let exitCode: number;
-  try {
-    const proc = Bun.spawn(command, {
-      cwd,
-      stdin: "inherit",
-      stdout: "inherit",
-      stderr: "inherit",
-    });
-    exitCode = await proc.exited;
-  } catch {
-    log.blank();
-    log.warn(`Could not run \`${displayCommand}\`. You can install manually later.`);
-    return false;
-  }
-
-  if (exitCode !== 0) {
-    log.blank();
-    log.warn(`\`${label}\` installation failed. You can install manually: \`${displayCommand}\``);
-    return false;
-  }
-
-  return true;
+export interface SkillsAddOptions {
+  readonly runner: Runner;
+  readonly cwd: string;
+  /** Where the skills come from, e.g. `clerk/skills`. */
+  readonly source: string;
+  /** The skills to install from `source`; empty installs all of them. */
+  readonly skills: ReadonlyArray<string>;
+  /** Hand off to the `skills` CLI's own prompts instead of running unattended. */
+  readonly interactive: boolean;
+  /** What the install is called in the progress and failure lines. */
+  readonly label: string;
 }
 
 /**
- * Resolve a runner for the `skills` CLI. Prompts the user to pick one in
- * interactive mode when multiple are available; otherwise picks the
- * preferred runner for `packageManager`.
- *
- * Returns `null` if no runner is on PATH. In that case a warning is logged
- * so the caller can simply return without further output.
+ * Agent skills, installed through a package runner.
  */
-export async function resolveSkillsRunner(
-  packageManager: PackageManager | undefined,
-  interactive: boolean,
-): Promise<Runner | null> {
-  const available = detectAvailableRunners();
-  if (!isNonEmpty(available)) {
-    const suggested = runnerForPackageManager(packageManager);
-    log.blank();
-    log.warn(
-      "No package runner found on PATH (looked for bunx, npx, pnpm, yarn). " +
-        `Install one and run \`${suggested.display} skills add <source>\` manually.`,
-    );
-    return null;
-  }
+export class Skills extends Context.Service<Skills>()("clerk-cli/lib/Skills", {
+  make: Effect.gen(function* () {
+    const packageManagers = yield* PackageManagers;
+    const prompts = yield* Prompts;
+    const log = yield* Log;
 
-  const preferred = preferredRunner(packageManager, available);
+    const resolveRunner = Effect.fn("Skills.resolveRunner")(function* (
+      packageManager: PackageManager | undefined,
+      interactive: boolean,
+    ) {
+      const available = yield* packageManagers.availableRunners;
+      if (!isNonEmpty(available)) {
+        const suggested = runnerForPackageManager(packageManager);
+        yield* log.blank;
+        yield* log.warn(
+          "No package runner found on PATH (looked for bunx, npx, pnpm, yarn). " +
+            `Install one and run \`${suggested.display} skills add <source>\` manually.`,
+        );
+        return Option.none<Runner>();
+      }
 
-  if (interactive && available.length > 1) {
-    return select<Runner>({
-      message: "Which package runner should install the skills?",
-      choices: available.map((r) => ({
-        name: r.id === preferred.id ? `${r.display} ${dim("(detected)")}` : r.display,
-        value: r,
-      })),
-      default: preferred,
+      const preferred = preferredRunner(packageManager, available);
+      if (!interactive || available.length === 1) return Option.some(preferred);
+
+      return Option.some(
+        yield* prompts.select<Runner>({
+          message: "Which package runner should install the skills?",
+          choices: available.map((r) => ({
+            name: r.id === preferred.id ? `${r.display} ${dim("(detected)")}` : r.display,
+            value: r,
+          })),
+          default: preferred,
+        }),
+      );
     });
-  }
 
-  return preferred;
+    const add = Effect.fn("Skills.add")(function* (options: SkillsAddOptions) {
+      const { runner, cwd, source, skills, interactive, label } = options;
+      const command = runnerCommand(runner, "skills", buildSkillsArgs(source, skills, interactive));
+      const displayCommand = `${runner.display} skills add ${source}`;
+
+      yield* log.blank;
+      yield* log.info(`Installing \`${label}\` with \`${runner.display}\`...`);
+
+      const exitCode = yield* Effect.option(packageManagers.run(command, { cwd }));
+      if (Option.isNone(exitCode)) {
+        yield* log.blank;
+        yield* log.warn(`Could not run \`${displayCommand}\`. You can install manually later.`);
+        return false;
+      }
+      if (exitCode.value !== 0) {
+        yield* log.debug(`skills: ${command.join(" ")} exited ${exitCode.value}`);
+        yield* log.blank;
+        yield* log.warn(
+          `\`${label}\` installation failed. You can install manually: \`${displayCommand}\``,
+        );
+        return false;
+      }
+      return true;
+    });
+
+    return {
+      /**
+       * The runner to install skills with: the package manager's own when it
+       * is on PATH, asking which when interactive and several are. None, with
+       * a warning, when no runner is on PATH.
+       */
+      resolveRunner,
+      /**
+       * Install `skills` from `source` with `runner`. Succeeds with whether
+       * it worked: skills are optional, so a failure warns rather than fails.
+       */
+      add,
+    } as const;
+  }),
+}) {
+  static readonly layer: Layer.Layer<Skills, never, Log | PackageManagers | Prompts> = Layer.effect(
+    this,
+    this.make,
+  );
 }

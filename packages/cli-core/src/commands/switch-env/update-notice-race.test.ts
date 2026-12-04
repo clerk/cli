@@ -5,36 +5,24 @@
  * update notice) must not run until the animation has finished. If the command
  * resolves early, the notice lands mid-block and overwrites the step lines.
  *
- * Unlike index.test.ts this file deliberately uses the REAL spinner/gradient
- * modules on a forced-interactive TTY so the animation actually runs.
+ * Unlike switch-env.test.ts this file deliberately uses the REAL spinner and
+ * gradient output on a forced-interactive TTY so the animation actually runs.
  */
-import { test, expect, describe, beforeEach, afterEach, mock } from "bun:test";
-import { log } from "../../lib/log.ts";
-import { setMode } from "../../mode.ts";
-import { useCaptureLog, configStubs, credentialStoreStubs } from "../../test/lib/stubs.ts";
+import { test, expect, describe, beforeEach, afterEach } from "bun:test";
+import { _resetMode } from "../../startup/mode.ts";
+import { _setProfilesOverride, type EnvProfileConfig } from "../../startup/environment.ts";
+import { log } from "../../startup/log.ts";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import { fakePlatform } from "../../test/lib/platform.ts";
+import { useCaptureLog } from "../../test/lib/stubs.ts";
+import { switchEnvProgram } from "./switch-env.ts";
 
-const MOCK_ENVS = ["production", "staging"];
-let mockCurrentEnv = "production";
-
-mock.module("../../lib/config.ts", () => ({
-  ...configStubs,
-}));
-
-mock.module("../../lib/credential-store.ts", () => ({
-  ...credentialStoreStubs,
-  getToken: async () => "some-token",
-}));
-
-mock.module("../../lib/environment.ts", () => ({
-  getCurrentEnvName: () => mockCurrentEnv,
-  getAvailableEnvs: () => MOCK_ENVS,
-  isValidEnv: (name: string) => MOCK_ENVS.includes(name),
-  setCurrentEnv: (name: string) => {
-    mockCurrentEnv = name;
-  },
-}));
-
-const { switchEnv } = await import("./index.ts");
+const profile = (host: string): EnvProfileConfig => ({
+  oauthClientId: `client_${host}`,
+  oauthBaseUrl: `https://clerk.${host}.test`,
+  platformApiUrl: `https://api.${host}.test`,
+  backendApiUrl: `https://bapi.${host}.test`,
+});
 
 const CURSOR_SHOW = "\x1b[?25h";
 const NOTICE = "⬆  Update available: 3.0.1 → 3.1.0";
@@ -46,8 +34,7 @@ describe("switch-env update-notice race", () => {
   let savedEnv: Record<string, string | undefined>;
 
   beforeEach(() => {
-    setMode("human"); // the runner has no TTY, but the bug only shows in human mode
-    mockCurrentEnv = "production";
+    _setProfilesOverride({ production: profile("production"), staging: profile("staging") });
     savedTTY = process.stderr.isTTY;
     savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
     Object.defineProperty(process.stderr, "isTTY", { value: true, configurable: true });
@@ -56,6 +43,8 @@ describe("switch-env update-notice race", () => {
   });
 
   afterEach(() => {
+    _setProfilesOverride(undefined);
+    _resetMode();
     Object.defineProperty(process.stderr, "isTTY", { value: savedTTY, configurable: true });
     for (const k of ENV_KEYS) {
       if (savedEnv[k] == null) delete process.env[k];
@@ -64,11 +53,16 @@ describe("switch-env update-notice race", () => {
   });
 
   test("output printed after the command resolves lands below the finished animation", async () => {
-    await switchEnv("staging");
+    const platform = fakePlatform({
+      env: { CLERK_CONFIG_DIR: "/clerk" },
+      keychain: { "clerk-cli/oauth-access-token:staging": "some-token" },
+    });
+    // The runner has no TTY, but the bug only shows in human mode.
+    await runCommandEffect(switchEnvProgram("staging"), platform.layer, "human");
     // The postAction hook prints the update notice as soon as the action's
     // promise resolves — reproduce that exact ordering.
     log.warn(NOTICE);
-    // On fixed code the animation completed before switchEnv() resolved, so
+    // On fixed code the animation completed before the program resolved, so
     // this returns immediately; on a regression it waits (bounded) for the
     // orphaned animation's trailing frames so the ordering assertion below
     // fails with a precise message instead of a missing-cursor-restore -1.

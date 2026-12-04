@@ -1,128 +1,221 @@
-import { test, expect, describe, afterEach } from "bun:test";
-import { decodePublishableKey, bootstrapDevBrowser, fetchUserSettings } from "./fapi.ts";
-import { CliError, FapiError } from "./errors.ts";
-import { stubFetch } from "../test/lib/stubs.ts";
+import { afterEach, describe, expect, test } from "bun:test";
+import { Cause, Effect, Exit } from "effect";
+import { runCommandEffect } from "../test/lib/command.ts";
+import {
+  failureOf,
+  fakePlatform,
+  jsonResponse,
+  type RecordedRequest,
+} from "../test/lib/platform.ts";
+import { _resetMode } from "../startup/mode.ts";
+import { ERROR_CODE } from "../startup/errors.ts";
+import { FapiRequestError, FapiResponseError, InvalidKeyFormatError, toFailure } from "./errors.ts";
+import { decodePublishableKey, Fapi } from "./fapi.ts";
+
+const FAPI_HOST = "ideal-louse-61.clerk.accounts.dev";
+
+function setup(respond?: (request: RecordedRequest) => Response | undefined) {
+  const platform = fakePlatform({ respond });
+  const run = <A, E>(program: (fapi: Fapi["Service"]) => Effect.Effect<A, E>) =>
+    runCommandEffect(Fapi.use(program), platform.layer, "human");
+  return { run, requests: platform.requests };
+}
+
+describe("Fapi", () => {
+  afterEach(() => {
+    _resetMode();
+  });
+
+  describe("bootstrapDevBrowser", () => {
+    test("POSTs to /v1/dev_browser and answers the token", async () => {
+      const { run, requests } = setup(() => jsonResponse({ token: "jwt-abc" }));
+
+      const exit = await run((fapi) => fapi.bootstrapDevBrowser(FAPI_HOST));
+
+      expect(exit).toEqual(Exit.succeed("jwt-abc"));
+      expect(requests).toHaveLength(1);
+      expect(requests[0]!.method).toBe("POST");
+      expect(requests[0]!.url).toBe(`https://${FAPI_HOST}/v1/dev_browser`);
+      expect(requests[0]!.headers.authorization).toBeUndefined();
+    });
+
+    test("fails with FapiResponseError when the body has no token", async () => {
+      const { run } = setup(() => jsonResponse({}));
+
+      const exit = await run((fapi) => fapi.bootstrapDevBrowser(FAPI_HOST));
+
+      const error = failureOf(exit);
+      expect(error).toBeInstanceOf(FapiResponseError);
+      const legacy = toFailure(error);
+      expect(legacy).toMatchObject({ kind: "cli", code: ERROR_CODE.FAPI_ERROR });
+      expect(legacy.message).toBe("Dev browser response did not include a token.");
+    });
+
+    test("fails with FapiResponseError when the body isn't JSON", async () => {
+      const { run } = setup(() => new Response("<html>"));
+
+      const exit = await run((fapi) => fapi.bootstrapDevBrowser(FAPI_HOST));
+
+      expect(toFailure(failureOf(exit)).message).toBe(
+        "FAPI returned non-JSON response from /v1/dev_browser.",
+      );
+    });
+  });
+
+  describe("userSettings", () => {
+    const settings = { attributes: { email_address: { enabled: true, required: true } } };
+
+    test("GETs /v1/environment pinned to the clerk-js API version", async () => {
+      const { run, requests } = setup(() => jsonResponse({ user_settings: settings }));
+
+      const exit = await run((fapi) => fapi.userSettings(FAPI_HOST));
+
+      expect(exit).toEqual(Exit.succeed(settings as never));
+      const url = new URL(requests[0]!.url);
+      expect(requests[0]!.method).toBe("GET");
+      expect(url.origin + url.pathname).toBe(`https://${FAPI_HOST}/v1/environment`);
+      expect(url.searchParams.get("_clerk_js_version")).toBe("6");
+      expect(url.searchParams.has("__clerk_db_jwt")).toBe(false);
+    });
+
+    test("passes the dev browser JWT", async () => {
+      const { run, requests } = setup(() => jsonResponse({ user_settings: settings }));
+
+      await run((fapi) => fapi.userSettings(FAPI_HOST, { jwt: "jwt-abc" }));
+
+      expect(new URL(requests[0]!.url).searchParams.get("__clerk_db_jwt")).toBe("jwt-abc");
+    });
+
+    test("fails with FapiResponseError when user_settings is missing", async () => {
+      const { run } = setup(() => jsonResponse({}));
+
+      const exit = await run((fapi) => fapi.userSettings(FAPI_HOST));
+
+      expect(toFailure(failureOf(exit)).message).toBe(
+        "FAPI environment response did not include user_settings.",
+      );
+    });
+  });
+
+  describe("failures", () => {
+    test("a non-ok status fails with FapiRequestError carrying the response headers", async () => {
+      const { run } = setup(
+        () =>
+          new Response(JSON.stringify({ errors: [{ message: "slow down" }] }), {
+            status: 429,
+            headers: { "Retry-After": "7" },
+          }),
+      );
+
+      const exit = await run((fapi) => fapi.userSettings(FAPI_HOST));
+
+      const error = failureOf(exit);
+      expect(error).toBeInstanceOf(FapiRequestError);
+      const request = error as FapiRequestError;
+      expect(request.status).toBe(429);
+      expect(request.headers["retry-after"]).toBe("7");
+      expect(request.url).toContain(`https://${FAPI_HOST}/v1/environment`);
+    });
+
+    test("reports FapiRequestError as an API error with its URL", () => {
+      const legacy = toFailure(
+        new FapiRequestError({
+          status: 429,
+          body: "{}",
+          url: `https://${FAPI_HOST}/v1/environment`,
+          headers: { "retry-after": "7" },
+        }),
+      );
+
+      expect(legacy).toMatchObject({
+        kind: "api",
+        status: 429,
+        url: `https://${FAPI_HOST}/v1/environment`,
+      });
+    });
+  });
+
+  describe("request", () => {
+    test("sends the request under /v1 with the clerk-js version and parses JSON", async () => {
+      const { run, requests } = setup(() => jsonResponse({ ok: true }));
+
+      const exit = await run((fapi) =>
+        fapi.request({ method: "POST", path: "client/sign_ins", fapiHost: FAPI_HOST, body: "{}" }),
+      );
+
+      expect(exit).toEqual(
+        Exit.succeed({
+          status: 200,
+          headers: expect.objectContaining({ "content-type": "application/json" }),
+          body: { ok: true },
+          rawBody: '{"ok":true}',
+        }),
+      );
+      const url = new URL(requests[0]!.url);
+      expect(url.pathname).toBe("/v1/client/sign_ins");
+      expect(url.searchParams.get("_clerk_js_version")).toBe("6");
+      expect(requests[0]!.headers["content-type"]).toBe("application/json");
+      expect(requests[0]!.body).toBe("{}");
+    });
+
+    test("keeps a caller's clerk-js version and a non-JSON body as text", async () => {
+      const { run, requests } = setup(() => new Response("plain"));
+
+      const exit = await run((fapi) =>
+        fapi.request({
+          method: "GET",
+          path: "/v1/environment?_clerk_js_version=5",
+          fapiHost: FAPI_HOST,
+        }),
+      );
+
+      expect(exit).toEqual(
+        Exit.succeed({ status: 200, headers: expect.any(Object), body: "plain", rawBody: "plain" }),
+      );
+      expect(new URL(requests[0]!.url).searchParams.getAll("_clerk_js_version")).toEqual(["5"]);
+      expect(requests[0]!.headers["content-type"]).toBeUndefined();
+    });
+  });
+});
 
 describe("decodePublishableKey", () => {
+  const decode = (pk: string) => Effect.runSyncExit(decodePublishableKey(pk));
+
   test("decodes a development publishable key", () => {
     // base64("ideal-louse-61.clerk.accounts.dev$") = "aWRlYWwtbG91c2UtNjEuY2xlcmsuYWNjb3VudHMuZGV2JA"
-    const result = decodePublishableKey("pk_test_aWRlYWwtbG91c2UtNjEuY2xlcmsuYWNjb3VudHMuZGV2JA");
-    expect(result.fapiHost).toBe("ideal-louse-61.clerk.accounts.dev");
-    expect(result.instanceType).toBe("development");
+    expect(decode("pk_test_aWRlYWwtbG91c2UtNjEuY2xlcmsuYWNjb3VudHMuZGV2JA")).toStrictEqual(
+      Exit.succeed({ fapiHost: "ideal-louse-61.clerk.accounts.dev", instanceType: "development" }),
+    );
   });
 
   test("decodes a production publishable key", () => {
     // base64("clerk.example.com$") = "Y2xlcmsuZXhhbXBsZS5jb20k"
-    const result = decodePublishableKey("pk_live_Y2xlcmsuZXhhbXBsZS5jb20k");
-    expect(result.fapiHost).toBe("clerk.example.com");
-    expect(result.instanceType).toBe("production");
+    expect(decode("pk_live_Y2xlcmsuZXhhbXBsZS5jb20k")).toStrictEqual(
+      Exit.succeed({ fapiHost: "clerk.example.com", instanceType: "production" }),
+    );
   });
 
-  test("throws CliError on missing prefix", () => {
-    expect(() => decodePublishableKey("not_a_key")).toThrow(CliError);
-  });
-
-  test("throws CliError when decoded value does not end with $", () => {
+  test.each([
+    ["a missing prefix", "not_a_key", "missing pk_test_ or pk_live_ prefix."],
     // base64("clerk.example.com") = "Y2xlcmsuZXhhbXBsZS5jb20="
-    expect(() => decodePublishableKey("pk_test_Y2xlcmsuZXhhbXBsZS5jb20=")).toThrow(CliError);
-  });
-
-  test("throws CliError when decoded host contains a slash", () => {
-    // base64("clerk.example.com/path$") = encodeToB64("clerk.example.com/path$")
-    const encoded = btoa("clerk.example.com/path$");
-    expect(() => decodePublishableKey(`pk_test_${encoded}`)).toThrow(CliError);
-  });
-
-  test("throws CliError when decoded host contains an @ sign", () => {
-    const encoded = btoa("user@clerk.example.com$");
-    expect(() => decodePublishableKey(`pk_test_${encoded}`)).toThrow(CliError);
-  });
-});
-
-describe("bootstrapDevBrowser", () => {
-  const originalFetch = globalThis.fetch;
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-  });
-
-  test("POSTs to /v1/dev_browser and returns the token", async () => {
-    let capturedUrl = "";
-    let capturedMethod = "";
-    stubFetch(async (input, init) => {
-      capturedUrl = String(input);
-      capturedMethod = String(init?.method ?? "GET");
-      return new Response(JSON.stringify({ token: "jwt-abc" }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    });
-
-    const token = await bootstrapDevBrowser("ideal-louse-61.clerk.accounts.dev");
-
-    expect(token).toBe("jwt-abc");
-    expect(capturedUrl).toBe("https://ideal-louse-61.clerk.accounts.dev/v1/dev_browser");
-    expect(capturedMethod).toBe("POST");
-  });
-
-  test("throws FapiError on non-2xx response", async () => {
-    stubFetch(async () => new Response("nope", { status: 500 }));
-    await expect(bootstrapDevBrowser("foo.example.com")).rejects.toThrow(FapiError);
-  });
-
-  test("throws when response has no token", async () => {
-    stubFetch(async () => new Response(JSON.stringify({}), { status: 200 }));
-    await expect(bootstrapDevBrowser("foo.example.com")).rejects.toThrow(CliError);
-  });
-});
-
-describe("fetchUserSettings", () => {
-  const originalFetch = globalThis.fetch;
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-  });
-
-  test("GETs /v1/environment and returns user_settings", async () => {
-    let capturedUrl = "";
-    stubFetch(async (input) => {
-      capturedUrl = String(input);
-      return new Response(
-        JSON.stringify({
-          user_settings: {
-            attributes: {
-              email_address: { enabled: true, required: true, used_for_first_factor: true },
-            },
-          },
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
-    });
-
-    const settings = await fetchUserSettings("foo.example.com", { jwt: "jwt-abc" });
-
-    expect(settings.attributes.email_address?.enabled).toBe(true);
-    expect(capturedUrl).toContain("https://foo.example.com/v1/environment");
-    expect(capturedUrl).toContain("__clerk_db_jwt=jwt-abc");
-    expect(capturedUrl).toContain("_clerk_js_version=6");
-  });
-
-  test("omits __clerk_db_jwt when no jwt is provided", async () => {
-    let capturedUrl = "";
-    stubFetch(async (input) => {
-      capturedUrl = String(input);
-      return new Response(JSON.stringify({ user_settings: { attributes: {} } }), { status: 200 });
-    });
-
-    await fetchUserSettings("foo.example.com", {});
-    expect(capturedUrl).not.toContain("__clerk_db_jwt");
-  });
-
-  test("throws FapiError on non-2xx response", async () => {
-    stubFetch(async () => new Response("nope", { status: 401 }));
-    await expect(fetchUserSettings("foo.example.com", {})).rejects.toThrow(FapiError);
-  });
-
-  test("throws when response has no user_settings", async () => {
-    stubFetch(async () => new Response(JSON.stringify({}), { status: 200 }));
-    await expect(fetchUserSettings("foo.example.com", {})).rejects.toThrow(CliError);
+    ["no $ terminator", "pk_test_Y2xlcmsuZXhhbXBsZS5jb20=", "decoded host missing $ terminator."],
+    [
+      "a slash in the host",
+      `pk_test_${btoa("clerk.example.com/path$")}`,
+      "decoded host contains invalid characters.",
+    ],
+    [
+      "an @ sign in the host",
+      `pk_test_${btoa("user@clerk.example.com$")}`,
+      "decoded host contains invalid characters.",
+    ],
+  ])("fails with InvalidKeyFormatError on %s", (_, pk, detail) => {
+    expect(decode(pk)).toStrictEqual(
+      Exit.failCause(
+        Cause.fail(
+          new InvalidKeyFormatError({ message: `Invalid publishable key format: ${detail}` }),
+        ),
+      ),
+    );
   });
 });

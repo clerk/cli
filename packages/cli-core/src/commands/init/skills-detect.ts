@@ -24,11 +24,13 @@
  * problem than an agent without one.
  */
 
-import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
-import { detectAiAgent, type EnvLike } from "../../lib/env-signals.ts";
-import { log } from "../../lib/log.ts";
+import { Effect, FileSystem, Option, Schema, Stream } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { optionalEnv } from "../../lib/environment.ts";
+import { Log } from "../../lib/log.ts";
+import { AI_AGENT_ENV_VARS, detectAiAgent, type EnvLike } from "../../startup/env-signals.ts";
 
 export interface SkillsHost {
   /** The `skills` CLI's `--agent` id. */
@@ -105,52 +107,77 @@ export interface ExistingSkills {
   missing: string[];
 }
 
+/** What detection needs from the process running it: a spawner and a file system. */
+type DetectServices = FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner | Log;
+
 export interface DetectOptions {
-  cwd: string;
-  env?: EnvLike;
-  home?: string;
+  readonly cwd: string;
+  /** The variables detection reads; defaults to {@link DETECT_ENV_VARS} read through `Config`. */
+  readonly env?: EnvLike;
+  readonly home?: string;
   /**
    * When the Claude Code session running init started, in ms since the epoch,
    * or `undefined` when unknown. Defaults to the start of the `CLAUDE_PID`
    * process, which Claude Code sets for the commands it runs.
    */
-  claudeSessionStart?: (env: EnvLike) => number | undefined;
+  readonly claudeSessionStart?: (
+    env: EnvLike,
+  ) => Effect.Effect<number | undefined, never, DetectServices>;
   /**
    * The folder the Claude Code session running init started in, or
    * `undefined` when unknown. Claude Code reads project plugins, settings, and
    * skills from there, which may not be where init runs. Defaults to the
    * working directory of the `CLAUDE_PID` process.
    */
-  claudeSessionFolder?: (env: EnvLike) => string | undefined;
+  readonly claudeSessionFolder?: (
+    env: EnvLike,
+  ) => Effect.Effect<string | undefined, never, DetectServices>;
 }
+
+/** Every variable detection reads: the agent signals and the folders they relocate. */
+export const DETECT_ENV_VARS = [
+  ...AI_AGENT_ENV_VARS,
+  "CLAUDE_CONFIG_DIR",
+  "CLAUDE_PID",
+  "XDG_CONFIG_HOME",
+] as const;
+
+const readDetectEnv = Effect.gen(function* () {
+  const env: EnvLike = {};
+  for (const name of DETECT_ENV_VARS) env[name] = Option.getOrUndefined(yield* optionalEnv(name));
+  return env;
+});
 
 /**
  * Splits `skills` into those the host agent already loads and those it's
- * missing. Returns `undefined` when the host agent isn't recognized, in which
- * case the caller installs everything as before.
+ * missing. `None` when the host agent isn't recognized, in which case the
+ * caller installs everything as before.
  */
-export async function findExistingSkills(
+export const findExistingSkills = Effect.fn("init.findExistingSkills")(function* (
   skills: readonly string[],
-  {
+  options: DetectOptions,
+) {
+  const {
     cwd,
-    env = process.env,
     home = homedir(),
     claudeSessionStart = claudeSessionStartFromPid,
     claudeSessionFolder = claudeSessionFolderFromPid,
-  }: DetectOptions,
-): Promise<ExistingSkills | undefined> {
+  } = options;
+  const env = options.env ?? (yield* readDetectEnv);
+  const fs = yield* FileSystem.FileSystem;
+  const log = yield* Log;
   const host = detectSkillsHost(env);
-  if (!host) return undefined;
+  if (!host) return Option.none<ExistingSkills>();
 
   // Claude Code reads project plugins, settings, and skills from the folder
   // its session started in, which may not be where init runs. When that
   // folder can't be read, none of them count.
-  const projectRoot = host.claudePlugins ? claudeSessionFolder(env) : cwd;
+  const projectRoot = host.claudePlugins ? yield* claudeSessionFolder(env) : cwd;
 
   const sources: { source: SkillSource; dir: string }[] = [];
   if (host.claudePlugins && projectRoot) {
-    const sessionStart = claudeSessionStart(env);
-    for (const { plugin, skillsDir } of await enabledClaudePlugins(
+    const sessionStart = yield* claudeSessionStart(env);
+    for (const { plugin, skillsDir } of yield* enabledClaudePlugins(
       projectRoot,
       env,
       home,
@@ -168,19 +195,20 @@ export async function findExistingSkills(
     }
   }
 
+  const exists = (path: string) => fs.exists(path).pipe(Effect.orElseSucceed(() => false));
   const present: ExistingSkills["present"] = [];
   const missing: string[] = [];
   for (const skill of skills) {
-    const hit = sources.find(({ dir }) => existsSync(join(dir, skill, "SKILL.md")));
-    if (hit) present.push({ skill, source: hit.source });
+    const hit = yield* Effect.findFirst(sources, ({ dir }) => exists(join(dir, skill, "SKILL.md")));
+    if (Option.isSome(hit)) present.push({ skill, source: hit.value.source });
     else missing.push(skill);
   }
 
-  log.debug(
+  yield* log.debug(
     `skills: ${host.id} already has ${present.length}/${skills.length} (missing: ${missing.join(", ") || "none"})`,
   );
-  return { host, present, missing };
-}
+  return Option.some<ExistingSkills>({ host, present, missing });
+});
 
 interface PluginInstall {
   scope?: unknown;
@@ -194,15 +222,16 @@ interface PluginInstall {
  * the user or for the project in `cwd`, enabled in the settings Claude Code
  * reads there, and installed and enabled before the session started.
  */
-async function enabledClaudePlugins(
+const enabledClaudePlugins = Effect.fnUntraced(function* (
   cwd: string,
   env: EnvLike,
   home: string,
   sessionStart: number | undefined,
-): Promise<{ plugin: string; skillsDir: string }[]> {
+) {
+  const log = yield* Log;
   const configDir = claudeConfigDir(env, home);
   const registryPath = join(configDir, "plugins", "installed_plugins.json");
-  const registry = await readJson(registryPath);
+  const registry = yield* readJson(registryPath);
   const plugins = isRecord(registry) && isRecord(registry.plugins) ? registry.plugins : undefined;
   if (!plugins) return [];
 
@@ -212,7 +241,7 @@ async function enabledClaudePlugins(
     join(cwd, ".claude", "settings.json"),
     join(configDir, "settings.json"),
   ];
-  const settings = await Promise.all(settingsPaths.map(readJson));
+  const settings = yield* Effect.forEach(settingsPaths, readJson);
   /** Index of the settings file that enables `plugin`, or -1 when none does. */
   const enabledBy = (plugin: string): number => {
     for (const [i, file] of settings.entries()) {
@@ -231,19 +260,19 @@ async function enabledClaudePlugins(
     // enabled mid-session isn't loaded yet. A change since the session started
     // to the file that enables it, or to a more specific one that may have
     // dropped a disable, means it can't be proven loaded.
-    const changed = settingsPaths
-      .slice(0, decidedBy + 1)
-      .find((path) => changedSince(path, sessionStart));
-    if (changed) {
-      log.debug(
-        `skills: ${changed} changed after this session started, so ${plugin} may not be loaded`,
+    const changed = yield* Effect.findFirst(settingsPaths.slice(0, decidedBy + 1), (path) =>
+      changedSince(path, sessionStart),
+    );
+    if (Option.isSome(changed)) {
+      yield* log.debug(
+        `skills: ${changed.value} changed after this session started, so ${plugin} may not be loaded`,
       );
       continue;
     }
     for (const install of installs as PluginInstall[]) {
       if (typeof install?.installPath !== "string" || !appliesTo(install, cwd)) continue;
       if (!loadedBy(install, sessionStart)) {
-        log.debug(
+        yield* log.debug(
           `skills: ${plugin} was installed after this session started, so it isn't loaded yet`,
         );
         continue;
@@ -251,9 +280,11 @@ async function enabledClaudePlugins(
       found.push({ plugin, skillsDir: join(install.installPath, "skills") });
     }
   }
-  log.debug(`skills: ${found.length} enabled Claude Code plugin install(s) in ${registryPath}`);
+  yield* log.debug(
+    `skills: ${found.length} enabled Claude Code plugin install(s) in ${registryPath}`,
+  );
   return found;
-}
+});
 
 function appliesTo(install: PluginInstall, cwd: string): boolean {
   if (install.scope === "user") return true;
@@ -272,17 +303,22 @@ function appliesTo(install: PluginInstall, cwd: string): boolean {
  * missing file counts as changed when its folder did, since deleting it then
  * may have dropped an override Claude Code read at session start.
  */
-function changedSince(path: string, sessionStart: number | undefined): boolean {
+const changedSince = Effect.fnUntraced(function* (path: string, sessionStart: number | undefined) {
   if (sessionStart === undefined) return true;
+  const fs = yield* FileSystem.FileSystem;
   for (const candidate of [path, dirname(path)]) {
-    try {
-      return statSync(candidate).mtimeMs > sessionStart;
-    } catch {
-      // Missing: fall back to its folder, then to unchanged.
+    const info = yield* Effect.option(fs.stat(candidate));
+    // Missing: fall back to its folder, then to unchanged. A file system that
+    // can't say when it changed can't prove it didn't.
+    if (Option.isSome(info)) {
+      return Option.match(info.value.mtime, {
+        onNone: () => true,
+        onSome: (mtime) => mtime.getTime() > sessionStart,
+      });
     }
   }
   return false;
-}
+});
 
 /** Whether a session that started at `sessionStart` loaded this install. */
 function loadedBy(install: PluginInstall, sessionStart: number | undefined): boolean {
@@ -291,25 +327,44 @@ function loadedBy(install: PluginInstall, sessionStart: number | undefined): boo
   return Number.isFinite(installedAt) && installedAt <= sessionStart;
 }
 
+/** The output of a short-lived command, or `None` when it can't run or exits non-zero. */
+const commandOutput = (command: string, args: ReadonlyArray<string>) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const handle = yield* spawner.spawn(ChildProcess.make(command, args, { stderr: "ignore" }));
+      const [stdout, exitCode] = yield* Effect.all(
+        [Stream.mkString(Stream.decodeText(handle.stdout)), handle.exitCode],
+        { concurrency: "unbounded" },
+      );
+      return exitCode === 0 ? Option.some(stdout) : Option.none<string>();
+    }),
+  ).pipe(
+    Effect.timeoutOption("5 seconds"),
+    Effect.map(Option.flatten),
+    Effect.orElseSucceed(() => Option.none<string>()),
+  );
+
+const claudePid = (env: EnvLike) => {
+  const pid = env.CLAUDE_PID?.trim();
+  return pid && /^\d+$/.test(pid) ? pid : undefined;
+};
+
 /**
  * Start of the Claude Code process from `CLAUDE_PID`, using `ps` elapsed time
  * (`[[dd-]hh:]mm:ss` on macOS and Linux). `undefined` when there's no PID or
  * `ps` can't report it, for example on Windows.
  */
-export function claudeSessionStartFromPid(env: EnvLike): number | undefined {
-  const pid = env.CLAUDE_PID?.trim();
-  if (!pid || !/^\d+$/.test(pid)) return undefined;
-  try {
-    // Read the clock first, so the estimate errs earlier, never later.
-    const sampledAt = Date.now();
-    const proc = Bun.spawnSync(["ps", "-o", "etime=", "-p", pid], { stderr: "ignore" });
-    if (proc.exitCode !== 0) return undefined;
-    const elapsed = parseElapsed(proc.stdout.toString().trim());
-    return elapsed === undefined ? undefined : sampledAt - elapsed;
-  } catch {
-    return undefined;
-  }
-}
+export const claudeSessionStartFromPid = Effect.fnUntraced(function* (env: EnvLike) {
+  const pid = claudePid(env);
+  if (!pid) return undefined;
+  // Read the clock first, so the estimate errs earlier, never later.
+  const sampledAt = Date.now();
+  const output = yield* commandOutput("ps", ["-o", "etime=", "-p", pid]);
+  if (Option.isNone(output)) return undefined;
+  const elapsed = parseElapsed(output.value.trim());
+  return elapsed === undefined ? undefined : sampledAt - elapsed;
+});
 
 /**
  * Working directory of the Claude Code process from `CLAUDE_PID`, which is the
@@ -317,28 +372,18 @@ export function claudeSessionStartFromPid(env: EnvLike): number | undefined {
  * `undefined` when there's no PID or neither can report it, for example on
  * Windows.
  */
-export function claudeSessionFolderFromPid(env: EnvLike): string | undefined {
-  const pid = env.CLAUDE_PID?.trim();
-  if (!pid || !/^\d+$/.test(pid)) return undefined;
-  try {
-    return realpathSync(`/proc/${pid}/cwd`);
-  } catch {
-    // No /proc: fall back to lsof.
-  }
-  try {
-    const proc = Bun.spawnSync(["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"], {
-      stderr: "ignore",
-    });
-    if (proc.exitCode !== 0) return undefined;
-    const line = proc.stdout
-      .toString()
-      .split("\n")
-      .find((l) => l.startsWith("n/"));
-    return line?.slice(1);
-  } catch {
-    return undefined;
-  }
-}
+export const claudeSessionFolderFromPid = Effect.fnUntraced(function* (env: EnvLike) {
+  const pid = claudePid(env);
+  if (!pid) return undefined;
+  const fs = yield* FileSystem.FileSystem;
+  const proc = yield* Effect.option(fs.realPath(`/proc/${pid}/cwd`));
+  if (Option.isSome(proc)) return proc.value;
+  // No /proc: fall back to lsof.
+  const output = yield* commandOutput("lsof", ["-a", "-p", pid, "-d", "cwd", "-Fn"]);
+  if (Option.isNone(output)) return undefined;
+  const line = output.value.split("\n").find((l) => l.startsWith("n/"));
+  return line?.slice(1);
+});
 
 /** `[[dd-]hh:]mm:ss` to milliseconds, rounded up a second so a same-second install still counts as later. */
 export function parseElapsed(text: string): number | undefined {
@@ -353,13 +398,14 @@ function tildify(path: string, home: string): string {
   return path.startsWith(home + sep) ? `~${path.slice(home.length)}` : path;
 }
 
-async function readJson(path: string): Promise<unknown> {
-  try {
-    return await Bun.file(path).json();
-  } catch {
-    return undefined;
-  }
-}
+const JsonValue = Schema.fromJsonString(Schema.Unknown);
+
+/** The parsed JSON at `path`, or `undefined` when it's missing or unreadable. */
+const readJson = (path: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    return yield* Schema.decodeUnknownEffect(JsonValue)(yield* fs.readFileString(path));
+  }).pipe(Effect.orElseSucceed((): unknown => undefined));
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

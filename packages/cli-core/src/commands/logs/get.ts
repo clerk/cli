@@ -11,22 +11,26 @@
  * `GET /v1/logs/{id}` doesn't take a bare log ID yet (CORE-4354).
  */
 
-import { describeBapiTarget, resolveBapiSecretKey } from "../../lib/bapi-command.ts";
-import { bold, dim } from "../../lib/color.ts";
-import {
-  BapiError,
-  CliError,
-  ERROR_CODE,
-  throwUsageError,
-  withApiContext,
-} from "../../lib/errors.ts";
-import { isInsideGutter, log } from "../../lib/log.ts";
-import { closeStatusForError } from "../../lib/signals.ts";
-import { intro, outro, pausedOutro, withSpinner } from "../../lib/spinner.ts";
-import { isAgent } from "../../mode.ts";
+import { Effect, Option } from "effect";
+import { resolveAppContext } from "../../lib/app-context.ts";
+import { resolveBapiSecretKey } from "../../lib/bapi-command.ts";
+import { optionalEnv } from "../../lib/environment.ts";
+import { BapiRequestError, LogsError, UsageError, withBapiContext } from "../../lib/errors.ts";
+import { resolveKeylessTarget } from "../../lib/keyless-target.ts";
+import { Log } from "../../lib/log.ts";
+import { MainLayer, runCliEffect } from "../../lib/runtime.ts";
+import { Output } from "../../lib/ui.ts";
+import { bold, dim } from "../../startup/color.ts";
+import { ERROR_CODE } from "../../startup/errors.ts";
 import { resolveFilters, type LogFilterOptions, type LogFilters } from "./filters.ts";
-import { printTable, readLogsPage } from "./list.ts";
-import { formatLogTime, logsRequest, type Log, type LogsTargetingOptions } from "./shared.ts";
+import { formatTable, readLogsPage } from "./list.ts";
+import { GET_MAX_LIMIT } from "./options.ts";
+import {
+  formatLogTime,
+  logsRequest,
+  type Log as LogEntry,
+  type LogsTargetingOptions,
+} from "./shared.ts";
 
 export type LogsGetOptions = LogsTargetingOptions &
   LogFilterOptions & {
@@ -36,7 +40,7 @@ export type LogsGetOptions = LogsTargetingOptions &
 
 /** What `--json` prints: the group's logs and where to continue from. */
 export type LogsGetResult = {
-  data: Log[];
+  data: LogEntry[];
   cursor: {
     /** Pass to `--cursor` for the group's next logs. Null when there are no more. */
     next: string | null;
@@ -45,7 +49,7 @@ export type LogsGetResult = {
 
 export const DEFAULT_LIMIT = 50;
 /** The endpoint's per-request maximum (`pagination.MaxLimit` in clerk_go). */
-export const MAX_LIMIT = 500;
+export const MAX_LIMIT = GET_MAX_LIMIT;
 
 /** Log group types, keyed by the prefix of the group's ID (the flow's own ID). */
 const GROUP_ID_PREFIXES = {
@@ -75,28 +79,28 @@ const GET_EXAMPLES = [
 
 const ACCEPTED_FORMS = "a sign-in ID (sia_…) or a sign-up ID (sua_…)";
 
-/** Classifies an ID, or throws a usage error when it is neither form. */
-export function parseLogLookup(raw: string | undefined): LogLookup {
+/** Classifies an ID, or fails with a usage error when it is neither form. */
+export function parseLogLookup(raw: string | undefined): Effect.Effect<LogLookup, UsageError> {
   const id = raw?.trim();
   if (!id) {
-    throwUsageError(
-      `Pass the ID of a log group: ${ACCEPTED_FORMS}.`,
-      undefined,
-      undefined,
-      GET_EXAMPLES,
+    return Effect.fail(
+      new UsageError({
+        message: `Pass the ID of a log group: ${ACCEPTED_FORMS}.`,
+        examples: GET_EXAMPLES,
+      }),
     );
   }
   for (const [prefix, groupType] of Object.entries(GROUP_ID_PREFIXES)) {
     if (id.startsWith(prefix) && ID_BODY_PATTERN.test(id.slice(prefix.length))) {
-      return { kind: "group", id, groupType };
+      return Effect.succeed({ kind: "group", id, groupType });
     }
   }
-  if (UUID_PATTERN.test(id)) return { kind: "log", id: id.toLowerCase() };
-  throwUsageError(
-    `Invalid ID "${id}". Pass the ID of a log group: ${ACCEPTED_FORMS}.`,
-    undefined,
-    undefined,
-    GET_EXAMPLES,
+  if (UUID_PATTERN.test(id)) return Effect.succeed({ kind: "log", id: id.toLowerCase() });
+  return Effect.fail(
+    new UsageError({
+      message: `Invalid ID "${id}". Pass the ID of a log group: ${ACCEPTED_FORMS}.`,
+      examples: GET_EXAMPLES,
+    }),
   );
 }
 
@@ -116,42 +120,55 @@ export function buildGroupEventsPath(
  * Where the request went, for the not-found message. A secret key from
  * `--secret-key` or `CLERK_SECRET_KEY` (without `--app`) wins in
  * {@link resolveBapiSecretKey}, so there is no app or instance to name then.
+ * An unclaimed keyless project has no app or instance either, only the key's
+ * own source.
  */
-async function describeTarget(options: LogsGetOptions): Promise<string> {
-  const keyOnly = "the instance of this secret key";
-  if (options.secretKey || (!options.app && process.env.CLERK_SECRET_KEY)) return keyOnly;
-  try {
-    return (await describeBapiTarget(options)) ?? keyOnly;
-  } catch {
-    return keyOnly;
-  }
-}
+const describeTarget = Effect.fn("logs.get.describeTarget")(
+  function* (options: LogsGetOptions, cwd: string) {
+    const keyOnly = "the instance of this secret key";
+    const envKey = Option.filter(yield* optionalEnv("CLERK_SECRET_KEY"), Boolean);
+    if (options.secretKey || (!options.app && Option.isSome(envKey))) return keyOnly;
+    const target = { app: options.app, instance: options.instance, cwd };
+    const keyless = yield* resolveKeylessTarget(target);
+    if (Option.isSome(keyless)) {
+      return `this accountless application (secret key from ${keyless.value.source})`;
+    }
+    const ctx = yield* resolveAppContext(target);
+    return `${ctx.appLabel} (${ctx.instanceLabel})`;
+  },
+  (effect) => Effect.orElseSucceed(effect, () => "the instance of this secret key"),
+);
 
-async function groupNotFound(groupId: string, options: LogsGetOptions): Promise<CliError> {
-  const target = await describeTarget(options);
-  return new CliError(
-    `Log group not found: no log group ${groupId} in ${target}. ` +
+const groupNotFound = Effect.fn("logs.get.groupNotFound")(function* (
+  groupId: string,
+  options: LogsGetOptions,
+  cwd: string,
+) {
+  const target = yield* describeTarget(options, cwd);
+  return yield* new LogsError({
+    message:
+      `Log group not found: no log group ${groupId} in ${target}. ` +
       "Check the ID and the targeted instance (--app, --instance). A group that just started can take a few seconds to show up, and a group older than your plan's log retention isn't found.",
-    { code: ERROR_CODE.LOG_GROUP_NOT_FOUND },
-  );
-}
+    code: ERROR_CODE.LOG_GROUP_NOT_FOUND,
+  });
+});
 
-async function fetchGroupLogs(
+const fetchGroupLogs = Effect.fn("logs.get.fetchGroupLogs")(function* (
   secretKey: string,
   groupId: string,
   limit: number,
   cursor: string | undefined,
   filters: LogFilters,
-): Promise<LogsGetResult> {
-  const response = await withApiContext(
-    logsRequest(buildGroupEventsPath(groupId, limit, cursor, filters), secretKey),
-    "Failed to read the log group",
-  );
-  const page = readLogsPage(response);
+) {
+  const body = yield* logsRequest(
+    buildGroupEventsPath(groupId, limit, cursor, filters),
+    secretKey,
+  ).pipe(withBapiContext("Failed to read the log group"));
+  const page = yield* readLogsPage(body);
   const next =
     page.cursor?.next_page_status === "false" ? null : (page.cursor?.starting_after ?? null);
-  return { data: page.data, cursor: { next } };
-}
+  return { data: page.data, cursor: { next } } satisfies LogsGetResult;
+});
 
 type GroupFields = { group_type?: string | null; group_started_at?: number | null };
 
@@ -161,18 +178,19 @@ type GroupFields = { group_type?: string | null; group_started_at?: number | nul
  * The same rule the grouped list's `subject` follows, so it only matches the
  * group's when the logs passed are all of the group's logs.
  */
-export function groupSubject(logs: Log[]): string | undefined {
+export function groupSubject(logs: LogEntry[]): string | undefined {
   const user = logs.findLast((entry) => entry.subject?.startsWith("user_"))?.subject;
   return user || logs[0]?.subject || undefined;
 }
 
-function printHuman(
+const printHuman = Effect.fn("logs.get.printHuman")(function* (
   lookup: Extract<LogLookup, { kind: "group" }>,
   result: LogsGetResult,
   showPayload: boolean,
   wholeGroup: boolean,
-): void {
-  const fields = result.data[0] as (Log & GroupFields) | undefined;
+) {
+  const log = yield* Log;
+  const fields = result.data[0] as (LogEntry & GroupFields) | undefined;
   const groupType = fields?.group_type || lookup.groupType;
   const details: string[] = [];
   if (typeof fields?.group_started_at === "number") {
@@ -183,48 +201,47 @@ function printHuman(
   const subject = wholeGroup ? groupSubject(result.data) : undefined;
   if (subject) details.push(`Subject ${subject}`);
 
-  log.blank();
-  log.info(`${bold(groupType)} ${lookup.id}`);
-  if (details.length) log.info(dim(details.join(" · ")));
-  log.blank();
+  yield* log.blank;
+  yield* log.info(`${bold(groupType)} ${lookup.id}`);
+  if (details.length) yield* log.info(dim(details.join(" · ")));
+  yield* log.blank;
 
   if (result.data.length === 0) {
-    log.warn("No logs found.");
+    yield* log.warn("No logs found.");
   } else {
-    printTable(result.data, showPayload);
+    for (const line of formatTable(result.data, showPayload)) yield* log.info(line);
   }
   const count = `${result.data.length} ${result.data.length === 1 ? "log" : "logs"}`;
   const parts = [count];
   if (result.cursor.next) parts.push(`more: re-run with \`--cursor ${result.cursor.next}\``);
-  log.info(dim(`\n${parts.join(" · ")}`));
-}
+  yield* log.info(dim(`\n${parts.join(" · ")}`));
+});
 
-export async function get(id: string | undefined, options: LogsGetOptions = {}): Promise<void> {
-  const json = Boolean(options.json) || isAgent();
-  const shouldWrap = !isInsideGutter() && !json;
-  if (shouldWrap) intro("Reading log group");
-  let closeStatus: "success" | "failed" | "paused" | undefined;
-
-  try {
-    const lookup = parseLogLookup(id);
+/**
+ * `clerk logs get <id>` as an Effect program.
+ */
+export const logsGetProgram = Effect.fn("logs.get")(
+  function* (id: string | undefined, options: LogsGetOptions = {}) {
+    const output = yield* Output;
+    const cwd = options.cwd ?? process.cwd();
+    const lookup = yield* parseLogLookup(id);
     if (lookup.kind === "log") {
-      throwUsageError(
-        `Looking up a single log by its ID isn't supported yet. Pass the ID of a log group instead: ${ACCEPTED_FORMS}.`,
-        undefined,
-        undefined,
-        GET_EXAMPLES,
-      );
+      return yield* new UsageError({
+        message: `Looking up a single log by its ID isn't supported yet. Pass the ID of a log group instead: ${ACCEPTED_FORMS}.`,
+        examples: GET_EXAMPLES,
+      });
     }
-    const filters = resolveFilters(options);
-    const secretKey = await resolveBapiSecretKey({
+    const filters = yield* resolveFilters(options);
+    const secretKey = yield* resolveBapiSecretKey({
       secretKey: options.secretKey,
       app: options.app,
       instance: options.instance,
+      cwd,
     });
 
-    let result: LogsGetResult;
-    try {
-      result = await withSpinner("Fetching logs...", async () =>
+    const result = yield* output
+      .withSpinner(
+        "Fetching logs...",
         fetchGroupLogs(
           secretKey,
           lookup.id,
@@ -232,33 +249,25 @@ export async function get(id: string | undefined, options: LogsGetOptions = {}):
           options.cursor,
           filters,
         ),
+      )
+      .pipe(
+        Effect.catchIf(
+          (error) => error instanceof BapiRequestError && error.status === 404,
+          () => groupNotFound(lookup.id, options, cwd),
+        ),
       );
-    } catch (error) {
-      if (error instanceof BapiError && error.status === 404) {
-        throw await groupNotFound(lookup.id, options);
-      }
-      throw error;
-    }
 
-    if (json) {
-      log.data(JSON.stringify(result, null, 2));
-    } else {
-      const wholeGroup = !options.cursor && filters.length === 0 && result.cursor.next === null;
-      printHuman(lookup, result, options.fields !== undefined, wholeGroup);
-    }
-    closeStatus = "success";
-  } catch (error) {
-    closeStatus = closeStatusForError(error);
-    throw error;
-  } finally {
-    if (shouldWrap) {
-      if (closeStatus === "paused") {
-        pausedOutro();
-      } else if (closeStatus === "failed") {
-        await outro("Failed");
-      } else if (closeStatus === "success") {
-        await outro();
-      }
-    }
-  }
+    if (yield* output.printJson(result, options)) return;
+    const wholeGroup = !options.cursor && filters.length === 0 && result.cursor.next === null;
+    yield* printHuman(lookup, result, options.fields !== undefined, wholeGroup);
+  },
+  (program, _id, options = {}) =>
+    Output.use((output) => output.withGutter("Reading log group", program, options)),
+);
+
+/**
+ * Commander action for `clerk logs get <id>`.
+ */
+export async function get(id: string | undefined, options: LogsGetOptions = {}): Promise<void> {
+  await runCliEffect(logsGetProgram(id, options), MainLayer);
 }

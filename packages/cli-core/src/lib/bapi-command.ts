@@ -1,82 +1,69 @@
-import { resolveAppContext, resolveFetchedApplicationInstance } from "./config.ts";
-import { BapiError, CliError, ERROR_CODE, throwUsageError, withApiContext } from "./errors.ts";
+/**
+ * Which instance secret key a Backend API command authenticates with.
+ */
+
+import { Effect, Option } from "effect";
+import { resolveAppContext, resolveFetchedApplicationInstance } from "./app-context.ts";
+import { optionalEnv } from "./environment.ts";
+import { InstanceNotFoundError, NoSecretKeyError, withApiContext } from "./errors.ts";
 import { resolveKeylessTarget } from "./keyless-target.ts";
-import { log } from "./log.ts";
-import { fetchApplication, validateKeyPrefix } from "./plapi.ts";
-import { declareSoftExitError } from "./telemetry.ts";
+import { Plapi, validateKeyPrefix } from "./plapi.ts";
 
-export function normalizeBapiPath(path: string): string {
-  let normalized = path;
-  if (!normalized.startsWith("/")) normalized = `/${normalized}`;
-  if (!/^\/v1(?:\/|$)/.test(normalized)) normalized = `/v1${normalized}`;
-  return normalized;
+const ENVIRONMENTS_DOCS = "https://clerk.com/docs/guides/development/managing-environments";
+const SECRET_KEY_DOCS = "https://clerk.com/docs/guides/development/clerk-environment-variables";
+
+/**
+ * The flags that name a secret key, or the application and instance to read
+ * one from.
+ */
+export interface ResolveBapiSecretKeyOptions {
+  readonly app?: string | undefined;
+  readonly instance?: string | undefined;
+  readonly secretKey?: string | undefined;
+  readonly cwd: string;
 }
 
-interface ResolveBapiSecretKeyOptions {
-  app?: string;
-  instance?: string;
-  secretKey?: string;
-  cwd?: string;
-}
+/**
+ * Fail with {@link InvalidKeyFormatError} when `key` is a Platform API key.
+ */
+export const validateSecretKey = (key: string) => validateKeyPrefix(key, "sk_");
 
-export async function describeBapiTarget(
-  options: ResolveBapiSecretKeyOptions,
-): Promise<string | undefined> {
-  // An explicit --secret-key wins in resolveBapiSecretKey, so it has no
-  // app/instance context to describe.
-  if (options.secretKey) return undefined;
-
-  // Mirrors resolveBapiSecretKey's precedence: an unclaimed keyless project has
-  // no app/instance to describe, only the key's own source.
-  const keyless = await resolveKeylessTarget({
-    app: options.app,
-    instance: options.instance,
-    cwd: options.cwd,
+const noSecretKeyFor = (instanceLabel: string) =>
+  new NoSecretKeyError({
+    message: `No secret key found for ${instanceLabel} instance.`,
+    docsUrl: SECRET_KEY_DOCS,
+    usage: false,
   });
-  if (keyless) {
-    return `this accountless application (secret key from ${keyless.source})`;
-  }
 
-  try {
-    const ctx = await resolveAppContext({
-      app: options.app,
-      instance: options.instance,
-      cwd: options.cwd,
-    });
-    return `${ctx.appLabel} (${ctx.instanceLabel})`;
-  } catch (error) {
-    if (
-      error instanceof CliError &&
-      error.code === ERROR_CODE.NOT_LINKED &&
-      (options.secretKey || process.env.CLERK_SECRET_KEY)
-    ) {
-      return undefined;
-    }
-    throw error;
-  }
-}
+const instanceNotFound = (instanceId: string) =>
+  new InstanceNotFoundError({
+    message: `Instance ${instanceId} not found in application.`,
+    docsUrl: ENVIRONMENTS_DOCS,
+  });
 
-export async function resolveBapiSecretKey(options: ResolveBapiSecretKeyOptions): Promise<string> {
+/**
+ * The secret key for a Backend API command, in order: `--secret-key`, the
+ * instance of `--app`, `CLERK_SECRET_KEY`, an unclaimed keyless project's
+ * key on disk, then the linked profile's instance.
+ */
+export const resolveBapiSecretKey = Effect.fn("resolveBapiSecretKey")(function* (
+  options: ResolveBapiSecretKeyOptions,
+) {
   if (options.secretKey) {
-    validateKeyPrefix(options.secretKey, "sk_");
+    yield* validateSecretKey(options.secretKey);
     return options.secretKey;
   }
 
+  const plapi = yield* Plapi;
+
   if (options.app) {
-    const app = await withApiContext(fetchApplication(options.app), "Failed to resolve secret key");
-    const resolved = resolveFetchedApplicationInstance(options.app, app, options.instance);
-    if (!resolved.found) {
-      throw new CliError(`Instance ${resolved.instanceId} not found in application.`, {
-        code: ERROR_CODE.INSTANCE_NOT_FOUND,
-        docsUrl: "https://clerk.com/docs/guides/development/managing-environments",
-      });
-    }
-    if (!resolved.instance.secret_key) {
-      throw new CliError(`No secret key found for ${resolved.instanceLabel} instance.`, {
-        code: ERROR_CODE.NO_SECRET_KEY,
-        docsUrl: "https://clerk.com/docs/guides/development/clerk-environment-variables",
-      });
-    }
+    const appId = options.app;
+    const app = yield* plapi
+      .fetchApplication(appId)
+      .pipe(withApiContext("Failed to resolve secret key"));
+    const resolved = yield* resolveFetchedApplicationInstance(appId, app, options.instance);
+    if (!resolved.found) return yield* instanceNotFound(resolved.instanceId);
+    if (!resolved.instance.secret_key) return yield* noSecretKeyFor(resolved.instanceLabel);
     return resolved.instance.secret_key;
   }
 
@@ -86,10 +73,10 @@ export async function resolveBapiSecretKey(options: ResolveBapiSecretKeyOptions)
   // both halves of that contract: the keyless resolver stands down entirely
   // when the directory is linked, and refuses --instance, which has always
   // been a no-op next to an env key that addresses exactly one instance.
-  const envSecretKey = process.env.CLERK_SECRET_KEY;
-  if (envSecretKey) {
-    validateKeyPrefix(envSecretKey, "sk_");
-    return envSecretKey;
+  const envSecretKey = yield* optionalEnv("CLERK_SECRET_KEY");
+  if (Option.isSome(envSecretKey) && envSecretKey.value) {
+    yield* validateSecretKey(envSecretKey.value);
+    return envSecretKey.value;
   }
 
   // An unclaimed keyless application keeps its only secret key on disk
@@ -98,61 +85,30 @@ export async function resolveBapiSecretKey(options: ResolveBapiSecretKeyOptions)
   // --no-compile-autoload-dotenv, so without this every `users`/`api` command
   // would report "no secret key" on a perfectly live keyless project the moment
   // it wasn't run via `bun run` (which autoloads .env.local for us in dev).
-  const keyless = await resolveKeylessTarget({ instance: options.instance, cwd: options.cwd });
-  if (keyless) {
-    return keyless.secretKey;
-  }
+  const keyless = yield* resolveKeylessTarget({ instance: options.instance, cwd: options.cwd });
+  if (Option.isSome(keyless)) return keyless.value.secretKey;
 
-  let ctx: Awaited<ReturnType<typeof resolveAppContext>>;
-  try {
-    ctx = await resolveAppContext({
-      app: options.app,
-      instance: options.instance,
-      cwd: options.cwd,
-    });
-  } catch (error) {
-    if (error instanceof CliError && error.code === ERROR_CODE.NOT_LINKED) {
-      throwUsageError(
-        "No secret key found. Provide one via:\n" +
-          "  --secret-key <key>\n" +
-          "  CLERK_SECRET_KEY environment variable\n" +
-          "  Link a project with `clerk link`, or pass --app <app_id>",
-        "https://clerk.com/docs/guides/development/clerk-environment-variables",
-        ERROR_CODE.NO_SECRET_KEY,
-      );
-    }
-    throw error;
-  }
+  const ctx = yield* resolveAppContext({ instance: options.instance, cwd: options.cwd }).pipe(
+    Effect.catchTag("NotLinkedError", () =>
+      Effect.fail(
+        new NoSecretKeyError({
+          message:
+            "No secret key found. Provide one via:\n" +
+            "  --secret-key <key>\n" +
+            "  CLERK_SECRET_KEY environment variable\n" +
+            "  Link a project with `clerk link`, or pass --app <app_id>",
+          docsUrl: SECRET_KEY_DOCS,
+          usage: true,
+        }),
+      ),
+    ),
+  );
 
-  const app = await withApiContext(fetchApplication(ctx.appId), "Failed to resolve secret key");
+  const app = yield* plapi
+    .fetchApplication(ctx.appId)
+    .pipe(withApiContext("Failed to resolve secret key"));
   const instance = app.instances.find((entry) => entry.instance_id === ctx.instanceId);
-  if (!instance) {
-    throw new CliError(`Instance ${ctx.instanceId} not found in application.`, {
-      code: ERROR_CODE.INSTANCE_NOT_FOUND,
-      docsUrl: "https://clerk.com/docs/guides/development/managing-environments",
-    });
-  }
-  if (!instance.secret_key) {
-    throw new CliError(`No secret key found for ${ctx.instanceLabel} instance.`, {
-      code: ERROR_CODE.NO_SECRET_KEY,
-      docsUrl: "https://clerk.com/docs/guides/development/clerk-environment-variables",
-    });
-  }
+  if (!instance) return yield* instanceNotFound(ctx.instanceId);
+  if (!instance.secret_key) return yield* noSecretKeyFor(ctx.instanceLabel);
   return instance.secret_key;
-}
-
-export function handleBapiError(error: unknown): boolean {
-  if (!(error instanceof BapiError)) {
-    return false;
-  }
-
-  try {
-    log.data(JSON.stringify(JSON.parse(error.body), null, 2));
-  } catch {
-    log.data(error.body);
-  }
-
-  declareSoftExitError(error, { userSuppliedPath: false });
-  process.exitCode = 1;
-  return true;
-}
+});

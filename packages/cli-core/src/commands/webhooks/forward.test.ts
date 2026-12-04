@@ -1,9 +1,12 @@
-import { test, expect, describe, afterEach } from "bun:test";
-import { CliError } from "../../lib/errors.ts";
-import { stubFetch, useCaptureLog } from "../../test/lib/stubs.ts";
+import { afterEach, describe, expect, test } from "bun:test";
+import { Effect, Exit, Fiber } from "effect";
+import { TestClock } from "effect/testing";
+import { UsageError } from "../../lib/errors.ts";
+import { _resetMode } from "../../startup/mode.ts";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import { type FakePlatformOptions, fakePlatform } from "../../test/lib/platform.ts";
+import { useCaptureLog } from "../../test/lib/stubs.ts";
 import { buildForwardHeaders, forwardDelivery, parseHeaderFlag } from "./forward.ts";
-
-const originalFetch = globalThis.fetch;
 
 describe("parseHeaderFlag", () => {
   test.each<{ label: string; value: string; expected: [string, string] }>([
@@ -16,14 +19,14 @@ describe("parseHeaderFlag", () => {
     { label: "empty value", value: "x-empty:", expected: ["x-empty", ""] },
     { label: "trims whitespace", value: " x-env : dev ", expected: ["x-env", "dev"] },
   ])("parses $label", ({ value, expected }) => {
-    expect(parseHeaderFlag(value)).toEqual(expected);
+    expect(Effect.runSync(parseHeaderFlag(value))).toEqual(expected);
   });
 
   test.each([
     { label: "pair without a colon", value: "not-a-pair" },
     { label: "pair with an empty key", value: ":value" },
-  ])("throws a usage error on $label", ({ value }) => {
-    expect(() => parseHeaderFlag(value)).toThrow(CliError);
+  ])("fails with a usage error on $label", ({ value }) => {
+    expect(Effect.runSync(Effect.flip(parseHeaderFlag(value)))).toBeInstanceOf(UsageError);
   });
 });
 
@@ -91,88 +94,107 @@ describe("forwardDelivery", () => {
   useCaptureLog();
 
   afterEach(() => {
-    globalThis.fetch = originalFetch;
+    _resetMode();
   });
 
+  const FORWARD_TO = "http://localhost:3000/api/webhooks";
+
+  const forward = async (
+    respond: FakePlatformOptions["respond"],
+    headers = buildForwardHeaders({ "svix-id": "msg_1" }, new Headers()),
+  ) => {
+    const platform = fakePlatform({ respond });
+    const exit = await runCommandEffect(
+      forwardDelivery({ forwardTo: FORWARD_TO, method: "POST", headers, body: '{"a":1}' }),
+      platform.layer,
+      "human",
+    );
+    if (!Exit.isSuccess(exit)) throw new Error("forwardDelivery failed");
+    return { outcome: exit.value, requests: platform.requests };
+  };
+
   test("POSTs the body with headers and captures the response", async () => {
-    let captured: { url: string; method: string; body: string; headers: Headers } | undefined;
-    stubFetch(async (input, init) => {
-      captured = {
-        url: input.toString(),
-        method: init?.method ?? "GET",
-        body: String(init?.body),
-        headers: new Headers(init?.headers),
-      };
-      return new Response("ok body", { status: 200, headers: { "x-served-by": "test" } });
+    const { outcome, requests } = await forward(
+      () =>
+        new Response("ok body", {
+          status: 200,
+          headers: { "x-served-by": "test", "content-length": "7" },
+        }),
+      buildForwardHeaders(
+        { "svix-id": "msg_1", "content-type": "application/json" },
+        new Headers({ "x-env": "dev" }),
+      ),
+    );
+
+    expect(requests).toMatchObject([
+      {
+        method: "POST",
+        url: FORWARD_TO,
+        body: '{"a":1}',
+        headers: { "svix-id": "msg_1", "x-env": "dev", "content-type": "application/json" },
+      },
+    ]);
+    expect(outcome).toEqual({
+      status: 200,
+      headers: { "x-served-by": "test" },
+      bodyText: "ok body",
+      bodyB64: Buffer.from("ok body", "utf8").toString("base64"),
+      latencyMs: 0,
+      failed: false,
     });
+  });
 
-    const outcome = await forwardDelivery({
-      forwardTo: "http://localhost:3000/api/webhooks",
-      method: "POST",
-      headers: buildForwardHeaders({ "svix-id": "msg_1" }, new Headers()),
-      body: '{"type":"user.created"}',
-    });
+  test("sends no content type when the delivery has none", async () => {
+    const { requests } = await forward(() => new Response("ok"));
 
-    expect(captured?.url).toBe("http://localhost:3000/api/webhooks");
-    expect(captured?.method).toBe("POST");
-    expect(captured?.body).toBe('{"type":"user.created"}');
-    expect(captured?.headers.get("svix-id")).toBe("msg_1");
-
-    expect(outcome.failed).toBe(false);
-    expect(outcome.status).toBe(200);
-    expect(outcome.bodyText).toBe("ok body");
-    expect(outcome.bodyB64).toBe(Buffer.from("ok body", "utf8").toString("base64"));
-    expect(outcome.headers["x-served-by"]).toBe("test");
-    expect(outcome.latencyMs).toBeGreaterThanOrEqual(0);
+    expect(requests[0]?.headers).not.toHaveProperty("content-type");
+    expect(requests[0]?.body).toBe('{"a":1}');
   });
 
   test("returns a synthetic 502 when the local handler is unreachable", async () => {
-    stubFetch(async () => {
+    const { outcome } = await forward(() => {
       throw new Error("connection refused");
     });
 
-    const outcome = await forwardDelivery({
-      forwardTo: "http://localhost:9/api/webhooks",
-      method: "POST",
-      headers: new Headers(),
-      body: "{}",
-    });
-
-    expect(outcome.failed).toBe(true);
-    expect(outcome.status).toBe(502);
-    expect(outcome.bodyText).toContain("connection refused");
+    expect(outcome).toMatchObject({ failed: true, status: 502, bodyText: "connection refused" });
+    expect(Buffer.from(outcome.bodyB64, "base64").toString("utf8")).toBe("connection refused");
   });
 
   test("non-2xx handler responses are captured, not thrown", async () => {
-    stubFetch(async () => new Response("boom", { status: 500 }));
+    const { outcome } = await forward(() => new Response("boom", { status: 500 }));
 
-    const outcome = await forwardDelivery({
-      forwardTo: "http://localhost:3000/api/webhooks",
-      method: "POST",
-      headers: new Headers(),
-      body: "{}",
-    });
-
-    expect(outcome.failed).toBe(false);
-    expect(outcome.status).toBe(500);
-    expect(outcome.bodyText).toBe("boom");
+    expect(outcome).toMatchObject({ failed: false, status: 500, bodyText: "boom" });
   });
 
-  test("a fetch timeout/abort yields a synthetic 502", async () => {
-    stubFetch(async () => {
-      // Simulate what AbortSignal.timeout(30_000) throws when the deadline fires.
-      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
-    });
+  test("a handler that never answers within 30s yields a synthetic 502", async () => {
+    const platform = fakePlatform({ respond: () => new Promise<Response>(() => {}) });
 
-    const outcome = await forwardDelivery({
-      forwardTo: "http://localhost:3000/api/webhooks",
-      method: "POST",
-      headers: new Headers(),
-      body: "{}",
-    });
+    const exit = await runCommandEffect(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          forwardDelivery({
+            forwardTo: FORWARD_TO,
+            method: "POST",
+            headers: new Headers(),
+            body: "",
+          }),
+        );
+        yield* TestClock.adjust("30 seconds");
+        return yield* Fiber.join(fiber);
+      }),
+      platform.layer,
+      "human",
+    );
 
-    expect(outcome.failed).toBe(true);
-    expect(outcome.status).toBe(502);
-    expect(outcome.bodyText).toContain("timeout");
+    expect(exit).toEqual(
+      Exit.succeed({
+        status: 502,
+        headers: {},
+        bodyText: "The operation timed out.",
+        bodyB64: Buffer.from("The operation timed out.", "utf8").toString("base64"),
+        latencyMs: 30_000,
+        failed: true,
+      }),
+    );
   });
 });

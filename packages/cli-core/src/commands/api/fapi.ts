@@ -3,59 +3,63 @@
  *
  * FAPI is the public API that clerk-js consumes. Its host is per-instance and
  * derived from the instance's publishable key. The passthrough request itself
- * lives in `lib/fapi.ts` (`fapiRequest`) alongside the other FAPI helpers.
+ * is `Fapi.request` in `lib/fapi.ts`.
  */
 
-import { resolveAppContext, resolveFetchedApplicationInstance } from "../../lib/config.ts";
-import { CliError, ERROR_CODE, throwUsageError, withApiContext } from "../../lib/errors.ts";
+import { Effect } from "effect";
+import { resolveAppContext, resolveFetchedApplicationInstance } from "../../lib/app-context.ts";
+import { ERROR_CODE } from "../../startup/errors.ts";
+import { InstanceNotFoundError, UsageError, withApiContext } from "../../lib/errors.ts";
 import { decodePublishableKey } from "../../lib/fapi.ts";
-import { fetchApplication, type ApplicationInstance } from "../../lib/plapi.ts";
+import { Plapi } from "../../lib/plapi.ts";
+
+const ENVIRONMENTS_DOCS = "https://clerk.com/docs/guides/development/managing-environments";
 
 interface ResolveOptions {
-  app?: string;
-  instance?: string;
+  readonly app?: string | undefined;
+  readonly instance?: string | undefined;
+  readonly cwd: string;
 }
 
-async function resolveInstance(options: ResolveOptions): Promise<ApplicationInstance> {
-  if (options.app) {
-    const app = await withApiContext(fetchApplication(options.app), "Failed to resolve instance");
-    const resolved = resolveFetchedApplicationInstance(options.app, app, options.instance);
-    if (!resolved.found) {
-      throw new CliError(`Instance ${resolved.instanceId} not found in application.`, {
-        code: ERROR_CODE.INSTANCE_NOT_FOUND,
-        docsUrl: "https://clerk.com/docs/guides/development/managing-environments",
-      });
-    }
-    return resolved.instance;
-  }
-
-  let ctx: Awaited<ReturnType<typeof resolveAppContext>>;
-  try {
-    ctx = await resolveAppContext({ app: options.app, instance: options.instance });
-  } catch (error) {
-    if (error instanceof CliError && error.code === ERROR_CODE.NOT_LINKED) {
-      throwUsageError(
-        "No instance found. Link a project with `clerk link`, or pass --app <app_id>.",
-        "https://clerk.com/docs/guides/development/managing-environments",
-        ERROR_CODE.NOT_LINKED,
+/**
+ * The instance `--app`/`--instance` or the linked profile names.
+ */
+const resolveInstance = Effect.fn("api.resolveFapiInstance")(function* (options: ResolveOptions) {
+  const target = options.app
+    ? { appId: options.app, instanceId: options.instance }
+    : yield* resolveAppContext({ instance: options.instance, cwd: options.cwd }).pipe(
+        Effect.catchTag("NotLinkedError", () =>
+          Effect.fail(
+            new UsageError({
+              message:
+                "No instance found. Link a project with `clerk link`, or pass --app <app_id>.",
+              docsUrl: ENVIRONMENTS_DOCS,
+              code: ERROR_CODE.NOT_LINKED,
+            }),
+          ),
+        ),
       );
-    }
-    throw error;
-  }
 
-  const app = await withApiContext(fetchApplication(ctx.appId), "Failed to resolve instance");
-  const resolved = resolveFetchedApplicationInstance(ctx.appId, app, ctx.instanceId);
+  const app = yield* (yield* Plapi)
+    .fetchApplication(target.appId)
+    .pipe(withApiContext("Failed to resolve instance"));
+  const resolved = yield* resolveFetchedApplicationInstance(target.appId, app, target.instanceId);
   if (!resolved.found) {
-    throw new CliError(`Instance ${ctx.instanceId} not found in application.`, {
-      code: ERROR_CODE.INSTANCE_NOT_FOUND,
-      docsUrl: "https://clerk.com/docs/guides/development/managing-environments",
+    return yield* new InstanceNotFoundError({
+      message: `Instance ${resolved.instanceId} not found in application.`,
+      docsUrl: ENVIRONMENTS_DOCS,
     });
   }
   return resolved.instance;
-}
+});
 
-/** Resolve the instance's FAPI host from its publishable key. */
-export async function resolveFapiHost(options: ResolveOptions): Promise<string> {
-  const instance = await resolveInstance(options);
-  return decodePublishableKey(instance.publishable_key).fapiHost;
-}
+/**
+ * Resolve the instance's FAPI host from its publishable key.
+ */
+export const resolveFapiHost = Effect.fn("api.resolveFapiHost")(function* (
+  options: ResolveOptions,
+) {
+  const instance = yield* resolveInstance(options);
+  // An instance without a key fails the decode as a malformed key would.
+  return (yield* decodePublishableKey(instance.publishable_key ?? "")).fapiHost;
+});

@@ -1,96 +1,182 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
-import { CliError, ERROR_CODE, EXIT_CODE, UserAbortError } from "../../../lib/errors.ts";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Exit } from "effect";
+import { toFailure, UserAbortError } from "../../../lib/errors.ts";
+import type { TerminalSearchOptions } from "../../../lib/prompts.ts";
+import { _setConfigDir, type Profile } from "../../../startup/config.ts";
+import { ERROR_CODE, EXIT_CODE } from "../../../startup/errors.ts";
+import { _resetMode } from "../../../startup/mode.ts";
+import { runCommandEffect } from "../../../test/lib/command.ts";
+import {
+  failureOf,
+  fakePlatform,
+  type FakePlatformOptions,
+  jsonResponse,
+  notARepo,
+  type RecordedRequest,
+} from "../../../test/lib/platform.ts";
 import { useCaptureLog } from "../../../test/lib/stubs.ts";
+import { setAssumeYes } from "../lib/assume-yes.ts";
+import { type ResolveClerkSourceOptions, resolveClerkSource } from "./clerk-source.ts";
 
-const mockDescribeBapiTarget = mock();
-const mockResolveBapiSecretKey = mock();
-mock.module("../../../lib/bapi-command.ts", () => ({
-  describeBapiTarget: (...args: unknown[]) => mockDescribeBapiTarget(...args),
-  resolveBapiSecretKey: (...args: unknown[]) => mockResolveBapiSecretKey(...args),
-}));
+const CONFIG_DIR = "/fake-clerk";
+const CWD = "/projects/my-app";
+const PROMPT = "What Clerk instance do you want to export users from?";
 
-const mockResolveProfile = mock();
-mock.module("../../../lib/config.ts", () => ({
-  resolveProfile: (...args: unknown[]) => mockResolveProfile(...args),
-}));
+type Instance = {
+  instance_id: string;
+  environment_type: string;
+  publishable_key: string;
+  secret_key?: string;
+};
+type App = { application_id: string; name: string; instances: Instance[] };
 
-const mockFetchApps = mock();
-mock.module("../../../lib/app-picker.ts", () => ({
-  fetchAppsTolerantly: (...args: unknown[]) => mockFetchApps(...args),
-}));
+const instance = (id: string, environment_type: string, secret_key?: string): Instance => ({
+  instance_id: id,
+  environment_type,
+  publishable_key: "pk_test_x",
+  ...(secret_key ? { secret_key } : {}),
+});
 
-const mockSearch = mock();
-mock.module("../../../lib/listage.ts", () => ({
-  search: (...args: unknown[]) => mockSearch(...args),
-}));
+const myApp: App = {
+  application_id: "app_1",
+  name: "my-app",
+  instances: [
+    instance("ins_1d", "development", "sk_test_1d"),
+    instance("ins_1p", "production", "sk_live_1p"),
+  ],
+};
+const otherApp: App = {
+  application_id: "app_2",
+  name: "other-app",
+  instances: [instance("ins_2d", "development", "sk_test_2d")],
+};
 
-const mockResolveUsersInstanceContext = mock();
-mock.module("../../users/interactive/instance-context.ts", () => ({
-  resolveUsersInstanceContext: (...args: unknown[]) => mockResolveUsersInstanceContext(...args),
-}));
+/** A profile linking `CWD` to `app`. */
+const linkTo = (app: App): Profile => ({
+  workspaceId: "org_1",
+  appId: app.application_id,
+  appName: app.name,
+  instances: Object.fromEntries(
+    app.instances.map((entry) => [entry.environment_type, entry.instance_id]),
+  ) as Profile["instances"],
+});
 
-const mockConfirm = mock();
-mock.module("../../../lib/prompts.ts", () => ({
-  confirm: (...args: unknown[]) => mockConfirm(...args),
-}));
+const pathOf = (request: RecordedRequest) => new URL(request.url).pathname;
 
-let human = true;
-mock.module("../../../mode.ts", () => ({
-  isHuman: () => human,
-  isAgent: () => !human,
-  getMode: () => (human ? "human" : "agent"),
-  setMode: () => {},
-}));
+interface SetupOptions {
+  /** The application `CWD` is linked to, if any. */
+  readonly linked?: App;
+  /** The account's applications; `undefined` means nobody is signed in. */
+  readonly apps?: App[];
+  readonly env?: Record<string, string>;
+  readonly files?: Record<string, string>;
+  /** What the instance picker answers with. */
+  readonly pick?: { app: string; instance: string };
+  readonly confirms?: boolean[];
+}
 
-const { resolveClerkSource } = await import("./clerk-source.ts");
-const { setAssumeYes } = await import("../lib/assume-yes.ts");
+function setup({ linked, apps, env = {}, files = {}, pick, confirms }: SetupOptions = {}) {
+  const searches: TerminalSearchOptions<unknown>[] = [];
+  const platform = fakePlatform({
+    env: { ...(apps ? { CLERK_PLATFORM_API_KEY: "ak_test_key" } : {}), ...env },
+    files: {
+      [`${CONFIG_DIR}/config.json`]: JSON.stringify({
+        profiles: linked ? { [CWD]: linkTo(linked) } : {},
+      }),
+      ...files,
+    },
+    spawn: notARepo,
+    confirms,
+    search: async (options) => {
+      searches.push(options);
+      if (!pick) throw new Error(`unscripted search: ${options.message}`);
+      return pick;
+    },
+    respond: (request) => {
+      const path = pathOf(request);
+      if (path === "/v1/platform/applications") return jsonResponse(apps ?? []);
+      const appId = path.match(/^\/v1\/platform\/applications\/([^/]+)$/)?.[1];
+      const app = apps?.find((entry) => entry.application_id === appId);
+      if (app) return jsonResponse(app);
+      return undefined;
+    },
+  } satisfies FakePlatformOptions);
+
+  const run = (
+    options: Omit<ResolveClerkSourceOptions, "cwd"> = {},
+    mode: "human" | "agent" = "human",
+  ) => runCommandEffect(resolveClerkSource({ cwd: CWD, ...options }), platform.layer, mode);
+
+  /** Whether the instance picker was shown. */
+  const searched = () => platform.prompted.includes(PROMPT);
+  /** The instance picker's rows for a typed term. */
+  const rows = async (term: string) => {
+    const items = await searches[0]!.source(term);
+    return items;
+  };
+  /** The applications fetched by ID, in order. */
+  const fetchedApps = () =>
+    platform.requests
+      .map(pathOf)
+      .filter((path) => /^\/v1\/platform\/applications\/[^/]+$/.test(path))
+      .map((path) => path.split("/").at(-1));
+
+  return { platform, run, searched, rows, fetchedApps };
+}
+
+/** What a failed resolution reports to the global handler. */
+const errorOf = <A, E>(exit: Exit.Exit<A, E>) =>
+  toFailure(failureOf(exit)) as ReturnType<typeof toFailure> & {
+    code?: string | null;
+    exitCode?: number;
+  };
+
+/** An accountless application's key, on disk in `CWD`. */
+const KEYLESS_FILES = { [`${CWD}/.env.local`]: "CLERK_SECRET_KEY=sk_test_resolved\n" };
 
 const captured = useCaptureLog();
 
 beforeEach(() => {
-  human = true;
+  _setConfigDir(CONFIG_DIR);
   setAssumeYes(false);
-  mockDescribeBapiTarget.mockReset();
-  mockResolveBapiSecretKey.mockReset();
-  mockResolveProfile.mockReset();
-  mockResolveProfile.mockResolvedValue(undefined);
-  mockResolveUsersInstanceContext.mockReset();
-  mockFetchApps.mockReset();
-  mockSearch.mockReset();
-  mockConfirm.mockReset();
-  delete process.env.CLERK_SECRET_KEY;
 });
 
-/** The linked-project case: something resolved, nobody asked for it. */
-function stubResolved(target: string | undefined, secretKey = "sk_test_resolved") {
-  mockDescribeBapiTarget.mockResolvedValue(target);
-  mockResolveBapiSecretKey.mockResolvedValue(secretKey);
-}
+afterEach(() => {
+  _setConfigDir(undefined);
+  _resetMode();
+  setAssumeYes(false);
+});
 
 describe("resolveClerkSource", () => {
   test("--secret-key names the instance outright and is never questioned", async () => {
-    stubResolved(undefined, "sk_test_explicit");
+    const { run, searched, platform } = setup({ linked: myApp, apps: [myApp] });
 
-    const source = await resolveClerkSource({ secretKey: "sk_test_explicit" });
+    const exit = await run({ secretKey: "sk_test_explicit" });
 
-    expect(source).toEqual({ secretKey: "sk_test_explicit", target: undefined });
-    expect(mockSearch).not.toHaveBeenCalled();
+    expect(exit).toEqual(Exit.succeed({ secretKey: "sk_test_explicit", target: undefined }));
+    expect(searched()).toBe(false);
+    expect(platform.requests).toHaveLength(0);
   });
 
   // An export has to be scriptable outside agent mode. Before this, `chosen`
   // keyed off `--secret-key` alone, so every other way of naming an instance
   // still stopped at a picker no flag could answer.
   test.each([
-    ["--app", { app: "app_1" }],
-    ["--instance", { instance: "prod" }],
-    ["--app and --instance", { app: "app_1", instance: "prod" }],
-  ])("%s names the instance, so nothing is asked", async (_label, options) => {
-    stubResolved("my-app (production)");
+    ["--app", { app: "app_1", instance: undefined }, "my-app (development)", "sk_test_1d"],
+    ["--instance", { app: undefined, instance: "prod" }, "my-app (production)", "sk_live_1p"],
+    [
+      "--app and --instance",
+      { app: "app_1", instance: "prod" },
+      "my-app (production)",
+      "sk_live_1p",
+    ],
+  ])("%s names the instance, so nothing is asked", async (_label, options, target, secretKey) => {
+    const { run, searched } = setup({ linked: myApp, apps: [myApp] });
 
-    const source = await resolveClerkSource(options);
+    const exit = await run(options);
 
-    expect(source).toEqual({ secretKey: "sk_test_resolved", target: "my-app (production)" });
-    expect(mockSearch).not.toHaveBeenCalled();
+    expect(exit).toEqual(Exit.succeed({ secretKey, target }));
+    expect(searched()).toBe(false);
   });
 
   // `resolveBapiSecretKey` puts an exported key above the linked profile for
@@ -98,13 +184,18 @@ describe("resolveClerkSource", () => {
   // overriding the key with whatever it returned — made this the one command
   // where exporting CLERK_SECRET_KEY did less than not exporting it.
   test("an exported CLERK_SECRET_KEY is not second-guessed in a linked directory", async () => {
-    process.env.CLERK_SECRET_KEY = "sk_test_from_env";
-    stubResolved("my-app (development)", "sk_test_from_env");
+    const { run, searched } = setup({
+      linked: myApp,
+      apps: [myApp],
+      env: { CLERK_SECRET_KEY: "sk_test_from_env" },
+    });
 
-    const source = await resolveClerkSource({});
+    const exit = await run();
 
-    expect(source).toEqual({ secretKey: "sk_test_from_env", target: "my-app (development)" });
-    expect(mockSearch).not.toHaveBeenCalled();
+    expect(exit).toEqual(
+      Exit.succeed({ secretKey: "sk_test_from_env", target: "my-app (development)" }),
+    );
+    expect(searched()).toBe(false);
   });
 
   // Exporting the instance that is about to be imported *into* is the failure
@@ -113,38 +204,18 @@ describe("resolveClerkSource", () => {
   // The linked application is usually the destination, and the first row is
   // what a reflexive Enter takes: it goes last, marked.
   test("offers every instance, flat, with the linked application's last and marked", async () => {
-    stubResolved("my-app (development)");
-    mockResolveProfile.mockResolvedValue({ profile: { appId: "app_2" } });
-    mockFetchApps.mockResolvedValue([
-      {
-        application_id: "app_1",
-        name: "my-app",
-        instances: [
-          { instance_id: "ins_1d", environment_type: "development" },
-          { instance_id: "ins_1p", environment_type: "production" },
-        ],
-      },
-      {
-        application_id: "app_2",
-        name: "other-app",
-        instances: [{ instance_id: "ins_2d", environment_type: "development" }],
-      },
-    ]);
-    mockSearch.mockResolvedValue({ app: "app_1", instance: "ins_1p" });
-    mockResolveUsersInstanceContext.mockResolvedValue({
-      secretKey: "sk_live_other",
-      appLabel: "my-app",
-      instanceLabel: "production",
+    const { run, rows, fetchedApps } = setup({
+      linked: otherApp,
+      apps: [otherApp, myApp],
+      pick: { app: "app_1", instance: "ins_1p" },
     });
 
-    const source = await resolveClerkSource({});
+    const exit = await run();
 
-    expect(source).toEqual({ secretKey: "sk_live_other", target: "my-app (production)" });
+    expect(exit).toEqual(Exit.succeed({ secretKey: "sk_live_1p", target: "my-app (production)" }));
     // One row per instance, not per application: dev and prod are different
     // user pools, and exporting the wrong one is silent.
-    const { message, source: listSource } = mockSearch.mock.calls[0]![0];
-    expect(message).toBe("What Clerk instance do you want to export users from?");
-    expect(listSource("")).toEqual([
+    expect(await rows("")).toEqual([
       {
         name: "my-app - Development instance (ins_1d)",
         value: { app: "app_1", instance: "ins_1d" },
@@ -160,235 +231,199 @@ describe("resolveClerkSource", () => {
     ]);
     // Both halves are handed on, so the secret-key lookup runs against exactly
     // the instance that was chosen and nothing prompts a second time.
-    expect(mockResolveUsersInstanceContext).toHaveBeenCalledWith({
-      app: "app_1",
-      instance: "ins_1p",
-    });
-    expect(captured.err).toBe("");
+    expect(fetchedApps().at(-1)).toBe("app_1");
+    // Nothing but the application listing's spinner: no second prompt, no warning.
+    expect(Bun.stripANSI(captured.err).replace(/[│◇\s]/g, "")).toBe("Fetchingapplications");
   });
 
   // The list is searched by its rendered label, so an application id typed from
   // a dashboard URL still finds its instances.
   test("filters on the rendered label", async () => {
-    stubResolved("my-app (development)");
-    mockFetchApps.mockResolvedValue([
-      {
-        application_id: "app_1",
-        name: "my-app",
-        instances: [{ instance_id: "ins_1p", environment_type: "production" }],
-      },
-      {
-        application_id: "app_2",
-        name: "other-app",
-        instances: [{ instance_id: "ins_2d", environment_type: "development" }],
-      },
-    ]);
-    mockSearch.mockResolvedValue({ app: "app_1", instance: "ins_1p" });
-    mockResolveUsersInstanceContext.mockResolvedValue({ secretKey: "sk_live_other" });
+    const prodOnly: App = { ...myApp, instances: [instance("ins_1p", "production", "sk_live_1p")] };
+    const { run, rows } = setup({
+      files: KEYLESS_FILES,
+      apps: [prodOnly, otherApp],
+      pick: { app: "app_1", instance: "ins_1p" },
+    });
 
-    await resolveClerkSource({});
+    await run();
 
-    const { source: listSource } = mockSearch.mock.calls[0]![0];
-    expect(listSource("ins_2d")).toEqual([
+    expect(await rows("ins_2d")).toEqual([
       {
         name: "other-app - Development instance (ins_2d)",
         value: { app: "app_2", instance: "ins_2d" },
       },
     ]);
-    expect(listSource("production")).toHaveLength(1);
+    expect(await rows("production")).toHaveLength(1);
   });
 
   // An empty list is not a picker. PLAPI being degraded looks the same as an
   // account with no applications, and neither one has an instance to offer.
   test("no instances to offer is a usage error naming the flags", async () => {
-    stubResolved("my-app (development)");
     // An application with no instances is not an offer either.
-    mockFetchApps.mockResolvedValue([{ application_id: "app_1", name: "my-app", instances: [] }]);
+    const empty = setup({
+      files: KEYLESS_FILES,
+      apps: [{ application_id: "app_3", name: "empty", instances: [] }],
+    });
 
-    const error = (await resolveClerkSource({}).catch((e: unknown) => e)) as CliError;
+    const exit = await empty.run();
 
-    expect(error.exitCode).toBe(EXIT_CODE.USAGE);
-    expect(error.message).toContain("There are no instances to pick from");
-    expect(error.message).toContain("--secret-key");
-    expect(error.message).toContain("--app");
-    expect(mockSearch).not.toHaveBeenCalled();
+    expect(errorOf(exit).exitCode).toBe(EXIT_CODE.USAGE);
+    expect(errorOf(exit).message).toContain("There are no instances to pick from");
+    expect(errorOf(exit).message).toContain("--secret-key");
+    expect(errorOf(exit).message).toContain("--app");
+    expect(empty.searched()).toBe(false);
   });
 
   // An accountless app's key is resolved; listing applications needs a login.
   test("offers the resolved instance when applications can't be listed", async () => {
-    stubResolved("this accountless application (secret key from .env)");
-    mockFetchApps.mockRejectedValue(
-      new CliError("Not authenticated. Run `clerk auth login`.", {
-        code: ERROR_CODE.AUTH_REQUIRED,
+    const { run, platform } = setup({ files: KEYLESS_FILES, confirms: [true] });
+
+    const exit = await run();
+
+    expect(exit).toEqual(
+      Exit.succeed({
+        secretKey: "sk_test_resolved",
+        target: "this accountless application (secret key from .env.local)",
       }),
     );
-    mockConfirm.mockResolvedValue(true);
-
-    const source = await resolveClerkSource({});
-
-    expect(source.secretKey).toBe("sk_test_resolved");
-    expect(mockConfirm).toHaveBeenCalledTimes(1);
+    expect(platform.prompted).toHaveLength(1);
   });
 
   test("a no to the resolved instance, when applications can't be listed, exports nothing", async () => {
-    stubResolved("this accountless application (secret key from .env)");
-    mockFetchApps.mockRejectedValue(
-      new CliError("Not authenticated. Run `clerk auth login`.", {
-        code: ERROR_CODE.AUTH_REQUIRED,
-      }),
-    );
-    mockConfirm.mockResolvedValue(false);
+    const { run } = setup({ files: KEYLESS_FILES, confirms: [false] });
 
-    await expect(resolveClerkSource({})).rejects.toBeInstanceOf(UserAbortError);
+    const exit = await run();
+
+    expect(failureOf(exit)).toBeInstanceOf(UserAbortError);
   });
 
   // Nobody to ask, and the resolved instance is usually the destination: an
   // agent would export it and import it straight back.
   test.each([
-    [
-      "agent mode",
-      (): void => {
-        human = false;
-      },
-      {},
-    ],
-    ["-y", (): void => setAssumeYes(true), {}],
-    ["--json", (): void => {}, { json: true }],
-  ] as const)(
-    "%s refuses the resolved instance, naming the flags",
-    async (_label, arrange, options) => {
-      stubResolved("my-app (production)");
-      arrange();
+    ["agent mode", "agent" as const, false, {}],
+    ["-y", "human" as const, true, {}],
+    ["--json", "human" as const, false, { json: true }],
+  ])("%s refuses the resolved instance, naming the flags", async (_label, mode, yes, options) => {
+    setAssumeYes(yes);
+    const { run, searched } = setup({ linked: myApp, apps: [myApp] });
 
-      const error = (await resolveClerkSource(options).catch((e: unknown) => e)) as CliError;
+    const exit = await run(options, mode);
 
-      expect(error).toBeInstanceOf(CliError);
-      expect(error.message).toContain("won't export my-app (production) without asking");
-      expect(error.message).toContain("--secret-key");
-      expect(error.exitCode).toBe(EXIT_CODE.USAGE);
-      expect(mockSearch).not.toHaveBeenCalled();
-    },
-  );
-
-  test("agent mode still takes a named source", async () => {
-    human = false;
-    stubResolved(undefined, "sk_test_explicit");
-
-    const source = await resolveClerkSource({ secretKey: "sk_test_explicit" });
-
-    expect(source.secretKey).toBe("sk_test_explicit");
+    expect(errorOf(exit).message).toContain("won't export my-app (development) without asking");
+    expect(errorOf(exit).message).toContain("--secret-key");
+    expect(errorOf(exit).exitCode).toBe(EXIT_CODE.USAGE);
+    expect(searched()).toBe(false);
   });
 
-  // Unlinked with no key, the resolver says "not linked" before "no key".
-  test.each([
-    ["-y", (): void => setAssumeYes(true), {}, ERROR_CODE.NOT_LINKED],
-    ["--json", (): void => {}, { json: true }, ERROR_CODE.NOT_LINKED],
-    ["--json, no key", (): void => {}, { json: true }, ERROR_CODE.NO_SECRET_KEY],
-  ] as const)(
-    "%s in an unlinked directory is a usage error naming the flags",
-    async (_label, arrange, options, code) => {
-      mockDescribeBapiTarget.mockRejectedValue(new CliError("No Clerk project linked.", { code }));
-      arrange();
+  test("agent mode still takes a named source", async () => {
+    const { run } = setup();
 
-      await expect(resolveClerkSource(options)).rejects.toThrow(
-        /has no source instance, and can't ask here/,
-      );
-      expect(mockResolveUsersInstanceContext).not.toHaveBeenCalled();
+    const exit = await run({ secretKey: "sk_test_explicit" }, "agent");
+
+    expect(exit).toEqual(Exit.succeed({ secretKey: "sk_test_explicit", target: undefined }));
+  });
+
+  // Unlinked with no key, the resolver says "not linked" before "no key". A
+  // linked instance with no secret key is the "no key" half.
+  test.each([
+    ["-y", true, {}, undefined],
+    ["--json", false, { json: true }, undefined],
+    [
+      "--json, no key",
+      false,
+      { json: true },
+      { ...myApp, instances: [instance("ins_1d", "development")] } satisfies App,
+    ],
+  ])(
+    "%s in an unlinked directory is a usage error naming the flags",
+    async (_label, yes, options, linked) => {
+      setAssumeYes(yes);
+      const { run, searched } = setup({ linked, apps: linked ? [linked] : [] });
+
+      const exit = await run(options);
+
+      expect(errorOf(exit).message).toMatch(/has no source instance, and can't ask here/);
+      expect(errorOf(exit).exitCode).toBe(EXIT_CODE.USAGE);
+      expect(searched()).toBe(false);
     },
   );
 
-  // What the real resolver throws in an unlinked directory with no key. The
+  // What the real resolver fails with in an unlinked directory with no key. The
   // same flat list as the linked case, with no "create a new application" row.
   test("an unlinked directory offers every instance, flat, instead of failing", async () => {
-    mockDescribeBapiTarget.mockRejectedValue(
-      new CliError("No Clerk project linked to this directory.", { code: ERROR_CODE.NOT_LINKED }),
-    );
-    mockFetchApps.mockResolvedValue([
-      {
-        application_id: "app_1",
-        name: "other-app",
-        instances: [{ instance_id: "ins_1p", environment_type: "production" }],
-      },
-    ]);
-    mockSearch.mockResolvedValue({ app: "app_1", instance: "ins_1p" });
-    mockResolveUsersInstanceContext.mockResolvedValue({
-      secretKey: "sk_test_picked",
-      appLabel: "other-app",
-      instanceLabel: "production",
+    const prodOnly: App = {
+      application_id: "app_1",
+      name: "other-app",
+      instances: [instance("ins_1p", "production", "sk_test_picked")],
+    };
+    const { run, rows, fetchedApps } = setup({
+      apps: [prodOnly],
+      pick: { app: "app_1", instance: "ins_1p" },
     });
 
-    const source = await resolveClerkSource({});
+    const exit = await run();
 
-    expect(source).toEqual({ secretKey: "sk_test_picked", target: "other-app (production)" });
-    const { source: listSource } = mockSearch.mock.calls[0]![0];
-    expect(listSource("").map((choice: { name: string }) => choice.name)).toEqual([
+    expect(exit).toEqual(
+      Exit.succeed({ secretKey: "sk_test_picked", target: "other-app (production)" }),
+    );
+    expect((await rows("")).map((choice) => (choice as { name: string }).name)).toEqual([
       "other-app - Production instance (ins_1p)",
     ]);
-    expect(mockResolveUsersInstanceContext).toHaveBeenCalledWith({
-      app: "app_1",
-      instance: "ins_1p",
-    });
+    expect(fetchedApps()).toEqual(["app_1"]);
   });
 
   test("an unlinked directory with no login is a usage error naming the flags", async () => {
-    mockDescribeBapiTarget.mockRejectedValue(
-      new CliError("No Clerk project linked to this directory.", { code: ERROR_CODE.NOT_LINKED }),
-    );
-    mockFetchApps.mockRejectedValue(
-      new CliError("Not authenticated. Run `clerk auth login`.", {
-        code: ERROR_CODE.AUTH_REQUIRED,
-      }),
-    );
+    const { run, platform } = setup();
 
-    const error = (await resolveClerkSource({}).catch((e: unknown) => e)) as CliError;
+    const exit = await run();
 
-    expect(error.exitCode).toBe(EXIT_CODE.USAGE);
-    expect(error.message).toContain("Listing your applications needs `clerk auth login`");
-    expect(error.message).toContain("--secret-key");
-    expect(mockConfirm).not.toHaveBeenCalled();
+    expect(errorOf(exit).exitCode).toBe(EXIT_CODE.USAGE);
+    expect(errorOf(exit).message).toContain("Listing your applications needs `clerk auth login`");
+    expect(errorOf(exit).message).toContain("--secret-key");
+    expect(platform.prompted).toEqual([]);
   });
 
   // Only "can't list" offers the resolved instance. A failure after picking
   // another one is that failure, not a reason to offer the destination.
   test("a failure after picking an instance goes through, not to the fallback", async () => {
-    stubResolved("my-app (development)");
-    mockFetchApps.mockResolvedValue([
-      {
-        application_id: "app_1",
-        name: "other-app",
-        instances: [{ instance_id: "ins_1p", environment_type: "production" }],
-      },
-    ]);
-    mockSearch.mockResolvedValue({ app: "app_1", instance: "ins_1p" });
-    const failure = new CliError("Could not fetch that instance's secret key.");
-    mockResolveUsersInstanceContext.mockRejectedValue(failure);
+    const keyless: App = {
+      application_id: "app_1",
+      name: "other-app",
+      instances: [instance("ins_1p", "production")],
+    };
+    const picked = setup({
+      files: KEYLESS_FILES,
+      apps: [keyless],
+      pick: { app: "app_1", instance: "ins_1p" },
+    });
 
-    await expect(resolveClerkSource({})).rejects.toThrow(failure);
-    expect(mockConfirm).not.toHaveBeenCalled();
+    const exit = await picked.run();
+
+    expect(errorOf(exit).code).toBe(ERROR_CODE.NO_SECRET_KEY);
+    expect(errorOf(exit).message).toContain("No secret key found for production instance");
+    expect(picked.platform.prompted).toEqual([PROMPT]);
   });
 
   test("names why it offers the resolved instance when applications can't be listed", async () => {
-    stubResolved("this accountless application (secret key from .env)");
-    mockFetchApps.mockRejectedValue(
-      new CliError("Not authenticated. Run `clerk auth login`.", {
-        code: ERROR_CODE.AUTH_REQUIRED,
-      }),
-    );
-    mockConfirm.mockResolvedValue(true);
+    const { run, platform } = setup({ files: KEYLESS_FILES, confirms: [true] });
 
-    await resolveClerkSource({});
+    await run();
 
-    expect(mockConfirm.mock.calls[0]![0].message).toContain(
-      "Listing your applications needs a login",
-    );
+    expect(platform.prompted[0]).toContain("Listing your applications needs a login");
   });
 
   test("an explicit --app that fails to resolve surfaces the error, not the picker", async () => {
-    const failure = new CliError("No secret key found.", { code: ERROR_CODE.NO_SECRET_KEY });
-    mockDescribeBapiTarget.mockRejectedValue(failure);
+    const noKey: App = {
+      ...myApp,
+      application_id: "app_123",
+      instances: [instance("ins_1d", "development")],
+    };
+    const { run, searched } = setup({ apps: [noKey] });
 
-    await expect(resolveClerkSource({ app: "app_123" })).rejects.toThrow(failure);
+    const exit = await run({ app: "app_123" });
 
-    expect(mockResolveUsersInstanceContext).not.toHaveBeenCalled();
+    expect(errorOf(exit).code).toBe(ERROR_CODE.NO_SECRET_KEY);
+    expect(searched()).toBe(false);
   });
 });

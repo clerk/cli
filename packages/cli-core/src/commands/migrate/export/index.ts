@@ -1,69 +1,36 @@
-import type { Command } from "@commander-js/extra-typings";
-import { throwUsageError } from "../../../lib/errors.ts";
-import { select } from "../../../lib/listage.ts";
-import { isAgent, isHuman } from "../../../mode.ts";
-import { exportAuth0 } from "./auth0.ts";
-import { exportAuthJs } from "./authjs.ts";
-import { exportBetterAuth } from "./betterauth.ts";
-import { exportClerk } from "./clerk.ts";
-import { exportFirebase } from "./firebase.ts";
-import { exportSupabase } from "./supabase.ts";
-import { exportWorkOs } from "./workos.ts";
-import type { DbExportOptions } from "./db-options.ts";
-import { RUNS_DIR_DESCRIPTION, RUNS_DIR_FLAG } from "../lib/run-store.ts";
-import { exportPlatformKeys, exportPlatforms, getExportPlatform } from "./registry.ts";
-import { setTelemetryStage } from "../../../lib/telemetry.ts";
-import { recordMigrateSource } from "../telemetry.ts";
-
 /**
- * Bare `clerk migrate export` — pick a platform, then run its export.
+ * `clerk migrate export [platform]` — the registrant for the export group.
  *
- * The picker is built from the registry, so a new platform appears without a
- * second place to update. Whatever the chosen platform needs beyond the
- * platform name, it prompts for itself.
+ * Kept free of Effect, like every registrant: each platform's handler loads
+ * through a dynamic import in its action. The bare `export` picker lives in
+ * `picker.ts`.
  */
-export async function exportPicker(options: Record<string, unknown> = {}): Promise<void> {
-  if (options.json || isAgent() || !isHuman()) {
-    throwUsageError(
-      `\`clerk migrate export\` needs a platform and cannot prompt here. Name one: ${exportPlatformKeys().join(", ")}.`,
-      undefined,
-      undefined,
-      exportPlatforms.map((entry) => ({
-        command: `clerk migrate export ${entry.key}`,
-        description: entry.description,
-      })),
-    );
-  }
 
-  setTelemetryStage("migrate_pick_platform");
-  const platform = await select<string>({
-    message: "Which platform are you exporting from?",
-    choices: exportPlatforms.map((entry) => ({
-      name: entry.label,
-      value: entry.key,
-      description: entry.description,
-    })),
-  });
+import type { Command } from "@commander-js/extra-typings";
+import { throwUsageError } from "../../../startup/errors.ts";
+import { setTelemetryMigrateSource, setTelemetryStage } from "../../../startup/telemetry.ts";
+import { RUNS_DIR_DESCRIPTION, RUNS_DIR_FLAG } from "../lib/runs-dir.ts";
+import type { Auth0ExportOptions } from "./auth0.ts";
+import type { ClerkExportOptions } from "./clerk.ts";
+import type { DbExportOptions } from "./db-options.ts";
+import type { FirebaseExportOptions } from "./firebase.ts";
+import type { WorkOsExportOptions } from "./workos.ts";
 
-  const entry = getExportPlatform(platform);
-  // Unreachable via the picker; a guard so a registry edit cannot silently
-  // produce a choice with nothing behind it.
-  if (!entry) throwUsageError(`Unknown export platform "${platform}".`);
-  recordMigrateSource(platform);
-  setTelemetryStage("migrate_export_read");
-
-  await entry.run(options);
-}
-
+// Loaded on demand so other commands don't pay Effect's startup cost.
 const handlers = {
-  picker: exportPicker,
-  clerk: exportClerk,
-  auth0: exportAuth0,
-  supabase: exportSupabase,
-  authjs: exportAuthJs,
-  betterauth: exportBetterAuth,
-  firebase: exportFirebase,
-  workos: exportWorkOs,
+  picker: async (options: Record<string, unknown>) =>
+    (await import("./picker.ts")).exportPicker(options),
+  clerk: async (options: ClerkExportOptions) => (await import("./clerk.ts")).exportClerk(options),
+  auth0: async (options: Auth0ExportOptions) => (await import("./auth0.ts")).exportAuth0(options),
+  supabase: async (options: DbExportOptions) =>
+    (await import("./supabase.ts")).exportSupabase(options),
+  authjs: async (options: DbExportOptions) => (await import("./authjs.ts")).exportAuthJs(options),
+  betterauth: async (options: DbExportOptions) =>
+    (await import("./betterauth.ts")).exportBetterAuth(options),
+  firebase: async (options: FirebaseExportOptions) =>
+    (await import("./firebase.ts")).exportFirebase(options),
+  workos: async (options: WorkOsExportOptions) =>
+    (await import("./workos.ts")).exportWorkOs(options),
 };
 
 /** The platforms that read a database, which share `--db-url`. */
@@ -131,7 +98,8 @@ export function registerMigrateExport(migrateCommand: Command<[], Record<string,
     }
     // The bare picker records both once a platform is chosen.
     if (actionCommand !== exportCommand) {
-      recordMigrateSource(actionCommand.name());
+      // Always a built-in platform's key: each is a subcommand of its own.
+      setTelemetryMigrateSource(actionCommand.name());
       setTelemetryStage("migrate_export_read");
     }
   });

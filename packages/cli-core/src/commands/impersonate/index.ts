@@ -1,8 +1,16 @@
 import { createArgument } from "@commander-js/extra-typings";
 import type { Program } from "../../cli-program.ts";
-import { parseIntegerOption } from "../../lib/option-parsers.ts";
-import { impersonate } from "./impersonate.ts";
-import { revoke } from "./revoke.ts";
+import { parseIntegerOption } from "../../startup/option-parsers.ts";
+import type { ImpersonateOptions } from "./impersonate.ts";
+import type { RevokeOptions } from "./revoke.ts";
+
+// Both handlers run on Effect, so each is loaded on demand and other commands
+// don't pay Effect's startup cost.
+const handlers = {
+  impersonate: async (options: ImpersonateOptions) =>
+    (await import("./impersonate.ts")).impersonate(options),
+  revoke: async (options: RevokeOptions) => (await import("./revoke.ts")).revoke(options),
+};
 
 export function registerImpersonate(program: Program): void {
   const impersonateCommand = program
@@ -35,8 +43,8 @@ export function registerImpersonate(program: Program): void {
       { command: "clerk imp revoke act_29w9...", description: "Revoke a pending actor token" },
     ])
     .action(async (user, _opts, cmd) =>
-      impersonate({
-        ...(cmd.optsWithGlobals() as Parameters<typeof impersonate>[0]),
+      handlers.impersonate({
+        ...(cmd.optsWithGlobals() as ImpersonateOptions),
         user,
       }),
     );
@@ -60,8 +68,8 @@ export function registerImpersonate(program: Program): void {
       },
     ])
     .action(async (actorTokenId, _opts, cmd) =>
-      revoke({
-        ...(cmd.optsWithGlobals() as Parameters<typeof revoke>[0]),
+      handlers.revoke({
+        ...(cmd.optsWithGlobals() as RevokeOptions),
         actorTokenId,
       }),
     );

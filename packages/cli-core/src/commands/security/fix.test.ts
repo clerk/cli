@@ -1,39 +1,24 @@
-import { test, expect, describe, beforeEach, afterEach, mock } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
-import { _setConfigDir, setProfile } from "../../lib/config.ts";
-import {
-  useCaptureLog,
-  credentialStoreStubs,
-  gitStubs,
-  libPromptsStubs,
-  listageStubs,
-  stubFetch,
-} from "../../test/lib/stubs.ts";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { toFailure } from "../../lib/errors.ts";
+import type { MultiselectOptions } from "../../lib/prompts.ts";
+import { _setConfigDir } from "../../startup/config.ts";
+import { _resetMode } from "../../startup/mode.ts";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import { failureOf, fakePlatform, notARepo } from "../../test/lib/platform.ts";
+import { captureUi, useCaptureLog } from "../../test/lib/stubs.ts";
+import { securityFixProgram } from "./fix.ts";
 import { INSECURE_CONFIG, SECURE_CONFIG } from "./fixtures.ts";
 import { deepMerge } from "./merge.ts";
 import type { FixOptions, FixSummary } from "./types.ts";
 
-mock.module("../../lib/credential-store.ts", () => credentialStoreStubs);
-mock.module("../../lib/git.ts", () => gitStubs);
-const multiselect = mock(libPromptsStubs.multiselect);
-mock.module("../../lib/prompts.ts", () => ({ ...libPromptsStubs, multiselect }));
-mock.module("../../lib/listage.ts", () => ({
-  ...listageStubs,
-  select: async (config: { default?: unknown }) => config.default,
-}));
-mock.module("../../lib/spinner.ts", () => ({
-  intro: () => {},
-  outro: () => {},
-  pausedOutro: () => {},
-  bar: () => {},
-  withGutter: async (
-    _title: string,
-    fn: (controls: { setNextSteps: (steps: readonly string[]) => void }) => Promise<unknown>,
-  ) => fn({ setNextSteps: () => {} }),
-  withSpinner: async (_msg: string, fn: () => Promise<unknown>) => fn(),
-}));
+const CONFIG_DIR = "/fake-clerk";
+const CWD = "/project";
+
+/** Accepts whatever the caller preselected. */
+const acceptPreselected = async (config: MultiselectOptions<unknown>) => [
+  ...(config.initialValues ?? []),
+];
+const multiselect = mock(acceptPreselected);
 
 interface Captured {
   method: string;
@@ -41,18 +26,26 @@ interface Captured {
   body: Record<string, unknown> | null;
 }
 
+type FetchImpl = (
+  input: string,
+  init: { method: string; body: string },
+) => Response | Promise<Response>;
+
 describe("security fix", () => {
-  const originalEnv = { ...process.env };
-  const originalFetch = globalThis.fetch;
-  let tempDir: string;
   let requests: Captured[];
+  let currentFetch: FetchImpl;
+  let mode: "human" | "agent";
   const captured = useCaptureLog();
+  let uiCapture: ReturnType<typeof captureUi>;
+
+  /** Answers every request the run makes with `impl`. */
+  function stubFetch(impl: FetchImpl): void {
+    currentFetch = impl;
+  }
 
   function serve(config: Record<string, unknown>) {
-    stubFetch(async (input, init) => {
-      const url = input.toString();
-      const method = init?.method ?? "GET";
-      const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+    stubFetch(async (url, { method, body: text }) => {
+      const body = text ? JSON.parse(text) : null;
       requests.push({ method, url, body });
       if (!url.includes("/config")) throw new Error(`Unexpected fetch: ${url}`);
       const result = method === "PATCH" ? deepMerge(config, body) : config;
@@ -60,41 +53,54 @@ describe("security fix", () => {
     });
   }
 
-  async function link() {
-    await setProfile(process.cwd(), {
-      workspaceId: "org_1",
-      appId: "app_1",
-      instances: { development: "ins_dev" },
-    });
-  }
-
   const readSummary = () => JSON.parse(captured.out) as FixSummary;
 
+  /** Runs the program against the linked dev instance; rejects with its failure. */
   async function run(ids: string[] = [], options: FixOptions = {}) {
-    const { securityFix } = await import("./fix.ts");
-    return securityFix(ids, options);
+    const platform = fakePlatform({
+      env: {
+        CLERK_PLATFORM_API_KEY: "test_key",
+        CLERK_PLATFORM_API_URL: "https://test-api.clerk.com",
+      },
+      files: {
+        [`${CONFIG_DIR}/config.json`]: JSON.stringify({
+          profiles: {
+            [CWD]: { workspaceId: "org_1", appId: "app_1", instances: { development: "ins_dev" } },
+          },
+        }),
+      },
+      respond: (request) =>
+        currentFetch(request.url, { method: request.method, body: request.body }),
+      spawn: notARepo,
+      confirm: async () => true,
+      multiselect,
+      select: async (config) => config.default,
+    });
+    const exit = await runCommandEffect(
+      securityFixProgram(ids, { ...options, cwd: CWD }),
+      platform.layer,
+      mode,
+    );
+    if (exit._tag === "Failure") throw failureOf(exit) ?? new Error(String(exit.cause));
   }
 
   const patches = () => requests.filter((r) => r.method === "PATCH");
 
-  beforeEach(async () => {
-    tempDir = await mkdtemp(join(tmpdir(), "clerk-security-fix-test-"));
-    _setConfigDir(tempDir);
-    process.env.CLERK_PLATFORM_API_KEY = "test_key";
-    process.env.CLERK_PLATFORM_API_URL = "https://test-api.clerk.com";
-    process.env.CLERK_MODE = "human";
+  beforeEach(() => {
+    _setConfigDir(CONFIG_DIR);
+    uiCapture = captureUi();
+    uiCapture.install();
+    mode = "human";
     requests = [];
     multiselect.mockReset();
-    multiselect.mockImplementation(libPromptsStubs.multiselect);
+    multiselect.mockImplementation(acceptPreselected);
     serve(INSECURE_CONFIG);
-    await link();
   });
 
-  afterEach(async () => {
+  afterEach(() => {
+    uiCapture.teardown();
     _setConfigDir(undefined);
-    process.env = { ...originalEnv };
-    globalThis.fetch = originalFetch;
-    await rm(tempDir, { recursive: true, force: true });
+    _resetMode();
   });
 
   describe("argument validation", () => {
@@ -126,7 +132,7 @@ describe("security fix", () => {
     });
 
     test("agent mode requires ids or --all", async () => {
-      process.env.CLERK_MODE = "agent";
+      mode = "agent";
       await expect(run()).rejects.toThrow("Pass one or more check ids, or --all");
       expect(requests).toHaveLength(0);
     });
@@ -222,7 +228,7 @@ describe("security fix", () => {
     });
 
     test("agent mode requires --yes", async () => {
-      process.env.CLERK_MODE = "agent";
+      mode = "agent";
       await expect(run(["user-lockout"])).rejects.toThrow("Pass --yes");
       expect(requests).toHaveLength(0);
     });
@@ -301,7 +307,7 @@ describe("security fix", () => {
   });
 
   test("agent mode prints a JSON summary with the score change on stdout", async () => {
-    process.env.CLERK_MODE = "agent";
+    mode = "agent";
     await run(["user-lockout", "bot-protection"], { yes: true });
     const summary = readSummary();
     expect(summary).toMatchObject({
@@ -324,7 +330,7 @@ describe("security fix", () => {
   test("the after-score comes from the server's response, not the local projection", async () => {
     // A server that ignores the patch must not be reported as an improvement.
     stubFetch(async (input, init) => {
-      requests.push({ method: init?.method ?? "GET", url: input.toString(), body: null });
+      requests.push({ method: init.method, url: input, body: null });
       return new Response(JSON.stringify(INSECURE_CONFIG), { status: 200 });
     });
     await run(["user-lockout"], { yes: true, json: true });
@@ -336,9 +342,9 @@ describe("security fix", () => {
   test("dry-run scores the server's `after` envelope layered over the fetched document", async () => {
     // The Platform API answers a dry-run with only the touched sections.
     stubFetch(async (input, init) => {
-      const method = init?.method ?? "GET";
-      const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
-      requests.push({ method, url: input.toString(), body });
+      const method = init.method;
+      const body = init.body ? JSON.parse(init.body) : null;
+      requests.push({ method, url: input, body });
       if (method !== "PATCH") return new Response(JSON.stringify(INSECURE_CONFIG), { status: 200 });
       const touched = Object.keys(body);
       const pick = (doc: Record<string, unknown>) =>
@@ -360,9 +366,9 @@ describe("security fix", () => {
 
   test("a partial PATCH response is merged over the fetched document", async () => {
     stubFetch(async (input, init) => {
-      const method = init?.method ?? "GET";
-      const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
-      requests.push({ method, url: input.toString(), body });
+      const method = init.method;
+      const body = init.body ? JSON.parse(init.body) : null;
+      requests.push({ method, url: input, body });
       const doc =
         method === "PATCH"
           ? { auth_password: deepMerge(INSECURE_CONFIG, body).auth_password }
@@ -385,7 +391,7 @@ describe("security fix", () => {
   });
 
   test("agent mode summary for nothing to fix", async () => {
-    process.env.CLERK_MODE = "agent";
+    mode = "agent";
     serve(SECURE_CONFIG);
     await run(["user-lockout"], { yes: true });
     const summary = readSummary();
@@ -497,7 +503,7 @@ describe("security fix", () => {
     });
 
     test("agent mode without --factors is a usage error with the suggested command", async () => {
-      process.env.CLERK_MODE = "agent";
+      mode = "agent";
       let error: unknown;
       await run(["mfa"], { yes: true }).catch((e) => (error = e));
       const { message, examples } = error as {
@@ -589,8 +595,8 @@ describe("security fix", () => {
 
     function serveRejectingWrites() {
       stubFetch(async (input, init) => {
-        const method = init?.method ?? "GET";
-        requests.push({ method, url: input.toString(), body: null });
+        const method = init.method;
+        requests.push({ method, url: input, body: null });
         if (method === "PATCH") return new Response(PLAN_402, { status: 402 });
         return new Response(JSON.stringify(INSECURE_CONFIG), { status: 200 });
       });
@@ -601,7 +607,7 @@ describe("security fix", () => {
       let error: unknown;
       await run(["passkeys", "user-lockout"], { yes: true }).catch((e) => (error = e));
       const e = error as { code: string; message: string; examples: Array<{ command: string }> };
-      expect(e.code).toBe("plan_insufficient");
+      expect(toFailure(error)).toMatchObject({ code: "plan_insufficient" });
       expect(e.message).toBe("passkeys needs a plan that includes app:passkey.");
       expect(e.examples[0]!.command).toBe(
         "clerk security fix user-lockout --app app_1 --instance ins_dev",
@@ -655,8 +661,8 @@ describe("security fix", () => {
     test.each([false, true])(
       "MFA plan failure omits dependent enrollment from the retry (other fixes=%s)",
       async (otherFixes) => {
-        stubFetch(async (_input, init) => {
-          if (init?.method === "PATCH") {
+        stubFetch(async (_url, init) => {
+          if (init.method === "PATCH") {
             return new Response(PLAN_402.replace("app:passkey", "app:mfa_totp"), { status: 402 });
           }
           return new Response(JSON.stringify(INSECURE_CONFIG), { status: 200 });
@@ -667,7 +673,7 @@ describe("security fix", () => {
           yes: true,
         }).catch((e) => (error = e));
         const e = error as { code: string; examples?: Array<{ command: string }> };
-        expect(e.code).toBe("plan_insufficient");
+        expect(toFailure(error)).toMatchObject({ code: "plan_insufficient" });
         if (otherFixes) {
           expect(e.examples?.map((example) => example.command)).toEqual([
             "clerk security fix user-lockout --app app_1 --instance ins_dev",
@@ -682,8 +688,8 @@ describe("security fix", () => {
     );
 
     test("mfa is gated by the chosen factors, not every MFA feature", async () => {
-      stubFetch(async (_input, init) => {
-        if (init?.method === "PATCH") {
+      stubFetch(async (_url, init) => {
+        if (init.method === "PATCH") {
           return new Response(PLAN_402.replace("app:passkey", "app:mfa_backup_code"), {
             status: 402,
           });
@@ -710,15 +716,19 @@ describe("security fix", () => {
 
     test("other API errors pass through untouched", async () => {
       stubFetch(async (input, init) => {
-        const method = init?.method ?? "GET";
-        requests.push({ method, url: input.toString(), body: null });
+        const method = init.method;
+        requests.push({ method, url: input, body: null });
         if (method === "PATCH")
           return new Response('{"errors":[{"code":"boom"}]}', { status: 500 });
         return new Response(JSON.stringify(INSECURE_CONFIG), { status: 200 });
       });
       let error: unknown;
       await run(["user-lockout"], { yes: true }).catch((e) => (error = e));
-      expect((error as { code: string }).code).toBe("boom");
+      // The API failure reaches the handler as the plain `Failure` it renders.
+      expect(toFailure(error)).toMatchObject({
+        kind: "api",
+        code: "boom",
+      });
     });
   });
 

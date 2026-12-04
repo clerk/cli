@@ -8,17 +8,27 @@
  * full: what each field becomes, how to export from it, and its caveats.
  */
 
-import { bold, cyan, dim, green, red, yellow } from "../../../lib/color.ts";
-import { log } from "../../../lib/log.ts";
+import { Effect } from "effect";
+import { Log } from "../../../lib/log.ts";
+import { MainLayer, runCliEffect } from "../../../lib/runtime.ts";
+import { bold, cyan, dim, green, red, yellow } from "../../../startup/color.ts";
 import { exportPlatforms } from "../export/registry.ts";
-import { SCHEMA_FIELDS } from "../lib/transform.ts";
 import type { Carry, CarryLevel, SourceEntry } from "../types.ts";
-import { CUSTOM_SOURCES_URL } from "./load-custom.ts";
-import { ACCOUNT_LINKING_NOTE, resolveSource, sources as builtIns } from "./registry.ts";
+import { userSchema } from "../validator.ts";
+import { ACCOUNT_LINKING_NOTE, CUSTOM_SOURCES_URL, sources as builtIns } from "./registry.ts";
+import { resolveSource } from "./resolve.ts";
 
 export type SourcesOptions = {
   json?: boolean;
+  /** Resolves a source path; the process's own when unset. */
+  cwd?: string;
 };
+
+/** Every field the import schema declares: what Clerk stores. */
+const SCHEMA_FIELDS: ReadonlySet<string> = new Set(Object.keys(userSchema.shape));
+
+/** A line of output; `null` is a blank line. */
+type Line = string | null;
 
 const KINDS = [
   ["passwords", "Passwords"],
@@ -93,18 +103,19 @@ function toJson(entry: SourceEntry, custom?: string) {
   };
 }
 
-function printList(width: number): void {
+function listLines(width: number): Line[] {
+  const lines: Line[] = [];
   for (const line of wrapText(
     "A source maps one platform's export onto the fields Clerk imports. A file from " +
       "`clerk migrate export` names its own; anything else takes `--source <key|path>`.",
     width,
   )) {
-    log.info(line);
+    lines.push(line);
   }
-  log.blank();
+  lines.push(null);
 
   const keyWidth = Math.max(...builtIns.map((entry) => entry.key.length)) + 2;
-  log.info(
+  lines.push(
     bold(
       `${"SOURCE".padEnd(keyWidth)}${"PASSWORDS".padEnd(11)}${"MFA".padEnd(9)}${"METADATA".padEnd(10)}`,
     ),
@@ -112,42 +123,46 @@ function printList(width: number): void {
   for (const entry of builtIns) {
     const cell = (carry: Carry, pad: number) =>
       levelMark(carry.level) + " ".repeat(Math.max(1, pad - carry.level.length));
-    log.info(
+    lines.push(
       `${cyan(entry.key.padEnd(keyWidth))}${cell(entry.carries.passwords, 11)}` +
         `${cell(entry.carries.mfa, 9)}${levelMark(entry.carries.metadata.level)}`,
     );
   }
 
-  log.blank();
-  for (const line of wrapText(ACCOUNT_LINKING_NOTE, width)) log.info(dim(line));
-  log.blank();
-  log.info("Run `clerk migrate sources <source>` for what each field becomes.");
-  log.info("Migrating from something else? Write a source and pass --source ./my-source.ts.");
-  log.info(`How to write one: ${CUSTOM_SOURCES_URL}`);
+  lines.push(null);
+  for (const line of wrapText(ACCOUNT_LINKING_NOTE, width)) lines.push(dim(line));
+  lines.push(null);
+  lines.push("Run `clerk migrate sources <source>` for what each field becomes.");
+  lines.push("Migrating from something else? Write a source and pass --source ./my-source.ts.");
+  lines.push(`How to write one: ${CUSTOM_SOURCES_URL}`);
+  return lines;
 }
 
-function printDetail(entry: SourceEntry, width: number, custom?: string): void {
-  log.info(`${cyan(bold(entry.key))}  ${entry.label}${custom ? dim(` (custom — ${custom})`) : ""}`);
-  for (const line of wrapText(entry.description, width)) log.info(line);
+function detailLines(entry: SourceEntry, width: number, custom?: string): Line[] {
+  const lines: Line[] = [];
+  lines.push(
+    `${cyan(bold(entry.key))}  ${entry.label}${custom ? dim(` (custom — ${custom})`) : ""}`,
+  );
+  for (const line of wrapText(entry.description, width)) lines.push(line);
 
   const command = exportCommand(entry);
   if (command) {
-    log.blank();
-    log.info(`${bold("Export with")}  \`${command}\``);
+    lines.push(null);
+    lines.push(`${bold("Export with")}  \`${command}\``);
   }
 
-  log.blank();
-  log.info(bold("What comes across"));
+  lines.push(null);
+  lines.push(bold("What comes across"));
   for (const [kind, label] of KINDS) {
     const carry = entry.carries[kind];
-    log.info(`  ${label.padEnd(10)}${levelMark(carry.level)}`);
-    for (const line of wrapText(carry.note, width - 4)) log.info(`    ${dim(line)}`);
+    lines.push(`  ${label.padEnd(10)}${levelMark(carry.level)}`);
+    for (const line of wrapText(carry.note, width - 4)) lines.push(`    ${dim(line)}`);
   }
 
   const fields = Object.entries(entry.transformer);
   const fromWidth = Math.max(...fields.map(([from]) => from.length)) + 2;
-  log.blank();
-  log.info(bold("Where each field lands"));
+  lines.push(null);
+  lines.push(bold("Where each field lands"));
   for (const [from, to] of fields) {
     // A built-in maps some columns to keys its postTransform consumes. In a
     // source you wrote, the same is a column Clerk drops unless yours moves it.
@@ -156,34 +171,45 @@ function printDetail(entry: SourceEntry, width: number, custom?: string): void {
       : custom
         ? yellow("  not a Clerk field: Clerk won't store it unless postTransform moves it")
         : dim("  not a Clerk field; the source handles it");
-    log.info(`  ${from.padEnd(fromWidth)}→ ${to}${note}`);
+    lines.push(`  ${from.padEnd(fromWidth)}→ ${to}${note}`);
   }
   if (entry.defaults) {
     for (const [field, value] of Object.entries(entry.defaults)) {
-      log.info(dim(`  ${field} is always ${JSON.stringify(value)}`));
+      lines.push(dim(`  ${field} is always ${JSON.stringify(value)}`));
     }
   }
 
   if (entry.caveats?.length) {
-    log.blank();
-    log.info(bold("Caveats"));
+    lines.push(null);
+    lines.push(bold("Caveats"));
     for (const caveat of entry.caveats) {
       const [first, ...rest] = wrapText(caveat, width - 4);
-      log.info(`  - ${first ?? ""}`);
-      for (const line of rest) log.info(`    ${line}`);
+      lines.push(`  - ${first ?? ""}`);
+      for (const line of rest) lines.push(`    ${line}`);
     }
   }
 
-  log.blank();
-  for (const line of wrapText(ACCOUNT_LINKING_NOTE, width)) log.info(dim(line));
+  lines.push(null);
+  for (const line of wrapText(ACCOUNT_LINKING_NOTE, width)) lines.push(dim(line));
+  return lines;
 }
 
-export async function list(key: string | undefined, options: SourcesOptions = {}): Promise<void> {
+const printLines = Effect.fn("migrate.sources.printLines")(function* (lines: Line[]) {
+  const log = yield* Log;
+  for (const line of lines) yield* line === null ? log.blank : log.info(line);
+});
+
+/** `clerk migrate sources [source]` as an Effect program. */
+export const sourcesProgram = Effect.fn("migrate.sources")(function* (
+  key: string | undefined,
+  options: SourcesOptions = {},
+) {
+  const log = yield* Log;
   const width = outputWidth();
 
   if (key === undefined) {
     if (options.json) {
-      log.data(
+      yield* log.data(
         JSON.stringify(
           {
             sources: builtIns.map((entry) => toJson(entry)),
@@ -195,14 +221,14 @@ export async function list(key: string | undefined, options: SourcesOptions = {}
       );
       return;
     }
-    printList(width);
+    yield* printLines(listLines(width));
     return;
   }
 
   // No gutter: this reads a static registry, it does not run anything.
-  const resolved = await resolveSource(key);
+  const resolved = yield* resolveSource(key, { cwd: options.cwd ?? process.cwd() });
   if (options.json) {
-    log.data(
+    yield* log.data(
       JSON.stringify(
         { ...toJson(resolved.entry, resolved.path), account_linking: ACCOUNT_LINKING_NOTE },
         null,
@@ -211,5 +237,12 @@ export async function list(key: string | undefined, options: SourcesOptions = {}
     );
     return;
   }
-  printDetail(resolved.entry, width, resolved.path ? key : undefined);
+  yield* printLines(detailLines(resolved.entry, width, resolved.path ? key : undefined));
+});
+
+/**
+ * Commander action for `clerk migrate sources`.
+ */
+export async function list(key: string | undefined, options: SourcesOptions = {}): Promise<void> {
+  await runCliEffect(sourcesProgram(key, options), MainLayer);
 }

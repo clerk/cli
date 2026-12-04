@@ -1,11 +1,10 @@
 /**
- * Rendering for `webhooks listen`. Per-delivery lines go through
- * `log.ui(line + "\n")` — every other stderr channel shares a 5-then-suppress
+ * Rendering for `webhooks listen`. Human output is returned as pre-formatted
+ * text for `Log.ui` — every other stderr channel shares a 5-then-suppress
  * throttle per 1s window that would eat delivery bursts.
  */
 
-import { bold, cyan, dim, green, red, yellow } from "../../lib/color.ts";
-import { log } from "../../lib/log.ts";
+import { bold, cyan, dim, green, red, yellow } from "../../startup/color.ts";
 import type { ForwardOutcome } from "./forward.ts";
 
 export interface ReadyInfo {
@@ -42,25 +41,23 @@ export function buildEventLine(args: {
   });
 }
 
-export function renderReadyBanner(info: ReadyInfo): void {
-  log.ui(
-    [
-      "",
-      `${bold("Webhook relay ready")}`,
-      `  URL:             ${info.relayUrl}`,
-      `  Forwarding to:   ${info.forwardTo}`,
-      `  Verification:    ${dim("off (no signing secret; verify with your Dashboard endpoint secret)")}`,
-      "",
-      `  ${dim("Add this Relay URL as an endpoint in the Clerk Dashboard to receive real events:")}`,
-      `    ${cyan(info.relayUrl)}`,
-      `  ${dim("Open the Dashboard webhooks page to add it:")}`,
-      `    ${cyan("https://dashboard.clerk.com/last-active?path=webhooks")}`,
-      `  ${dim("Or POST any JSON to the Relay URL above to inject a test delivery.")}`,
-      `  ${dim("Press Ctrl+C to stop.")}`,
-      "",
-      "",
-    ].join("\n"),
-  );
+export function formatReadyBanner(info: ReadyInfo): string {
+  return [
+    "",
+    `${bold("Webhook relay ready")}`,
+    `  URL:             ${info.relayUrl}`,
+    `  Forwarding to:   ${info.forwardTo}`,
+    `  Verification:    ${dim("off (no signing secret; verify with your Dashboard endpoint secret)")}`,
+    "",
+    `  ${dim("Add this Relay URL as an endpoint in the Clerk Dashboard to receive real events:")}`,
+    `    ${cyan(info.relayUrl)}`,
+    `  ${dim("Open the Dashboard webhooks page to add it:")}`,
+    `    ${cyan("https://dashboard.clerk.com/last-active?path=webhooks")}`,
+    `  ${dim("Or POST any JSON to the Relay URL above to inject a test delivery.")}`,
+    `  ${dim("Press Ctrl+C to stop.")}`,
+    "",
+    "",
+  ].join("\n");
 }
 
 /**
@@ -69,60 +66,62 @@ export function renderReadyBanner(info: ReadyInfo): void {
  * machines, a cleared config, or a rare token collision). Nudge toward pinning
  * a fixed, shareable URL — ideally the current one, so it never moves.
  */
-export function renderUnpinnedTokenHint(token: string): void {
-  log.ui(
+export function formatUnpinnedTokenHint(token: string): string {
+  return (
     yellow("  ! Using an auto-generated relay token — it can change across machines,\n") +
-      yellow("    a cleared config, or a rare token collision.\n") +
-      dim("    To lock this exact URL, always pass --token:\n") +
-      dim(`      clerk webhooks listen --token ${token} --forward-to <url>\n`) +
-      dim("    Generate a fresh token anytime with: clerk webhooks token\n\n"),
+    yellow("    a cleared config, or a rare token collision.\n") +
+    dim("    To lock this exact URL, always pass --token:\n") +
+    dim(`      clerk webhooks listen --token ${token} --forward-to <url>\n`) +
+    dim("    Generate a fresh token anytime with: clerk webhooks token\n\n")
   );
 }
 
-function timeOfDay(): string {
-  return new Date().toTimeString().slice(0, 8);
+/** Local wall-clock time of `epochMillis` as `HH:MM:SS`. */
+function timeOfDay(epochMillis: number): string {
+  return new Date(epochMillis).toTimeString().slice(0, 8);
 }
 
-export function renderArrival(eventType: string, svixId: string): void {
-  log.ui(`${dim(timeOfDay())} ${cyan("-->")} ${eventType} ${dim(svixId)}\n`);
+export function formatArrival(eventType: string, svixId: string, now: number): string {
+  return `${dim(timeOfDay(now))} ${cyan("-->")} ${eventType} ${dim(svixId)}\n`;
 }
 
-export function renderForwardResult(outcome: ForwardOutcome, method: string, path: string): void {
+export function formatForwardResult(
+  outcome: ForwardOutcome,
+  method: string,
+  path: string,
+  now: number,
+): string {
   const color = outcome.status >= 500 ? red : outcome.status >= 400 ? yellow : green;
-  log.ui(
-    `${dim(timeOfDay())} ${color(`<-- ${outcome.status}`)} ${method} ${path} ${dim(`${outcome.latencyMs}ms`)}\n`,
-  );
+  return `${dim(timeOfDay(now))} ${color(`<-- ${outcome.status}`)} ${method} ${path} ${dim(`${outcome.latencyMs}ms`)}\n`;
 }
 
 const BODY_PREVIEW_LIMIT = 500;
 
-export function renderForwardDiagnostics(outcome: ForwardOutcome, svixId: string): void {
+/** A hint for a failed or suspicious forward; empty when there is nothing to say. */
+export function formatForwardDiagnostics(outcome: ForwardOutcome, svixId: string): string {
   if (outcome.failed) {
-    log.ui(
+    return (
       yellow(`  ! could not reach the local handler: ${outcome.bodyText}\n`) +
-        dim("    Is your dev server running on the --forward-to URL?\n"),
+      dim("    Is your dev server running on the --forward-to URL?\n")
     );
-    return;
   }
 
   if (outcome.status === 401) {
-    log.ui(
+    return (
       yellow("  ! 401 from your handler — the webhook route is likely protected.\n") +
-        dim(
-          "    Make sure neither your middleware nor the route handler calls auth.protect() for /api/webhooks(.*).\n",
-        ),
+      dim(
+        "    Make sure neither your middleware nor the route handler calls auth.protect() for /api/webhooks(.*).\n",
+      )
     );
-    return;
   }
 
   if (outcome.status === 400) {
-    log.ui(
+    return (
       yellow("  ! 400 from your handler — usually a signature check on a parsed body.\n") +
-        dim(
-          "    Pass the RAW request body to verifyWebhook(); read it before any JSON body parsing.\n",
-        ),
+      dim(
+        "    Pass the RAW request body to verifyWebhook(); read it before any JSON body parsing.\n",
+      )
     );
-    return;
   }
 
   if (outcome.status >= 500) {
@@ -130,10 +129,12 @@ export function renderForwardDiagnostics(outcome: ForwardOutcome, svixId: string
       outcome.bodyText.length > BODY_PREVIEW_LIMIT
         ? `${outcome.bodyText.slice(0, BODY_PREVIEW_LIMIT)}...`
         : outcome.bodyText;
-    log.ui(
+    return (
       yellow(`  ! ${outcome.status} from your handler. Response body:\n`) +
-        (preview ? `    ${preview}\n` : dim("    (empty)\n")) +
-        dim(`    Fix the handler, then re-trigger the event (delivery ${svixId}).\n`),
+      (preview ? `    ${preview}\n` : dim("    (empty)\n")) +
+      dim(`    Fix the handler, then re-trigger the event (delivery ${svixId}).\n`)
     );
   }
+
+  return "";
 }

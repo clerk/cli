@@ -1,3 +1,5 @@
+import { Effect, Option } from "effect";
+import { failureMessage } from "../../../lib/errors.ts";
 import { auditIOSNativeAppleHealth } from "./native-apple.ts";
 import {
   hasCapabilities,
@@ -7,33 +9,30 @@ import {
   readEntitlements,
 } from "./capabilities.ts";
 import { auditProduction } from "./production.ts";
-import { errorMessage } from "../../../lib/errors.ts";
 import { sdkLinked } from "./sdk.ts";
 import { discoverRemote, describeIdentity } from "./identity.ts";
-import { auditRemote, nativeAPI } from "./remote.ts";
+import { auditRemote } from "./remote.ts";
 import { resolvedSDKHealth, type Check } from "./sdk-health.ts";
 import { signedByPersonalTeam } from "./teams.ts";
-import { describePreview, prepareSetup, type SetupOptions, type Dependencies } from "./workflow.ts";
+import { parse } from "./types.ts";
+import { Xcode } from "./xcode.ts";
+import { describePreview, prepareSetup, type SetupOptions } from "./workflow.ts";
 
-export async function doctor(options: SetupOptions, dependencies: Dependencies = {}) {
+export const doctor = Effect.fn("ios.doctor")(function* (options: SetupOptions) {
   // Diagnosis is GET-only and does not require opting into provider activation.
-  const preview = await prepareSetup(
-    {
-      ...options,
-      remote: undefined,
-      resolvePackages: false,
-      capabilities: false,
-      signInWithApple: false,
-      checkAppleConnection: false,
-    },
-    dependencies,
-  );
+  const preview = yield* prepareSetup({
+    ...options,
+    remote: undefined,
+    resolvePackages: false,
+    capabilities: false,
+    signInWithApple: false,
+    checkAppleConnection: false,
+  });
   const discovery = options.remote
-    ? await discoverRemote(options.remote, preview.inspection, dependencies.api ?? nativeAPI)
+    ? yield* discoverRemote(options.remote, preview.inspection)
     : undefined;
   preview.discovery = discovery;
-  if (discovery?.context)
-    preview.remote = await auditRemote(discovery.context, dependencies.api ?? nativeAPI);
+  if (discovery?.context) preview.remote = yield* auditRemote(discovery.context);
   const sdk = preview.sdk;
   const checks: Check[] = [
     {
@@ -48,7 +47,7 @@ export async function doctor(options: SetupOptions, dependencies: Dependencies =
     },
     preview.sdkCheck.status === "fail"
       ? preview.sdkCheck
-      : ((await resolvedSDKHealth(preview.inspection.input)) ?? preview.sdkCheck),
+      : ((yield* resolvedSDKHealth(preview.inspection.input)) ?? preview.sdkCheck),
     {
       name: "Native registration",
       status: preview.remote && !preview.remote.actions.length ? "pass" : "warn",
@@ -84,7 +83,10 @@ export async function doctor(options: SetupOptions, dependencies: Dependencies =
         : []),
     );
   // The same rule as setup: a Personal Team gets no Sign in with Apple, and no Associated Domain on macOS.
-  const personalTeam = signedByPersonalTeam(preview.inspection, dependencies.xcodeTeams);
+  const personalTeam = signedByPersonalTeam(
+    preview.inspection,
+    (yield* (yield* Xcode).defaults).teams,
+  );
   const mac = preview.inspection.input.selection.sdk === "macosx";
   if (personalTeam)
     checks.push({
@@ -98,24 +100,25 @@ export async function doctor(options: SetupOptions, dependencies: Dependencies =
   // Setup never removes entitlements, so one the team can't sign can still be there.
   if (personalTeam)
     for (const context of preview.inspection.contexts) {
-      let conflicts: string[];
-      try {
-        const source = await readEntitlements(context);
-        conflicts = source === undefined ? [] : personalTeamConflicts(source, mac);
-      } catch {
-        continue;
-      }
-      if (conflicts.length)
+      const conflicts = yield* readEntitlements(context).pipe(
+        Effect.flatMap((source) =>
+          source === undefined
+            ? Effect.succeed([])
+            : parse(() => personalTeamConflicts(source, mac)),
+        ),
+        Effect.option,
+      );
+      if (Option.isSome(conflicts) && conflicts.value.length)
         checks.push({
           name: `Personal Team entitlements: ${context.selection.configuration}`,
           status: "warn",
           message: personalTeamConflictNote(
             context.settings.CODE_SIGN_ENTITLEMENTS!.trim(),
-            conflicts,
+            conflicts.value,
           ),
         });
     }
-  const capabilities = await planAllCapabilities(
+  const capabilities = yield* planAllCapabilities(
     preview.inspection,
     preview.inspection.document.source,
     discovery?.instance.frontendHost,
@@ -133,45 +136,53 @@ export async function doctor(options: SetupOptions, dependencies: Dependencies =
           : `${context.configuration} capability settings are present; signing remains unverified.`),
     });
   if (discovery?.bundleIdentifier) {
-    try {
-      const health = await auditIOSNativeAppleHealth(
-        {
-          ...discovery.instance,
-          bundleIdentifier: discovery.bundleIdentifier,
-          platform: preview.inspection.input.selection.sdk === "macosx" ? "macos" : "ios",
-        },
-        dependencies.appleAPI,
-      );
-      const required =
-        !personalTeam && (options.signInWithApple || health.runtime.current?.enabled);
+    const health = yield* auditIOSNativeAppleHealth({
+      ...discovery.instance,
+      bundleIdentifier: discovery.bundleIdentifier,
+      platform: preview.inspection.input.selection.sdk === "macosx" ? "macos" : "ios",
+    }).pipe(Effect.option);
+    if (Option.isNone(health))
+      checks.push({
+        name: "Native Apple connection",
+        status: "warn",
+        message:
+          "Apple provider settings could not be read. Review them in Clerk; no settings were changed.",
+      });
+    else {
+      const { runtime } = health.value;
+      const required = !personalTeam && (options.signInWithApple || runtime.current?.enabled);
       checks.push({
         name: "Native Apple connection",
         status:
-          health.runtime.status === "satisfied" ||
-          (health.runtime.current?.enabled === false && !required)
+          runtime.status === "satisfied" || (runtime.current?.enabled === false && !required)
             ? "pass"
             : "warn",
         message:
-          health.runtime.status === "satisfied"
+          runtime.status === "satisfied"
             ? "Native Apple sign-in is enabled for the confirmed Bundle ID."
-            : health.runtime.current?.enabled === false && !required
+            : runtime.current?.enabled === false && !required
               ? "Apple sign-in is disabled; no Apple entitlement is required by this connection."
-              : health.runtime.blockers.map((blocker) => blocker.message).join("; ") ||
+              : runtime.blockers.map((blocker) => blocker.message).join("; ") ||
                 "Native Apple sign-in still needs configuration in Clerk.",
       });
       if (required)
         for (const context of preview.inspection.contexts) {
           let status: Check["status"] = "fail";
           let message = `Apple sign-in is requested or enabled in Clerk, but ${context.selection.configuration} has no Apple entitlement.`;
-          try {
-            const source = await readEntitlements(context);
-            if (source !== undefined && hasCapabilities(source, undefined, true)) {
-              status = "pass";
-              message = `${context.selection.configuration} has the Apple entitlement. Provisioning and sign-in remain unverified.`;
-            }
-          } catch {
+          const entitled = yield* readEntitlements(context).pipe(
+            Effect.flatMap((source) =>
+              source === undefined
+                ? Effect.succeed(false)
+                : parse(() => hasCapabilities(source, undefined, true)),
+            ),
+            Effect.option,
+          );
+          if (Option.isNone(entitled)) {
             status = "warn";
             message = `The ${context.selection.configuration} Apple entitlement file could not be verified; inspect it in Xcode.`;
+          } else if (entitled.value) {
+            status = "pass";
+            message = `${context.selection.configuration} has the Apple entitlement. Provisioning and sign-in remain unverified.`;
           }
           checks.push({
             name: `Apple entitlement: ${context.selection.configuration}`,
@@ -179,13 +190,6 @@ export async function doctor(options: SetupOptions, dependencies: Dependencies =
             message,
           });
         }
-    } catch {
-      checks.push({
-        name: "Native Apple connection",
-        status: "warn",
-        message:
-          "Apple provider settings could not be read. Review them in Clerk; no settings were changed.",
-      });
     }
   } else
     checks.push({
@@ -194,42 +198,39 @@ export async function doctor(options: SetupOptions, dependencies: Dependencies =
       message:
         "Supply the Clerk application and confirmed native identity to check provider settings.",
     });
-  if (options.remote)
-    try {
-      // A prefix Clerk or the user confirmed for development is the app's; a signing-team guess
-      // isn't, and neither is a registration that no longer matches the signing team. A Mac App
-      // ID always uses the signing team, so for a Mac mismatch production is checked against it.
-      const mismatch = discovery?.prefixMismatch;
-      const confirmedPrefix = mismatch
-        ? mismatch.macOS
-          ? mismatch.signingTeam
-          : undefined
-        : discovery &&
-            ["explicit", "confirmed", "clerk-registration"].includes(discovery.prefixSource)
-          ? discovery.appIdPrefix
-          : undefined;
-      checks.push(
-        ...(await auditProduction(
-          preview.inspection,
-          {
-            applicationId: options.remote.applicationId,
-            appIdPrefix: confirmedPrefix,
-            configurationSelected: options.configuration != null,
-          },
-          dependencies.api ?? nativeAPI,
-          options.signal,
-        )),
-      );
-    } catch (error) {
-      options.signal?.throwIfAborted();
-      checks.push({
-        name: "Production instance",
-        status: "warn",
-        message: `Production readiness could not be checked: ${errorMessage(error)}`,
-        remedy:
-          "Rerun clerk doctor. If it keeps failing, check the production instance in the Clerk Dashboard.",
-      });
-    }
+  if (options.remote) {
+    // A prefix Clerk or the user confirmed for development is the app's; a signing-team guess
+    // isn't, and neither is a registration that no longer matches the signing team. A Mac App
+    // ID always uses the signing team, so for a Mac mismatch production is checked against it.
+    const mismatch = discovery?.prefixMismatch;
+    const confirmedPrefix = mismatch
+      ? mismatch.macOS
+        ? mismatch.signingTeam
+        : undefined
+      : discovery &&
+          ["explicit", "confirmed", "clerk-registration"].includes(discovery.prefixSource)
+        ? discovery.appIdPrefix
+        : undefined;
+    checks.push(
+      ...(yield* auditProduction(preview.inspection, {
+        applicationId: options.remote.applicationId,
+        appIdPrefix: confirmedPrefix,
+        configurationSelected: options.configuration != null,
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.succeed<Check[]>([
+            {
+              name: "Production instance",
+              status: "warn",
+              message: `Production readiness could not be checked: ${failureMessage(error)}`,
+              remedy:
+                "Rerun clerk doctor. If it keeps failing, check the production instance in the Clerk Dashboard.",
+            },
+          ]),
+        ),
+      )),
+    );
+  }
   return {
     ...describePreview(preview),
     identity: discovery ? describeIdentity(discovery) : undefined,
@@ -237,4 +238,4 @@ export async function doctor(options: SetupOptions, dependencies: Dependencies =
     appIntegrationComplete: false,
     checks,
   };
-}
+});

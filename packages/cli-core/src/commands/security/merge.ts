@@ -1,4 +1,4 @@
-import { isRecord } from "../../lib/objects.ts";
+import { isRecord } from "../../startup/objects.ts";
 import type { CheckDef, CheckInput, InstanceConfig } from "./types.ts";
 
 // PATCH semantics: objects merge, arrays and primitives replace.

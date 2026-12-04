@@ -1,9 +1,10 @@
-import type * as plapi from "../../../lib/plapi.ts";
-import { profileLabel } from "../../../lib/config.ts";
-import { CliError, ERROR_CODE, EXIT_CODE } from "../../../lib/errors.ts";
+import { Effect, Option } from "effect";
+import { profileLabel } from "../../../startup/config.ts";
+import { IOSPublishableKeyMismatchError } from "../../../lib/errors.ts";
 import { decodePublishableKey } from "../../../lib/fapi.ts";
+import { Plapi } from "../../../lib/plapi.ts";
 import { configuredPublishableKey, scanSwiftSources } from "./publishable-key.ts";
-import type { InstanceEnvironment, NativeAPI } from "./remote.ts";
+import type { InstanceEnvironment } from "./remote.ts";
 import type { Inspection } from "./xcode.ts";
 
 /**
@@ -44,91 +45,84 @@ export interface LinkedApplication {
 export type RetryCommand = (appId?: string) => string;
 
 /** A configuration whose key belongs to another application than the link. */
-export interface MismatchedKey {
-  configuration: string;
-  source: string;
-  frontendApiHost: string;
-  /** The key that keeps the linked application here, such as "Linked (app_123)'s production publishable key". */
-  replacement: string;
-  /** The key's application, when it's among the applications the CLI can list. */
-  application?: KeyOwner;
-}
+export type MismatchedKey = IOSPublishableKeyMismatchError["keys"][number];
 
-/** The app's keys belong to another application; with `--json` it's reported as `input-required`. */
-export class PublishableKeyMismatch extends CliError {
-  constructor(
-    message: string,
-    readonly details: {
-      keys: MismatchedKey[];
-      /**
-       * Every configuration's key was read, and they're all the same key or keys of the same known
-       * application, so relinking resolves it. `application` is that application, when known.
-       */
-      relink?: { application?: KeyOwner };
-      /** A configuration whose key belongs to the linked application. */
-      matching?: string;
-      /** Configurations whose key couldn't be read. */
-      unverified: string[];
-    },
-  ) {
-    super(message, { code: ERROR_CODE.USAGE_ERROR, exitCode: EXIT_CODE.USAGE });
-  }
-}
-
-function frontendHost(key: string): string | undefined {
-  try {
-    return decodePublishableKey(key).fapiHost.toLowerCase();
-  } catch {
-    return undefined;
-  }
-}
-
-/** Finds which of the user's applications has an instance with a Frontend API host, listing them once. */
-function ownerLookup(api: NativeAPI) {
-  let listed: Promise<plapi.Application[] | undefined> | undefined;
-  return async (host: string): Promise<KeyOwner | undefined> => {
-    // Naming the owner is a courtesy; a failed listing leaves it unnamed.
-    listed ??= api.listApplications().catch(() => undefined);
-    const owner = (await listed)?.find((application) =>
-      application.instances.some((instance) => frontendHost(instance.publishable_key) === host),
-    );
-    return owner && { appId: owner.application_id, ...(owner.name && { appName: owner.name }) };
-  };
+interface ApplicationInstances {
+  readonly instances: ReadonlyArray<{
+    readonly publishable_key?: string;
+    readonly environment_type: string;
+  }>;
 }
 
 /**
+ * The key's Frontend API host, lowercased, or `undefined` when it isn't a
+ * publishable key or there is none.
+ */
+const frontendHost = (key: string | undefined) =>
+  decodePublishableKey(key ?? "").pipe(
+    Effect.map((decoded) => decoded.fapiHost.toLowerCase()),
+    Effect.option,
+    Effect.map(Option.getOrUndefined),
+  );
+
+/** The instance of `application` whose Frontend API is `host`. */
+const instanceWithHost = Effect.fnUntraced(function* <A extends ApplicationInstances>(
+  application: A,
+  host: string,
+) {
+  for (const instance of application.instances)
+    if ((yield* frontendHost(instance.publishable_key)) === host)
+      return instance as A["instances"][number];
+  return undefined;
+});
+
+/** Finds which of the user's applications has an instance with a Frontend API host, listing them once. */
+const ownerLookup = (plapi: Plapi["Service"]) => {
+  let listed:
+    | Option.Option<ReadonlyArray<{ application_id: string; name?: string } & ApplicationInstances>>
+    | undefined;
+  return Effect.fnUntraced(function* (host: string) {
+    // Naming the owner is a courtesy; a failed listing leaves it unnamed.
+    listed ??= yield* Effect.option(plapi.listApplications);
+    if (Option.isNone(listed)) return undefined;
+    for (const application of listed.value)
+      if (yield* instanceWithHost(application, host))
+        return {
+          appId: application.application_id,
+          ...(application.name && { appName: application.name }),
+        } satisfies KeyOwner;
+    return undefined;
+  });
+};
+
+/**
  * Checks every configuration setup changes (Debug and Release, or `--xcode-configuration`), all
- * of which it sets up against the development instance. Throws `PublishableKeyMismatch` when a
- * configuration's key belongs to no instance of the linked application, naming every such
+ * of which it sets up against the development instance. Fails with `IOSPublishableKeyMismatchError`
+ * when a configuration's key belongs to no instance of the linked application, naming every such
  * configuration. A production key of the linked application is verified with
  * `instance: "production"`, not a mismatch. A failure to read the linked application propagates:
  * setup can't continue without it anyway.
  */
-export async function checkConfiguredKeys(
+export const checkConfiguredKeys = Effect.fn("ios.checkConfiguredKeys")(function* (
   inspection: Inspection,
   linked: LinkedApplication,
-  api: NativeAPI,
   retryCommand: RetryCommand,
-): Promise<ConfiguredKeyCheck[]> {
-  const scan = await scanSwiftSources(inspection);
-  const findOwner = ownerLookup(api);
-  let application: plapi.Application | undefined;
+) {
+  const plapi = yield* Plapi;
+  const scan = yield* scanSwiftSources(inspection);
+  const findOwner = ownerLookup(plapi);
+  let application: Effect.Success<ReturnType<typeof plapi.fetchApplication>> | undefined;
   const checks: ConfiguredKeyCheck[] = [];
   const mismatched: MismatchedKey[] = [];
   for (const context of inspection.contexts) {
     const configuration = context.selection.configuration;
-    const configured = await configuredPublishableKey(context, scan);
+    const configured = yield* configuredPublishableKey(context, scan);
     if (configured.status === "unresolved") {
       checks.push({ status: "unverified", configuration, reason: configured.reason });
       continue;
     }
-    let host: string;
-    let environment: InstanceEnvironment;
-    try {
-      const key = decodePublishableKey(configured.key);
-      host = key.fapiHost.toLowerCase();
-      environment = key.instanceType;
-    } catch {
+    const key = yield* Effect.option(decodePublishableKey(configured.key));
+    if (Option.isNone(key)) {
       checks.push({
         status: "unverified",
         configuration,
@@ -136,10 +130,10 @@ export async function checkConfiguredKeys(
       });
       continue;
     }
-    application ??= await api.fetchApplication(linked.appId, { includeSecretKeys: false });
-    const instance = application.instances.find(
-      (candidate) => frontendHost(candidate.publishable_key) === host,
-    );
+    const host = key.value.fapiHost.toLowerCase();
+    const environment = key.value.instanceType;
+    application ??= yield* plapi.fetchApplication(linked.appId, { includeSecretKeys: false });
+    const instance = yield* instanceWithHost(application, host);
     if (instance) {
       checks.push({
         status: "verified",
@@ -149,7 +143,7 @@ export async function checkConfiguredKeys(
       });
       continue;
     }
-    const owner = await findOwner(host);
+    const owner = yield* findOwner(host);
     const current = profileLabel(linked);
     mismatched.push({
       configuration,
@@ -178,15 +172,25 @@ export async function checkConfiguredKeys(
   );
   const relink =
     !checks.length && owners.size === 1 ? { application: mismatched[0]!.application } : undefined;
-  throw new PublishableKeyMismatch(
-    mismatchMessage(inspection, linked, mismatched, relink, matching, unverified, retryCommand),
-    { keys: mismatched, ...(relink && { relink }), ...(matching && { matching }), unverified },
-  );
-}
+  return yield* new IOSPublishableKeyMismatchError({
+    message: mismatchMessage(
+      inspection,
+      linked,
+      mismatched,
+      relink,
+      matching,
+      unverified,
+      retryCommand,
+    ),
+    keys: mismatched,
+    ...(relink && { relink }),
+    ...(matching && { matching }),
+    unverified,
+  });
+});
 
-/** "Debug (from a string literal in App.swift) belongs to Other (app_other)", for each key. */
 /** Configurations that share a value, such as one string literal read by Debug and Release, listed once. */
-function grouped(keys: MismatchedKey[], by: (key: MismatchedKey) => string) {
+function grouped(keys: ReadonlyArray<MismatchedKey>, by: (key: MismatchedKey) => string) {
   const groups = new Map<string, { key: MismatchedKey; configurations: string[] }>();
   for (const key of keys) {
     const group = groups.get(by(key));
@@ -200,7 +204,7 @@ function grouped(keys: MismatchedKey[], by: (key: MismatchedKey) => string) {
 }
 
 /** "Debug and Release (from a string literal in App.swift) belongs to Other (app_other)", once per key. */
-function describeKeys(keys: MismatchedKey[]): string {
+function describeKeys(keys: ReadonlyArray<MismatchedKey>): string {
   // Keys are compared, never printed; the Frontend API host is public and identifies the instance.
   return grouped(keys, (key) => `${key.source}\n${key.frontendApiHost}`)
     .map(
@@ -214,7 +218,7 @@ function describeKeys(keys: MismatchedKey[]): string {
     .join("; and in ");
 }
 
-function replacements(keys: MismatchedKey[]): string {
+function replacements(keys: ReadonlyArray<MismatchedKey>): string {
   return grouped(keys, (key) => key.replacement)
     .map(({ key, configurations }) => `the key for ${configurations} to ${key.replacement}`)
     .join(", and ");
@@ -223,10 +227,10 @@ function replacements(keys: MismatchedKey[]): string {
 function mismatchMessage(
   inspection: Inspection,
   linked: LinkedApplication,
-  keys: MismatchedKey[],
+  keys: ReadonlyArray<MismatchedKey>,
   relink: { application?: KeyOwner } | undefined,
   matching: string | undefined,
-  unverified: string[],
+  unverified: ReadonlyArray<string>,
   retryCommand: RetryCommand,
 ): string {
   const current = profileLabel(linked);
@@ -251,11 +255,11 @@ function mismatchMessage(
 
 /** The `input-required` status an agent gets for a mismatch, shaped like init's other link stops. */
 export function describeMismatch(
-  error: PublishableKeyMismatch,
+  error: IOSPublishableKeyMismatchError,
   linked: LinkedApplication,
   retryCommand: RetryCommand,
 ) {
-  const { keys, relink, unverified } = error.details;
+  const { keys, relink, unverified } = error;
   const current = profileLabel(linked);
   const owner = relink?.application;
   const keep = `If the user wants to keep ${current}, change ${replacements(keys)} where Clerk.configure gets it (\`clerk apps list --json\` lists the keys), then rerun clerk init.`;

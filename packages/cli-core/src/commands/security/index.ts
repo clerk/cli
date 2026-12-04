@@ -1,9 +1,7 @@
 import { createOption } from "@commander-js/extra-typings";
 import type { Program } from "../../cli-program.ts";
-import { collectOptionValues } from "../../lib/option-parsers.ts";
-import { securityAudit } from "./audit.ts";
-import { securityFix } from "./fix.ts";
-import { securityChecks } from "./list-checks.ts";
+import { collectOptionValues } from "../../startup/option-parsers.ts";
+import type { AuditOptions, FixOptions } from "./types.ts";
 import { findCheck } from "./catalog.ts";
 
 const decisionValues = (id: string): string[] =>
@@ -38,7 +36,11 @@ export function registerSecurity(program: Program): void {
       { command: "clerk security audit --instance prod", description: "Audit production" },
       { command: "clerk security audit --json", description: "Emit the report as JSON" },
     ])
-    .action(securityAudit);
+    .action(async (options: AuditOptions) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { securityAudit } = await import("./audit.ts");
+      await securityAudit(options);
+    });
 
   security
     .command("fix")
@@ -91,7 +93,11 @@ export function registerSecurity(program: Program): void {
         description: "Include the good-to-have tier",
       },
     ])
-    .action(async (ids, options) => securityFix(ids, options));
+    .action(async (ids, options) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { securityFix } = await import("./fix.ts");
+      await securityFix(ids, options as FixOptions);
+    });
 
   security
     .command("checks")
@@ -101,5 +107,9 @@ export function registerSecurity(program: Program): void {
       { command: "clerk security checks", description: "List recommendation ids by severity" },
       { command: "clerk security checks --json", description: "Emit the catalog as JSON" },
     ])
-    .action(securityChecks);
+    .action(async (options) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { securityChecks } = await import("./list-checks.ts");
+      await securityChecks(options);
+    });
 }

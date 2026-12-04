@@ -1,8 +1,14 @@
-import { test, expect, describe, beforeEach, afterEach, spyOn } from "bun:test";
-import { useCaptureLog, stubFetch } from "../../test/lib/stubs.ts";
-import { mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { test, expect, describe, afterEach } from "bun:test";
+import { Effect, Exit } from "effect";
+import { TestClock } from "effect/testing";
+import { OPENAPI_SPEC_URLS } from "../../startup/constants.ts";
+import { ERROR_CODE } from "../../startup/errors.ts";
+import { toFailure } from "../../lib/errors.ts";
+import { _resetMode } from "../../startup/mode.ts";
+import { apiPlatform, cachedCatalog, catalogCachePath } from "../../test/lib/api.ts";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import { asCliFailure, failureOf } from "../../test/lib/platform.ts";
+import { useCaptureLog } from "../../test/lib/stubs.ts";
 import {
   parseSpec,
   loadCatalog,
@@ -12,7 +18,6 @@ import {
   formatType,
   firstSentence,
   resolveRef,
-  _setCacheDir,
 } from "./catalog.ts";
 
 const MINIMAL_SPEC = `
@@ -129,10 +134,7 @@ paths:
   });
 
   test("sets fetchedAt timestamp", () => {
-    const before = Date.now();
-    const catalog = parseSpec(MINIMAL_SPEC);
-    expect(catalog.fetchedAt).toBeGreaterThanOrEqual(before);
-    expect(catalog.fetchedAt).toBeLessThanOrEqual(Date.now());
+    expect(parseSpec(MINIMAL_SPEC, 1234).fetchedAt).toBe(1234);
   });
 
   test("handles path-level parameters", () => {
@@ -205,113 +207,116 @@ describe("endpointsByTag", () => {
 });
 
 describe("loadCatalog", () => {
-  const originalFetch = globalThis.fetch;
-  let tempDir: string;
-  let errorSpy: ReturnType<typeof spyOn>;
   const captured = useCaptureLog();
+  const HOUR = 60 * 60 * 1000;
 
-  beforeEach(async () => {
-    tempDir = await mkdtemp(join(tmpdir(), "clerk-catalog-test-"));
-    _setCacheDir(tempDir);
-    errorSpy = spyOn(console, "error").mockImplementation(() => {});
+  afterEach(() => {
+    _resetMode();
   });
 
-  afterEach(async () => {
-    _setCacheDir(undefined);
-    globalThis.fetch = originalFetch;
-    errorSpy.mockRestore();
-    await rm(tempDir, { recursive: true, force: true });
-  });
-
-  function runLoadCatalog(options?: Parameters<typeof loadCatalog>[0]) {
-    return loadCatalog(options);
+  function setup(options: { files?: Record<string, string>; respond?: () => Response } = {}) {
+    const platform = apiPlatform({
+      files: options.files ?? {},
+      respond: options.respond ?? (() => new Response(MINIMAL_SPEC)),
+    });
+    const run = async (loadOptions?: { platform?: boolean }, now = 0) =>
+      runCommandEffect(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(now);
+          return yield* loadCatalog(loadOptions);
+        }),
+        platform.layer,
+        "agent",
+      );
+    return { run, platform };
   }
 
   test("fetches and caches on first load", async () => {
-    let fetchCalled = false;
-    stubFetch(async () => {
-      fetchCalled = true;
-      return new Response(MINIMAL_SPEC, { status: 200 });
-    });
+    const { run, platform } = setup();
 
-    const catalog = await runLoadCatalog();
-    expect(fetchCalled).toBe(true);
-    expect(catalog.endpoints.length).toBe(6);
+    const exit = await run();
 
-    // Verify cache was written
-    const cacheFile = Bun.file(join(tempDir, "bapi-catalog.json"));
-    expect(await cacheFile.exists()).toBe(true);
+    expect(platform.requests.map((r) => r.url)).toEqual([OPENAPI_SPEC_URLS.bapi]);
+    expect(Exit.isSuccess(exit) && exit.value.endpoints.length).toBe(6);
+    expect(JSON.parse(platform.files[catalogCachePath()]!).endpoints).toHaveLength(6);
   });
 
   test("uses cache when fresh", async () => {
-    // Pre-populate cache
-    const cached = parseSpec(MINIMAL_SPEC);
-    cached.fetchedAt = Date.now(); // fresh
-    await Bun.write(join(tempDir, "bapi-catalog.json"), JSON.stringify(cached));
+    const { run, platform } = setup({ files: cachedCatalog(MINIMAL_SPEC, { fetchedAt: 0 }) });
 
-    let fetchCalled = false;
-    stubFetch(async () => {
-      fetchCalled = true;
-      return new Response(MINIMAL_SPEC, { status: 200 });
-    });
+    const exit = await run(undefined, HOUR - 1);
 
-    const catalog = await runLoadCatalog();
-    expect(fetchCalled).toBe(false);
-    expect(catalog.endpoints.length).toBe(6);
+    expect(platform.requests).toHaveLength(0);
+    expect(Exit.isSuccess(exit) && exit.value.endpoints.length).toBe(6);
+  });
+
+  test("a corrupt cache is a miss and is re-fetched", async () => {
+    const { run, platform } = setup({ files: { [catalogCachePath()]: "{not json" } });
+
+    const exit = await run(undefined, HOUR);
+
+    expect(platform.requests.map((r) => r.url)).toEqual([OPENAPI_SPEC_URLS.bapi]);
+    expect(Exit.isSuccess(exit) && exit.value.endpoints.length).toBe(6);
+    expect(JSON.parse(platform.files[catalogCachePath()]!).fetchedAt).toBe(HOUR);
   });
 
   test("re-fetches when cache is expired", async () => {
-    // Pre-populate with expired cache
-    const cached = parseSpec(MINIMAL_SPEC);
-    cached.fetchedAt = Date.now() - 25 * 60 * 60 * 1000; // 25 hours ago
-    await Bun.write(join(tempDir, "bapi-catalog.json"), JSON.stringify(cached));
+    const { run, platform } = setup({ files: cachedCatalog(MINIMAL_SPEC, { fetchedAt: 0 }) });
 
-    let fetchCalled = false;
-    stubFetch(async () => {
-      fetchCalled = true;
-      return new Response(MINIMAL_SPEC, { status: 200 });
-    });
+    const exit = await run(undefined, 25 * HOUR);
 
-    await runLoadCatalog();
-    expect(fetchCalled).toBe(true);
+    expect(platform.requests).toHaveLength(1);
+    expect(Exit.isSuccess(exit) && exit.value.fetchedAt).toBe(25 * HOUR);
   });
 
   test("returns stale cache on network failure", async () => {
-    // Pre-populate with expired cache
-    const cached = parseSpec(MINIMAL_SPEC);
-    cached.fetchedAt = Date.now() - 25 * 60 * 60 * 1000;
-    await Bun.write(join(tempDir, "bapi-catalog.json"), JSON.stringify(cached));
-
-    stubFetch(async () => {
-      throw new Error("Network error");
+    const { run } = setup({
+      files: cachedCatalog(MINIMAL_SPEC, { fetchedAt: 0 }),
+      respond: () => {
+        throw new Error("Network error");
+      },
     });
 
-    const catalog = await runLoadCatalog();
-    expect(catalog.endpoints.length).toBe(6);
+    const exit = await run(undefined, 25 * HOUR);
+
+    expect(Exit.isSuccess(exit) && exit.value.endpoints.length).toBe(6);
+    expect(captured.err).toContain("Unable to refresh");
+  });
+
+  test("returns stale cache on an error status", async () => {
+    const { run } = setup({
+      files: cachedCatalog(MINIMAL_SPEC, { fetchedAt: 0 }),
+      respond: () => new Response("nope", { status: 503 }),
+    });
+
+    const exit = await run(undefined, 25 * HOUR);
+
+    expect(Exit.isSuccess(exit)).toBe(true);
     expect(captured.err).toContain("Unable to refresh");
   });
 
   test("errors when offline with no cache", async () => {
-    stubFetch(async () => {
-      throw new Error("Network error");
-    });
+    const { run } = setup({ respond: () => new Response("nope", { status: 503 }) });
 
-    await expect(runLoadCatalog()).rejects.toThrow("Unable to fetch API catalog");
+    const exit = await run();
+
+    const error = asCliFailure(toFailure(failureOf(exit)));
+    expect(error.code).toBe(ERROR_CODE.CATALOG_ERROR);
+    expect(error.message).toBe(
+      "Unable to fetch API catalog. Check your network connection.\n" +
+        `  URL: ${OPENAPI_SPEC_URLS.bapi}\n` +
+        "  HTTP 503",
+    );
   });
 
-  test("uses platform URL when platform flag set", async () => {
-    let capturedUrl = "";
-    stubFetch(async (input) => {
-      capturedUrl = input.toString();
-      return new Response(MINIMAL_SPEC, { status: 200 });
-    });
+  test("uses platform URL and cache file when platform flag set", async () => {
+    const { run, platform } = setup();
 
-    await runLoadCatalog({ platform: true });
-    expect(capturedUrl).toContain("platform");
+    await run({ platform: true });
 
-    // Cache uses platform filename
-    const cacheFile = Bun.file(join(tempDir, "plapi-catalog.json"));
-    expect(await cacheFile.exists()).toBe(true);
+    expect(platform.requests.map((r) => r.url)).toEqual([OPENAPI_SPEC_URLS.platform]);
+    expect(platform.files[catalogCachePath(true)]).toBeDefined();
+    expect(platform.files[catalogCachePath()]).toBeUndefined();
   });
 });
 

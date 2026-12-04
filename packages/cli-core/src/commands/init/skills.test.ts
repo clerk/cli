@@ -1,9 +1,8 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import * as skillsLib from "../../lib/skills.ts";
-import { _resetMode, setMode } from "../../mode.ts";
+import { afterEach, describe, expect, test } from "bun:test";
+import { Effect, Exit, Option } from "effect";
+import { _resetMode } from "../../startup/mode.ts";
+import { runCommandEffect } from "../../test/lib/command.ts";
+import { fakePlatform, type SpawnedCommand } from "../../test/lib/platform.ts";
 import { useCaptureLog } from "../../test/lib/stubs.ts";
 import {
   formatExistingSkillsMessage,
@@ -79,7 +78,7 @@ describe("formatSkillsPromptMessage", () => {
 
 describe("skillsToInstall", () => {
   test("installs everything when the agent wasn't checked", () => {
-    expect(skillsToInstall(DEFAULTS, undefined)).toEqual(DEFAULTS);
+    expect(skillsToInstall(DEFAULTS, Option.none())).toEqual(DEFAULTS);
   });
 
   test("installs only what the agent is missing", () => {
@@ -90,14 +89,18 @@ describe("skillsToInstall", () => {
 });
 
 describe("formatExistingSkillsMessage", () => {
-  test("says nothing when the agent has none of the skills or wasn't checked", () => {
-    expect(formatExistingSkillsMessage(undefined)).toBeUndefined();
-    expect(formatExistingSkillsMessage(existing([], DEFAULTS))).toBeUndefined();
+  test.each([
+    ["wasn't checked", Option.none<ExistingSkills>()],
+    ["has none of the skills", existing([], DEFAULTS)],
+  ])("says nothing when the agent %s", (_, skills) => {
+    expect(formatExistingSkillsMessage(skills)).toStrictEqual(Option.none());
   });
 
   test("names the plugin when it covers every skill", () => {
-    expect(formatExistingSkillsMessage(existing(DEFAULTS, []))).toBe(
-      "Skipping agent skills: Claude Code already has all 7 Clerk skills (from the `clerk@clerk-skills` plugin).",
+    expect(formatExistingSkillsMessage(existing(DEFAULTS, []))).toStrictEqual(
+      Option.some(
+        "Skipping agent skills: Claude Code already has all 7 Clerk skills (from the `clerk@clerk-skills` plugin).",
+      ),
     );
   });
 
@@ -106,74 +109,83 @@ describe("formatExistingSkillsMessage", () => {
       kind: "folder",
       path: ".claude/skills",
     });
-    expect(formatExistingSkillsMessage(partial)).toBe(
-      "Claude Code already has 1 of 2 Clerk skills (from `.claude/skills`). Missing: clerk-setup.",
+    expect(formatExistingSkillsMessage(partial)).toStrictEqual(
+      Option.some(
+        "Claude Code already has 1 of 2 Clerk skills (from `.claude/skills`). Missing: clerk-setup.",
+      ),
     );
   });
 });
 
 describe("installSkills", () => {
   useCaptureLog();
-  let root: string;
-  let runSkillsAdd: ReturnType<typeof spyOn>;
-  let resolveSkillsRunner: ReturnType<typeof spyOn>;
+  const HOME = "/home/dev";
+  const NPX = "/usr/bin/npx";
 
-  beforeEach(async () => {
-    root = await mkdtemp(join(tmpdir(), "clerk-install-skills-"));
-    setMode("agent");
-    runSkillsAdd = spyOn(skillsLib, "runSkillsAdd").mockResolvedValue(true);
-    resolveSkillsRunner = spyOn(skillsLib, "resolveSkillsRunner").mockResolvedValue({
-      id: "npx",
-      display: "npx",
-    } as never);
-  });
+  afterEach(() => _resetMode());
 
-  afterEach(async () => {
-    runSkillsAdd.mockRestore();
-    resolveSkillsRunner.mockRestore();
-    _resetMode();
-    await rm(root, { recursive: true, force: true });
-  });
-
-  async function giveClaudeSkills(skills: readonly string[]): Promise<void> {
-    for (const skill of skills) {
-      await Bun.write(
-        join(root, ".claude", "skills", skill, "SKILL.md"),
+  const claudeSkills = (skills: readonly string[]) =>
+    Object.fromEntries(
+      skills.map((skill) => [
+        `${HOME}/.claude/skills/${skill}/SKILL.md`,
         `---\nname: ${skill}\n---\n`,
-      );
-    }
+      ]),
+    );
+
+  /**
+   * Run `installSkills` for a Next.js project in agent mode, with `npx` on PATH, the given
+   * skills in Claude Code's global folder, and `skills add` exiting `exitCode`.
+   */
+  async function install(
+    skills: readonly string[],
+    { env = { CLAUDECODE: "1" } as Record<string, string>, exitCode = 0 } = {},
+  ) {
+    const platform = fakePlatform({
+      env: { ...env, PATH: "/usr/bin" },
+      files: { ...claudeSkills(skills), [NPX]: "" },
+      executables: [NPX],
+      spawn: (command: SpawnedCommand) =>
+        command.args.includes("skills") ? { exitCode } : undefined,
+    });
+    const exit = await runCommandEffect(
+      installSkills("/project", "next", "npm", true, {
+        home: HOME,
+        claudeSessionFolder: () => Effect.succeed("/project"),
+      }),
+      platform.layer,
+      "agent",
+    );
+    if (!Exit.isSuccess(exit)) throw new Error(`expected success, got ${String(exit.cause)}`);
+    const adds = platform.spawned.filter((command) => command.args.includes("skills"));
+    return { result: exit.value, adds };
   }
 
-  const install = () =>
-    installSkills(root, "next", "npm", true, { env: { CLAUDECODE: "1" }, home: root });
-
   test("skips the install when the agent already has every skill", async () => {
-    await giveClaudeSkills([...DEFAULTS, "clerk-nextjs-patterns"]);
-    const result = await install();
+    const { result, adds } = await install([...DEFAULTS, "clerk-nextjs-patterns"]);
     expect(result.outcome).toBe("already-present");
     expect(result.agent).toBe("claude-code");
     expect(result.alreadyPresent).toHaveLength(8);
-    expect(runSkillsAdd).not.toHaveBeenCalled();
-    expect(resolveSkillsRunner).not.toHaveBeenCalled();
+    expect(adds).toEqual([]);
   });
 
   test("installs only the missing skills", async () => {
-    await giveClaudeSkills(DEFAULTS);
-    const result = await install();
+    const { result, adds } = await install(DEFAULTS);
     expect(result).toMatchObject({ outcome: "installed", installed: ["clerk-nextjs-patterns"] });
-    expect(runSkillsAdd.mock.calls[0]?.[3]).toEqual(["clerk-nextjs-patterns"]);
+    expect(adds).toHaveLength(1);
+    expect(adds[0]?.args.filter((arg) => arg.startsWith("clerk-"))).toEqual([
+      "clerk-nextjs-patterns",
+    ]);
   });
 
   test("installs everything when the agent isn't recognized", async () => {
-    await giveClaudeSkills(DEFAULTS);
-    const result = await installSkills(root, "next", "npm", true, { env: {}, home: root });
+    const { result } = await install(DEFAULTS, { env: {} });
     expect(result.agent).toBeUndefined();
     expect(result.installed).toEqual([...DEFAULTS, "clerk-nextjs-patterns"]);
   });
 
   test("reports a failed install", async () => {
-    runSkillsAdd.mockResolvedValue(false);
-    expect((await install()).outcome).toBe("failed");
+    const { result } = await install([], { exitCode: 1 });
+    expect(result.outcome).toBe("failed");
   });
 });
 
@@ -181,10 +193,10 @@ function existing(
   present: readonly string[],
   missing: readonly string[],
   source: SkillSource = { kind: "plugin", plugin: "clerk@clerk-skills" },
-): ExistingSkills {
-  return {
+): Option.Option<ExistingSkills> {
+  return Option.some({
     host: detectSkillsHost({ CLAUDECODE: "1" })!,
     present: present.map((skill) => ({ skill, source })),
     missing: [...missing],
-  };
+  });
 }

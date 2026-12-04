@@ -5,13 +5,26 @@ paths:
 alwaysApply: false
 ---
 
-All output goes through the `log` object from `src/lib/log.ts`. **Never use `console.log`, `console.error`, `console.warn`, `console.info`, or `process.stderr.write` directly** — use `log.*` methods so output respects log levels, throttling, and test capture. The `no-console` oxlint rule enforces this in production source; test files (`*.test.ts`, `src/test/**`) and `scripts/**` are exempt.
+All output goes through the `log` object from `src/startup/log.ts`. **Never use `console.log`, `console.error`, `console.warn`, `console.info`, or `process.stderr.write` directly** — use `log.*` methods so output respects log levels, throttling, and test capture. The `no-console` oxlint rule enforces this in production source; test files (`*.test.ts`, `src/test/**`) and `scripts/**` are exempt.
+
+Commands run on Effect, so command and service code reaches `log` through the `Log` service in `src/lib/log.ts`, which has the same methods as effects and writes through `log`, so its output lands in the same `useCaptureLog()` buffer:
 
 ```ts
-import { log } from "<relative-path>/lib/log.ts";
+import { Log } from "<relative-path>/lib/log.ts";
+
+const announce = Effect.gen(function* () {
+  const log = yield* Log;
+  yield* log.info("Linked to `my-app`");
+});
 ```
 
-Adjust the relative path to `lib/log.ts` based on the file's location under `packages/cli-core/src/`.
+Only the code that runs without Effect (the startup path in `cli-program.ts`, telemetry, the update notice, the clack renderers) imports `log` itself:
+
+```ts
+import { log } from "<relative-path>/startup/log.ts";
+```
+
+Adjust the relative paths based on the file's location under `packages/cli-core/src/`.
 
 ## Which method to use
 
@@ -37,7 +50,7 @@ Adjust the relative path to `lib/log.ts` based on the file's location under `pac
 log.debug(`Fetching instance ${instanceId}…`);
 ```
 
-See [`.claude/rules/debug-logging.md`](./debug-logging.md) for the full rule: namespace format, the `loggedFetch` helper for HTTP calls, and noise-control patterns.
+See [`.claude/rules/debug-logging.md`](./debug-logging.md) for the full rule: namespace format, the `ClerkHttpClient` that logs every HTTP call, and noise-control patterns.
 
 ## Tagged loggers
 

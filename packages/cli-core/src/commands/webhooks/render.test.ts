@@ -1,14 +1,13 @@
 import { test, expect, describe } from "bun:test";
-import { useCaptureLog } from "../../test/lib/stubs.ts";
 import type { ForwardOutcome } from "./forward.ts";
 import {
   buildEventLine,
   buildReadyLine,
-  renderArrival,
-  renderForwardDiagnostics,
-  renderForwardResult,
-  renderReadyBanner,
-  renderUnpinnedTokenHint,
+  formatArrival,
+  formatForwardDiagnostics,
+  formatForwardResult,
+  formatReadyBanner,
+  formatUnpinnedTokenHint,
 } from "./render.ts";
 
 function outcome(overrides: Partial<ForwardOutcome> = {}): ForwardOutcome {
@@ -79,36 +78,35 @@ describe("buildEventLine", () => {
 });
 
 describe("human rendering", () => {
-  const captured = useCaptureLog();
-
   test("ready banner shows the relay URL, forwarding target, and dashboard link", () => {
-    renderReadyBanner({
+    const banner = formatReadyBanner({
       relayUrl: "https://webhooks.clerk.com/in/Ab12Cd34Ef/",
       forwardTo: "http://localhost:3000/api/webhooks",
     });
 
-    expect(captured.err).toContain("https://webhooks.clerk.com/in/Ab12Cd34Ef/");
-    expect(captured.err).toContain("http://localhost:3000/api/webhooks");
-    expect(captured.err).toContain("dashboard.clerk.com/last-active?path=webhooks");
-    expect(captured.err).toContain("Verification:");
-    expect(captured.out).toBe("");
+    expect(banner).toContain("https://webhooks.clerk.com/in/Ab12Cd34Ef/");
+    expect(banner).toContain("http://localhost:3000/api/webhooks");
+    expect(banner).toContain("dashboard.clerk.com/last-active?path=webhooks");
+    expect(banner).toContain("Verification:");
   });
 
   test("arrival and result lines follow the time --> / <-- format", () => {
-    renderArrival("user.created", "msg_1");
-    renderForwardResult(outcome({ status: 200 }), "POST", "/api/webhooks");
+    const now = new Date(2026, 9, 15, 9, 5, 7).getTime();
 
-    const plain = Bun.stripANSI(captured.err);
-    expect(plain).toMatch(/\d{2}:\d{2}:\d{2} --> user\.created msg_1\n/);
-    expect(plain).toMatch(/\d{2}:\d{2}:\d{2} <-- 200 POST \/api\/webhooks 12ms\n/);
+    expect(Bun.stripANSI(formatArrival("user.created", "msg_1", now))).toBe(
+      "09:05:07 --> user.created msg_1\n",
+    );
+    expect(
+      Bun.stripANSI(formatForwardResult(outcome({ status: 200 }), "POST", "/api/webhooks", now)),
+    ).toBe("09:05:07 <-- 200 POST /api/webhooks 12ms\n");
   });
 
   test("unpinned-token hint shows the current token and how to pin it", () => {
-    renderUnpinnedTokenHint("c_Ab12Cd34Ef");
+    const hint = formatUnpinnedTokenHint("c_Ab12Cd34Ef");
 
-    expect(captured.err).toContain("auto-generated relay token");
-    expect(captured.err).toContain("--token c_Ab12Cd34Ef");
-    expect(captured.err).toContain("clerk webhooks token");
+    expect(hint).toContain("auto-generated relay token");
+    expect(hint).toContain("--token c_Ab12Cd34Ef");
+    expect(hint).toContain("clerk webhooks token");
   });
 
   test.each([
@@ -128,22 +126,21 @@ describe("human rendering", () => {
       expected: "Is your dev server running",
     },
   ])("$label", ({ forward, expected }) => {
-    renderForwardDiagnostics(forward, "msg_1");
-
-    expect(captured.err).toContain(expected);
+    expect(formatForwardDiagnostics(forward, "msg_1")).toContain(expected);
   });
 
   test("5xx diagnostics include the response body and a re-trigger hint", () => {
-    renderForwardDiagnostics(outcome({ status: 500, bodyText: "stack trace here" }), "msg_9");
+    const diagnostics = formatForwardDiagnostics(
+      outcome({ status: 500, bodyText: "stack trace here" }),
+      "msg_9",
+    );
 
-    expect(captured.err).toContain("stack trace here");
-    expect(captured.err).toContain("re-trigger the event");
-    expect(captured.err).toContain("msg_9");
+    expect(diagnostics).toContain("stack trace here");
+    expect(diagnostics).toContain("re-trigger the event");
+    expect(diagnostics).toContain("msg_9");
   });
 
   test("2xx responses produce no diagnostics", () => {
-    renderForwardDiagnostics(outcome({ status: 204 }), "msg_1");
-
-    expect(captured.err).toBe("");
+    expect(formatForwardDiagnostics(outcome({ status: 204 }), "msg_1")).toBe("");
   });
 });

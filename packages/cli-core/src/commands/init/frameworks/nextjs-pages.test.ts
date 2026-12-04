@@ -1,15 +1,32 @@
-import { test, expect, beforeEach, afterEach } from "bun:test";
-import { join } from "node:path";
-import { mkdtemp, rm, mkdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { expect, test } from "bun:test";
+import { failureOf } from "../../../test/lib/platform.ts";
+import {
+  findAction,
+  PROJECT,
+  planInProject,
+  runInProject,
+} from "../../../test/lib/scaffold-platform.ts";
 import { nextjsPages } from "./nextjs-pages.ts";
-import type { FileAction, ProjectContext } from "./types.ts";
+import type { ProjectContext } from "./types.ts";
 
-let tempDir: string;
+/** A created auth page rendering `component` without Tailwind. */
+const authPage = (component: "SignIn" | "SignUp") =>
+  [
+    `import { ${component} } from "@clerk/nextjs";`,
+    "",
+    `export default function ${component}Page() {`,
+    "  return (",
+    '    <div style={{ display: "flex", minHeight: "100vh", alignItems: "center", justifyContent: "center" }}>',
+    `      <${component} />`,
+    "    </div>",
+    "  );",
+    "}",
+    "",
+  ].join("\n");
 
 function makeCtx(overrides?: Partial<ProjectContext>): ProjectContext {
   return {
-    cwd: tempDir,
+    cwd: PROJECT,
     framework: {
       dep: "next",
       name: "Next.js",
@@ -30,25 +47,12 @@ function makeCtx(overrides?: Partial<ProjectContext>): ProjectContext {
   };
 }
 
-function findAction(actions: FileAction[], path: string): FileAction {
-  const action = actions.find((a) => a.path === path);
-  if (!action) {
-    const paths = actions.map((a) => a.path).join(", ");
-    throw new Error(`No action found for path "${path}". Available: ${paths}`);
-  }
-  return action;
-}
-
-beforeEach(async () => {
-  tempDir = await mkdtemp(join(tmpdir(), "clerk-nextjs-pages-"));
-});
-
-afterEach(async () => {
-  await rm(tempDir, { recursive: true, force: true });
-});
+/** The plan for `ctx` over a project holding `files`. */
+const scaffold = async (ctx: ProjectContext, files: Record<string, string> = {}) =>
+  planInProject(nextjsPages.scaffold(ctx), files);
 
 test("scaffolds all actions for a fresh Next.js Pages Router project", async () => {
-  const plan = await nextjsPages.scaffold(makeCtx());
+  const plan = await scaffold(makeCtx());
 
   expect(plan.actions).toHaveLength(5);
 
@@ -89,17 +93,83 @@ test("scaffolds all actions for a fresh Next.js Pages Router project", async () 
   }
 });
 
+test("plans exactly the middleware, created _app, auth pages, and route vars", async () => {
+  expect(await scaffold(makeCtx())).toEqual({
+    actions: [
+      {
+        path: "middleware.ts",
+        type: "create",
+        content: [
+          'import { clerkMiddleware } from "@clerk/nextjs/server";',
+          "",
+          "export default clerkMiddleware();",
+          "",
+          "export const config = {",
+          "  matcher: [",
+          '    "/((?!_next|[^?]*\\\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)",',
+          '    "/(api|trpc)(.*)",',
+          "  ],",
+          "};",
+          "",
+        ].join("\n"),
+        description: "Create Clerk middleware",
+      },
+      {
+        path: "pages/_app.tsx",
+        type: "create",
+        content: [
+          'import { ClerkProvider } from "@clerk/nextjs";',
+          'import type { AppProps } from "next/app";',
+          "",
+          "export default function MyApp({ Component, pageProps }: AppProps) {",
+          "  return (",
+          "    <ClerkProvider {...pageProps}>",
+          "      <Component {...pageProps} />",
+          "    </ClerkProvider>",
+          "  );",
+          "}",
+          "",
+        ].join("\n"),
+        description: "Create _app with ClerkProvider wrapper",
+      },
+      {
+        path: "pages/sign-in/[[...sign-in]].tsx",
+        type: "create",
+        content: authPage("SignIn"),
+        description: "Create sign-in page with <SignIn /> component",
+      },
+      {
+        path: "pages/sign-up/[[...sign-up]].tsx",
+        type: "create",
+        content: authPage("SignUp"),
+        description: "Create sign-up page with <SignUp /> component",
+      },
+      {
+        path: ".env.local",
+        type: "modify",
+        content: [
+          "NEXT_PUBLIC_CLERK_SIGN_IN_URL=/sign-in",
+          "NEXT_PUBLIC_CLERK_SIGN_UP_URL=/sign-up",
+          "NEXT_PUBLIC_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL=/",
+          "NEXT_PUBLIC_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL=/",
+          "",
+        ].join("\n"),
+        description: "Add sign-in/sign-up route env vars",
+      },
+    ],
+    postInstructions: [
+      "Routes are public by default — protect pages and API routes individually with `getAuth()`. See: https://clerk.com/docs/reference/nextjs/pages-router/get-auth",
+    ],
+  });
+});
+
 test("modifies existing _app by wrapping Component with ClerkProvider", async () => {
-  await mkdir(join(tempDir, "pages"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "pages/_app.tsx"),
-    `export default function MyApp({ Component, pageProps }) {
+  const plan = await scaffold(makeCtx({ layoutPath: "pages/_app.tsx" }), {
+    "pages/_app.tsx": `export default function MyApp({ Component, pageProps }) {
   return <Component {...pageProps} />;
 }
 `,
-  );
-
-  const plan = await nextjsPages.scaffold(makeCtx({ layoutPath: "pages/_app.tsx" }));
+  });
 
   const app = findAction(plan.actions, "pages/_app.tsx");
   expect(app.type).toBe("modify");
@@ -111,17 +181,13 @@ test("modifies existing _app by wrapping Component with ClerkProvider", async ()
 });
 
 test("skips _app when already has ClerkProvider", async () => {
-  await mkdir(join(tempDir, "pages"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "pages/_app.tsx"),
-    `import { ClerkProvider } from "@clerk/nextjs";
+  const plan = await scaffold(makeCtx({ layoutPath: "pages/_app.tsx" }), {
+    "pages/_app.tsx": `import { ClerkProvider } from "@clerk/nextjs";
 export default function MyApp({ Component, pageProps }) {
   return <ClerkProvider><Component {...pageProps} /></ClerkProvider>;
 }
 `,
-  );
-
-  const plan = await nextjsPages.scaffold(makeCtx({ layoutPath: "pages/_app.tsx" }));
+  });
 
   expect(findAction(plan.actions, "pages/_app.tsx")).toMatchObject({
     type: "skip",
@@ -129,13 +195,23 @@ export default function MyApp({ Component, pageProps }) {
   });
 });
 
-test("skips middleware when already has Clerk", async () => {
-  await Bun.write(
-    join(tempDir, "middleware.ts"),
-    `import { clerkMiddleware } from "@clerk/nextjs/server";\nexport default clerkMiddleware();`,
+test("an _app that can't be read fails the plan with the file's error", async () => {
+  const exit = await runInProject(
+    nextjsPages.scaffold(makeCtx()),
+    { "pages/_app.tsx": "" },
+    { unreadable: ["pages/_app.tsx"] },
   );
 
-  const plan = await nextjsPages.scaffold(makeCtx());
+  expect(failureOf(exit)).toMatchObject({
+    _tag: "ProjectFileError",
+    path: `${PROJECT}/pages/_app.tsx`,
+  });
+});
+
+test("skips middleware when already has Clerk", async () => {
+  const plan = await scaffold(makeCtx(), {
+    "middleware.ts": `import { clerkMiddleware } from "@clerk/nextjs/server";\nexport default clerkMiddleware();`,
+  });
 
   expect(findAction(plan.actions, "middleware.ts")).toMatchObject({
     type: "skip",
@@ -144,13 +220,9 @@ test("skips middleware when already has Clerk", async () => {
 });
 
 test("skips auth page when it already exists", async () => {
-  await mkdir(join(tempDir, "pages/sign-in/[[...sign-in]]"), { recursive: true });
-  await Bun.write(
-    join(tempDir, "pages/sign-in/[[...sign-in]].tsx"),
-    "export default function() {}",
-  );
-
-  const plan = await nextjsPages.scaffold(makeCtx());
+  const plan = await scaffold(makeCtx(), {
+    "pages/sign-in/[[...sign-in]].tsx": "export default function() {}",
+  });
 
   expect(findAction(plan.actions, "pages/sign-in/[[...sign-in]].tsx")).toMatchObject({
     type: "skip",
@@ -159,26 +231,26 @@ test("skips auth page when it already exists", async () => {
 });
 
 test("adds i18n post-instruction when next-intl detected", async () => {
-  const plan = await nextjsPages.scaffold(makeCtx({ deps: { "next-intl": "3.0.0" } }));
+  const plan = await scaffold(makeCtx({ deps: { "next-intl": "3.0.0" } }));
 
   expect(plan.postInstructions.some((i) => i.includes("i18n"))).toBe(true);
 });
 
 test("adds i18n post-instruction when next-i18next detected", async () => {
-  const plan = await nextjsPages.scaffold(makeCtx({ deps: { "next-i18next": "14.0.0" } }));
+  const plan = await scaffold(makeCtx({ deps: { "next-i18next": "14.0.0" } }));
 
   expect(plan.postInstructions.some((i) => i.includes("i18n"))).toBe(true);
 });
 
 test("no i18n instruction without i18n deps", async () => {
-  const plan = await nextjsPages.scaffold(makeCtx({ deps: {} }));
+  const plan = await scaffold(makeCtx({ deps: {} }));
 
   expect(plan.postInstructions).toHaveLength(1);
   expect(plan.postInstructions[0]).toContain("getAuth()");
 });
 
 test("uses .jsx extension when typescript is false", async () => {
-  const plan = await nextjsPages.scaffold(makeCtx({ typescript: false }));
+  const plan = await scaffold(makeCtx({ typescript: false }));
 
   findAction(plan.actions, "middleware.js");
 
@@ -193,7 +265,7 @@ test("uses .jsx extension when typescript is false", async () => {
 });
 
 test("uses src/ paths when srcDir is true", async () => {
-  const plan = await nextjsPages.scaffold(makeCtx({ srcDir: true }));
+  const plan = await scaffold(makeCtx({ srcDir: true }));
 
   findAction(plan.actions, "src/middleware.ts");
   findAction(plan.actions, "src/pages/_app.tsx");

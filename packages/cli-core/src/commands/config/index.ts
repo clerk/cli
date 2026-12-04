@@ -1,7 +1,4 @@
 import type { Program } from "../../cli-program.ts";
-import { configPull } from "./pull.ts";
-import { configSchema } from "./schema.ts";
-import { configPatch, configPut } from "./push.ts";
 
 export function registerConfig(program: Program): void {
   const config = program
@@ -53,7 +50,11 @@ export function registerConfig(program: Program): void {
       { command: "clerk config pull --instance prod", description: "Pull production config" },
       { command: "clerk config pull --output config.json", description: "Save config to a file" },
     ])
-    .action(configPull);
+    .action(async (options) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { configPull } = await import("./pull.ts");
+      await configPull(options);
+    });
 
   config
     .command("schema")
@@ -73,7 +74,11 @@ export function registerConfig(program: Program): void {
       },
       { command: "clerk config schema --output schema.json", description: "Save schema to a file" },
     ])
-    .action(configSchema);
+    .action(async (options) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { configSchema } = await import("./schema.ts");
+      await configSchema(options);
+    });
 
   config
     .command("patch")
@@ -106,7 +111,11 @@ export function registerConfig(program: Program): void {
         description: "Patch production config",
       },
     ])
-    .action(configPatch);
+    .action(async (options) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { configPatch } = await import("./push.ts");
+      await configPatch(options);
+    });
 
   config
     .command("put")
@@ -139,5 +148,9 @@ export function registerConfig(program: Program): void {
         description: "Skip confirmation prompt",
       },
     ])
-    .action(configPut);
+    .action(async (options) => {
+      // Loaded on demand so other commands don't pay Effect's startup cost.
+      const { configPut } = await import("./push.ts");
+      await configPut(options);
+    });
 }

@@ -1,7 +1,7 @@
 /**
  * A real Ctrl-C mid-import, in a child process.
  *
- * `CLI_SIGINT_HANDLER` exits once telemetry is flushed, before the import gets
+ * `CLI_SIGNAL_HANDLER` exits once telemetry is flushed, before the import gets
  * back to `run()`, so nothing `run()` prints after the import reaches the
  * terminal. A test that latches the interrupt directly never runs the handler,
  * so this one sends the child a real SIGINT and reads its stderr.
@@ -28,8 +28,8 @@ afterAll(() => {
 
 test("a real Ctrl-C mid-import leaves the run ID and folder on screen", async () => {
   const source = `
-    const { CLI_SIGINT_HANDLER } = await import(${JSON.stringify(`${import.meta.dir}/../../lib/signals.ts`)});
-    process.on("SIGINT", CLI_SIGINT_HANDLER);
+    const { CLI_SIGNAL_HANDLER } = await import(${JSON.stringify(`${import.meta.dir}/../../startup/signals.ts`)});
+    process.on("SIGINT", CLI_SIGNAL_HANDLER);
     setTimeout(() => process.exit(99), 10_000); // guard against a hang
     globalThis.fetch = async (input, init) => {
       const url = new URL(input.toString());
