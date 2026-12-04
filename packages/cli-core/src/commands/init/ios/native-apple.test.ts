@@ -1,14 +1,18 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { ERROR_CODE } from "../../../startup/errors.ts";
 import type { InstanceConfigSchema } from "../../../lib/plapi.ts";
-import { useCaptureLog } from "../../../test/lib/stubs.ts";
+import { captureLog } from "../../../test/lib/effect.ts";
 import {
   applyIOSNativeAppleConnection,
   auditIOSNativeAppleHealth,
   auditIOSNativeAppleConnection,
 } from "./native-apple.ts";
-import { ApiAnswer, runNative, type IOSNativeAppleAPI } from "./native-platform-test-helpers.ts";
+import {
+  ApiAnswer,
+  runNativeEffect,
+  type IOSNativeAppleAPI,
+} from "./native-platform-test-helpers.ts";
 
 const APPLICATION_ID = "app_native_apple";
 const INSTANCE_ID = "ins_native_apple";
@@ -20,7 +24,9 @@ const TEAM_ID = "APPLE_TEAM_ID_MUST_NOT_ESCAPE";
 const KEY_ID = "APPLE_KEY_ID_MUST_NOT_ESCAPE";
 const PRIVATE_KEY = "APPLE_PRIVATE_KEY_MUST_NOT_ESCAPE";
 
-useCaptureLog();
+/** {@link runNativeEffect} with `log.*` output captured, so the runs stay quiet. */
+const runNative = <A, E>(...args: Parameters<typeof runNativeEffect<A, E>>) =>
+  Effect.andThen(captureLog, runNativeEffect(...args));
 
 type AppleConnection = Record<string, unknown> & {
   enabled: boolean;
@@ -177,25 +183,27 @@ const webCredentials = {
 };
 
 describe("native Sign in with Apple", () => {
-  test("health is credential-free and reads only the Apple connection", async () => {
-    const { api, calls } = statefulAPI({
-      initial: connection(true, true, { bundle_id: BUNDLE_IDENTIFIER, ...webCredentials }),
-    });
+  it.effect("health is credential-free and reads only the Apple connection", () =>
+    Effect.gen(function* () {
+      const { api, calls } = statefulAPI({
+        initial: connection(true, true, { bundle_id: BUNDLE_IDENTIFIER, ...webCredentials }),
+      });
 
-    const result = await runNative(auditIOSNativeAppleHealth(target), { appleAPI: api });
+      const result = yield* runNative(auditIOSNativeAppleHealth(target), { appleAPI: api });
 
-    expect(result.runtime).toEqual({
-      status: "satisfied",
-      bundleIdentifierConfiguration: "satisfied",
-      current: { enabled: true, authenticatable: true },
-      blockers: [],
-    });
-    expect(calls).toEqual(["GET config"]);
-    for (const secret of Object.values(webCredentials))
-      expect(JSON.stringify(result)).not.toContain(secret);
-  });
+      expect(result.runtime).toEqual({
+        status: "satisfied",
+        bundleIdentifierConfiguration: "satisfied",
+        current: { enabled: true, authenticatable: true },
+        blockers: [],
+      });
+      expect(calls).toEqual(["GET config"]);
+      for (const secret of Object.values(webCredentials))
+        expect(JSON.stringify(result)).not.toContain(secret);
+    }),
+  );
 
-  test.each([
+  it.effect.each([
     {
       name: "a disabled connection",
       value: connection(false),
@@ -220,146 +228,164 @@ describe("native Sign in with Apple", () => {
       status: "blocked",
       blocker: "apple-authenticatable-conflict",
     },
-  ])("health reports $status for $name", async ({ value, status, blocker }) => {
-    const { api } = statefulAPI({ initial: value });
-    const { runtime } = await runNative(auditIOSNativeAppleHealth(target), { appleAPI: api });
-    expect(runtime.status).toBe(status);
-    expect(runtime.blockers.map((item) => item.code)).toEqual(blocker ? [blocker] : []);
-  });
+  ])("health reports $status for $name", ({ value, status, blocker }) =>
+    Effect.gen(function* () {
+      const { api } = statefulAPI({ initial: value });
+      const { runtime } = yield* runNative(auditIOSNativeAppleHealth(target), { appleAPI: api });
+      expect(runtime.status).toBe(status);
+      expect(runtime.blockers.map((item) => item.code)).toEqual(blocker ? [blocker] : []);
+    }),
+  );
 
-  test("a needed repair requires the patch schema and a config version", async () => {
-    expect(
-      (
-        await runNative(auditIOSNativeAppleConnection(target), {
+  it.effect("a needed repair requires the patch schema and a config version", () =>
+    Effect.gen(function* () {
+      expect(
+        (yield* runNative(auditIOSNativeAppleConnection(target), {
           appleAPI: statefulAPI({ schema: {} }).api,
-        })
-      ).blockers,
-    ).toEqual([expect.objectContaining({ code: "apple-config-unsupported" })]);
-    expect(
-      (
-        await runNative(auditIOSNativeAppleConnection(target), {
+        })).blockers,
+      ).toEqual([expect.objectContaining({ code: "apple-config-unsupported" })]);
+      expect(
+        (yield* runNative(auditIOSNativeAppleConnection(target), {
           appleAPI: statefulAPI({ version: null }).api,
-        })
-      ).blockers,
-    ).toEqual([expect.objectContaining({ code: "apple-config-version-unavailable" })]);
-  });
+        })).blockers,
+      ).toEqual([expect.objectContaining({ code: "apple-config-version-unavailable" })]);
+    }),
+  );
 
-  test("an already-correct connection is satisfied without a version or patch schema", async () => {
-    const { api } = statefulAPI({
-      initial: connection(true, true, { bundle_id: BUNDLE_IDENTIFIER }),
-      schema: {},
-      version: null,
-    });
-    expect((await runNative(auditIOSNativeAppleConnection(target), { appleAPI: api })).status).toBe(
-      "satisfied",
-    );
-  });
-
-  test("apply dry-runs, revalidates locally, then writes only native fields with If-Match", async () => {
-    const state = statefulAPI({ initial: connection(false, true, webCredentials) });
-    const plan = await runNative(auditIOSNativeAppleConnection(target), { appleAPI: state.api });
-    expect(plan).toMatchObject({ status: "ready", configVersion: CONFIG_VERSION });
-
-    await runNative(
-      applyIOSNativeAppleConnection(
-        plan,
-        Effect.sync(() => {
-          state.calls.push("revalidate local");
-        }),
-      ),
-      { appleAPI: state.api },
-    );
-
-    expect(state.calls).toEqual([
-      "GET config",
-      "GET schema",
-      "PATCH dry-run",
-      "revalidate local",
-      "PATCH apply",
-      "GET config",
-      "GET schema",
-    ]);
-    for (const call of state.patchCalls) {
-      expect(call.config).toEqual({
-        connection_oauth_apple: {
-          enabled: true,
-          authenticatable: true,
-          bundle_id: BUNDLE_IDENTIFIER,
-        },
+  it.effect("an already-correct connection is satisfied without a version or patch schema", () =>
+    Effect.gen(function* () {
+      const { api } = statefulAPI({
+        initial: connection(true, true, { bundle_id: BUNDLE_IDENTIFIER }),
+        schema: {},
+        version: null,
       });
-      expect(call.options.ifMatch).toBe(CONFIG_VERSION);
-    }
-    expect(state.current()).toEqual({
-      ...connection(true, true, webCredentials),
-      bundle_id: BUNDLE_IDENTIFIER,
-    });
-  });
+      expect(
+        (yield* runNative(auditIOSNativeAppleConnection(target), { appleAPI: api })).status,
+      ).toBe("satisfied");
+    }),
+  );
 
-  test("a merge that would drop web credentials stops before writing", async () => {
-    const state = statefulAPI({
-      initial: connection(false, true, webCredentials),
-      replaceProjection: true,
-    });
-    const plan = await runNative(auditIOSNativeAppleConnection(target), { appleAPI: state.api });
+  it.effect(
+    "apply dry-runs, revalidates locally, then writes only native fields with If-Match",
+    () =>
+      Effect.gen(function* () {
+        const state = statefulAPI({ initial: connection(false, true, webCredentials) });
+        const plan = yield* runNative(auditIOSNativeAppleConnection(target), {
+          appleAPI: state.api,
+        });
+        expect(plan).toMatchObject({ status: "ready", configVersion: CONFIG_VERSION });
 
-    await expect(
-      runNative(applyIOSNativeAppleConnection(plan), { appleAPI: state.api }),
-    ).rejects.toMatchObject({
-      code: ERROR_CODE.PLAPI_UNEXPECTED_RESPONSE,
-    });
-    expect(state.actualWrites()).toBe(0);
-  });
+        yield* runNative(
+          applyIOSNativeAppleConnection(
+            plan,
+            Effect.sync(() => {
+              state.calls.push("revalidate local");
+            }),
+          ),
+          { appleAPI: state.api },
+        );
 
-  test("a stale config version writes nothing", async () => {
-    const state = statefulAPI();
-    const plan = await runNative(auditIOSNativeAppleConnection(target), { appleAPI: state.api });
-    state.setVersion(NEXT_CONFIG_VERSION);
+        expect(state.calls).toEqual([
+          "GET config",
+          "GET schema",
+          "PATCH dry-run",
+          "revalidate local",
+          "PATCH apply",
+          "GET config",
+          "GET schema",
+        ]);
+        for (const call of state.patchCalls) {
+          expect(call.config).toEqual({
+            connection_oauth_apple: {
+              enabled: true,
+              authenticatable: true,
+              bundle_id: BUNDLE_IDENTIFIER,
+            },
+          });
+          expect(call.options.ifMatch).toBe(CONFIG_VERSION);
+        }
+        expect(state.current()).toEqual({
+          ...connection(true, true, webCredentials),
+          bundle_id: BUNDLE_IDENTIFIER,
+        });
+      }),
+  );
 
-    await expect(
-      runNative(applyIOSNativeAppleConnection(plan), { appleAPI: state.api }),
-    ).rejects.toThrow("config version conflict");
-    expect(state.actualWrites()).toBe(0);
-  });
+  it.effect("a merge that would drop web credentials stops before writing", () =>
+    Effect.gen(function* () {
+      const state = statefulAPI({
+        initial: connection(false, true, webCredentials),
+        replaceProjection: true,
+      });
+      const plan = yield* runNative(auditIOSNativeAppleConnection(target), { appleAPI: state.api });
 
-  test("a write that did not persist fails final verification", async () => {
-    const state = statefulAPI({ persistActual: false });
-    const plan = await runNative(auditIOSNativeAppleConnection(target), { appleAPI: state.api });
+      expect(
+        yield* Effect.flip(runNative(applyIOSNativeAppleConnection(plan), { appleAPI: state.api })),
+      ).toMatchObject({
+        code: ERROR_CODE.PLAPI_UNEXPECTED_RESPONSE,
+      });
+      expect(state.actualWrites()).toBe(0);
+    }),
+  );
 
-    await expect(
-      runNative(applyIOSNativeAppleConnection(plan), { appleAPI: state.api }),
-    ).rejects.toMatchObject({
-      code: ERROR_CODE.IOS_REMOTE_VERIFY_FAILED,
-    });
-  });
+  it.effect("a stale config version writes nothing", () =>
+    Effect.gen(function* () {
+      const state = statefulAPI();
+      const plan = yield* runNative(auditIOSNativeAppleConnection(target), { appleAPI: state.api });
+      state.setVersion(NEXT_CONFIG_VERSION);
 
-  test("a satisfied plan only revalidates local state", async () => {
-    const state = statefulAPI({
-      initial: connection(true, true, { bundle_id: BUNDLE_IDENTIFIER }),
-    });
-    const plan = await runNative(auditIOSNativeAppleConnection(target), { appleAPI: state.api });
-    let revalidated = false;
+      expect(
+        yield* Effect.flip(runNative(applyIOSNativeAppleConnection(plan), { appleAPI: state.api })),
+      ).toMatchObject({ message: expect.stringContaining("config version conflict") });
+      expect(state.actualWrites()).toBe(0);
+    }),
+  );
 
-    await runNative(
-      applyIOSNativeAppleConnection(
-        plan,
-        Effect.sync(() => {
-          revalidated = true;
-        }),
-      ),
-      { appleAPI: state.api },
-    );
-    expect(revalidated).toBe(true);
-    expect(state.patchCalls).toEqual([]);
-  });
+  it.effect("a write that did not persist fails final verification", () =>
+    Effect.gen(function* () {
+      const state = statefulAPI({ persistActual: false });
+      const plan = yield* runNative(auditIOSNativeAppleConnection(target), { appleAPI: state.api });
 
-  test("a blocked plan is never applied", async () => {
-    const state = statefulAPI({ initial: connection(true, false) });
-    const plan = await runNative(auditIOSNativeAppleConnection(target), { appleAPI: state.api });
-    await expect(
-      runNative(applyIOSNativeAppleConnection(plan), { appleAPI: state.api }),
-    ).rejects.toMatchObject({
-      code: ERROR_CODE.IOS_SETUP_PLAN_INVALID,
-    });
-    expect(state.patchCalls).toEqual([]);
-  });
+      expect(
+        yield* Effect.flip(runNative(applyIOSNativeAppleConnection(plan), { appleAPI: state.api })),
+      ).toMatchObject({
+        code: ERROR_CODE.IOS_REMOTE_VERIFY_FAILED,
+      });
+    }),
+  );
+
+  it.effect("a satisfied plan only revalidates local state", () =>
+    Effect.gen(function* () {
+      const state = statefulAPI({
+        initial: connection(true, true, { bundle_id: BUNDLE_IDENTIFIER }),
+      });
+      const plan = yield* runNative(auditIOSNativeAppleConnection(target), { appleAPI: state.api });
+      let revalidated = false;
+
+      yield* runNative(
+        applyIOSNativeAppleConnection(
+          plan,
+          Effect.sync(() => {
+            revalidated = true;
+          }),
+        ),
+        { appleAPI: state.api },
+      );
+      expect(revalidated).toBe(true);
+      expect(state.patchCalls).toEqual([]);
+    }),
+  );
+
+  it.effect("a blocked plan is never applied", () =>
+    Effect.gen(function* () {
+      const state = statefulAPI({ initial: connection(true, false) });
+      const plan = yield* runNative(auditIOSNativeAppleConnection(target), { appleAPI: state.api });
+      expect(
+        yield* Effect.flip(runNative(applyIOSNativeAppleConnection(plan), { appleAPI: state.api })),
+      ).toMatchObject({
+        code: ERROR_CODE.IOS_SETUP_PLAN_INVALID,
+      });
+      expect(state.patchCalls).toEqual([]);
+    }),
+  );
 });

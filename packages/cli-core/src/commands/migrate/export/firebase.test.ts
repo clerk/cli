@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, it } from "@effect/vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,9 +6,7 @@ import { Cause, Effect, Exit } from "effect";
 import { MigrateError, toFailure, UsageError } from "../../../lib/errors.ts";
 import type { TextOptions } from "../../../lib/prompts.ts";
 import type { MainServices } from "../../../lib/runtime.ts";
-import { _setConfigDir } from "../../../startup/config.ts";
 import { ERROR_CODE } from "../../../startup/errors.ts";
-import { _resetMode } from "../../../startup/mode.ts";
 import type { Failure } from "../../../startup/failure.ts";
 import {
   failureOf,
@@ -18,10 +16,9 @@ import {
   type FakePlatformOptions,
   type RecordedRequest,
 } from "../../../test/lib/platform.ts";
-import { useCaptureLog } from "../../../test/lib/stubs.ts";
-import { setAssumeYes } from "../lib/assume-yes.ts";
+import { captureLog } from "../../../test/lib/effect.ts";
 import type { UserLine } from "../lib/run-store.ts";
-import { type DriveOptions, driveEffect } from "../test-helpers.ts";
+import { type DriveOptions, drive as driveProgram, assumeYes } from "../test-helpers.ts";
 import {
   buildFirebaseExport,
   exportFirebaseProgram,
@@ -36,8 +33,6 @@ import {
   signServiceAccountJwt,
   type ServiceAccount,
 } from "./firebase.ts";
-
-const captured = useCaptureLog();
 
 const CWD = "/project";
 const CONFIG_DIR = "/fake-clerk";
@@ -66,15 +61,6 @@ beforeAll(async () => {
     client_email: "exp@demo-fb.iam.gserviceaccount.com",
     private_key: `-----BEGIN PRIVATE KEY-----\n${body}\n-----END PRIVATE KEY-----\n`,
   };
-});
-
-beforeEach(() => {
-  _setConfigDir(CONFIG_DIR);
-});
-
-afterEach(() => {
-  _setConfigDir(undefined);
-  _resetMode();
 });
 
 /** Answers the token exchange, then one page per entry in `pages`. */
@@ -107,7 +93,7 @@ interface SetupOptions {
  */
 function setup({ respond, env = {}, files = {}, passwords }: SetupOptions = {}) {
   const platform = fakePlatform({
-    env,
+    env: { CLERK_CONFIG_DIR: CONFIG_DIR, ...env },
     files: {
       [`${CWD}/sa.json`]: JSON.stringify({ type: "service_account", ...account }),
       ...files,
@@ -118,7 +104,7 @@ function setup({ respond, env = {}, files = {}, passwords }: SetupOptions = {}) 
   });
 
   const drive = <A, E>(program: Effect.Effect<A, E, MainServices>, options: DriveOptions = {}) =>
-    driveEffect(program, platform.layer, { mode: "agent", ...options });
+    driveProgram(program, platform.layer, { mode: "agent", ...options });
 
   const exportRun = (options: FirebaseExportOptions, drive2: DriveOptions = {}) =>
     drive(exportFirebaseProgram({ ...options, cwd: CWD }), drive2);
@@ -163,27 +149,39 @@ const fbUser = (i: number, overrides: Record<string, unknown> = {}) => ({
 describe("loadServiceAccount", () => {
   // The prompt takes either, so a key pasted out of a password manager never
   // has to be written to disk first.
-  test("accepts the key JSON pasted whole", async () => {
-    const exit = await setup().drive(loadServiceAccount(`  ${JSON.stringify(account)}  `, CWD));
-    expect(valueOf(exit).project_id).toBe("demo-fb");
-  });
+  it.effect("accepts the key JSON pasted whole", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const exit = yield* setup().drive(loadServiceAccount(`  ${JSON.stringify(account)}  `, CWD));
+      expect(valueOf(exit).project_id).toBe("demo-fb");
+    }),
+  );
 
-  test("accepts a path to the key file", async () => {
-    const exit = await setup().drive(loadServiceAccount("./sa.json", CWD));
-    expect(valueOf(exit).project_id).toBe("demo-fb");
-  });
+  it.effect("accepts a path to the key file", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const exit = yield* setup().drive(loadServiceAccount("./sa.json", CWD));
+      expect(valueOf(exit).project_id).toBe("demo-fb");
+    }),
+  );
 
-  test("rejects a paste that is not valid JSON", async () => {
-    const exit = await setup().drive(loadServiceAccount('{"project_id":', CWD));
-    expect(errorOf(exit).message).toMatch(/pasted key is not valid JSON/);
-  });
+  it.effect("rejects a paste that is not valid JSON", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const exit = yield* setup().drive(loadServiceAccount('{"project_id":', CWD));
+      expect(errorOf(exit).message).toMatch(/pasted key is not valid JSON/);
+    }),
+  );
 
-  test("rejects a paste missing a required field", async () => {
-    const exit = await setup().drive(loadServiceAccount('{"type":"service_account"}', CWD));
-    expect(errorOf(exit).message).toMatch(
-      /The pasted key is not a usable service account key: "project_id" is missing/,
-    );
-  });
+  it.effect("rejects a paste missing a required field", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const exit = yield* setup().drive(loadServiceAccount('{"type":"service_account"}', CWD));
+      expect(errorOf(exit).message).toMatch(
+        /The pasted key is not a usable service account key: "project_id" is missing/,
+      );
+    }),
+  );
 });
 
 describe("readServiceAccount", () => {
@@ -193,229 +191,307 @@ describe("readServiceAccount", () => {
       readServiceAccount(`./${file}`, CWD),
     );
 
-  test("reads a valid key file", async () => {
-    expect(valueOf(await read("sa.json")).project_id).toBe("demo-fb");
-  });
+  it.effect("reads a valid key file", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      expect(valueOf(yield* read("sa.json")).project_id).toBe("demo-fb");
+    }),
+  );
 
-  test("reports a path that is not there", async () => {
-    expect(errorOf(await read("nope.json")).message).toMatch(/No service account file at/);
-  });
+  it.effect("reports a path that is not there", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      expect(errorOf(yield* read("nope.json")).message).toMatch(/No service account file at/);
+    }),
+  );
 
-  test("reports a file that is not JSON", async () => {
-    expect(errorOf(await read("bad.json", "not json")).message).toMatch(/is not valid JSON/);
-  });
+  it.effect("reports a file that is not JSON", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      expect(errorOf(yield* read("bad.json", "not json")).message).toMatch(/is not valid JSON/);
+    }),
+  );
 
-  test.each([["null"], ["[]"], ['"key"']])("reports %s as not a JSON object", async (content) => {
-    expect(errorOf(await read("not-object.json", content)).message).toMatch(
-      /is not a usable service account key: it is not a JSON object/,
-    );
-  });
+  it.effect.each<[string]>([["null"], ["[]"], ['"key"']])(
+    "reports %s as not a JSON object",
+    ([content]) =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        expect(errorOf(yield* read("not-object.json", content)).message).toMatch(
+          /is not a usable service account key: it is not a JSON object/,
+        );
+      }),
+  );
 
   // Downloading the web app config instead of a service account key is the
   // usual mistake, and the two files look similar at a glance.
-  test("points at the right console page for a web app config", async () => {
-    expect(errorOf(await read("web.json", JSON.stringify({ apiKey: "x" }))).message).toMatch(
-      /"project_id" is missing/,
-    );
-  });
+  it.effect("points at the right console page for a web app config", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      expect(errorOf(yield* read("web.json", JSON.stringify({ apiKey: "x" }))).message).toMatch(
+        /"project_id" is missing/,
+      );
+    }),
+  );
 
-  test("names a wrong type explicitly", async () => {
-    const exit = await read("wrong.json", JSON.stringify({ type: "authorized_user" }));
-    expect(errorOf(exit).message).toMatch(/"type" is "authorized_user".*Generate new private key/s);
-  });
+  it.effect("names a wrong type explicitly", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const exit = yield* read("wrong.json", JSON.stringify({ type: "authorized_user" }));
+      expect(errorOf(exit).message).toMatch(
+        /"type" is "authorized_user".*Generate new private key/s,
+      );
+    }),
+  );
 
-  test.each([["project_id"], ["client_email"], ["private_key"]])(
+  it.effect.each<[string]>([["project_id"], ["client_email"], ["private_key"]])(
     "reports a missing %s",
-    async (field) => {
-      const partial: Record<string, unknown> = { type: "service_account", ...account };
-      delete partial[field];
-      const exit = await read(`no-${field}.json`, JSON.stringify(partial));
-      expect(errorOf(exit).message).toMatch(new RegExp(`"${field}" is missing`));
-    },
+    ([field]) =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        const partial: Record<string, unknown> = { type: "service_account", ...account };
+        delete partial[field];
+        const exit = yield* read(`no-${field}.json`, JSON.stringify(partial));
+        expect(errorOf(exit).message).toMatch(new RegExp(`"${field}" is missing`));
+      }),
   );
 
   // Pasting a key through a form that eats newlines is common, and the failure
   // would otherwise surface as an opaque crypto error.
-  test("catches a private key whose newlines were mangled", async () => {
-    const exit = await read(
-      "mangled.json",
-      JSON.stringify({ type: "service_account", ...account, private_key: "mangled" }),
-    );
-    expect(errorOf(exit).message).toMatch(/newlines survived copying/);
-  });
+  it.effect("catches a private key whose newlines were mangled", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const exit = yield* read(
+        "mangled.json",
+        JSON.stringify({ type: "service_account", ...account, private_key: "mangled" }),
+      );
+      expect(errorOf(exit).message).toMatch(/newlines survived copying/);
+    }),
+  );
 
-  test("fails with a tagged error so the global handler formats it", async () => {
-    const exit = await read("nope.json");
-    expect(failureOf(exit)).toBeInstanceOf(MigrateError);
-    expect(errorOf(exit)).toMatchObject({
-      kind: "cli",
-      code: ERROR_CODE.FILE_NOT_FOUND,
-      exitCode: 1,
-    });
-  });
+  it.effect("fails with a tagged error so the global handler formats it", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const exit = yield* read("nope.json");
+      expect(failureOf(exit)).toBeInstanceOf(MigrateError);
+      expect(errorOf(exit)).toMatchObject({
+        kind: "cli",
+        code: ERROR_CODE.FILE_NOT_FOUND,
+        exitCode: 1,
+      });
+    }),
+  );
 });
 
 describe("signServiceAccountJwt", () => {
-  test("produces a three-segment RS256 JWT", async () => {
-    const jwt = await Effect.runPromise(signServiceAccountJwt(account));
-    expect(jwt.split(".")).toHaveLength(3);
-  });
+  it.effect("produces a three-segment RS256 JWT", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const jwt = yield* signServiceAccountJwt(account);
+      expect(jwt.split(".")).toHaveLength(3);
+    }),
+  );
 
-  test("claims the right issuer, audience and scopes", async () => {
-    const jwt = await Effect.runPromise(signServiceAccountJwt(account, 1_700_000_000));
-    const claims = JSON.parse(
-      atob((jwt.split(".")[1] as string).replace(/-/g, "+").replace(/_/g, "/")),
-    );
+  it.effect("claims the right issuer, audience and scopes", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const jwt = yield* signServiceAccountJwt(account, 1_700_000_000);
+      const claims = JSON.parse(
+        atob((jwt.split(".")[1] as string).replace(/-/g, "+").replace(/_/g, "/")),
+      );
 
-    expect(claims).toMatchObject({
-      iss: "exp@demo-fb.iam.gserviceaccount.com",
-      aud: "https://oauth2.googleapis.com/token",
-      iat: 1_700_000_000,
-      exp: 1_700_003_600,
-    });
-    expect(claims.scope).toContain("cloud-platform");
-  });
+      expect(claims).toMatchObject({
+        iss: "exp@demo-fb.iam.gserviceaccount.com",
+        aud: "https://oauth2.googleapis.com/token",
+        iat: 1_700_000_000,
+        exp: 1_700_003_600,
+      });
+      expect(claims.scope).toContain("cloud-platform");
+    }),
+  );
 
-  test("declares RS256 in the header", async () => {
-    const jwt = await Effect.runPromise(signServiceAccountJwt(account));
-    const header = JSON.parse(
-      atob((jwt.split(".")[0] as string).replace(/-/g, "+").replace(/_/g, "/")),
-    );
-    expect(header).toEqual({ alg: "RS256", typ: "JWT" });
-  });
+  it.effect("declares RS256 in the header", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const jwt = yield* signServiceAccountJwt(account);
+      const header = JSON.parse(
+        atob((jwt.split(".")[0] as string).replace(/-/g, "+").replace(/_/g, "/")),
+      );
+      expect(header).toEqual({ alg: "RS256", typ: "JWT" });
+    }),
+  );
 
-  test("rejects a private key that is not valid base64", async () => {
-    const error = await Effect.runPromise(
-      Effect.flip(
+  it.effect("rejects a private key that is not valid base64", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const error = yield* Effect.flip(
         signServiceAccountJwt({
           ...account,
           private_key: "-----BEGIN PRIVATE KEY-----\n!!!\n-----END PRIVATE KEY-----",
         }),
-      ),
-    );
-    expect(error).toBeInstanceOf(UsageError);
-  });
+      );
+      expect(error).toBeInstanceOf(UsageError);
+    }),
+  );
 });
 
 describe("fetchAccessToken", () => {
-  test("exchanges the assertion for a token", async () => {
-    const { drive, platform } = setup({ respond: stubFirebase([[]]) });
+  it.effect("exchanges the assertion for a token", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { drive, platform } = setup({ respond: stubFirebase([[]]) });
 
-    expect(valueOf(await drive(fetchAccessToken(account)))).toBe("tok");
-    expect(platform.requests[0]?.body).toContain("grant-type%3Ajwt-bearer");
-  });
+      expect(valueOf(yield* drive(fetchAccessToken(account)))).toBe("tok");
+      expect(platform.requests[0]?.body).toContain("grant-type%3Ajwt-bearer");
+    }),
+  );
 
-  test("explains a rejection rather than surfacing a raw status", async () => {
-    const { drive } = setup({
-      respond: () => jsonResponse({ error_description: "Invalid JWT Signature" }, 400),
-    });
+  it.effect("explains a rejection rather than surfacing a raw status", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { drive } = setup({
+        respond: () => jsonResponse({ error_description: "Invalid JWT Signature" }, 400),
+      });
 
-    expect(errorOf(await drive(fetchAccessToken(account))).message).toMatch(
-      /Google rejected the service account \(400\): Invalid JWT Signature/,
-    );
-  });
+      expect(errorOf(yield* drive(fetchAccessToken(account))).message).toMatch(
+        /Google rejected the service account \(400\): Invalid JWT Signature/,
+      );
+    }),
+  );
 
-  test("names the role the service account usually lacks", async () => {
-    const { drive } = setup({ respond: () => new Response("{}", { status: 403 }) });
-    expect(errorOf(await drive(fetchAccessToken(account))).message).toMatch(/revoked or deleted/);
-  });
+  it.effect("names the role the service account usually lacks", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { drive } = setup({ respond: () => new Response("{}", { status: 403 }) });
+      expect(errorOf(yield* drive(fetchAccessToken(account))).message).toMatch(
+        /revoked or deleted/,
+      );
+    }),
+  );
 
   // An outage is not fixed by another key, so it is not a usage error.
-  test("reports an outage as a plain failure", async () => {
-    const { drive } = setup({ respond: () => jsonResponse({ error: "backend_error" }, 503) });
-    const failure = errorOf(await drive(fetchAccessToken(account)));
-    expect(failure.message).toMatch(/Google did not issue a token \(503\): backend_error/);
-    expect(failure.exitCode).toBe(1);
-  });
+  it.effect("reports an outage as a plain failure", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { drive } = setup({ respond: () => jsonResponse({ error: "backend_error" }, 503) });
+      const failure = errorOf(yield* drive(fetchAccessToken(account)));
+      expect(failure.message).toMatch(/Google did not issue a token \(503\): backend_error/);
+      expect(failure.exitCode).toBe(1);
+    }),
+  );
 
   // The emulator has no token endpoint; `firebase-admin` uses the same bearer.
-  test("skips the exchange entirely against the emulator", async () => {
-    const { drive, platform } = setup({
-      env: EMULATOR,
-      respond: () => {
-        throw new Error("should not have been called");
-      },
-    });
+  it.effect("skips the exchange entirely against the emulator", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { drive, platform } = setup({
+        env: EMULATOR,
+        respond: () => {
+          throw new Error("should not have been called");
+        },
+      });
 
-    expect(valueOf(await drive(fetchAccessToken(account)))).toBe("owner");
-    expect(platform.requests).toHaveLength(0);
-  });
+      expect(valueOf(yield* drive(fetchAccessToken(account)))).toBe("owner");
+      expect(platform.requests).toHaveLength(0);
+    }),
+  );
 });
 
 describe("fetchAllFirebaseUsers", () => {
-  test("follows nextPageToken until it stops coming", async () => {
-    const { drive, platform } = setup({
-      respond: stubFirebase([
-        Array.from({ length: 1000 }, (_, i) => fbUser(i)),
-        Array.from({ length: 7 }, (_, i) => fbUser(1000 + i)),
-      ]),
-    });
+  it.effect("follows nextPageToken until it stops coming", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { drive, platform } = setup({
+        respond: stubFirebase([
+          Array.from({ length: 1000 }, (_, i) => fbUser(i)),
+          Array.from({ length: 7 }, (_, i) => fbUser(1000 + i)),
+        ]),
+      });
 
-    const all = valueOf(await drive(fetchAllFirebaseUsers({ account, token: "tok" })));
+      const all = valueOf(yield* drive(fetchAllFirebaseUsers({ account, token: "tok" })));
 
-    expect(all).toHaveLength(1007);
-    expect(platform.requests[1]?.url).toContain("nextPageToken=p1");
-  });
+      expect(all).toHaveLength(1007);
+      expect(platform.requests[1]?.url).toContain("nextPageToken=p1");
+    }),
+  );
 
-  test("asks for the endpoint's maximum page size", async () => {
-    const { drive, platform } = setup({ respond: stubFirebase([[]]) });
-    await drive(fetchAllFirebaseUsers({ account, token: "tok" }));
-    expect(platform.requests[0]?.url).toContain("maxResults=1000");
-  });
+  it.effect("asks for the endpoint's maximum page size", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { drive, platform } = setup({ respond: stubFirebase([[]]) });
+      yield* drive(fetchAllFirebaseUsers({ account, token: "tok" }));
+      expect(platform.requests[0]?.url).toContain("maxResults=1000");
+    }),
+  );
 
-  test("targets the project named in the key", async () => {
-    const { drive, platform } = setup({ respond: stubFirebase([[]]) });
-    await drive(fetchAllFirebaseUsers({ account, token: "tok" }));
-    expect(platform.requests[0]?.url).toContain("/projects/demo-fb/accounts:batchGet");
-  });
+  it.effect("targets the project named in the key", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { drive, platform } = setup({ respond: stubFirebase([[]]) });
+      yield* drive(fetchAllFirebaseUsers({ account, token: "tok" }));
+      expect(platform.requests[0]?.url).toContain("/projects/demo-fb/accounts:batchGet");
+    }),
+  );
 
-  test("routes through the emulator when one is configured", async () => {
-    const { drive, platform } = setup({ env: EMULATOR, respond: stubFirebase([[]]) });
+  it.effect("routes through the emulator when one is configured", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { drive, platform } = setup({ env: EMULATOR, respond: stubFirebase([[]]) });
 
-    await drive(fetchAllFirebaseUsers({ account, token: "owner" }));
+      yield* drive(fetchAllFirebaseUsers({ account, token: "owner" }));
 
-    expect(platform.requests[0]?.url).toStartWith("http://127.0.0.1:9099/");
-  });
+      expect(platform.requests[0]?.url).toMatch(/^http:\/\/127\.0\.0\.1:9099\//);
+    }),
+  );
 
   // As `response.json()` does: the parse error itself, not an empty listing.
-  test("a users page that is not JSON fails as the parse", async () => {
-    const { drive } = setup({
-      respond: () => new Response("<html>proxy</html>", { status: 200 }),
-    });
+  it.effect("a users page that is not JSON fails as the parse", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { drive } = setup({
+        respond: () => new Response("<html>proxy</html>", { status: 200 }),
+      });
 
-    const exit = await drive(fetchAllFirebaseUsers({ account, token: "tok" }));
-    if (Exit.isSuccess(exit)) throw new Error("expected a failure");
-    const defect = Cause.squash(exit.cause);
-    expect(defect).toBeInstanceOf(SyntaxError);
-    expect((defect as Error).message).toBe("JSON Parse error: Unrecognized token '<'");
-  });
+      const exit = yield* drive(fetchAllFirebaseUsers({ account, token: "tok" }));
+      if (Exit.isSuccess(exit)) throw new Error("expected a failure");
+      const defect = Cause.squash(exit.cause);
+      expect(defect).toBeInstanceOf(SyntaxError);
+      expect((defect as Error).message).toBe("JSON Parse error: Unrecognized token '<'");
+    }),
+  );
 
   // A later page that is not JSON must not end the listing as if complete.
-  test("a later page that is not JSON fails rather than ending the listing", async () => {
-    let page = 0;
-    const { drive } = setup({
-      respond: () =>
-        page++ === 0
-          ? jsonResponse({ users: [fbUser(0)], nextPageToken: "p1" })
-          : new Response("<html>proxy</html>", { status: 200 }),
-    });
+  it.effect("a later page that is not JSON fails rather than ending the listing", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      let page = 0;
+      const { drive } = setup({
+        respond: () =>
+          page++ === 0
+            ? jsonResponse({ users: [fbUser(0)], nextPageToken: "p1" })
+            : new Response("<html>proxy</html>", { status: 200 }),
+      });
 
-    const exit = await drive(fetchAllFirebaseUsers({ account, token: "tok" }));
-    if (Exit.isSuccess(exit)) throw new Error("expected a failure");
-    expect(Cause.squash(exit.cause)).toBeInstanceOf(SyntaxError);
-  });
+      const exit = yield* drive(fetchAllFirebaseUsers({ account, token: "tok" }));
+      if (Exit.isSuccess(exit)) throw new Error("expected a failure");
+      expect(Cause.squash(exit.cause)).toBeInstanceOf(SyntaxError);
+    }),
+  );
 
-  test("raises a clear error on a failed page", async () => {
-    const { drive } = setup({ respond: () => new Response("nope", { status: 500 }) });
+  it.effect("raises a clear error on a failed page", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { drive } = setup({ respond: () => new Response("nope", { status: 500 }) });
 
-    expect(errorOf(await drive(fetchAllFirebaseUsers({ account, token: "tok" }))).message).toMatch(
-      /Firebase returned 500 listing users/,
-    );
-  });
+      expect(
+        errorOf(yield* drive(fetchAllFirebaseUsers({ account, token: "tok" }))).message,
+      ).toMatch(/Firebase returned 500 listing users/);
+    }),
+  );
 });
 
 describe("mapFirebaseUserToExport", () => {
-  test("keeps the fields the firebase transformer maps from", () => {
+  it("keeps the fields the firebase transformer maps from", () => {
     expect(mapFirebaseUserToExport(fbUser(0))).toEqual({
       localId: "fb0",
       email: "u0@fb.dev",
@@ -427,7 +503,7 @@ describe("mapFirebaseUserToExport", () => {
     });
   });
 
-  test("drops project internals the import has no use for", () => {
+  it("drops project internals the import has no use for", () => {
     const mapped = mapFirebaseUserToExport(
       fbUser(0, {
         providerUserInfo: [{ providerId: "password" }],
@@ -443,7 +519,7 @@ describe("mapFirebaseUserToExport", () => {
 
   // A digest without its salt cannot be verified, so exporting one alone would
   // produce a user nobody can sign in as.
-  test.each([
+  it.each([
     ["hash without salt", { passwordHash: "H", salt: undefined }],
     ["salt without hash", { passwordHash: undefined, salt: "S" }],
   ])("drops a %s", (_label, overrides) => {
@@ -452,23 +528,23 @@ describe("mapFirebaseUserToExport", () => {
     expect("salt" in mapped).toBe(false);
   });
 
-  test("keeps emailVerified when it is false", () => {
+  it("keeps emailVerified when it is false", () => {
     expect(mapFirebaseUserToExport(fbUser(0, { emailVerified: false })).emailVerified).toBe(false);
   });
 
-  test("copes with a phone-only user", () => {
+  it("copes with a phone-only user", () => {
     const mapped = mapFirebaseUserToExport({ localId: "fb9", phoneNumber: "+15555550100" });
     expect(mapped).toEqual({ localId: "fb9", phoneNumber: "+15555550100" });
   });
 });
 
-test("mapFirebaseUserToExport keeps disabled only when it is true", () => {
+it("mapFirebaseUserToExport keeps disabled only when it is true", () => {
   expect(mapFirebaseUserToExport(fbUser(0, { disabled: true })).disabled).toBe(true);
   expect("disabled" in mapFirebaseUserToExport(fbUser(0, { disabled: false }))).toBe(false);
 });
 
 describe("buildFirebaseExport", () => {
-  test("counts coverage and records each user", () => {
+  it("counts coverage and records each user", () => {
     const lines: UserLine[] = [];
     const { users, coverage } = buildFirebaseExport(
       [fbUser(0), { localId: "fb1", phoneNumber: "+1555" }],
@@ -483,7 +559,7 @@ describe("buildFirebaseExport", () => {
   });
 
   // Firebase returns an empty passwordHash for users it did not hash itself.
-  test("counts password users whose hash Firebase did not return", () => {
+  it("counts password users whose hash Firebase did not return", () => {
     const { users, unreadablePasswords } = buildFirebaseExport([
       fbUser(0, { providerUserInfo: [{ providerId: "password" }] }),
       fbUser(1, { passwordHash: "", providerUserInfo: [{ providerId: "password" }] }),
@@ -495,7 +571,7 @@ describe("buildFirebaseExport", () => {
 
   // Firebase sends base64 "REDACTED" when the caller may not read hashes: a
   // digest that could never verify, which must not be exported as one.
-  test("treats a redacted hash as none, and counts it", () => {
+  it("treats a redacted hash as none, and counts it", () => {
     const { users, redactedPasswords } = buildFirebaseExport([
       fbUser(0, { passwordHash: "UkVEQUNURUQ=", providerUserInfo: [{ providerId: "password" }] }),
     ]);
@@ -509,87 +585,107 @@ describe("fetchHashConfig", () => {
   const hashConfigOf = (hashConfig?: unknown) =>
     setup({ respond: stubFirebase([[]], hashConfig) })
       .drive(fetchHashConfig(account, "tok"))
-      .then(valueOf);
+      .pipe(Effect.map(valueOf));
 
-  test("reads the project's scrypt parameters", async () => {
-    expect(
-      await hashConfigOf({
-        signIn: {
-          hashConfig: { signerKey: "KEY=", saltSeparator: "Bw==", rounds: 8, memoryCost: 14 },
-        },
-      }),
-    ).toEqual({
-      signerKey: "KEY=",
-      saltSeparator: "Bw==",
-      rounds: 8,
-      memoryCost: 14,
-    });
-  });
+  it.effect("reads the project's scrypt parameters", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      expect(
+        yield* hashConfigOf({
+          signIn: {
+            hashConfig: { signerKey: "KEY=", saltSeparator: "Bw==", rounds: 8, memoryCost: 14 },
+          },
+        }),
+      ).toEqual({
+        signerKey: "KEY=",
+        saltSeparator: "Bw==",
+        rounds: 8,
+        memoryCost: 14,
+      });
+    }),
+  );
 
   // Firebase leaves the field out when the project has no separator.
-  test("reads a project with no salt separator as an empty one", async () => {
-    expect(
-      await hashConfigOf({
-        signIn: { hashConfig: { signerKey: "KEY=", rounds: 8, memoryCost: 14 } },
-      }),
-    ).toEqual({
-      signerKey: "KEY=",
-      saltSeparator: "",
-      rounds: 8,
-      memoryCost: 14,
-    });
-  });
+  it.effect("reads a project with no salt separator as an empty one", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      expect(
+        yield* hashConfigOf({
+          signIn: { hashConfig: { signerKey: "KEY=", rounds: 8, memoryCost: 14 } },
+        }),
+      ).toEqual({
+        signerKey: "KEY=",
+        saltSeparator: "",
+        rounds: 8,
+        memoryCost: 14,
+      });
+    }),
+  );
 
   // Reading the config needs a broader role than listing users, so a project
   // where it is denied must still export.
-  test("returns null rather than failing when the call is not permitted", async () => {
-    expect(await hashConfigOf()).toBeNull();
-    // Names the permission, so the operator can grant it rather than guess.
-    expect(captured.err).toContain("firebaseauth.configs.getHashConfig");
-  });
+  it.effect("returns null rather than failing when the call is not permitted", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      expect(yield* hashConfigOf()).toBeNull();
+      // Names the permission, so the operator can grant it rather than guess.
+      expect(captured.err).toContain("firebaseauth.configs.getHashConfig");
+    }),
+  );
 
   // Every digest carries these, so a set Clerk would refuse is not written.
-  test("leaves out parameters Clerk would refuse, and says so", async () => {
-    expect(
-      await hashConfigOf({
-        signIn: {
-          hashConfig: { signerKey: "KEY=", saltSeparator: "Bw==", rounds: 17, memoryCost: 14 },
-        },
+  it.effect("leaves out parameters Clerk would refuse, and says so", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      expect(
+        yield* hashConfigOf({
+          signIn: {
+            hashConfig: { signerKey: "KEY=", saltSeparator: "Bw==", rounds: 17, memoryCost: 14 },
+          },
+        }),
+      ).toBeNull();
+      expect(captured.err).toContain(
+        "won't work in Clerk (rounds must be a whole number from 1 to 16",
+      );
+    }),
+  );
+
+  it.effect.each<[string]>([["rounds"], ["memoryCost"]])(
+    "leaves out a config missing %s",
+    ([cost]) =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        const hashConfig: Record<string, unknown> = {
+          signerKey: "KEY=",
+          saltSeparator: "Bw==",
+          rounds: 8,
+          memoryCost: 14,
+        };
+        delete hashConfig[cost];
+        expect(yield* hashConfigOf({ signIn: { hashConfig } })).toBeNull();
+        expect(captured.err).toContain("won't work in Clerk");
       }),
-    ).toBeNull();
-    expect(captured.err).toContain(
-      "won't work in Clerk (rounds must be a whole number from 1 to 16",
-    );
-  });
+  );
 
-  test.each([["rounds"], ["memoryCost"]])("leaves out a config missing %s", async (cost) => {
-    const hashConfig: Record<string, unknown> = {
-      signerKey: "KEY=",
-      saltSeparator: "Bw==",
-      rounds: 8,
-      memoryCost: 14,
-    };
-    delete hashConfig[cost];
-    expect(await hashConfigOf({ signIn: { hashConfig } })).toBeNull();
-    expect(captured.err).toContain("won't work in Clerk");
-  });
-
-  test("returns null when the response carries no hash config", async () => {
-    expect(await hashConfigOf({ signIn: {} })).toBeNull();
-  });
+  it.effect("returns null when the response carries no hash config", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      expect(yield* hashConfigOf({ signIn: {} })).toBeNull();
+    }),
+  );
 });
 
 describe("formatHashConfigGuidance", () => {
   const config = { signerKey: "KEY==", saltSeparator: "Bw==", rounds: 8, memoryCost: 14 };
 
   // They are in the envelope now, so the import needs no flags for them.
-  test("says the parameters travel in the export file when the project gave them", () => {
+  it("says the parameters travel in the export file when the project gave them", () => {
     const text = formatHashConfigGuidance(config, 3).join("\n");
     expect(text).toContain("saved in the export file");
     expect(text).not.toContain("--firebase-signer-key");
   });
 
-  test("says where to find them when the project would not say", () => {
+  it("says where to find them when the project would not say", () => {
     const text = formatHashConfigGuidance(null, 3).join("\n");
     expect(text).toContain("Password hash parameters");
     expect(text).toContain("Authentication → Users");
@@ -597,83 +693,99 @@ describe("formatHashConfigGuidance", () => {
   });
 
   // Nothing to configure, so nothing to tell them to configure.
-  test("says nothing is needed when the export has no hashes", () => {
+  it("says nothing is needed when the export has no hashes", () => {
     expect(formatHashConfigGuidance(null, 0).join("\n")).toContain("no hash parameters are needed");
   });
 });
 
 describe("exportFirebase", () => {
   // `-y` is "do not prompt", at a terminal too.
-  test("does not ask for a service account key under -y", async () => {
-    setAssumeYes(true);
-    try {
-      const exit = await setup().exportRun({}, { mode: "human" });
+  it.effect("does not ask for a service account key under -y", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      yield* assumeYes();
+      const exit = yield* setup().exportRun({}, { mode: "human" });
       expect(errorOf(exit).message).toMatch(/cannot prompt here/);
-    } finally {
-      setAssumeYes(false);
-    }
-  });
+    }),
+  );
 
-  test("exports end to end and reports coverage", async () => {
-    const { exportRun, onlyExportFile } = setup({
-      respond: stubFirebase([[fbUser(0), fbUser(1)]], {
-        signIn: {
-          hashConfig: { signerKey: "KEY=", saltSeparator: "Bw==", rounds: 8, memoryCost: 14 },
+  it.effect("exports end to end and reports coverage", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { exportRun, onlyExportFile } = setup({
+        respond: stubFirebase([[fbUser(0), fbUser(1)]], {
+          signIn: {
+            hashConfig: { signerKey: "KEY=", saltSeparator: "Bw==", rounds: 8, memoryCost: 14 },
+          },
+        }),
+      });
+
+      valueOf(yield* exportRun({ serviceAccount: "./sa.json" }));
+      const written = onlyExportFile();
+      expect(written).toMatchObject({
+        source: "firebase",
+        firebase: {
+          base64_signer_key: "KEY=",
+          base64_salt_separator: "Bw==",
+          rounds: 8,
+          mem_cost: 14,
         },
-      }),
-    });
-
-    valueOf(await exportRun({ serviceAccount: "./sa.json" }));
-    const written = onlyExportFile();
-    expect(written).toMatchObject({
-      source: "firebase",
-      firebase: {
-        base64_signer_key: "KEY=",
-        base64_salt_separator: "Bw==",
-        rounds: 8,
-        mem_cost: 14,
-      },
-    });
-    expect(written.users).toHaveLength(2);
-    expect(captured.err).toContain("Field coverage");
-    expect(captured.err).toContain("demo-fb project");
-  });
+      });
+      expect(written.users).toHaveLength(2);
+      expect(captured.err).toContain("Field coverage");
+      expect(captured.err).toContain("demo-fb project");
+    }),
+  );
 
   // Firebase's own variable, so it's honoured, but an emulator's users are
   // not the project's: the target line says which.
-  test("names the emulator in the target line when one is set", async () => {
-    const { exportRun } = setup({
-      env: { FIREBASE_AUTH_EMULATOR_HOST: "localhost:9099" },
-      respond: stubFirebase([[fbUser(0)]], { signIn: {} }),
-    });
-    valueOf(await exportRun({ serviceAccount: "./sa.json" }));
-    expect(captured.err).toContain("Source: firebase (emulator at localhost:9099)");
-  });
+  it.effect("names the emulator in the target line when one is set", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { exportRun } = setup({
+        env: { FIREBASE_AUTH_EMULATOR_HOST: "localhost:9099" },
+        respond: stubFirebase([[fbUser(0)]], { signIn: {} }),
+      });
+      valueOf(yield* exportRun({ serviceAccount: "./sa.json" }));
+      expect(captured.err).toContain("Source: firebase (emulator at localhost:9099)");
+    }),
+  );
 
-  test("names the command that consumes the file", async () => {
-    const { exportRun } = setup({ respond: stubFirebase([[fbUser(0)]], { signIn: {} }) });
-    valueOf(
-      await exportRun(
-        { serviceAccount: "./sa.json", output: "exports/mine.json" },
-        { mode: "human" },
-      ),
-    );
-    expect(captured.err).toMatch(/clerk migrate import \d{8}-\d{6}-[0-9a-f]{4}/);
-  });
+  it.effect("names the command that consumes the file", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { exportRun } = setup({ respond: stubFirebase([[fbUser(0)]], { signIn: {} }) });
+      valueOf(
+        yield* exportRun(
+          { serviceAccount: "./sa.json", output: "exports/mine.json" },
+          { mode: "human" },
+        ),
+      );
+      expect(captured.err).toMatch(/clerk migrate import \d{8}-\d{6}-[0-9a-f]{4}/);
+    }),
+  );
 
-  test("--output controls the destination", async () => {
-    const { exportRun, platform } = setup({ respond: stubFirebase([[fbUser(0)]], { signIn: {} }) });
-    valueOf(await exportRun({ serviceAccount: "./sa.json", output: "fb.json" }));
-    expect(platform.files[`${CWD}/fb.json`]).toBeDefined();
-  });
+  it.effect("--output controls the destination", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { exportRun, platform } = setup({
+        respond: stubFirebase([[fbUser(0)]], { signIn: {} }),
+      });
+      valueOf(yield* exportRun({ serviceAccount: "./sa.json", output: "fb.json" }));
+      expect(platform.files[`${CWD}/fb.json`]).toBeDefined();
+    }),
+  );
 
   // Human runs get a prompt instead; an agent has nobody to ask, so it is told
   // which flag to pass.
-  test("agent mode names the flag rather than prompting", async () => {
-    const exit = await setup().exportRun({});
-    expect(errorOf(exit).message).toMatch(/needs a service account key and cannot prompt here/);
-    expect(errorOf(exit).exitCode).toBe(2);
-  });
+  it.effect("agent mode names the flag rather than prompting", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const exit = yield* setup().exportRun({});
+      expect(errorOf(exit).message).toMatch(/needs a service account key and cannot prompt here/);
+      expect(errorOf(exit).exitCode).toBe(2);
+    }),
+  );
 
   // As on main, the prompt loads its answer as it is typed: a wrong path is
   // reported there, and an answer that still fails to load fails the export.
@@ -681,6 +793,7 @@ describe("exportFirebase", () => {
     let workDir: string;
 
     beforeAll(() => {
+      // Under the file's own temp dir, which the test setup removes with it.
       workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "clerk-migrate-firebase-")));
       fs.writeFileSync(
         path.join(workDir, "sa.json"),
@@ -689,35 +802,36 @@ describe("exportFirebase", () => {
       fs.writeFileSync(path.join(workDir, "broken.json"), "{");
     });
 
-    afterAll(() => {
-      fs.rmSync(workDir, { recursive: true, force: true });
-    });
-
     /** Answers the prompt with `answer` and returns the run's exit and the validator it was given. */
-    const ask = async (answer: string) => {
-      const asked: TextOptions[] = [];
-      const platform = fakePlatform({
-        password: async (options) => {
-          asked.push(options);
-          return answer;
-        },
-        respond: stubFirebase([[fbUser(0)]], { signIn: {} }),
-        spawn: notARepo,
+    const ask = (answer: string) =>
+      Effect.gen(function* () {
+        const asked: TextOptions[] = [];
+        const platform = fakePlatform({
+          env: { CLERK_CONFIG_DIR: CONFIG_DIR },
+          password: async (options) => {
+            asked.push(options);
+            return answer;
+          },
+          respond: stubFirebase([[fbUser(0)]], { signIn: {} }),
+          spawn: notARepo,
+        });
+        const exit = yield* driveProgram(exportFirebaseProgram({ cwd: workDir }), platform.layer, {
+          mode: "human",
+        });
+        const validate = asked[0]?.validate as (value?: string) => string | undefined;
+        return { exit, asked, validate };
       });
-      const exit = await driveEffect(exportFirebaseProgram({ cwd: workDir }), platform.layer, {
-        mode: "human",
-      });
-      const validate = asked[0]?.validate as (value?: string) => string | undefined;
-      return { exit, asked, validate };
-    };
 
-    test("accepts a key file or a pasted key", async () => {
-      const { validate } = await ask("./nope.json");
-      expect(validate("./sa.json")).toBeUndefined();
-      expect(validate(JSON.stringify(account))).toBeUndefined();
-    });
+    it.effect("accepts a key file or a pasted key", () =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        const { validate } = yield* ask("./nope.json");
+        expect(validate("./sa.json")).toBeUndefined();
+        expect(validate(JSON.stringify(account))).toBeUndefined();
+      }),
+    );
 
-    test.each([
+    it.effect.each<[string, string]>([
       ["./nope.json", "No service account file at <dir>/nope.json."],
       ["./broken.json", "./broken.json is not valid JSON"],
       ['{"project_id":', "The pasted key is not valid JSON"],
@@ -725,39 +839,54 @@ describe("exportFirebase", () => {
         '{"type":"service_account"}',
         'The pasted key is not a usable service account key: "project_id" is missing',
       ],
-    ])("rejects %p as it is typed", async (value, message) => {
-      const { validate } = await ask("./nope.json");
-      expect(validate(value)).toContain(message.replace("<dir>", workDir));
-    });
+    ])("rejects %j as it is typed", ([value, message]) =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        const { validate } = yield* ask("./nope.json");
+        expect(validate(value)).toContain(message.replace("<dir>", workDir));
+      }),
+    );
 
-    test("fails, rather than asking again, when the answer does not load", async () => {
-      const { exit, asked } = await ask("./nope.json");
-      expect(asked).toHaveLength(1);
-      expect(errorOf(exit).message).toBe(`No service account file at ${workDir}/nope.json.`);
-      expect(errorOf(exit).code).toBe(ERROR_CODE.FILE_NOT_FOUND);
-      expect(errorOf(exit).exitCode).toBe(1);
-    });
+    it.effect("fails, rather than asking again, when the answer does not load", () =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        const { exit, asked } = yield* ask("./nope.json");
+        expect(asked).toHaveLength(1);
+        expect(errorOf(exit).message).toBe(`No service account file at ${workDir}/nope.json.`);
+        expect(errorOf(exit).code).toBe(ERROR_CODE.FILE_NOT_FOUND);
+        expect(errorOf(exit).exitCode).toBe(1);
+      }),
+    );
   });
 
-  test("validates the key file before making any request", async () => {
-    const { exportRun, platform } = setup({ respond: stubFirebase([[fbUser(0)]]) });
-    const exit = await exportRun({ serviceAccount: "./nope.json" });
-    expect(failureOf(exit)).toBeInstanceOf(MigrateError);
-    expect(platform.requests).toHaveLength(0);
-  });
+  it.effect("validates the key file before making any request", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { exportRun, platform } = setup({ respond: stubFirebase([[fbUser(0)]]) });
+      const exit = yield* exportRun({ serviceAccount: "./nope.json" });
+      expect(failureOf(exit)).toBeInstanceOf(MigrateError);
+      expect(platform.requests).toHaveLength(0);
+    }),
+  );
 
-  test("never puts key material in the output", async () => {
-    const { exportRun } = setup({ respond: stubFirebase([[fbUser(0)]], { signIn: {} }) });
-    valueOf(await exportRun({ serviceAccount: "./sa.json" }));
-    expect(captured.err).not.toContain("BEGIN PRIVATE KEY");
-    expect(captured.err).not.toContain(account.private_key.slice(40, 80));
-  });
+  it.effect("never puts key material in the output", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { exportRun } = setup({ respond: stubFirebase([[fbUser(0)]], { signIn: {} }) });
+      valueOf(yield* exportRun({ serviceAccount: "./sa.json" }));
+      expect(captured.err).not.toContain("BEGIN PRIVATE KEY");
+      expect(captured.err).not.toContain(account.private_key.slice(40, 80));
+    }),
+  );
 
-  test("skips the hash-parameter section when nothing has a password", async () => {
-    const { exportRun } = setup({
-      respond: stubFirebase([[{ localId: "fb9", phoneNumber: "+1555" }]], { signIn: {} }),
-    });
-    valueOf(await exportRun({ serviceAccount: "./sa.json" }));
-    expect(captured.err).toContain("no hash parameters are needed");
-  });
+  it.effect("skips the hash-parameter section when nothing has a password", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { exportRun } = setup({
+        respond: stubFirebase([[{ localId: "fb9", phoneNumber: "+1555" }]], { signIn: {} }),
+      });
+      valueOf(yield* exportRun({ serviceAccount: "./sa.json" }));
+      expect(captured.err).toContain("no hash parameters are needed");
+    }),
+  );
 });

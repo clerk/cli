@@ -1,11 +1,8 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Layer, Option } from "effect";
-import { runCommandEffect } from "../test/lib/command.ts";
+import { captureLog, runCommand, withLogLevel } from "../test/lib/effect.ts";
 import { failureOf, fakeEnvironment, fakePlatform } from "../test/lib/platform.ts";
-import { _resetMode } from "../startup/mode.ts";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
-import { useCaptureLog } from "../test/lib/stubs.ts";
-import { setLogLevel } from "../startup/log.ts";
 import { Log } from "./log.ts";
 import { ClerkHttpClient } from "./fetch.ts";
 import { Credentials } from "./credentials.ts";
@@ -77,7 +74,7 @@ function setup(options: {
     ),
   );
   const run = <A, E>(program: Effect.Effect<A, E, Plapi>) =>
-    Effect.runPromiseExit(program.pipe(Effect.provide(layer)));
+    Effect.exit(program.pipe(Effect.provide(layer)));
   return { seen, run, credentialsRead: () => credentialsRead };
 }
 
@@ -112,317 +109,349 @@ const RAW_APP = `{
 }`;
 
 describe("Plapi", () => {
-  const captured = useCaptureLog();
-
-  afterEach(() => {
-    setLogLevel("info");
-  });
-
   describe("auth token", () => {
-    test("CLERK_PLATFORM_API_KEY wins over stored credentials", async () => {
-      setLogLevel("debug");
-      const { seen, run, credentialsRead } = setup({
-        apiKey: "ak_env",
-        token: Effect.succeed(Option.some("oat_stored")),
-      });
+    it.effect("CLERK_PLATFORM_API_KEY wins over stored credentials", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        yield* withLogLevel("debug");
+        const { seen, run, credentialsRead } = setup({
+          apiKey: "ak_env",
+          token: Effect.succeed(Option.some("oat_stored")),
+        });
 
-      await run(listApplications);
+        yield* run(listApplications);
 
-      expect(seen[0]!.headers.authorization).toBe("Bearer ak_env");
-      expect(credentialsRead()).toBe(0);
-      expect(captured.err).toContain(
-        `plapi: using CLERK_PLATFORM_API_KEY for auth (env=staging, target=${BASE})`,
-      );
-    });
+        expect(seen[0]!.headers.authorization).toBe("Bearer ak_env");
+        expect(credentialsRead()).toBe(0);
+        expect(captured.err).toContain(
+          `plapi: using CLERK_PLATFORM_API_KEY for auth (env=staging, target=${BASE})`,
+        );
+      }),
+    );
 
-    test("a secret key in CLERK_PLATFORM_API_KEY fails with InvalidKeyFormatError", async () => {
-      const { seen, run } = setup({ apiKey: "sk_test_oops" });
+    it.effect("a secret key in CLERK_PLATFORM_API_KEY fails with InvalidKeyFormatError", () =>
+      Effect.gen(function* () {
+        const { seen, run } = setup({ apiKey: "sk_test_oops" });
 
-      const error = failureOf(await run(listApplications));
+        const error = failureOf(yield* run(listApplications));
 
-      expect(error).toMatchObject({ _tag: "InvalidKeyFormatError" });
-      expect(error).toHaveProperty(
-        "message",
-        "Expected a Platform API key (ak_...), but received a secret key (sk_...).\n" +
-          "Get the correct key from: https://dashboard.clerk.com/last-active?path=api-keys",
-      );
-      expect(seen).toHaveLength(0);
-    });
+        expect(error).toMatchObject({ _tag: "InvalidKeyFormatError" });
+        expect(error).toHaveProperty(
+          "message",
+          "Expected a Platform API key (ak_...), but received a secret key (sk_...).\n" +
+            "Get the correct key from: https://dashboard.clerk.com/last-active?path=api-keys",
+        );
+        expect(seen).toHaveLength(0);
+      }),
+    );
 
-    test("falls back to the stored OAuth token", async () => {
-      setLogLevel("debug");
-      const { seen, run } = setup({ token: Effect.succeed(Option.some("oat_stored")) });
+    it.effect("falls back to the stored OAuth token", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        yield* withLogLevel("debug");
+        const { seen, run } = setup({ token: Effect.succeed(Option.some("oat_stored")) });
 
-      await run(listApplications);
+        yield* run(listApplications);
 
-      expect(seen[0]!.headers.authorization).toBe("Bearer oat_stored");
-      expect(captured.err).toContain(
-        `plapi: using OAuth token from credential store for auth (env=staging, target=${BASE})`,
-      );
-    });
+        expect(seen[0]!.headers.authorization).toBe("Bearer oat_stored");
+        expect(captured.err).toContain(
+          `plapi: using OAuth token from credential store for auth (env=staging, target=${BASE})`,
+        );
+      }),
+    );
 
-    test("no API key and no stored credentials fails with AuthRequiredError", async () => {
-      const { seen, run } = setup({});
+    it.effect("no API key and no stored credentials fails with AuthRequiredError", () =>
+      Effect.gen(function* () {
+        const { seen, run } = setup({});
 
-      const error = failureOf(await run(listApplications));
+        const error = failureOf(yield* run(listApplications));
 
-      expect(error).toMatchObject({
-        _tag: "AuthRequiredError",
-        reason: "not_logged_in",
-        message: "Not authenticated. Run `clerk auth login` or set CLERK_PLATFORM_API_KEY",
-        docsUrl: "https://clerk.com/docs/guides/development/clerk-environment-variables",
-      });
-      expect(seen).toHaveLength(0);
-    });
+        expect(error).toMatchObject({
+          _tag: "AuthRequiredError",
+          reason: "not_logged_in",
+          message: "Not authenticated. Run `clerk auth login` or set CLERK_PLATFORM_API_KEY",
+          docsUrl: "https://clerk.com/docs/guides/development/clerk-environment-variables",
+        });
+        expect(seen).toHaveLength(0);
+      }),
+    );
 
-    test("a session-expired credential failure propagates", async () => {
-      const { run } = setup({
-        token: Effect.fail(
-          new AuthRequiredError({ reason: "session_expired", message: undefined }),
-        ),
-      });
+    it.effect("a session-expired credential failure propagates", () =>
+      Effect.gen(function* () {
+        const { run } = setup({
+          token: Effect.fail(
+            new AuthRequiredError({ reason: "session_expired", message: undefined }),
+          ),
+        });
 
-      expect(failureOf(await run(listApplications))).toMatchObject({
-        _tag: "AuthRequiredError",
-        reason: "session_expired",
-      });
-    });
+        expect(failureOf(yield* run(listApplications))).toMatchObject({
+          _tag: "AuthRequiredError",
+          reason: "session_expired",
+        });
+      }),
+    );
   });
 
   describe("listApplications", () => {
-    test("GETs the applications endpoint with JSON accept", async () => {
-      const { seen, run } = setup({ apiKey: "ak_env" });
+    it.effect("GETs the applications endpoint with JSON accept", () =>
+      Effect.gen(function* () {
+        const { seen, run } = setup({ apiKey: "ak_env" });
 
-      await run(listApplications);
+        yield* run(listApplications);
 
-      expect(seen[0]!.url).toBe(`${BASE}/v1/platform/applications`);
-      expect(seen[0]!.headers.accept).toBe("application/json");
-    });
+        expect(seen[0]!.url).toBe(`${BASE}/v1/platform/applications`);
+        expect(seen[0]!.headers.accept).toBe("application/json");
+      }),
+    );
 
-    test("keeps unknown fields and their order, so JSON output is unchanged", async () => {
-      const { run } = setup({ apiKey: "ak_env" });
+    it.effect("keeps unknown fields and their order, so JSON output is unchanged", () =>
+      Effect.gen(function* () {
+        const { run } = setup({ apiKey: "ak_env" });
 
-      const exit = await run(listApplications);
+        const exit = yield* run(listApplications);
 
-      expect(Exit.isSuccess(exit)).toBe(true);
-      const apps = Exit.isSuccess(exit) ? exit.value : [];
-      expect(JSON.stringify(apps, null, 2)).toBe(JSON.stringify(JSON.parse(RAW_APPS), null, 2));
-    });
+        expect(Exit.isSuccess(exit)).toBe(true);
+        const apps = Exit.isSuccess(exit) ? exit.value : [];
+        expect(JSON.stringify(apps, null, 2)).toBe(JSON.stringify(JSON.parse(RAW_APPS), null, 2));
+      }),
+    );
 
-    test("a non-ok response fails with PlapiRequestError", async () => {
-      const body = '{"errors":[{"message":"Unauthorized","code":"unauthorized"}]}';
-      const { run } = setup({
-        apiKey: "ak_env",
-        response: () => new Response(body, { status: 401 }),
-      });
+    it.effect("a non-ok response fails with PlapiRequestError", () =>
+      Effect.gen(function* () {
+        const body = '{"errors":[{"message":"Unauthorized","code":"unauthorized"}]}';
+        const { run } = setup({
+          apiKey: "ak_env",
+          response: () => new Response(body, { status: 401 }),
+        });
 
-      expect(failureOf(await run(listApplications))).toMatchObject({
-        _tag: "PlapiRequestError",
-        status: 401,
-        body,
-        url: `${BASE}/v1/platform/applications`,
-      });
-    });
+        expect(failureOf(yield* run(listApplications))).toMatchObject({
+          _tag: "PlapiRequestError",
+          status: 401,
+          body,
+          url: `${BASE}/v1/platform/applications`,
+        });
+      }),
+    );
 
-    test.each([
+    it.effect.each([
       ["a non-array body", '{"data":[]}'],
       ["an application without an id", '[{"name":"x","instances":[]}]'],
       [
         "an instance without an id",
         '[{"application_id":"app_1","instances":[{"environment_type":"development"}]}]',
       ],
-    ])("%s fails with PlapiResponseError", async (_label, raw) => {
-      const { run } = setup({
-        apiKey: "ak_env",
-        response: () => new Response(raw),
-      });
+    ])("%s fails with PlapiResponseError", ([_label, raw]) =>
+      Effect.gen(function* () {
+        const { run } = setup({
+          apiKey: "ak_env",
+          response: () => new Response(raw),
+        });
 
-      expect(failureOf(await run(listApplications))).toMatchObject({
-        _tag: "PlapiResponseError",
-        url: `${BASE}/v1/platform/applications`,
-      });
-    });
+        expect(failureOf(yield* run(listApplications))).toMatchObject({
+          _tag: "PlapiResponseError",
+          url: `${BASE}/v1/platform/applications`,
+        });
+      }),
+    );
 
     // The Platform API spec marks only `instance_id` and `environment_type`
     // required on an instance.
-    test("an instance without a publishable key is accepted as sent", async () => {
-      const raw =
-        '[{"application_id":"app_1","instances":[{"instance_id":"ins_1","environment_type":"development"}]}]';
-      const { run } = setup({ apiKey: "ak_env", response: () => new Response(raw) });
+    it.effect("an instance without a publishable key is accepted as sent", () =>
+      Effect.gen(function* () {
+        const raw =
+          '[{"application_id":"app_1","instances":[{"instance_id":"ins_1","environment_type":"development"}]}]';
+        const { run } = setup({ apiKey: "ak_env", response: () => new Response(raw) });
 
-      expect(await run(listApplications)).toEqual(Exit.succeed(JSON.parse(raw)));
-    });
+        expect(yield* run(listApplications)).toEqual(Exit.succeed(JSON.parse(raw)));
+      }),
+    );
 
-    test("a wrongly typed field fails naming the field", async () => {
-      const { run } = setup({
-        apiKey: "ak_env",
-        response: () =>
-          new Response(
-            '[{"application_id":"app_1","instances":[{"instance_id":"ins_1","environment_type":"development","publishable_key":7}]}]',
-          ),
-      });
+    it.effect("a wrongly typed field fails naming the field", () =>
+      Effect.gen(function* () {
+        const { run } = setup({
+          apiKey: "ak_env",
+          response: () =>
+            new Response(
+              '[{"application_id":"app_1","instances":[{"instance_id":"ins_1","environment_type":"development","publishable_key":7}]}]',
+            ),
+        });
 
-      const failure = failureOf(await run(listApplications));
-      expect(failure).toMatchObject({ _tag: "PlapiResponseError" });
-      expect((failure as { detail: string }).detail).toContain(
-        '[0]["instances"][0]["publishable_key"]',
-      );
-    });
+        const failure = failureOf(yield* run(listApplications));
+        expect(failure).toMatchObject({ _tag: "PlapiResponseError" });
+        expect((failure as { detail: string }).detail).toContain(
+          '[0]["instances"][0]["publishable_key"]',
+        );
+      }),
+    );
   });
 
   describe("createApplication", () => {
-    test("POSTs the name and CLI attribution as JSON", async () => {
-      const { seen, run } = setup({
-        apiKey: "ak_env",
-        response: () => new Response('{"application_id":"app_new","name":"My App"}'),
-      });
+    it.effect("POSTs the name and CLI attribution as JSON", () =>
+      Effect.gen(function* () {
+        const { seen, run } = setup({
+          apiKey: "ak_env",
+          response: () => new Response('{"application_id":"app_new","name":"My App"}'),
+        });
 
-      await run(createApplication("My App"));
+        yield* run(createApplication("My App"));
 
-      expect(seen[0]).toMatchObject({
-        method: "POST",
-        url: `${BASE}/v1/platform/applications`,
-        body: '{"name":"My App","from_source":"cli"}',
-      });
-      expect(seen[0]!.headers["content-type"]).toBe("application/json");
-      expect(seen[0]!.headers.accept).toBe("application/json");
-    });
+        expect(seen[0]).toMatchObject({
+          method: "POST",
+          url: `${BASE}/v1/platform/applications`,
+          body: '{"name":"My App","from_source":"cli"}',
+        });
+        expect(seen[0]!.headers["content-type"]).toBe("application/json");
+        expect(seen[0]!.headers.accept).toBe("application/json");
+      }),
+    );
 
-    test("keeps the parsed response", async () => {
-      const raw = '{"object":"application","application_id":"app_new","name":"My App"}';
-      const { run } = setup({
-        apiKey: "ak_env",
-        response: () => new Response(raw),
-      });
+    it.effect("keeps the parsed response", () =>
+      Effect.gen(function* () {
+        const raw = '{"object":"application","application_id":"app_new","name":"My App"}';
+        const { run } = setup({
+          apiKey: "ak_env",
+          response: () => new Response(raw),
+        });
 
-      expect(await run(createApplication("My App"))).toEqual(Exit.succeed(JSON.parse(raw)));
-    });
+        expect(yield* run(createApplication("My App"))).toEqual(Exit.succeed(JSON.parse(raw)));
+      }),
+    );
 
-    test("malformed instances fail with PlapiResponseError", async () => {
-      const { run } = setup({
-        apiKey: "ak_env",
-        response: () => new Response('{"application_id":"app_new","instances":"none"}'),
-      });
+    it.effect("malformed instances fail with PlapiResponseError", () =>
+      Effect.gen(function* () {
+        const { run } = setup({
+          apiKey: "ak_env",
+          response: () => new Response('{"application_id":"app_new","instances":"none"}'),
+        });
 
-      expect(failureOf(await run(createApplication("My App")))).toMatchObject({
-        _tag: "PlapiResponseError",
-        url: `${BASE}/v1/platform/applications`,
-      });
-    });
+        expect(failureOf(yield* run(createApplication("My App")))).toMatchObject({
+          _tag: "PlapiResponseError",
+          url: `${BASE}/v1/platform/applications`,
+        });
+      }),
+    );
 
-    test("a response without an application ID fails with PlapiResponseError", async () => {
-      const { run } = setup({
-        apiKey: "ak_env",
-        response: () => new Response('{"name":"My App"}'),
-      });
+    it.effect("a response without an application ID fails with PlapiResponseError", () =>
+      Effect.gen(function* () {
+        const { run } = setup({
+          apiKey: "ak_env",
+          response: () => new Response('{"name":"My App"}'),
+        });
 
-      expect(failureOf(await run(createApplication("My App")))).toMatchObject({
-        _tag: "PlapiResponseError",
-        url: `${BASE}/v1/platform/applications`,
-      });
-    });
+        expect(failureOf(yield* run(createApplication("My App")))).toMatchObject({
+          _tag: "PlapiResponseError",
+          url: `${BASE}/v1/platform/applications`,
+        });
+      }),
+    );
 
-    test("a non-ok response fails with PlapiRequestError", async () => {
-      const body = '{"errors":[{"message":"Unprocessable Entity"}]}';
-      const { run } = setup({
-        apiKey: "ak_env",
-        response: () => new Response(body, { status: 422 }),
-      });
+    it.effect("a non-ok response fails with PlapiRequestError", () =>
+      Effect.gen(function* () {
+        const body = '{"errors":[{"message":"Unprocessable Entity"}]}';
+        const { run } = setup({
+          apiKey: "ak_env",
+          response: () => new Response(body, { status: 422 }),
+        });
 
-      expect(failureOf(await run(createApplication("My App")))).toMatchObject({
-        _tag: "PlapiRequestError",
-        status: 422,
-        body,
-        url: `${BASE}/v1/platform/applications`,
-      });
-    });
+        expect(failureOf(yield* run(createApplication("My App")))).toMatchObject({
+          _tag: "PlapiRequestError",
+          status: 422,
+          body,
+          url: `${BASE}/v1/platform/applications`,
+        });
+      }),
+    );
   });
 
   describe("fetchApplication", () => {
-    test("GETs the application with its secret keys", async () => {
-      const { seen, run } = setup({
-        apiKey: "ak_env",
-        response: () => new Response(RAW_APP),
-      });
+    it.effect("GETs the application with its secret keys", () =>
+      Effect.gen(function* () {
+        const { seen, run } = setup({
+          apiKey: "ak_env",
+          response: () => new Response(RAW_APP),
+        });
 
-      await run(fetchApplication("app_abc123"));
+        yield* run(fetchApplication("app_abc123"));
 
-      const url = `${BASE}/v1/platform/applications/app_abc123?include_secret_keys=true`;
-      expect(seen[0]).toMatchObject({ method: "GET", url, body: "" });
-      expect(seen[0]!.headers.accept).toBe("application/json");
-      expect(seen[0]!.headers).not.toHaveProperty("content-type");
-    });
+        const url = `${BASE}/v1/platform/applications/app_abc123?include_secret_keys=true`;
+        expect(seen[0]).toMatchObject({ method: "GET", url, body: "" });
+        expect(seen[0]!.headers.accept).toBe("application/json");
+        expect(seen[0]!.headers).not.toHaveProperty("content-type");
+      }),
+    );
 
-    test("leaves the secret keys out when asked", async () => {
-      const { seen, run } = setup({
-        apiKey: "ak_env",
-        response: () => new Response(RAW_APP),
-      });
+    it.effect("leaves the secret keys out when asked", () =>
+      Effect.gen(function* () {
+        const { seen, run } = setup({
+          apiKey: "ak_env",
+          response: () => new Response(RAW_APP),
+        });
 
-      await run(
-        Effect.gen(function* () {
-          return yield* (yield* Plapi).fetchApplication("app_abc123", {
-            includeSecretKeys: false,
-          });
-        }),
-      );
+        yield* run(
+          Effect.gen(function* () {
+            return yield* (yield* Plapi).fetchApplication("app_abc123", {
+              includeSecretKeys: false,
+            });
+          }),
+        );
 
-      expect(seen[0]!.url).toBe(
-        `${BASE}/v1/platform/applications/app_abc123?include_secret_keys=false`,
-      );
-    });
+        expect(seen[0]!.url).toBe(
+          `${BASE}/v1/platform/applications/app_abc123?include_secret_keys=false`,
+        );
+      }),
+    );
 
-    test("keeps unknown fields and their order, so JSON output is unchanged", async () => {
-      const { run } = setup({
-        apiKey: "ak_env",
-        response: () => new Response(RAW_APP),
-      });
+    it.effect("keeps unknown fields and their order, so JSON output is unchanged", () =>
+      Effect.gen(function* () {
+        const { run } = setup({
+          apiKey: "ak_env",
+          response: () => new Response(RAW_APP),
+        });
 
-      const exit = await run(fetchApplication("app_abc123"));
+        const exit = yield* run(fetchApplication("app_abc123"));
 
-      expect(Exit.isSuccess(exit)).toBe(true);
-      const app = Exit.isSuccess(exit) ? exit.value : undefined;
-      expect(JSON.stringify(app, null, 2)).toBe(JSON.stringify(JSON.parse(RAW_APP), null, 2));
-    });
+        expect(Exit.isSuccess(exit)).toBe(true);
+        const app = Exit.isSuccess(exit) ? exit.value : undefined;
+        expect(JSON.stringify(app, null, 2)).toBe(JSON.stringify(JSON.parse(RAW_APP), null, 2));
+      }),
+    );
 
-    test("a non-ok response fails with PlapiRequestError", async () => {
-      const { run } = setup({
-        apiKey: "ak_env",
-        response: () => new Response("Service Unavailable", { status: 503 }),
-      });
+    it.effect("a non-ok response fails with PlapiRequestError", () =>
+      Effect.gen(function* () {
+        const { run } = setup({
+          apiKey: "ak_env",
+          response: () => new Response("Service Unavailable", { status: 503 }),
+        });
 
-      expect(failureOf(await run(fetchApplication("app_abc123")))).toMatchObject({
-        _tag: "PlapiRequestError",
-        status: 503,
-        url: `${BASE}/v1/platform/applications/app_abc123?include_secret_keys=true`,
-      });
-    });
+        expect(failureOf(yield* run(fetchApplication("app_abc123")))).toMatchObject({
+          _tag: "PlapiRequestError",
+          status: 503,
+          url: `${BASE}/v1/platform/applications/app_abc123?include_secret_keys=true`,
+        });
+      }),
+    );
 
-    test("a malformed body fails with PlapiResponseError", async () => {
-      const { run } = setup({
-        apiKey: "ak_env",
-        response: () => new Response('{"application_id":"app_abc123"}'),
-      });
+    it.effect("a malformed body fails with PlapiResponseError", () =>
+      Effect.gen(function* () {
+        const { run } = setup({
+          apiKey: "ak_env",
+          response: () => new Response('{"application_id":"app_abc123"}'),
+        });
 
-      expect(failureOf(await run(fetchApplication("app_abc123")))).toMatchObject({
-        _tag: "PlapiResponseError",
-        url: `${BASE}/v1/platform/applications/app_abc123?include_secret_keys=true`,
-      });
-    });
+        expect(failureOf(yield* run(fetchApplication("app_abc123")))).toMatchObject({
+          _tag: "PlapiResponseError",
+          url: `${BASE}/v1/platform/applications/app_abc123?include_secret_keys=true`,
+        });
+      }),
+    );
   });
 });
 
 describe("Plapi instance config", () => {
-  useCaptureLog();
-
-  afterEach(() => {
-    _resetMode();
-  });
-
   const CONFIG_URL = `${BASE}/v1/platform/applications/app_1/instances/ins_dev/config`;
   const RAW_CONFIG = '{"session":{"lifetime":604800},"sign_up":{"mode":"public"}}';
 
-  async function run<A, E>(
+  function run<A, E>(
     program: (plapi: Plapi["Service"]) => Effect.Effect<A, E>,
     respond: () => Response = () => new Response(RAW_CONFIG),
   ) {
@@ -430,151 +459,169 @@ describe("Plapi instance config", () => {
       env: { CLERK_PLATFORM_API_URL: BASE, CLERK_PLATFORM_API_KEY: "ak_env" },
       respond,
     });
-    const exit = await runCommandEffect(Plapi.use(program), platform.layer, "human");
-    return { exit, requests: platform.requests };
+    return Effect.map(runCommand(Plapi.use(program), platform.layer, "human"), (exit) => ({
+      exit,
+      requests: platform.requests,
+    }));
   }
 
   describe("fetchInstanceConfig", () => {
-    test("GETs the instance's config document, kept as parsed", async () => {
-      const { exit, requests } = await run((plapi) =>
-        plapi.fetchInstanceConfig("app_1", "ins_dev"),
-      );
+    it.effect("GETs the instance's config document, kept as parsed", () =>
+      Effect.gen(function* () {
+        const { exit, requests } = yield* run((plapi) =>
+          plapi.fetchInstanceConfig("app_1", "ins_dev"),
+        );
 
-      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([`GET ${CONFIG_URL}`]);
-      expect(requests[0]!.headers.authorization).toBe("Bearer ak_env");
-      expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(RAW_CONFIG);
-    });
+        expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([`GET ${CONFIG_URL}`]);
+        expect(requests[0]!.headers.authorization).toBe("Bearer ak_env");
+        expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(RAW_CONFIG);
+      }),
+    );
 
-    test("sends each key as its own `keys` param, splitting commas and trimming", async () => {
-      const { requests } = await run((plapi) =>
-        plapi.fetchInstanceConfig("app_1", "ins_dev", ["session, auth_email", "sign_up"]),
-      );
+    it.effect("sends each key as its own `keys` param, splitting commas and trimming", () =>
+      Effect.gen(function* () {
+        const { requests } = yield* run((plapi) =>
+          plapi.fetchInstanceConfig("app_1", "ins_dev", ["session, auth_email", "sign_up"]),
+        );
 
-      expect(requests[0]!.url).toBe(`${CONFIG_URL}?keys=session&keys=auth_email&keys=sign_up`);
-    });
+        expect(requests[0]!.url).toBe(`${CONFIG_URL}?keys=session&keys=auth_email&keys=sign_up`);
+      }),
+    );
 
-    test("a non-ok response fails with PlapiRequestError", async () => {
-      const { exit } = await run(
-        (plapi) => plapi.fetchInstanceConfig("app_1", "ins_dev"),
-        () => new Response("Unauthorized", { status: 401 }),
-      );
+    it.effect("a non-ok response fails with PlapiRequestError", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* run(
+          (plapi) => plapi.fetchInstanceConfig("app_1", "ins_dev"),
+          () => new Response("Unauthorized", { status: 401 }),
+        );
 
-      expect(failureOf(exit)).toMatchObject({
-        _tag: "PlapiRequestError",
-        status: 401,
-        body: "Unauthorized",
-        url: CONFIG_URL,
-      });
-    });
+        expect(failureOf(exit)).toMatchObject({
+          _tag: "PlapiRequestError",
+          status: 401,
+          body: "Unauthorized",
+          url: CONFIG_URL,
+        });
+      }),
+    );
 
-    test("a body that isn't an object fails with PlapiResponseError", async () => {
-      const { exit } = await run(
-        (plapi) => plapi.fetchInstanceConfig("app_1", "ins_dev"),
-        () => new Response("[]"),
-      );
+    it.effect("a body that isn't an object fails with PlapiResponseError", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* run(
+          (plapi) => plapi.fetchInstanceConfig("app_1", "ins_dev"),
+          () => new Response("[]"),
+        );
 
-      expect(failureOf(exit)).toMatchObject({ _tag: "PlapiResponseError", url: CONFIG_URL });
-    });
+        expect(failureOf(exit)).toMatchObject({ _tag: "PlapiResponseError", url: CONFIG_URL });
+      }),
+    );
   });
 
   describe("fetchInstanceConfigSchema", () => {
     const SCHEMA_URL = `${CONFIG_URL}/schema`;
     const RAW_SCHEMA = '{"type":"object","properties":{"session":{"type":"object"}}}';
 
-    test("GETs the instance's config schema, kept as parsed", async () => {
-      const { exit, requests } = await run(
-        (plapi) => plapi.fetchInstanceConfigSchema("app_1", "ins_dev"),
-        () => new Response(RAW_SCHEMA),
-      );
+    it.effect("GETs the instance's config schema, kept as parsed", () =>
+      Effect.gen(function* () {
+        const { exit, requests } = yield* run(
+          (plapi) => plapi.fetchInstanceConfigSchema("app_1", "ins_dev"),
+          () => new Response(RAW_SCHEMA),
+        );
 
-      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([`GET ${SCHEMA_URL}`]);
-      expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(RAW_SCHEMA);
-    });
+        expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([`GET ${SCHEMA_URL}`]);
+        expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(RAW_SCHEMA);
+      }),
+    );
 
-    test("sends each key as its own `keys` param", async () => {
-      const { requests } = await run(
-        (plapi) => plapi.fetchInstanceConfigSchema("app_1", "ins_dev", ["session,auth_email"]),
-        () => new Response(RAW_SCHEMA),
-      );
+    it.effect("sends each key as its own `keys` param", () =>
+      Effect.gen(function* () {
+        const { requests } = yield* run(
+          (plapi) => plapi.fetchInstanceConfigSchema("app_1", "ins_dev", ["session,auth_email"]),
+          () => new Response(RAW_SCHEMA),
+        );
 
-      expect(requests[0]!.url).toBe(`${SCHEMA_URL}?keys=session&keys=auth_email`);
-    });
+        expect(requests[0]!.url).toBe(`${SCHEMA_URL}?keys=session&keys=auth_email`);
+      }),
+    );
 
-    test("a non-ok response fails with PlapiRequestError", async () => {
-      const { exit } = await run(
-        (plapi) => plapi.fetchInstanceConfigSchema("app_1", "ins_dev"),
-        () => new Response("nope", { status: 500 }),
-      );
+    it.effect("a non-ok response fails with PlapiRequestError", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* run(
+          (plapi) => plapi.fetchInstanceConfigSchema("app_1", "ins_dev"),
+          () => new Response("nope", { status: 500 }),
+        );
 
-      expect(failureOf(exit)).toMatchObject({
-        _tag: "PlapiRequestError",
-        status: 500,
-        url: SCHEMA_URL,
-      });
-    });
+        expect(failureOf(exit)).toMatchObject({
+          _tag: "PlapiRequestError",
+          status: 500,
+          url: SCHEMA_URL,
+        });
+      }),
+    );
   });
 
   describe.each([
     ["patchInstanceConfig", "PATCH"],
     ["putInstanceConfig", "PUT"],
   ] as Array<["patchInstanceConfig" | "putInstanceConfig", string]>)("%s", (name, method) => {
-    test(`${method}s the payload as JSON and keeps the response as parsed`, async () => {
-      const { exit, requests } = await run((plapi) =>
-        plapi[name]("app_1", "ins_dev", { session: { lifetime: 3600 } }),
-      );
+    it.effect(`${method}s the payload as JSON and keeps the response as parsed`, () =>
+      Effect.gen(function* () {
+        const { exit, requests } = yield* run((plapi) =>
+          plapi[name]("app_1", "ins_dev", { session: { lifetime: 3600 } }),
+        );
 
-      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([`${method} ${CONFIG_URL}`]);
-      expect(requests[0]!.headers["content-type"]).toBe("application/json");
-      expect(requests[0]!.headers.authorization).toBe("Bearer ak_env");
-      expect(requests[0]!.headers["if-match"]).toBeUndefined();
-      expect(JSON.parse(requests[0]!.body)).toEqual({ session: { lifetime: 3600 } });
-      expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(RAW_CONFIG);
-    });
+        expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([`${method} ${CONFIG_URL}`]);
+        expect(requests[0]!.headers["content-type"]).toBe("application/json");
+        expect(requests[0]!.headers.authorization).toBe("Bearer ak_env");
+        expect(requests[0]!.headers["if-match"]).toBeUndefined();
+        expect(JSON.parse(requests[0]!.body)).toEqual({ session: { lifetime: 3600 } });
+        expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(RAW_CONFIG);
+      }),
+    );
 
-    test("sends destructive, dry_run, and If-Match when asked", async () => {
-      const { requests } = await run((plapi) =>
-        plapi[name]("app_1", "ins_dev", {}, { destructive: true, dryRun: true, ifMatch: "v7" }),
-      );
+    it.effect("sends destructive, dry_run, and If-Match when asked", () =>
+      Effect.gen(function* () {
+        const { requests } = yield* run((plapi) =>
+          plapi[name]("app_1", "ins_dev", {}, { destructive: true, dryRun: true, ifMatch: "v7" }),
+        );
 
-      expect(requests[0]!.url).toBe(`${CONFIG_URL}?destructive=true&dry_run=true`);
-      expect(requests[0]!.headers["if-match"]).toBe("v7");
-    });
+        expect(requests[0]!.url).toBe(`${CONFIG_URL}?destructive=true&dry_run=true`);
+        expect(requests[0]!.headers["if-match"]).toBe("v7");
+      }),
+    );
 
-    test("a non-ok response fails with PlapiRequestError", async () => {
-      const { exit } = await run(
-        (plapi) => plapi[name]("app_1", "ins_dev", {}),
-        () => new Response('{"errors":[]}', { status: 422 }),
-      );
+    it.effect("a non-ok response fails with PlapiRequestError", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* run(
+          (plapi) => plapi[name]("app_1", "ins_dev", {}),
+          () => new Response('{"errors":[]}', { status: 422 }),
+        );
 
-      expect(failureOf(exit)).toMatchObject({
-        _tag: "PlapiRequestError",
-        status: 422,
-        body: '{"errors":[]}',
-        url: CONFIG_URL,
-      });
-    });
+        expect(failureOf(exit)).toMatchObject({
+          _tag: "PlapiRequestError",
+          status: 422,
+          body: '{"errors":[]}',
+          url: CONFIG_URL,
+        });
+      }),
+    );
 
-    test("a body that isn't an object fails with PlapiResponseError", async () => {
-      const { exit } = await run(
-        (plapi) => plapi[name]("app_1", "ins_dev", {}),
-        () => new Response("[]"),
-      );
+    it.effect("a body that isn't an object fails with PlapiResponseError", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* run(
+          (plapi) => plapi[name]("app_1", "ins_dev", {}),
+          () => new Response("[]"),
+        );
 
-      expect(failureOf(exit)).toMatchObject({ _tag: "PlapiResponseError", url: CONFIG_URL });
-    });
+        expect(failureOf(exit)).toMatchObject({ _tag: "PlapiResponseError", url: CONFIG_URL });
+      }),
+    );
   });
 });
 
 describe("Plapi deploy endpoints", () => {
-  useCaptureLog();
-
-  afterEach(() => {
-    _resetMode();
-  });
-
   const APP_URL = `${BASE}/v1/platform/applications/app_1`;
 
-  async function run<A, E>(
+  function run<A, E>(
     program: (plapi: Plapi["Service"]) => Effect.Effect<A, E>,
     respond: () => Response,
   ) {
@@ -582,8 +629,10 @@ describe("Plapi deploy endpoints", () => {
       env: { CLERK_PLATFORM_API_URL: BASE, CLERK_PLATFORM_API_KEY: "ak_env" },
       respond,
     });
-    const exit = await runCommandEffect(Plapi.use(program), platform.layer, "human");
-    return { exit, requests: platform.requests };
+    return Effect.map(runCommand(Plapi.use(program), platform.layer, "human"), (exit) => ({
+      exit,
+      requests: platform.requests,
+    }));
   }
 
   const requestLines = (requests: ReadonlyArray<{ method: string; url: string }>) =>
@@ -598,296 +647,340 @@ describe("Plapi deploy endpoints", () => {
       clone_instance_id: "ins_dev",
     } as const;
 
-    test("POSTs the domain and the instance to clone, kept as parsed", async () => {
-      const { exit, requests } = await run(
-        (plapi) => plapi.createProductionInstance("app_1", PARAMS),
-        () => new Response(RAW_INSTANCE),
-      );
+    it.effect("POSTs the domain and the instance to clone, kept as parsed", () =>
+      Effect.gen(function* () {
+        const { exit, requests } = yield* run(
+          (plapi) => plapi.createProductionInstance("app_1", PARAMS),
+          () => new Response(RAW_INSTANCE),
+        );
 
-      expect(requestLines(requests)).toEqual([`POST ${APP_URL}/instances`]);
-      expect(JSON.parse(requests[0]!.body)).toEqual(PARAMS);
-      expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(RAW_INSTANCE);
-    });
+        expect(requestLines(requests)).toEqual([`POST ${APP_URL}/instances`]);
+        expect(JSON.parse(requests[0]!.body)).toEqual(PARAMS);
+        expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(RAW_INSTANCE);
+      }),
+    );
 
-    test("an instance without a domain is accepted", async () => {
-      const { exit } = await run(
-        (plapi) => plapi.createProductionInstance("app_1", PARAMS),
-        () => new Response('{"id":"ins_prod","active_domain":null}'),
-      );
+    it.effect("an instance without a domain is accepted", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* run(
+          (plapi) => plapi.createProductionInstance("app_1", PARAMS),
+          () => new Response('{"id":"ins_prod","active_domain":null}'),
+        );
 
-      expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(
-        '{"id":"ins_prod","active_domain":null}',
-      );
-    });
+        expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(
+          '{"id":"ins_prod","active_domain":null}',
+        );
+      }),
+    );
 
-    test("a 409 fails with PlapiRequestError carrying the Clerk code", async () => {
-      const { exit } = await run(
-        (plapi) => plapi.createProductionInstance("app_1", PARAMS),
-        () =>
-          new Response('{"errors":[{"code":"production_instance_exists","message":"exists"}]}', {
-            status: 409,
-          }),
-      );
+    it.effect("a 409 fails with PlapiRequestError carrying the Clerk code", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* run(
+          (plapi) => plapi.createProductionInstance("app_1", PARAMS),
+          () =>
+            new Response('{"errors":[{"code":"production_instance_exists","message":"exists"}]}', {
+              status: 409,
+            }),
+        );
 
-      expect(failureOf(exit)).toMatchObject({
-        _tag: "PlapiRequestError",
-        status: 409,
-        code: "production_instance_exists",
-      });
-    });
+        expect(failureOf(exit)).toMatchObject({
+          _tag: "PlapiRequestError",
+          status: 409,
+          code: "production_instance_exists",
+        });
+      }),
+    );
 
-    test("a body without an instance ID fails with PlapiResponseError", async () => {
-      const { exit } = await run(
-        (plapi) => plapi.createProductionInstance("app_1", PARAMS),
-        () => new Response('{"active_domain":null}'),
-      );
+    it.effect("a body without an instance ID fails with PlapiResponseError", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* run(
+          (plapi) => plapi.createProductionInstance("app_1", PARAMS),
+          () => new Response('{"active_domain":null}'),
+        );
 
-      expect(failureOf(exit)).toMatchObject({ _tag: "PlapiResponseError" });
-    });
+        expect(failureOf(exit)).toMatchObject({ _tag: "PlapiResponseError" });
+      }),
+    );
   });
 
   describe("listApplicationDomains", () => {
     const RAW_DOMAINS =
       '{"data":[{"object":"domain","id":"dmn_1","name":"example.com","is_satellite":false,"cname_targets":[{"host":"clerk.example.com","value":"frontend-api.clerk.services","required":true}]}],"total_count":1}';
 
-    test("GETs the application's domains, kept as parsed", async () => {
-      const { exit, requests } = await run(
-        (plapi) => plapi.listApplicationDomains("app_1"),
-        () => new Response(RAW_DOMAINS),
-      );
+    it.effect("GETs the application's domains, kept as parsed", () =>
+      Effect.gen(function* () {
+        const { exit, requests } = yield* run(
+          (plapi) => plapi.listApplicationDomains("app_1"),
+          () => new Response(RAW_DOMAINS),
+        );
 
-      expect(requestLines(requests)).toEqual([`GET ${APP_URL}/domains`]);
-      expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(RAW_DOMAINS);
-    });
+        expect(requestLines(requests)).toEqual([`GET ${APP_URL}/domains`]);
+        expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(RAW_DOMAINS);
+      }),
+    );
 
-    test("a body without a domain list fails with PlapiResponseError", async () => {
-      const { exit } = await run(
-        (plapi) => plapi.listApplicationDomains("app_1"),
-        () => new Response("{}"),
-      );
+    it.effect("a body without a domain list fails with PlapiResponseError", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* run(
+          (plapi) => plapi.listApplicationDomains("app_1"),
+          () => new Response("{}"),
+        );
 
-      expect(failureOf(exit)).toMatchObject({ _tag: "PlapiResponseError" });
-    });
+        expect(failureOf(exit)).toMatchObject({ _tag: "PlapiResponseError" });
+      }),
+    );
 
     // `is_satellite` is optional in the Platform API spec.
-    test("a domain without is_satellite is accepted as sent", async () => {
-      const raw =
-        '{"data":[{"object":"domain","id":"dmn_1","name":"example.com"}],"total_count":1}';
-      const { exit } = await run(
-        (plapi) => plapi.listApplicationDomains("app_1"),
-        () => new Response(raw),
-      );
+    it.effect("a domain without is_satellite is accepted as sent", () =>
+      Effect.gen(function* () {
+        const raw =
+          '{"data":[{"object":"domain","id":"dmn_1","name":"example.com"}],"total_count":1}';
+        const { exit } = yield* run(
+          (plapi) => plapi.listApplicationDomains("app_1"),
+          () => new Response(raw),
+        );
 
-      expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(raw);
-    });
+        expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(raw);
+      }),
+    );
   });
 
   describe("getApplicationDomainStatus", () => {
     const RAW_STATUS =
       '{"status":"incomplete","dns":{"status":"not_started"},"ssl":{"status":"complete","required":true}}';
 
-    test("GETs the domain's status, kept as parsed", async () => {
-      const { exit, requests } = await run(
-        (plapi) => plapi.getApplicationDomainStatus("app_1", "dmn_1"),
-        () => new Response(RAW_STATUS),
-      );
+    it.effect("GETs the domain's status, kept as parsed", () =>
+      Effect.gen(function* () {
+        const { exit, requests } = yield* run(
+          (plapi) => plapi.getApplicationDomainStatus("app_1", "dmn_1"),
+          () => new Response(RAW_STATUS),
+        );
 
-      expect(requestLines(requests)).toEqual([`GET ${APP_URL}/domains/dmn_1/status`]);
-      expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(RAW_STATUS);
-    });
+        expect(requestLines(requests)).toEqual([`GET ${APP_URL}/domains/dmn_1/status`]);
+        expect(Exit.isSuccess(exit) && JSON.stringify(exit.value)).toBe(RAW_STATUS);
+      }),
+    );
 
-    test("a non-ok response fails with PlapiRequestError", async () => {
-      const { exit } = await run(
-        (plapi) => plapi.getApplicationDomainStatus("app_1", "dmn_1"),
-        () => new Response("boom", { status: 500 }),
-      );
+    it.effect("a non-ok response fails with PlapiRequestError", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* run(
+          (plapi) => plapi.getApplicationDomainStatus("app_1", "dmn_1"),
+          () => new Response("boom", { status: 500 }),
+        );
 
-      expect(failureOf(exit)).toMatchObject({ _tag: "PlapiRequestError", status: 500 });
-    });
+        expect(failureOf(exit)).toMatchObject({ _tag: "PlapiRequestError", status: 500 });
+      }),
+    );
 
-    test("a body without an aggregate status fails with PlapiResponseError", async () => {
-      const { exit } = await run(
-        (plapi) => plapi.getApplicationDomainStatus("app_1", "dmn_1"),
-        () => new Response('{"dns":{"status":"complete"}}'),
-      );
+    it.effect("a body without an aggregate status fails with PlapiResponseError", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* run(
+          (plapi) => plapi.getApplicationDomainStatus("app_1", "dmn_1"),
+          () => new Response('{"dns":{"status":"complete"}}'),
+        );
 
-      expect(failureOf(exit)).toMatchObject({ _tag: "PlapiResponseError" });
-    });
+        expect(failureOf(exit)).toMatchObject({ _tag: "PlapiResponseError" });
+      }),
+    );
   });
 
   describe("triggerApplicationDomainDNSCheck", () => {
-    test("POSTs the DNS check without a body", async () => {
-      const { exit, requests } = await run(
-        (plapi) => plapi.triggerApplicationDomainDNSCheck("app_1", "dmn_1"),
-        () => new Response('{"status":"incomplete","domain_id":"dmn_1","last_run_at":null}'),
-      );
+    it.effect("POSTs the DNS check without a body", () =>
+      Effect.gen(function* () {
+        const { exit, requests } = yield* run(
+          (plapi) => plapi.triggerApplicationDomainDNSCheck("app_1", "dmn_1"),
+          () => new Response('{"status":"incomplete","domain_id":"dmn_1","last_run_at":null}'),
+        );
 
-      expect(Exit.isSuccess(exit)).toBe(true);
-      expect(requestLines(requests)).toEqual([`POST ${APP_URL}/domains/dmn_1/dns_check`]);
-      expect(requests[0]!.body).toBe("");
-    });
+        expect(Exit.isSuccess(exit)).toBe(true);
+        expect(requestLines(requests)).toEqual([`POST ${APP_URL}/domains/dmn_1/dns_check`]);
+        expect(requests[0]!.body).toBe("");
+      }),
+    );
 
-    test("a 409 fails with PlapiRequestError carrying the Clerk code", async () => {
-      const { exit } = await run(
-        (plapi) => plapi.triggerApplicationDomainDNSCheck("app_1", "dmn_1"),
-        () => new Response('{"errors":[{"code":"conflict"}]}', { status: 409 }),
-      );
+    it.effect("a 409 fails with PlapiRequestError carrying the Clerk code", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* run(
+          (plapi) => plapi.triggerApplicationDomainDNSCheck("app_1", "dmn_1"),
+          () => new Response('{"errors":[{"code":"conflict"}]}', { status: 409 }),
+        );
 
-      const error = failureOf(exit);
-      expect(error).toMatchObject({ _tag: "PlapiRequestError", status: 409 });
-      expect(error instanceof PlapiRequestError && error.code).toBe("conflict");
-    });
+        const error = failureOf(exit);
+        expect(error).toMatchObject({ _tag: "PlapiRequestError", status: 409 });
+        expect(error instanceof PlapiRequestError && error.code).toBe("conflict");
+      }),
+    );
   });
 
   describe("getNativeSettings", () => {
     const SETTINGS_URL = `${APP_URL}/instances/ins_prod/native_settings`;
 
-    test("GETs the instance's Native API settings", async () => {
-      const { exit, requests } = await run(
-        (plapi) => plapi.getNativeSettings("app_1", "ins_prod"),
-        () => new Response('{"object":"native_settings","api_enabled":true,"extra":1}'),
-      );
+    it.effect("GETs the instance's Native API settings", () =>
+      Effect.gen(function* () {
+        const { exit, requests } = yield* run(
+          (plapi) => plapi.getNativeSettings("app_1", "ins_prod"),
+          () => new Response('{"object":"native_settings","api_enabled":true,"extra":1}'),
+        );
 
-      expect(requestLines(requests)).toEqual([`GET ${SETTINGS_URL}`]);
-      expect(exit).toEqual(Exit.succeed({ object: "native_settings", api_enabled: true }));
-    });
+        expect(requestLines(requests)).toEqual([`GET ${SETTINGS_URL}`]);
+        expect(exit).toEqual(Exit.succeed({ object: "native_settings", api_enabled: true }));
+      }),
+    );
 
-    test("encodes the application and instance IDs into the path", async () => {
-      const { requests } = await run(
-        (plapi) => plapi.getNativeSettings("app/1", "ins 2"),
-        () => new Response('{"object":"native_settings","api_enabled":false}'),
-      );
+    it.effect("encodes the application and instance IDs into the path", () =>
+      Effect.gen(function* () {
+        const { requests } = yield* run(
+          (plapi) => plapi.getNativeSettings("app/1", "ins 2"),
+          () => new Response('{"object":"native_settings","api_enabled":false}'),
+        );
 
-      expect(requests[0]!.url).toBe(
-        `${BASE}/v1/platform/applications/app%2F1/instances/ins%202/native_settings`,
-      );
-    });
+        expect(requests[0]!.url).toBe(
+          `${BASE}/v1/platform/applications/app%2F1/instances/ins%202/native_settings`,
+        );
+      }),
+    );
 
-    test("an unexpected body fails with PlapiUnexpectedResponseError", async () => {
-      const { exit } = await run(
-        (plapi) => plapi.getNativeSettings("app_1", "ins_prod"),
-        () => new Response('{"object":"native_settings"}'),
-      );
+    it.effect("an unexpected body fails with PlapiUnexpectedResponseError", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* run(
+          (plapi) => plapi.getNativeSettings("app_1", "ins_prod"),
+          () => new Response('{"object":"native_settings"}'),
+        );
 
-      const error = failureOf(exit);
-      expect(error).toMatchObject({
-        _tag: "PlapiUnexpectedResponseError",
-        resource: "Native API settings",
-      });
-      expect(toFailure(error)).toMatchObject({
-        message: "Clerk returned an unexpected Native API settings response.",
-        code: "plapi_unexpected_response",
-      });
-    });
+        const error = failureOf(exit);
+        expect(error).toMatchObject({
+          _tag: "PlapiUnexpectedResponseError",
+          resource: "Native API settings",
+        });
+        expect(toFailure(error)).toMatchObject({
+          message: "Clerk returned an unexpected Native API settings response.",
+          code: "plapi_unexpected_response",
+        });
+      }),
+    );
   });
 
   describe("listIOSApplications", () => {
     const IOS_URL = `${APP_URL}/instances/ins_prod/native_applications/ios`;
 
-    test("GETs the instance's iOS registrations", async () => {
-      const { exit, requests } = await run(
-        (plapi) => plapi.listIOSApplications("app_1", "ins_prod"),
-        () =>
-          new Response(
-            '[{"object":"ios_application","id":"ios_1","app_id_prefix":"ABCDE12345","bundle_id":"com.example.app","created_at":1}]',
-          ),
-      );
+    it.effect("GETs the instance's iOS registrations", () =>
+      Effect.gen(function* () {
+        const { exit, requests } = yield* run(
+          (plapi) => plapi.listIOSApplications("app_1", "ins_prod"),
+          () =>
+            new Response(
+              '[{"object":"ios_application","id":"ios_1","app_id_prefix":"ABCDE12345","bundle_id":"com.example.app","created_at":1}]',
+            ),
+        );
 
-      expect(requestLines(requests)).toEqual([`GET ${IOS_URL}`]);
-      expect(exit).toEqual(
-        Exit.succeed([
-          {
-            object: "ios_application",
-            id: "ios_1",
-            app_id_prefix: "ABCDE12345",
-            bundle_id: "com.example.app",
-          },
-        ]),
-      );
-    });
+        expect(requestLines(requests)).toEqual([`GET ${IOS_URL}`]);
+        expect(exit).toEqual(
+          Exit.succeed([
+            {
+              object: "ios_application",
+              id: "ios_1",
+              app_id_prefix: "ABCDE12345",
+              bundle_id: "com.example.app",
+            },
+          ]),
+        );
+      }),
+    );
 
-    test("a body that isn't a list fails with PlapiUnexpectedResponseError", async () => {
-      const { exit } = await run(
-        (plapi) => plapi.listIOSApplications("app_1", "ins_prod"),
-        () => new Response("{}"),
-      );
+    it.effect("a body that isn't a list fails with PlapiUnexpectedResponseError", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* run(
+          (plapi) => plapi.listIOSApplications("app_1", "ins_prod"),
+          () => new Response("{}"),
+        );
 
-      expect(failureOf(exit)).toMatchObject({
-        _tag: "PlapiUnexpectedResponseError",
-        resource: "iOS registrations",
-      });
-    });
+        expect(failureOf(exit)).toMatchObject({
+          _tag: "PlapiUnexpectedResponseError",
+          resource: "iOS registrations",
+        });
+      }),
+    );
 
-    test("a malformed registration fails with PlapiUnexpectedResponseError", async () => {
-      const { exit } = await run(
-        (plapi) => plapi.listIOSApplications("app_1", "ins_prod"),
-        () => new Response('[{"object":"ios_application","id":"ios_1"}]'),
-      );
+    it.effect("a malformed registration fails with PlapiUnexpectedResponseError", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* run(
+          (plapi) => plapi.listIOSApplications("app_1", "ins_prod"),
+          () => new Response('[{"object":"ios_application","id":"ios_1"}]'),
+        );
 
-      expect(failureOf(exit)).toMatchObject({
-        _tag: "PlapiUnexpectedResponseError",
-        resource: "iOS registration",
-      });
-    });
+        expect(failureOf(exit)).toMatchObject({
+          _tag: "PlapiUnexpectedResponseError",
+          resource: "iOS registration",
+        });
+      }),
+    );
   });
 
   describe("enableNativeApi", () => {
     const SETTINGS_URL = `${APP_URL}/instances/ins_prod/native_settings`;
 
-    test("PATCHes api_enabled and answers the resulting settings", async () => {
-      const { exit, requests } = await run(
-        (plapi) => plapi.enableNativeApi("app_1", "ins_prod"),
-        () => new Response('{"object":"native_settings","api_enabled":true}'),
-      );
+    it.effect("PATCHes api_enabled and answers the resulting settings", () =>
+      Effect.gen(function* () {
+        const { exit, requests } = yield* run(
+          (plapi) => plapi.enableNativeApi("app_1", "ins_prod"),
+          () => new Response('{"object":"native_settings","api_enabled":true}'),
+        );
 
-      expect(requestLines(requests)).toEqual([`PATCH ${SETTINGS_URL}`]);
-      expect(JSON.parse(requests[0]!.body)).toEqual({ api_enabled: true });
-      expect(exit).toEqual(Exit.succeed({ object: "native_settings", api_enabled: true }));
-    });
+        expect(requestLines(requests)).toEqual([`PATCH ${SETTINGS_URL}`]);
+        expect(JSON.parse(requests[0]!.body)).toEqual({ api_enabled: true });
+        expect(exit).toEqual(Exit.succeed({ object: "native_settings", api_enabled: true }));
+      }),
+    );
 
-    test("an unexpected body fails with PlapiUnexpectedResponseError", async () => {
-      const { exit } = await run(
-        (plapi) => plapi.enableNativeApi("app_1", "ins_prod"),
-        () => new Response("{}"),
-      );
+    it.effect("an unexpected body fails with PlapiUnexpectedResponseError", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* run(
+          (plapi) => plapi.enableNativeApi("app_1", "ins_prod"),
+          () => new Response("{}"),
+        );
 
-      expect(failureOf(exit)).toMatchObject({
-        _tag: "PlapiUnexpectedResponseError",
-        resource: "Native API settings",
-      });
-    });
+        expect(failureOf(exit)).toMatchObject({
+          _tag: "PlapiUnexpectedResponseError",
+          resource: "Native API settings",
+        });
+      }),
+    );
   });
 
   describe("createIOSApplication", () => {
     const IOS_URL = `${APP_URL}/instances/ins_prod/native_applications/ios`;
     const params = { app_id_prefix: "ABCDE12345", bundle_id: "com.example.app" };
 
-    test("POSTs the registration with its Idempotency-Key", async () => {
-      const { exit, requests } = await run(
-        (plapi) => plapi.createIOSApplication("app_1", "ins_prod", params, "ios-init-abc"),
-        () =>
-          new Response(
-            `{"object":"ios_application","id":"ios_1",${JSON.stringify(params).slice(1)}`,
-          ),
-      );
+    it.effect("POSTs the registration with its Idempotency-Key", () =>
+      Effect.gen(function* () {
+        const { exit, requests } = yield* run(
+          (plapi) => plapi.createIOSApplication("app_1", "ins_prod", params, "ios-init-abc"),
+          () =>
+            new Response(
+              `{"object":"ios_application","id":"ios_1",${JSON.stringify(params).slice(1)}`,
+            ),
+        );
 
-      expect(requestLines(requests)).toEqual([`POST ${IOS_URL}`]);
-      expect(requests[0]!.headers["idempotency-key"]).toBe("ios-init-abc");
-      expect(JSON.parse(requests[0]!.body)).toEqual(params);
-      expect(exit).toEqual(Exit.succeed({ object: "ios_application", id: "ios_1", ...params }));
-    });
+        expect(requestLines(requests)).toEqual([`POST ${IOS_URL}`]);
+        expect(requests[0]!.headers["idempotency-key"]).toBe("ios-init-abc");
+        expect(JSON.parse(requests[0]!.body)).toEqual(params);
+        expect(exit).toEqual(Exit.succeed({ object: "ios_application", id: "ios_1", ...params }));
+      }),
+    );
 
-    test("a malformed registration fails with PlapiUnexpectedResponseError", async () => {
-      const { exit } = await run(
-        (plapi) => plapi.createIOSApplication("app_1", "ins_prod", params, "ios-init-abc"),
-        () => new Response('{"object":"ios_application"}'),
-      );
+    it.effect("a malformed registration fails with PlapiUnexpectedResponseError", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* run(
+          (plapi) => plapi.createIOSApplication("app_1", "ins_prod", params, "ios-init-abc"),
+          () => new Response('{"object":"ios_application"}'),
+        );
 
-      expect(failureOf(exit)).toMatchObject({
-        _tag: "PlapiUnexpectedResponseError",
-        resource: "iOS registration",
-      });
-    });
+        expect(failureOf(exit)).toMatchObject({
+          _tag: "PlapiUnexpectedResponseError",
+          resource: "iOS registration",
+        });
+      }),
+    );
   });
 
   describe("listAndroidApplications", () => {
@@ -900,39 +993,47 @@ describe("Plapi deploy endpoints", () => {
       fingerprints: ["AA:BB"],
     } as const;
 
-    test("GETs the instance's Android registrations", async () => {
-      const { exit, requests } = await run(
-        (plapi) => plapi.listAndroidApplications("app_1", "ins_prod"),
-        () => new Response(JSON.stringify([{ ...registration, created_at: 1 }])),
-      );
+    it.effect("GETs the instance's Android registrations", () =>
+      Effect.gen(function* () {
+        const { exit, requests } = yield* run(
+          (plapi) => plapi.listAndroidApplications("app_1", "ins_prod"),
+          () => new Response(JSON.stringify([{ ...registration, created_at: 1 }])),
+        );
 
-      expect(requestLines(requests)).toEqual([`GET ${ANDROID_URL}`]);
-      expect(exit).toEqual(Exit.succeed([registration]));
-    });
+        expect(requestLines(requests)).toEqual([`GET ${ANDROID_URL}`]);
+        expect(exit).toEqual(Exit.succeed([registration]));
+      }),
+    );
 
-    test("a body that isn't a list fails with PlapiUnexpectedResponseError", async () => {
-      const { exit } = await run(
-        (plapi) => plapi.listAndroidApplications("app_1", "ins_prod"),
-        () => new Response("{}"),
-      );
+    it.effect("a body that isn't a list fails with PlapiUnexpectedResponseError", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* run(
+          (plapi) => plapi.listAndroidApplications("app_1", "ins_prod"),
+          () => new Response("{}"),
+        );
 
-      expect(failureOf(exit)).toMatchObject({
-        _tag: "PlapiUnexpectedResponseError",
-        resource: "Android registrations",
-      });
-    });
+        expect(failureOf(exit)).toMatchObject({
+          _tag: "PlapiUnexpectedResponseError",
+          resource: "Android registrations",
+        });
+      }),
+    );
 
-    test("a registration with a non-string fingerprint fails with PlapiUnexpectedResponseError", async () => {
-      const { exit } = await run(
-        (plapi) => plapi.listAndroidApplications("app_1", "ins_prod"),
-        () => new Response(JSON.stringify([{ ...registration, fingerprints: [1] }])),
-      );
+    it.effect(
+      "a registration with a non-string fingerprint fails with PlapiUnexpectedResponseError",
+      () =>
+        Effect.gen(function* () {
+          const { exit } = yield* run(
+            (plapi) => plapi.listAndroidApplications("app_1", "ins_prod"),
+            () => new Response(JSON.stringify([{ ...registration, fingerprints: [1] }])),
+          );
 
-      expect(failureOf(exit)).toMatchObject({
-        _tag: "PlapiUnexpectedResponseError",
-        resource: "Android registration",
-      });
-    });
+          expect(failureOf(exit)).toMatchObject({
+            _tag: "PlapiUnexpectedResponseError",
+            resource: "Android registration",
+          });
+        }),
+    );
   });
 
   describe("createAndroidApplication", () => {
@@ -943,87 +1044,97 @@ describe("Plapi deploy endpoints", () => {
       fingerprints: ["AA:BB"],
     };
 
-    test("POSTs the registration with its Idempotency-Key", async () => {
-      const { exit, requests } = await run(
-        (plapi) => plapi.createAndroidApplication("app_1", "ins_prod", params, "android-init-abc"),
-        () =>
-          new Response(
-            JSON.stringify({ object: "android_application", id: "android_1", ...params }),
-          ),
-      );
+    it.effect("POSTs the registration with its Idempotency-Key", () =>
+      Effect.gen(function* () {
+        const { exit, requests } = yield* run(
+          (plapi) =>
+            plapi.createAndroidApplication("app_1", "ins_prod", params, "android-init-abc"),
+          () =>
+            new Response(
+              JSON.stringify({ object: "android_application", id: "android_1", ...params }),
+            ),
+        );
 
-      expect(requestLines(requests)).toEqual([`POST ${ANDROID_URL}`]);
-      expect(requests[0]!.headers["idempotency-key"]).toBe("android-init-abc");
-      expect(JSON.parse(requests[0]!.body)).toEqual(params);
-      expect(exit).toEqual(
-        Exit.succeed({ object: "android_application", id: "android_1", ...params }),
-      );
-    });
+        expect(requestLines(requests)).toEqual([`POST ${ANDROID_URL}`]);
+        expect(requests[0]!.headers["idempotency-key"]).toBe("android-init-abc");
+        expect(JSON.parse(requests[0]!.body)).toEqual(params);
+        expect(exit).toEqual(
+          Exit.succeed({ object: "android_application", id: "android_1", ...params }),
+        );
+      }),
+    );
 
-    test("a malformed registration fails with PlapiUnexpectedResponseError", async () => {
-      const { exit } = await run(
-        (plapi) => plapi.createAndroidApplication("app_1", "ins_prod", params, "android-init-abc"),
-        () => new Response('{"object":"android_application"}'),
-      );
+    it.effect("a malformed registration fails with PlapiUnexpectedResponseError", () =>
+      Effect.gen(function* () {
+        const { exit } = yield* run(
+          (plapi) =>
+            plapi.createAndroidApplication("app_1", "ins_prod", params, "android-init-abc"),
+          () => new Response('{"object":"android_application"}'),
+        );
 
-      expect(failureOf(exit)).toMatchObject({
-        _tag: "PlapiUnexpectedResponseError",
-        resource: "Android registration",
-      });
-    });
+        expect(failureOf(exit)).toMatchObject({
+          _tag: "PlapiUnexpectedResponseError",
+          resource: "Android registration",
+        });
+      }),
+    );
   });
 });
 
 describe("Plapi passthrough", () => {
-  useCaptureLog();
+  it.effect(
+    "sends the path under /v1 with the auth token and forwards the body byte for byte",
+    () =>
+      Effect.gen(function* () {
+        const raw = '{"name":  "My App"}';
+        const { seen, run } = setup({
+          apiKey: "ak_env",
+          response: () =>
+            new Response('{"application_id":"app_1"}', {
+              status: 201,
+              headers: { "x-request-id": "r1" },
+            }),
+        });
 
-  test("sends the path under /v1 with the auth token and forwards the body byte for byte", async () => {
-    const raw = '{"name":  "My App"}';
-    const { seen, run } = setup({
-      apiKey: "ak_env",
-      response: () =>
-        new Response('{"application_id":"app_1"}', {
-          status: 201,
-          headers: { "x-request-id": "r1" },
-        }),
-    });
+        const exit = yield* run(
+          Plapi.use((plapi) => plapi.passthrough("POST", "platform/applications", raw)),
+        );
 
-    const exit = await run(
-      Plapi.use((plapi) => plapi.passthrough("POST", "platform/applications", raw)),
-    );
-
-    expect(exit).toEqual(
-      Exit.succeed({
-        status: 201,
-        headers: expect.objectContaining({ "x-request-id": "r1" }),
-        body: { application_id: "app_1" },
-        rawBody: '{"application_id":"app_1"}',
+        expect(exit).toEqual(
+          Exit.succeed({
+            status: 201,
+            headers: expect.objectContaining({ "x-request-id": "r1" }),
+            body: { application_id: "app_1" },
+            rawBody: '{"application_id":"app_1"}',
+          }),
+        );
+        expect(seen[0]).toMatchObject({
+          method: "POST",
+          url: `${BASE}/v1/platform/applications`,
+          body: raw,
+        });
+        expect(seen[0]!.headers.authorization).toBe("Bearer ak_env");
+        expect(seen[0]!.headers["content-type"]).toBe("application/json");
       }),
-    );
-    expect(seen[0]).toMatchObject({
-      method: "POST",
-      url: `${BASE}/v1/platform/applications`,
-      body: raw,
-    });
-    expect(seen[0]!.headers.authorization).toBe("Bearer ak_env");
-    expect(seen[0]!.headers["content-type"]).toBe("application/json");
-  });
+  );
 
-  test("a non-ok response fails with PlapiRequestError carrying the headers", async () => {
-    const { run } = setup({
-      apiKey: "ak_env",
-      response: () => new Response("nope", { status: 404, headers: { "x-request-id": "r2" } }),
-    });
+  it.effect("a non-ok response fails with PlapiRequestError carrying the headers", () =>
+    Effect.gen(function* () {
+      const { run } = setup({
+        apiKey: "ak_env",
+        response: () => new Response("nope", { status: 404, headers: { "x-request-id": "r2" } }),
+      });
 
-    const exit = await run(Plapi.use((plapi) => plapi.passthrough("GET", "/v1/platform/bogus")));
+      const exit = yield* run(Plapi.use((plapi) => plapi.passthrough("GET", "/v1/platform/bogus")));
 
-    const error = failureOf(exit) as PlapiRequestError;
-    expect(error).toMatchObject({
-      _tag: "PlapiRequestError",
-      status: 404,
-      body: "nope",
-      url: `${BASE}/v1/platform/bogus`,
-    });
-    expect(error.headers).toMatchObject({ "x-request-id": "r2" });
-  });
+      const error = failureOf(exit) as PlapiRequestError;
+      expect(error).toMatchObject({
+        _tag: "PlapiRequestError",
+        status: 404,
+        body: "nope",
+        url: `${BASE}/v1/platform/bogus`,
+      });
+      expect(error.headers).toMatchObject({ "x-request-id": "r2" });
+    }),
+  );
 });

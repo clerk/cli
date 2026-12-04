@@ -7,7 +7,6 @@
 import { dirname, join } from "node:path";
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import { Effect, FileSystem } from "effect";
-import { _resetMode } from "../../startup/mode.ts";
 import { makeMainLayer } from "../../lib/runtime.ts";
 import type { Profile } from "../../startup/config.ts";
 import { toFailure } from "../../lib/errors.ts";
@@ -15,7 +14,7 @@ import type { Application } from "../../lib/plapi.ts";
 import { currentTelemetryStage, startCommandTelemetry } from "../../startup/telemetry.ts";
 import { PASTE_REDIRECT_PROMPT } from "../../commands/auth/login.ts";
 import { type InitOptions, initProgram } from "../../commands/init/init.ts";
-import { runCommandEffect } from "./command.ts";
+import { captureLog, runCommand } from "./effect.ts";
 import {
   failureOf,
   fakePlatform,
@@ -77,20 +76,19 @@ export interface InitWorld {
   readonly configDir: string;
   readonly bin: string;
   /** Write `files` (relative to the project). */
-  write(files: Record<string, string>): Promise<void>;
+  write(files: Record<string, string>): void;
   /** A project file's contents, `undefined` when it doesn't exist. */
-  read(path: string): Promise<string | undefined>;
+  read(path: string): string | undefined;
   /** The CLI config's linked profiles. */
-  profiles(): Promise<Record<string, Profile>>;
+  profiles(): Record<string, Profile>;
   /** Put an executable called `name` in `bin`. */
-  addExecutable(name: string): Promise<void>;
+  addExecutable(name: string): void;
   /** Write the CLI config. */
-  writeConfig(contents: string): Promise<void>;
+  writeConfig(contents: string): void;
   /** The file system options the run's platform gets. */
   platformFiles(): Pick<FakePlatformOptions, "files" | "fileSystem" | "safeFiles" | "executables">;
   /** Take on the files a run left on its platform. */
   settle(files: Record<string, string>): void;
-  cleanup(): Promise<void>;
 }
 
 const parseProfiles = (config: string) =>
@@ -104,6 +102,7 @@ export function makeInitWorld(): InitWorld {
   const root = dirname(PROJECT);
   const configDir = join(root, "config");
   const bin = join(root, "bin");
+  const configPath = join(configDir, "config.json");
   let files: Record<string, string> = {};
   const executables: string[] = [];
 
@@ -112,27 +111,26 @@ export function makeInitWorld(): InitWorld {
     project: PROJECT,
     configDir,
     bin,
-    async write(written) {
+    write(written) {
       files = { ...files, ...inProject(written) };
     },
-    async read(path) {
+    read(path) {
       return files[join(PROJECT, path)];
     },
-    async profiles() {
-      return parseProfiles(files[join(configDir, "config.json")] ?? "{}");
+    profiles() {
+      return parseProfiles(files[configPath] ?? "{}");
     },
-    async addExecutable(name) {
+    addExecutable(name) {
       files[join(bin, name)] = "#!/bin/sh\n";
       executables.push(join(bin, name));
     },
-    async writeConfig(contents) {
-      files[join(configDir, "config.json")] = contents;
+    writeConfig(contents) {
+      files[configPath] = contents;
     },
     platformFiles: () => ({ files, executables }),
     settle(left) {
       files = { ...left };
     },
-    async cleanup() {},
   };
 }
 
@@ -195,14 +193,14 @@ const isPost = (request: RecordedRequest, url: string) =>
  * Run `clerk init` with `options` in `world`. The telemetry stage it ends on
  * is read from a fresh telemetry context.
  */
-export async function runInit(
+export const runInit = Effect.fn("runInit")(function* (
   world: InitWorld,
   options: InitOptions = {},
   scenario: InitScenario = {},
 ) {
   const { mode = "human", session, apiKey, onPath = [], profiles, cwd, ...rest } = scenario;
-  for (const name of onPath) await world.addExecutable(name);
-  if (profiles) await world.writeConfig(JSON.stringify({ profiles }));
+  for (const name of onPath) world.addExecutable(name);
+  if (profiles) world.writeConfig(JSON.stringify({ profiles }));
 
   // The OAuth browser hands its code straight back to the callback server.
   let deliver: (request: Request) => Promise<Response> = () => Promise.reject(new Error());
@@ -269,11 +267,11 @@ export async function runInit(
 
   startCommandTelemetry(fakeTelemetryCommand("init"));
   const program = initProgram(options, cwd ?? world.project);
-  if (mode === "detect") _resetMode();
+  // "detect" forces no mode: every forced run puts the mode back when it ends.
   const exit =
     mode === "detect"
-      ? await Effect.runPromiseExit(program.pipe(Effect.provide(makeMainLayer(platform.layer))))
-      : await runCommandEffect(program, platform.layer, mode);
+      ? yield* Effect.exit(program.pipe(Effect.provide(makeMainLayer(platform.layer))))
+      : yield* runCommand(program, platform.layer, mode);
   world.settle(platform.files);
   const failure = failureOf(exit);
   return {
@@ -285,7 +283,25 @@ export async function runInit(
     requests: platform.requests,
     prompted: platform.prompted,
   };
-}
+});
+
+/**
+ * A fresh in-memory project to run `clerk init` in, with `log.*` output
+ * captured. `run` runs in agent mode with `defaults`, which a test's own
+ * scenario overrides.
+ */
+export const initProject = (defaults: InitScenario = {}) =>
+  Effect.gen(function* () {
+    const captured = yield* captureLog;
+    const world = makeInitWorld();
+    return {
+      captured,
+      world,
+      run: (options: InitOptions = {}, scenario: InitScenario = {}) =>
+        runInit(world, options, { mode: "agent", ...defaults, ...scenario }),
+      err: () => Bun.stripANSI(captured.err),
+    };
+  });
 
 /**
  * The spawned commands, as command lines.

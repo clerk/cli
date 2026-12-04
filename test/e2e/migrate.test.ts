@@ -19,13 +19,12 @@
  * via `bun run test:e2e:op` so 1Password resolves both in-memory.
  */
 
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "vitest";
 import { randomBytes, scryptSync } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-const CLI_PATH = join(import.meta.dir, "../../packages/cli-core/src/cli.ts");
+import { clerk } from "./lib/cli.ts";
 
 let APP_ID: string;
 let workDir: string;
@@ -34,7 +33,7 @@ let emailRequired = false;
 const createdIds: string[] = [];
 
 async function cli(args: string[]) {
-  return Bun.$`bun ${CLI_PATH} ${args} --app ${APP_ID}`
+  return clerk`${args} --app ${APP_ID}`
     .env({
       ...process.env,
       CLERK_CONFIG_DIR: join(workDir, "config"),

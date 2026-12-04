@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,7 +22,7 @@ async function compileVersionFixture(version: string | undefined): Promise<Compi
   try {
     await Bun.write(
       entrypoint,
-      `import { CURRENT_VERSION, IS_DEV_BUILD } from ${JSON.stringify(join(import.meta.dir, "version.ts"))};\n` +
+      `import { CURRENT_VERSION, IS_DEV_BUILD } from ${JSON.stringify(join(import.meta.dirname, "version.ts"))};\n` +
         `console.log(JSON.stringify({ current: CURRENT_VERSION, isDev: IS_DEV_BUILD }));\n`,
     );
 
@@ -32,7 +32,10 @@ async function compileVersionFixture(version: string | undefined): Promise<Compi
     }
     buildArgs.push(entrypoint, "--outfile", executable);
 
-    const build = Bun.spawnSync(buildArgs, { stdio: ["ignore", "pipe", "pipe"] });
+    const build = Bun.spawnSync(buildArgs, {
+      env: process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     if (build.exitCode !== 0) {
       throw new Error(`Failed to compile version fixture: ${build.stderr.toString().trim()}`);
     }

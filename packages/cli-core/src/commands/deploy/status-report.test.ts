@@ -1,7 +1,7 @@
-import { describe, expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { describe, expect, test } from "vitest";
 import { _setCliPrefix } from "../../lib/cli-invocation.ts";
 import {
   agentNextAction,
@@ -10,6 +10,7 @@ import {
   deployNextStep,
   type LiveDeploySnapshot,
 } from "./status-report.ts";
+import { bareShell } from "../../test/lib/shell.ts";
 
 // The test process isn't a clerk install, so commands would start with bun
 // and the test runner. Tests that cover the prefix pass one explicitly.
@@ -312,7 +313,7 @@ describe("buildDeployStatusReport", () => {
       try {
         const proc = Bun.spawn(
           ["bash", "-c", wrapper!.replace("<command>", command).replace("<path>", file)],
-          { stdout: "pipe", stderr: "pipe" },
+          { env: process.env, stdout: "pipe", stderr: "pipe" },
         );
 
         expect(await proc.exited).toBe(exitCode);
@@ -336,15 +337,16 @@ describe("buildDeployStatusReport", () => {
       const wrapper = /`(\( rc=0; [^`]+\))`/.exec(report.nextAction)?.[1];
       const command = report.oauth.setup[0]!.command.replace("<file>", () => file);
       try {
-        expect(Bun.which("clerk", { PATH: "/usr/bin:/bin" })).toBeNull();
+        const bash = bareShell("bash");
+        expect(Bun.which("clerk", { PATH: bash.PATH })).toBeNull();
         const proc = Bun.spawn(
           [
-            "bash",
+            bash.command,
             "-c",
             wrapper!.replace("<command>", () => command).replace("<path>", () => file),
           ],
           {
-            env: { PATH: "/usr/bin:/bin", ARGS: join(dir, "args") },
+            env: { PATH: bash.PATH, ARGS: join(dir, "args") },
             stdout: "pipe",
             stderr: "pipe",
           },
@@ -570,11 +572,12 @@ describe("buildDeployStatusReport", () => {
       { host: "vercel", label: "Vercel", shells: ["bash", "zsh"], command: expect.any(String) },
     ]);
     const command = report.hostSetup[0]!.command;
-    expect(command).toStartWith(
-      "( set +x; allow_shared=0; set -o pipefail; keys=$(clerk env pull --instance ins_prod --print) || exit 1; ",
-    );
+    const start =
+      "( set +x; allow_shared=0; set -o pipefail; keys=$(clerk env pull --instance ins_prod --print) || exit 1; ";
+    expect(command.slice(0, start.length)).toBe(start);
     expect(command).toContain("FORCE_COLOR=0 FORCE_HYPERLINK=0 vercel env ls --no-color");
-    expect(command).toEndWith('vercel env add "$key" production --force || exit 1; done )');
+    const end = 'vercel env add "$key" production --force || exit 1; done )';
+    expect(command.slice(-end.length)).toBe(end);
   });
 
   test("hostSetup and the no-CLI pull name the CLI by the prefix", () => {
@@ -636,6 +639,7 @@ describe("buildDeployStatusReport", () => {
     // Skipped only off CI: the CI workflow installs zsh, so a missing shell
     // there fails these tests instead of silently skipping them.
     const installed = Bun.which(shell) !== null || Boolean(process.env.CI);
+    const bare = bareShell(shell);
     const clerkStub = `
 clerk() {
   case "$SCENARIO" in
@@ -757,11 +761,13 @@ vercel() {
         // `-e` and `-x`: the caller's shell may have `set -e` or `set -x` on,
         // which the command inherits.
         const flags = [...(options.errexit ? ["-e"] : []), ...(options.xtrace ? ["-x"] : [])];
-        const args = shell === "zsh" ? ["zsh", "-f", ...flags, "-c"] : ["bash", ...flags, "-c"];
+        // With no `clerk`, the shell runs on the bare PATH, so it is spawned by path.
+        const command = options.withoutClerk ? bare.command : shell;
+        const args = shell === "zsh" ? [command, "-f", ...flags, "-c"] : [command, ...flags, "-c"];
         const stubs = options.withoutClerk ? vercelStub : clerkStub + vercelStub;
         const proc = Bun.spawn([...args, `${stubs}\n${options.command ?? keyCopyCommand()}`], {
           env: {
-            PATH: options.withoutClerk ? "/usr/bin:/bin" : (process.env.PATH ?? ""),
+            PATH: options.withoutClerk ? bare.PATH : (process.env.PATH ?? ""),
             SCENARIO: scenario,
             RECEIVED: received,
             ...options.env,
@@ -813,7 +819,7 @@ vercel() {
         );
         await chmod(stub, 0o755);
         try {
-          expect(Bun.which("clerk", { PATH: "/usr/bin:/bin" })).toBeNull();
+          expect(Bun.which("clerk", { PATH: bare.PATH })).toBeNull();
           const result = await run("none", {
             command: keyCopyCommand(quoted(stub)),
             withoutClerk: true,
@@ -985,7 +991,7 @@ vercel() {
     // Consent lives in the command the user sees, for that one run.
     test.skipIf(!installed)("replaces a shared key when rerun with allow_shared=1", async () => {
       const command = keyCopyCommand();
-      expect(command).toStartWith("( set +x; allow_shared=0; ");
+      expect(command.slice(0, 26)).toBe("( set +x; allow_shared=0; ");
 
       const result = await run("shared", {
         command: command.replace("allow_shared=0", "allow_shared=1"),

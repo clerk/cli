@@ -1,19 +1,21 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { renderFormula, computeChecksum, createArchive, parseMajorVersion } from "./homebrew.ts";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+
+const CHECKSUMS = {
+  "darwin-arm64": "aaaa",
+  "darwin-x64": "bbbb",
+  "linux-arm64": "cccc",
+  "linux-x64": "dddd",
+};
 
 describe("renderFormula", () => {
   test("renders formula with version and checksums", () => {
     const result = renderFormula({
       version: "1.2.3",
-      checksums: {
-        "darwin-arm64": "aaaa",
-        "darwin-x64": "bbbb",
-        "linux-arm64": "cccc",
-        "linux-x64": "dddd",
-      },
+      checksums: CHECKSUMS,
     });
 
     // Homebrew scans the version from the /releases/download/vX.Y.Z/ URL
@@ -51,35 +53,25 @@ describe("renderFormula", () => {
       },
     });
 
-    expect(result).toStartWith("class Clerk < Formula\n");
-    expect(result).toEndWith("end\n");
+    expect(result.startsWith("class Clerk < Formula\n")).toBe(true);
+    expect(result.endsWith("end\n")).toBe(true);
   });
 
   test("versioned formula uses ClerkATN class name", () => {
     const result = renderFormula({
       version: "1.2.3",
-      checksums: {
-        "darwin-arm64": "aaaa",
-        "darwin-x64": "bbbb",
-        "linux-arm64": "cccc",
-        "linux-x64": "dddd",
-      },
+      checksums: CHECKSUMS,
       major: 1,
     });
 
-    expect(result).toStartWith("class ClerkAT1 < Formula\n");
+    expect(result.startsWith("class ClerkAT1 < Formula\n")).toBe(true);
     expect(result).not.toContain("class Clerk <");
   });
 
   test("versioned formula includes keg_only", () => {
     const result = renderFormula({
       version: "2.0.0",
-      checksums: {
-        "darwin-arm64": "aaaa",
-        "darwin-x64": "bbbb",
-        "linux-arm64": "cccc",
-        "linux-x64": "dddd",
-      },
+      checksums: CHECKSUMS,
       major: 2,
     });
 
@@ -92,29 +84,20 @@ describe("renderFormula", () => {
   test("desc does not start with the formula name", () => {
     const unversioned = renderFormula({
       version: "1.2.3",
-      checksums: {
-        "darwin-arm64": "aaaa",
-        "darwin-x64": "bbbb",
-        "linux-arm64": "cccc",
-        "linux-x64": "dddd",
-      },
+      checksums: CHECKSUMS,
     });
     expect(unversioned).not.toMatch(/desc "clerk\b/i);
 
     const versioned = renderFormula({
       version: "1.2.3",
-      checksums: {
-        "darwin-arm64": "aaaa",
-        "darwin-x64": "bbbb",
-        "linux-arm64": "cccc",
-        "linux-x64": "dddd",
-      },
+      checksums: CHECKSUMS,
       major: 1,
     });
     expect(versioned).not.toMatch(/desc "clerk\b/i);
   });
 });
 
+// The unit setup gives each file its own TMPDIR and removes it afterwards.
 describe("computeChecksum", () => {
   test("returns sha256 hex digest", async () => {
     const dir = await mkdtemp(join(tmpdir(), "homebrew-test-"));
@@ -123,7 +106,6 @@ describe("computeChecksum", () => {
     const hash = await computeChecksum(file);
     // sha256("hello world") = b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9
     expect(hash).toBe("b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9");
-    await rm(dir, { recursive: true });
   });
 });
 
@@ -140,12 +122,11 @@ describe("createArchive", () => {
 
     // Verify archive contains "clerk"
     const result = Bun.spawnSync(["tar", "tzf", archivePath], {
+      env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     const files = result.stdout.toString().trim().split("\n");
     expect(files).toContain("clerk");
-
-    await rm(dir, { recursive: true });
   });
 });
 

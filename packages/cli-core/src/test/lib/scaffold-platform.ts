@@ -4,10 +4,9 @@
  */
 
 import { join } from "node:path";
-import { Exit, type Effect, type FileSystem } from "effect";
-import { _resetMode } from "../../startup/mode.ts";
+import { Effect, Exit, type FileSystem } from "effect";
 import type { FileAction } from "../../commands/init/frameworks/types.ts";
-import { runCommandEffect } from "./command.ts";
+import { runCommand } from "./effect.ts";
 import { fakePlatform, type FakePlatformOptions } from "./platform.ts";
 
 /** Where the in-memory project lives. */
@@ -25,36 +24,40 @@ export interface ProjectOptions extends Omit<FakePlatformOptions, "files" | "unr
 }
 
 /**
- * Run `program` over a project holding `files` (relative to `PROJECT`).
+ * Run `program` over a project holding `files` (relative to `PROJECT`), in
+ * agent mode, and answer how it ended.
  */
-export async function runInProject<A, E>(
+export const runInProject = <A, E>(
   program: Effect.Effect<A, E, FileSystem.FileSystem>,
   files: Record<string, string> = {},
   options: ProjectOptions = {},
-): Promise<Exit.Exit<A, E>> {
-  const platform = fakePlatform({
-    ...options,
-    files: inProject(files),
-    unreadable: options.unreadable?.map((path) => join(PROJECT, path)),
-  });
-  const exit = await runCommandEffect(program, platform.layer, "agent");
-  _resetMode();
-  return exit;
-}
+): Effect.Effect<Exit.Exit<A, E>> =>
+  runCommand(
+    program,
+    fakePlatform({
+      ...options,
+      files: inProject(files),
+      unreadable: options.unreadable?.map((path) => join(PROJECT, path)),
+    }).layer,
+    "agent",
+  );
 
 /**
  * What `program` succeeds with over a project holding `files`; a failure
- * throws.
+ * fails the test.
  */
-export async function planInProject<A, E>(
+export const planInProject = <A, E>(
   program: Effect.Effect<A, E, FileSystem.FileSystem>,
   files: Record<string, string> = {},
   options: ProjectOptions = {},
-): Promise<A> {
-  const exit = await runInProject(program, files, options);
-  if (Exit.isFailure(exit)) throw new Error(`Expected success, got ${String(exit.cause)}`);
-  return exit.value;
-}
+): Effect.Effect<A> =>
+  runInProject(program, files, options).pipe(
+    Effect.flatMap((exit) =>
+      Exit.isSuccess(exit)
+        ? Effect.succeed(exit.value)
+        : Effect.die(new Error(`Expected success, got ${String(exit.cause)}`)),
+    ),
+  );
 
 /** The action for `path`, failing with the planned paths when there is none. */
 export function findAction(actions: FileAction[], path: string): FileAction {
@@ -65,3 +68,18 @@ export function findAction(actions: FileAction[], path: string): FileAction {
   }
   return action;
 }
+
+/** The sign-in/sign-up route env vars the Vite scaffolders write to `.env`. */
+export const VITE_ROUTE_VARS = `VITE_CLERK_SIGN_IN_URL=/sign-in
+VITE_CLERK_SIGN_UP_URL=/sign-up
+VITE_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL=/
+VITE_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL=/
+`;
+
+/** The `.env` action that adds {@link VITE_ROUTE_VARS}. */
+export const VITE_ROUTE_ENV_ACTION: FileAction = {
+  path: ".env",
+  type: "modify",
+  content: VITE_ROUTE_VARS,
+  description: "Add sign-in/sign-up route env vars",
+};

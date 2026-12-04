@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe } from "vitest";
 import { EXIT_CODE } from "../../startup/errors.ts";
 import { parseDuration, parseTimestamp } from "./time.ts";
 
@@ -30,7 +30,7 @@ describe("parseDuration", () => {
   });
 
   test.each(["", "1", "h", "1.5h", "-1h", "1y", "1h 30m", "yesterday"])(
-    "rejects %p naming the flag",
+    "rejects %j naming the flag",
     (value) => {
       expect(() => parseDuration(value, "--since")).toThrow(`Invalid --since value "${value}"`);
     },
@@ -74,7 +74,7 @@ describe("parseTimestamp", () => {
     "2026-02-30T10:00:00-05:00",
     "-1762702200000",
     "-1",
-  ])("rejects %p naming the flag", (value) => {
+  ])("rejects %j naming the flag", (value) => {
     expect(() => parseTimestamp(value, "--to")).toThrow(`Invalid --to value "${value}"`);
   });
 

@@ -51,10 +51,10 @@ CLERK_E2E_DEBUG=1 bun run test:e2e:op          # Verbose helper logging
 E2E_HAR_DIR=test/e2e/.har bun run test:e2e:op  # Capture HAR files for network debugging
 ```
 
-Extra args after `--` are forwarded to the underlying `bun test` invocation (see `bun test --help`). The suite runs from `test/e2e`, so a forwarded test path is relative to it and narrows the run: `bun run test:e2e:op -- ./react.test.ts` runs one fixture (the file is `test/e2e/<name>.test.ts`, not the `test/e2e/fixtures/<name>/` project dir). To run one directly with the required env vars exported, run it from `test/e2e` so Bun reads E2E's own config (see Test runner below):
+Extra args after `--` are forwarded to `vitest run --project e2e`. A positional filter narrows the run to matching test files (the file is `test/e2e/<name>.test.ts`, not the `test/e2e/fixtures/<name>/` project dir):
 
 ```sh
-bun --cwd=test/e2e test ./react.test.ts --parallel --retry 1
+bun run test:e2e:op -- test/e2e/react.test.ts
 ```
 
 Direct (CI / contributors without 1Password — env vars must already be set):
@@ -72,9 +72,7 @@ bun run e2e:refresh-fixtures -- --only nextjs-app-router # Refresh one fixture
 
 ## Test runner
 
-Both `bun run test` and `bun run test:e2e` invoke `bun test` with `--parallel`, which runs each test file in an isolated worker process (implies `--isolate`) to avoid shared process state (env vars, module singletons, `mock.module()` registrations). `--parallel` requires Bun >= 1.3.13 and is silently ignored by older versions, so both scripts first run `scripts/check-bun-version.ts` to fail fast on an outdated Bun. `test:e2e` also passes `--retry 1` for transient FAPI throttling and Playwright timeouts.
-
-E2E runs with its own config, `test/e2e/bunfig.toml`, which Bun reads because `test:e2e` runs `bun --cwd=test/e2e test`. Don't swap that for `bun --config=test/e2e/bunfig.toml test`: with `--parallel` and more than one file, Bun's workers ignore `--config` and read the `bunfig.toml` in the working directory. Test paths passed through `test:e2e` or `test:e2e:op` are relative to `test/e2e`; a relative `E2E_HAR_DIR` stays relative to the repo root. Bun auto-loads `.env` from the working directory, so a repo-root `.env` no longer reaches E2E; export the vars or use `test:e2e:op`. The root `bunfig.toml` preloads the unit test setup (`packages/cli-core/src/test/preload.ts`), which clears every `CLERK_*` var, including the credentials E2E needs, so `bun test test/e2e/…` from the repo root fails setup. `test/e2e/preload.ts` clears only the MCP client config vars.
+`bun run test:e2e` runs the `e2e` project in `vitest.config.mts` on the Bun runtime (`bun --bun vitest run --project e2e`). Each test file runs in its own forked worker, so env vars and module singletons never leak between fixtures. The project retries a failed test once (`retry: 1`) for transient FAPI throttling and Playwright timeouts, and loads `test/e2e/setup.ts`, which keeps the credentials but clears the MCP client config vars and drops the `node` shim `bun --bun` puts first on `PATH` (`/tmp/bun-node-*`), so `npx`, the fixture dev servers and their builds run on Node as in CI. Run the CLI through the `clerk` template in `test/e2e/lib/cli.ts` (`` clerk`users list --json` ``), never `Bun.$` with `bun ${CLI_PATH}`: it reads stdin from `/dev/null`, because a vitest fork worker's stdin is a pipe that never closes, and `clerk api` without `-d` reads a non-terminal stdin to its end for a body. Give a fixture's own tooling (`npm ci`, its build, typecheck and dev server) `toolEnv()` from `test/e2e/lib/tool-env.ts`, which drops the env vars vitest sets in its workers: Astro's dev server skips its request handler when `VITEST` is set. `setupFixture()` runs once more in fresh temp dirs when the Platform API throttles it (HTTP 429), since `retry` does not rerun a `beforeAll`. The script first runs `scripts/check-bun-version.ts` to fail fast on an outdated Bun. Vitest takes a test's timeout as its numeric third argument (`test(name, fn, 120_000)`), not Bun's `{ timeout }` object.
 
 ## How fixtures work
 
@@ -136,7 +134,7 @@ In CI, use `bunx playwright install chromium --with-deps` to include system-leve
 
 ## Concurrency
 
-Fixture files run in parallel (`bun test --parallel` worker count defaults to CPU count). Each fixture uses an isolated temp directory and `CLERK_CONFIG_DIR`, so there is no shared mutable state. Do not use `test.concurrent` within individual fixture files.
+Fixture files run in parallel (vitest's worker count defaults to the CPU count). Each fixture uses an isolated temp directory and `CLERK_CONFIG_DIR`, so there is no shared mutable state. Do not use `test.concurrent` within individual fixture files.
 
 Within each test file, `createFixtureHarness()` runs `setupFixture()` once in `beforeAll` and shares the result with both the build test and browser test. This avoids duplicating the expensive setup.
 

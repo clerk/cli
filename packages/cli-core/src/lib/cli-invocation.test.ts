@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
+import { bareShell } from "../test/lib/shell.ts";
 import { cliPrefixFor, lookupCliPrefix, shellQuote, type LaunchFacts } from "./cli-invocation.ts";
 
 // Facts as the running process would report them. `links` stands in for the
@@ -113,6 +114,7 @@ describe("cliPrefixFor", () => {
 // The quoted word must come back unchanged from the shells agents use.
 describe.each(["bash", "zsh"])("shellQuote in %s", (shell) => {
   const installed = Bun.which(shell) !== null || Boolean(process.env.CI);
+  const bare = bareShell(shell);
 
   test
     .skipIf(!installed)
@@ -121,10 +123,10 @@ describe.each(["bash", "zsh"])("shellQuote in %s", (shell) => {
       "/Users/dev/clerk tools/clerk",
       "/Users/o'brien/clerk",
       "/tmp/$HOME/`date`/*/clerk",
-    ])("keeps %p intact", async (word) => {
-    const args = shell === "zsh" ? ["zsh", "-f", "-c"] : ["bash", "-c"];
+    ])("keeps %j intact", async (word) => {
+    const args = shell === "zsh" ? [bare.command, "-f", "-c"] : [bare.command, "-c"];
     const proc = Bun.spawn([...args, `printf '%s' ${shellQuote(word)}`], {
-      env: { PATH: "/usr/bin:/bin" },
+      env: { PATH: bare.PATH },
       stdout: "pipe",
     });
 
@@ -138,6 +140,7 @@ describe.each(["bash", "zsh"])("shellQuote in %s", (shell) => {
 describe("lookupCliPrefix", () => {
   async function checkoutWithLink(binDir: string) {
     const dir = await mkdtemp(join(tmpdir(), "clerk-lookup-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
     const script = join(dir, "cli.ts");
     // Executable, like the checkout's `src/cli.ts`: PATH lookup skips other files.
     await Bun.write(script, "");
@@ -149,31 +152,23 @@ describe("lookupCliPrefix", () => {
 
   test("ignores a node_modules/.bin clerk that links to the running script", async () => {
     const { dir, script } = await checkoutWithLink(join("node_modules", ".bin"));
-    try {
-      const prefix = lookupCliPrefix({
-        PATH: `${join(dir, "node_modules", ".bin")}:/usr/bin:/bin`,
-        execPath: process.execPath,
-        script,
-      });
+    const prefix = lookupCliPrefix({
+      PATH: `${join(dir, "node_modules", ".bin")}:/usr/bin:/bin`,
+      execPath: process.execPath,
+      script,
+    });
 
-      expect(prefix).toBe(`${shellQuote(process.execPath)} ${shellQuote(script)}`);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
+    expect(prefix).toBe(`${shellQuote(process.execPath)} ${shellQuote(script)}`);
   });
 
   test("uses clerk when another PATH folder links to the running script", async () => {
     const { dir, script } = await checkoutWithLink("bin");
-    try {
-      expect(
-        lookupCliPrefix({
-          PATH: `${join(dir, "bin")}:/usr/bin:/bin`,
-          execPath: process.execPath,
-          script,
-        }),
-      ).toBe("clerk");
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
+    expect(
+      lookupCliPrefix({
+        PATH: `${join(dir, "bin")}:/usr/bin:/bin`,
+        execPath: process.execPath,
+        script,
+      }),
+    ).toBe("clerk");
   });
 });

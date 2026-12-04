@@ -5,7 +5,7 @@
  * Reads the fixture catalog from `test/e2e/fixtures.manifest.ts`, which is
  * the single source of truth for both this script and the test files. The
  * script never imports the test files themselves, so it doesn't depend on
- * `bun:test` being available at module load.
+ * the test runner being available at module load.
  *
  * Usage:
  *   bun run scripts/refresh-e2e-fixtures.ts           # refresh every fixture
@@ -25,7 +25,7 @@ import {
 import { fixtures } from "../test/e2e/fixtures.manifest.ts";
 import type { FixtureConfig } from "../test/e2e/lib/types.ts";
 
-const E2E_DIR = join(import.meta.dir, "../test/e2e");
+const E2E_DIR = join(import.meta.dirname, "../test/e2e");
 const DEFAULT_FIXTURES_DIR = join(E2E_DIR, "fixtures");
 const NPM_ENV = {
   ...process.env,
@@ -139,6 +139,8 @@ type RefreshFixturesOptions = {
   env?: Record<string, string | undefined>;
   runScaffold?: ScaffoldRunner;
   resolveDependencyVersion?: (name: string, spec: string) => Promise<string>;
+  /** Where progress and failures are reported; the console by default. */
+  logger?: Pick<Console, "log" | "warn" | "error">;
 };
 
 type RefreshFixturesResult = {
@@ -172,6 +174,7 @@ export async function refreshFixtures({
   env = NPM_ENV,
   runScaffold = runScaffoldCommand,
   resolveDependencyVersion = resolveNpmDependencyVersion,
+  logger = console,
 }: RefreshFixturesOptions = {}): Promise<RefreshFixturesResult> {
   await mkdir(fixturesDir, { recursive: true });
 
@@ -187,7 +190,7 @@ export async function refreshFixtures({
     if (onlyName && name !== onlyName) continue;
 
     const fixtureDir = join(fixturesDir, name);
-    console.log(`🔄 Refreshing: ${name}`);
+    logger.log(`🔄 Refreshing: ${name}`);
 
     // Use a lowercase-only suffix so framework scaffolders (e.g. create-next-app)
     // don't reject the directory name due to uppercase characters.
@@ -201,7 +204,7 @@ export async function refreshFixtures({
 
       if (scaffold.exitCode !== 0) {
         failedFixtures.push(name);
-        console.error(`❌ Scaffold failed for ${name}:\n${scaffold.stderr || scaffold.stdout}`);
+        logger.error(`❌ Scaffold failed for ${name}:\n${scaffold.stderr || scaffold.stdout}`);
         continue;
       }
 
@@ -261,19 +264,19 @@ export async function refreshFixtures({
       // absolute link into the temp project would land in the fixture.
       const droppedLinks = await normalizeProjectSymlinks(tmpProject);
       for (const link of droppedLinks) {
-        console.warn(`⚠️  ${name}: dropped symlink escaping the fixture: ${link}`);
+        logger.warn(`⚠️  ${name}: dropped symlink escaping the fixture: ${link}`);
       }
 
       await copyProjectIntoFixture(tmpProject, fixtureDir);
 
-      console.log(`✅ Done: ${name}`);
+      logger.log(`✅ Done: ${name}`);
     } finally {
       await rm(tmpProject, { recursive: true, force: true });
     }
   }
 
   if (failedFixtures.length > 0) {
-    console.error(`❌ Fixture refresh failed for: ${failedFixtures.join(", ")}`);
+    logger.error(`❌ Fixture refresh failed for: ${failedFixtures.join(", ")}`);
   }
 
   return { failedFixtures };

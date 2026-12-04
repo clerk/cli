@@ -91,7 +91,7 @@ for (const platform of ["ios", "macos"] as const) {
     const entry = Bun.spawn(
       [
         process.execPath,
-        join(import.meta.dir, "../../packages/cli-core/src/cli.ts"),
+        join(import.meta.dirname, "../../packages/cli-core/src/cli.ts"),
         "init",
         "--dry-run",
         "--json",

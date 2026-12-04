@@ -2,19 +2,18 @@
  * Verify the running Bun satisfies the workspace's `engines.bun` range
  * before the test suite starts.
  *
- * The test scripts rely on `bun test --parallel` (which implies `--isolate`)
- * to run each test file in its own worker process. The flag only exists in
- * Bun >= 1.3.13; older versions silently ignore it, run every test file in
- * one process, and let `mock.module()` registrations bleed across files,
- * producing hundreds of order-dependent failures. Bun does not enforce
+ * The suite runs on vitest under this Bun (`bun --bun vitest`), and tests
+ * call Bun's own APIs (`Bun.spawn`, `Bun.file`, `Bun.$`, `bun:sqlite`), so an
+ * older Bun fails in ways that look like test bugs. Bun does not enforce
  * `engines.bun` at install time, so this preflight fails loudly instead.
  *
  * A second, lower constraint rides along: the DB-backed `clerk migrate export`
  * commands read MySQL through `Bun.sql` rather than `mysql2`. Verified against
  * MySQL 8.4 -- the adapter landed in Bun 1.2.21, but VARBINARY/BLOB columns
  * came back as lossily decoded strings until 1.3.6, which would silently
- * corrupt exported password hashes. The 1.3.13 floor above already covers it;
- * do not drop below 1.3.6 if the `--parallel` requirement ever goes away.
+ * corrupt exported password hashes. The `engines.bun` floor, 1.3.13, predates
+ * vitest (`bun test --parallel` needed it) and is kept because the suite has not
+ * been tried on anything older; do not drop below 1.3.6 when lowering it.
  *
  * Usage:
  *   bun run scripts/check-bun-version.ts
@@ -38,9 +37,8 @@ export function checkBunVersion(current: string, range: string): CheckBunVersion
     message: [
       `error: this workspace requires Bun ${range}, but found ${current}.`,
       "",
-      "The test scripts pass --parallel to `bun test` for per-file isolation.",
-      "Older Bun versions silently ignore the flag, causing mock.module()",
-      "registrations to leak across test files and fail unrelated tests.",
+      "The test suite runs on vitest under Bun and calls Bun's own APIs;",
+      "older Bun versions fail it in ways that look like test bugs.",
       "",
       "Upgrade with: bun upgrade",
     ].join("\n"),
@@ -48,7 +46,7 @@ export function checkBunVersion(current: string, range: string): CheckBunVersion
 }
 
 if (import.meta.main) {
-  const pkg = await Bun.file(join(import.meta.dir, "../package.json")).json();
+  const pkg = await Bun.file(join(import.meta.dirname, "../package.json")).json();
   const range: string | undefined = pkg.engines?.bun;
   if (!range) {
     console.error("error: no `engines.bun` range found in the root package.json.");

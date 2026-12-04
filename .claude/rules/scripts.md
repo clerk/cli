@@ -13,7 +13,7 @@ Scripts live in `scripts/` and are invoked via `bun run scripts/<name>.ts`. Foll
 
 **`scripts/lib/`** contains shared utilities consumed by multiple top-level scripts. Each file focuses on a single domain (e.g., `op.ts` for 1Password, `npm.ts` for the npm registry, `targets.ts` for platform targets). Move logic into `lib/` only when it is imported by more than one top-level script; otherwise keep it inline.
 
-**Test files** (`scripts/**/*.test.ts`) are co-located next to the module they test and follow the `bun:test` conventions in `rules/testing.md`.
+**Test files** (`scripts/**/*.test.ts`) are co-located next to the module they test and follow the vitest conventions in `rules/testing.md`. The one test outside `scripts/` is the root `install.test.ts`, next to `install.sh`.
 
 ## Script structure
 

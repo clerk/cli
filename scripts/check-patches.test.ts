@@ -3,13 +3,13 @@
 // 2. Isolated fixture tests: spin up temp directories to exercise specific
 //    failure modes without touching the real repo.
 
-import { test, expect, describe, afterEach } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { resolve } from "node:path";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { checkPatches } from "./check-patches.ts";
 
-const repoRoot = resolve(import.meta.dir, "..");
+const repoRoot = resolve(import.meta.dirname, "..");
 
 // Real-repo happy path: verifies the current repo state end-to-end.
 test("checkPatches: real repo state has zero failures", async () => {
@@ -21,24 +21,13 @@ test("checkPatches: real repo state has zero failures", async () => {
 // Isolated fixture tests: construct a temp repoRoot with fake package.json,
 // patches/, and node_modules/ trees, then assert specific failure modes.
 describe("isolated fixture tests", () => {
-  const tempDirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of tempDirs) {
-      rmSync(dir, { recursive: true, force: true });
-    }
-    tempDirs.length = 0;
-  });
-
+  // The unit setup gives each file its own TMPDIR and removes it afterwards.
   function makeTempRepo(): string {
-    const dir = mkdtempSync(resolve(tmpdir(), "check-patches-"));
-    tempDirs.push(dir);
-    return dir;
+    return mkdtempSync(resolve(tmpdir(), "check-patches-"));
   }
 
-  test("reports drift when declared version mismatches installed version", async () => {
-    const root = makeTempRepo();
-
+  /** Declares fake-pkg@1.0.0 as patched by patches/fake-pkg@1.0.0.patch, holding `patch`. */
+  function declareFakePkgPatch(root: string, patch: string): void {
     writeFileSync(
       resolve(root, "package.json"),
       JSON.stringify({
@@ -48,15 +37,23 @@ describe("isolated fixture tests", () => {
         },
       }),
     );
-
     mkdirSync(resolve(root, "patches"));
-    writeFileSync(resolve(root, "patches", "fake-pkg@1.0.0.patch"), "");
+    writeFileSync(resolve(root, "patches", "fake-pkg@1.0.0.patch"), patch);
+  }
 
-    mkdirSync(resolve(root, "node_modules", "fake-pkg"), { recursive: true });
-    writeFileSync(
-      resolve(root, "node_modules", "fake-pkg", "package.json"),
-      JSON.stringify({ name: "fake-pkg", version: "1.0.1" }),
-    );
+  /** Installs fake-pkg at `version` under node_modules and returns its directory. */
+  function installFakePkg(root: string, version: string): string {
+    const dir = resolve(root, "node_modules", "fake-pkg");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(resolve(dir, "package.json"), JSON.stringify({ name: "fake-pkg", version }));
+    return dir;
+  }
+
+  test("reports drift when declared version mismatches installed version", async () => {
+    const root = makeTempRepo();
+
+    declareFakePkgPatch(root, "");
+    installFakePkg(root, "1.0.1");
 
     const result = await checkPatches({ repoRoot: root });
     expect(result.failures).toHaveLength(1);
@@ -104,26 +101,10 @@ describe("isolated fixture tests", () => {
       "",
     ].join("\n");
 
-    writeFileSync(
-      resolve(root, "package.json"),
-      JSON.stringify({
-        name: "fixture",
-        patchedDependencies: {
-          "fake-pkg@1.0.0": "patches/fake-pkg@1.0.0.patch",
-        },
-      }),
-    );
-
-    mkdirSync(resolve(root, "patches"));
-    writeFileSync(resolve(root, "patches", "fake-pkg@1.0.0.patch"), patchContents);
-
-    mkdirSync(resolve(root, "node_modules", "fake-pkg"), { recursive: true });
-    writeFileSync(
-      resolve(root, "node_modules", "fake-pkg", "package.json"),
-      JSON.stringify({ name: "fake-pkg", version: "1.0.0" }),
-    );
+    declareFakePkgPatch(root, patchContents);
+    const pkgDir = installFakePkg(root, "1.0.0");
     // foo.txt is in the unpatched state, so the patch is not currently applied.
-    writeFileSync(resolve(root, "node_modules", "fake-pkg", "foo.txt"), "old line\n");
+    writeFileSync(resolve(pkgDir, "foo.txt"), "old line\n");
 
     const result = await checkPatches({ repoRoot: root });
     expect(result.failures).toHaveLength(1);

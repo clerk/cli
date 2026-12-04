@@ -2,7 +2,7 @@
  * Effect wrapper over the CLI logger in `log.ts`.
  *
  * Delegates rather than using Effect's built-in Logger so the `--verbose`
- * gate, the stdout/stderr split, gutter prefixing, and `useCaptureLog()` test
+ * gate, the stdout/stderr split, gutter prefixing, and the `captureLog` test
  * capture keep working.
  */
 

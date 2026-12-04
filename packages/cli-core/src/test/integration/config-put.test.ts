@@ -4,7 +4,7 @@
  * distinct from `config patch` which partially updates it.
  */
 
-import { test, expect, beforeEach } from "bun:test";
+import { beforeEach, expect, test } from "vitest";
 import {
   useIntegrationTestHarness,
   http,
@@ -18,6 +18,14 @@ import {
 useIntegrationTestHarness();
 
 const devInstance = getInstance(MOCK_APP, "development");
+
+/** Answers config reads with `current` and writes with `written`, so the command sees a change. */
+function stubConfig(current: unknown, written: unknown): void {
+  http.stub(async (_url, init) => {
+    const body = init?.method && init.method !== "GET" ? written : current;
+    return new Response(JSON.stringify(body), { status: 200 });
+  });
+}
 
 beforeEach(async () => {
   await setProfile("github.com/test/project", {
@@ -36,12 +44,7 @@ test.each([{ mode: "human" }, { mode: "agent" }])(
       sign_in: { enabled: true },
     };
 
-    // GET returns a different config so hasConfigChanges detects changes
-    http.stub(async (_url, init) => {
-      const body =
-        init?.method && init.method !== "GET" ? fullConfig : { session: { lifetime: 3600 } };
-      return new Response(JSON.stringify(body), { status: 200 });
-    });
+    stubConfig({ session: { lifetime: 3600 } }, fullConfig);
 
     await clerk("--mode", mode, "config", "put", "--json", JSON.stringify(fullConfig), "--yes");
 
@@ -62,12 +65,7 @@ test.each([{ mode: "human" }, { mode: "agent" }])(
 test("config put requires confirmation in human mode without --yes", async () => {
   const fullConfig = { session: { lifetime: 3600 } };
 
-  // GET returns different config so changes are detected
-  http.stub(async (_url, init) => {
-    const body =
-      init?.method && init.method !== "GET" ? fullConfig : { session: { lifetime: 604800 } };
-    return new Response(JSON.stringify(body), { status: 200 });
-  });
+  stubConfig({ session: { lifetime: 604800 } }, fullConfig);
 
   // Queue a "yes" confirmation response
   mockPrompts.confirm(true);
@@ -104,13 +102,7 @@ test("config put aborted when user declines confirmation", async () => {
 });
 
 test("config put --dry-run sends PUT with ?dry_run=true and shows projected result", async () => {
-  http.stub(async (_url, init) => {
-    const body =
-      init?.method && init.method !== "GET"
-        ? { session: { lifetime: 3600 } }
-        : { session: { lifetime: 604800 } };
-    return new Response(JSON.stringify(body), { status: 200 });
-  });
+  stubConfig({ session: { lifetime: 604800 } }, { session: { lifetime: 3600 } });
 
   const { stderr } = await clerk(
     "--mode",

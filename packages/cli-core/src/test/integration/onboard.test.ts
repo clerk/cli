@@ -3,7 +3,7 @@
  * Tests the link -> env pull flow with framework-specific env var detection.
  */
 
-import { test, expect } from "bun:test";
+import { expect, test } from "vitest";
 import { join } from "node:path";
 import {
   useIntegrationTestHarness,
@@ -190,7 +190,7 @@ test.each([
 // Only these commands check the folder's keys after a claim; `clerk init`, `clerk migrate`
 // and `clerk doctor` sign in without the check.
 test.each([[["auth", "login"]], [["login"]], [["auth", "signin"]]])(
-  "`clerk %p` signs in with the claim key check on",
+  "`clerk %j` signs in with the claim key check on",
   async (args) => {
     await writeClaimToken();
     await Bun.write(join(h.tempDir, ".env.local"), "CLERK_PUBLISHABLE_KEY=pk_test_other\n");

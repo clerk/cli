@@ -1,12 +1,11 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "@bacons/xcode/json";
 import { Effect, Exit } from "effect";
 import { liveSafeFiles, SafeFilesError, type SafeFiles } from "../../../lib/safe-files.ts";
-import { _resetMode } from "../../../startup/mode.ts";
-import { runCommandEffect } from "../../../test/lib/command.ts";
+import { runCommand } from "../../../test/lib/effect.ts";
 import { realFileSystem } from "../../../test/lib/init-platform.ts";
 import { fakePlatform } from "../../../test/lib/platform.ts";
 import { STARTER_VIEW, starterApp } from "./starter.ts";
@@ -45,7 +44,7 @@ function graph(platform: ApplePlatform, overrides: Partial<StarterProject> = {})
 const PLATFORMS = ["ios", "macos"] as const;
 
 describe("starterProjectFile", () => {
-  test.each([...PLATFORMS])("%s has one app target on a folder-synchronized group", (platform) => {
+  it.each([...PLATFORMS])("%s has one app target on a folder-synchronized group", (platform) => {
     const { objects, root, target } = graph(platform);
     expect(root.targets).toHaveLength(1);
     expect(target.productType).toBe("com.apple.product-type.application");
@@ -64,7 +63,7 @@ describe("starterProjectFile", () => {
   });
 
   // Native setup reads the Bundle ID and App ID Prefix from these, the same in every configuration.
-  test.each([...PLATFORMS])("%s sets the identity setup resolves without asking", (platform) => {
+  it.each([...PLATFORMS])("%s sets the identity setup resolves without asking", (platform) => {
     const { targetConfigurations } = graph(platform);
     expect(targetConfigurations.map((config: any) => config.name)).toEqual(["Debug", "Release"]);
     for (const { buildSettings } of targetConfigurations) {
@@ -76,7 +75,7 @@ describe("starterProjectFile", () => {
     }
   });
 
-  test("iOS targets the supported floor and generates a launch screen", () => {
+  it("iOS targets the supported floor and generates a launch screen", () => {
     const { targetConfigurations, projectConfigurations } = graph("ios");
     for (const { buildSettings } of projectConfigurations) {
       expect(buildSettings.SDKROOT).toBe("iphoneos");
@@ -88,7 +87,7 @@ describe("starterProjectFile", () => {
     }
   });
 
-  test("macOS targets the supported floor in the App Sandbox", () => {
+  it("macOS targets the supported floor in the App Sandbox", () => {
     const { targetConfigurations, projectConfigurations } = graph("macos");
     for (const { buildSettings } of projectConfigurations) {
       expect(buildSettings.SDKROOT).toBe("macosx");
@@ -100,13 +99,13 @@ describe("starterProjectFile", () => {
     }
   });
 
-  test.each([...PLATFORMS])("%s builds only the active architecture in Debug", (platform) => {
+  it.each([...PLATFORMS])("%s builds only the active architecture in Debug", (platform) => {
     const [debug, release] = graph(platform).projectConfigurations;
     expect(debug.buildSettings.ONLY_ACTIVE_ARCH).toBe("YES");
     expect(release.buildSettings.ONLY_ACTIVE_ARCH).toBeUndefined();
   });
 
-  test("quotes a Bundle ID that needs it", () => {
+  it("quotes a Bundle ID that needs it", () => {
     const { targetConfigurations } = graph("ios", { bundleIdentifier: "com.my-company.MyApp" });
     expect(targetConfigurations[0].buildSettings.PRODUCT_BUNDLE_IDENTIFIER).toBe(
       "com.my-company.MyApp",
@@ -115,7 +114,7 @@ describe("starterProjectFile", () => {
 });
 
 describe("starterProjectFiles", () => {
-  test.each([...PLATFORMS])("%s writes the exact template sources setup recognizes", (platform) => {
+  it.each([...PLATFORMS])("%s writes the exact template sources setup recognizes", (platform) => {
     const files = starterProjectFiles(project(platform));
     expect(Object.keys(files).sort()).toEqual([
       "MyApp.xcodeproj/project.pbxproj",
@@ -129,7 +128,7 @@ describe("starterProjectFiles", () => {
     expect(files["MyApp/ContentView.swift"]!.endsWith(STARTER_VIEW)).toBe(true);
   });
 
-  test.each([
+  it.each([
     ["ios", "ios"],
     ["macos", "mac"],
   ] as const)("%s app icon uses the %s idiom", (platform, idiom) => {
@@ -149,57 +148,57 @@ describe("starterProjectFiles", () => {
 
 // Creating the directory, and removing it after a failed write, are the real disk's behaviour.
 describe("writeStarterProject", () => {
-  let tmp: string | undefined;
-  afterEach(() => {
-    if (tmp) rmSync(tmp, { recursive: true, force: true });
-    tmp = undefined;
-  });
+  /** A real temporary directory, removed when the test ends. */
+  const tmpDir = Effect.acquireRelease(
+    Effect.sync(() => mkdtempSync(join(tmpdir(), "clerk-starter-"))),
+    (tmp) => Effect.sync(() => rmSync(tmp, { recursive: true, force: true })),
+  );
 
-  const write = async (
+  const write = (
     directory: string,
     safeFiles: SafeFiles["Service"] = liveSafeFiles,
-  ): Promise<Exit.Exit<void, unknown>> => {
-    const platform = fakePlatform({ fileSystem: realFileSystem, safeFiles });
-    try {
-      return await runCommandEffect(
-        writeStarterProject(directory, project("ios")),
-        platform.layer,
-        "agent",
-      );
-    } finally {
-      _resetMode();
-    }
-  };
+  ): Effect.Effect<Exit.Exit<void, unknown>> =>
+    runCommand(
+      writeStarterProject(directory, project("ios")),
+      fakePlatform({ fileSystem: realFileSystem, safeFiles }).layer,
+      "agent",
+    );
 
-  test("writes every file into a new directory", async () => {
-    tmp = mkdtempSync(join(tmpdir(), "clerk-starter-"));
-    const directory = join(tmp, "MyApp");
-    expect(Exit.isSuccess(await write(directory))).toBe(true);
-    for (const [path, content] of Object.entries(starterProjectFiles(project("ios"))))
-      expect(readFileSync(join(directory, path), "utf8")).toBe(content);
-  });
+  it.effect("writes every file into a new directory", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpDir;
+      const directory = join(tmp, "MyApp");
+      expect(Exit.isSuccess(yield* write(directory))).toBe(true);
+      for (const [path, content] of Object.entries(starterProjectFiles(project("ios"))))
+        expect(readFileSync(join(directory, path), "utf8")).toBe(content);
+    }),
+  );
 
-  test("refuses an existing directory and leaves it untouched", async () => {
-    tmp = mkdtempSync(join(tmpdir(), "clerk-starter-"));
-    const directory = join(tmp, "MyApp");
-    mkdirSync(directory);
-    writeFileSync(join(directory, "keep.txt"), "mine");
-    expect(Exit.isFailure(await write(directory))).toBe(true);
-    expect(readFileSync(join(directory, "keep.txt"), "utf8")).toBe("mine");
-  });
+  it.effect("refuses an existing directory and leaves it untouched", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpDir;
+      const directory = join(tmp, "MyApp");
+      mkdirSync(directory);
+      writeFileSync(join(directory, "keep.txt"), "mine");
+      expect(Exit.isFailure(yield* write(directory))).toBe(true);
+      expect(readFileSync(join(directory, "keep.txt"), "utf8")).toBe("mine");
+    }),
+  );
 
-  test("removes a partly written project when a write fails", async () => {
-    tmp = mkdtempSync(join(tmpdir(), "clerk-starter-"));
-    const directory = join(tmp, "MyApp");
-    let writes = 0;
-    const exit = await write(directory, {
-      ...liveSafeFiles,
-      writeExclusive: (path, content, mode) =>
-        ++writes === 3
-          ? Effect.fail(new SafeFilesError({ code: "ENOSPC", cause: new Error("disk full") }))
-          : liveSafeFiles.writeExclusive(path, content, mode),
-    });
-    expect(Exit.isFailure(exit)).toBe(true);
-    expect(existsSync(directory)).toBe(false);
-  });
+  it.effect("removes a partly written project when a write fails", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpDir;
+      const directory = join(tmp, "MyApp");
+      let writes = 0;
+      const exit = yield* write(directory, {
+        ...liveSafeFiles,
+        writeExclusive: (path, content, mode) =>
+          ++writes === 3
+            ? Effect.fail(new SafeFilesError({ code: "ENOSPC", cause: new Error("disk full") }))
+            : liveSafeFiles.writeExclusive(path, content, mode),
+      });
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(existsSync(directory)).toBe(false);
+    }),
+  );
 });

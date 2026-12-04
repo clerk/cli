@@ -299,13 +299,15 @@ function attachOptionValues(program: Program, argv: string[], start: number): st
 
 /**
  * Parse and run a program, handling all typed errors with user-facing messages.
- * Used by `cli.ts` for real execution and by integration tests.
+ * Used by `cli.ts` for real execution and by integration tests, which pass an
+ * `exit` that reports the code instead of ending the test process.
  */
 export async function runProgram(
   program: ReturnType<typeof createProgram>,
   args?: string[],
-  options?: { from: ParseFrom },
+  options?: { from: ParseFrom; exit?: (code: number) => never },
 ): Promise<void> {
+  const exit = options?.exit ?? ((code: number) => process.exit(code));
   try {
     const { argv, from } = await resolveArgv(program, args, options?.from);
     await program.parseAsync(argv, { from });
@@ -329,7 +331,7 @@ export async function runProgram(
     const pendingTelemetry = finalizeAndSendTelemetry(telemetryResultForError(error));
     const exitCode = reportError(error, program.opts().verbose ?? false);
     await pendingTelemetry;
-    process.exit(exitCode);
+    exit(exitCode);
   }
 }
 

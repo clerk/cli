@@ -10,11 +10,11 @@
  * `startup-boundary.test.ts` checks the imports that keep it closed.
  */
 
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { CLI_CORE_SRC, inStartupBoundary } from "./test/lib/startup-boundary.ts";
 
-const CLI_PROGRAM_MODULE = `${import.meta.dir}/cli-program.ts`;
-const COMPLETE_MODULE = `${import.meta.dir}/commands/completion/__complete.ts`;
+const CLI_PROGRAM_MODULE = `${import.meta.dirname}/cli-program.ts`;
+const COMPLETE_MODULE = `${import.meta.dirname}/commands/completion/__complete.ts`;
 
 /**
  * Runs `run` after importing `createProgram`, then reports what it wrote to

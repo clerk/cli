@@ -217,17 +217,20 @@ export function runDir(runsDir: string, id: string): string {
 
 // --- IDs and hashes --------------------------------------------------------
 
+/** Four random hex digits, the end of a run ID. */
+const randomRunSuffix = () => randomBytes(2).toString("hex");
+
 /**
  * `YYYYMMDD-HHmmss-xxxx`, local time.
  *
  * Sorts by start time, reads as a date, and the random suffix keeps two runs
  * started in the same second apart.
  */
-export function newRunId(now: Date): string {
+export function newRunId(now: Date, suffix = randomRunSuffix): string {
   const pad = (value: number) => String(value).padStart(2, "0");
   const date = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
   const time = `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-  return `${date}-${time}-${randomBytes(2).toString("hex")}`;
+  return `${date}-${time}-${suffix()}`;
 }
 
 /** Hex sha256 of a file's bytes. */
@@ -739,6 +742,7 @@ export type StartRunInit = Omit<RunRecord, "id" | "status" | "startedAt" | "coun
 export const startRun = Effect.fn("migrate.startRun")(function* (
   runsDir: string,
   init: StartRunInit,
+  suffix?: () => string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const now = new Date(yield* Clock.currentTimeMillis);
@@ -748,12 +752,12 @@ export const startRun = Effect.fn("migrate.startRun")(function* (
     .pipe(Effect.mapError(fileError(runsDir)));
   // Created exclusively: two runs started in the same second share an ID one
   // time in 65,536, and must not share a folder.
-  let id = newRunId(now);
+  let id = newRunId(now, suffix);
   for (;;) {
     const made = yield* Effect.result(fs.makeDirectory(runDir(runsDir, id), { mode: 0o700 }));
     if (made._tag === "Success") break;
     if (!isAlreadyExists(made.failure)) return yield* fileError(runDir(runsDir, id))(made.failure);
-    id = newRunId(now);
+    id = newRunId(now, suffix);
   }
   yield* acquireLock(runsDir, id);
 

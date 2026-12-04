@@ -10,10 +10,11 @@ import {
   type FakePlatformOptions,
   jsonResponse,
   notARepo,
+  pathOf,
   type RecordedRequest,
 } from "./platform.ts";
 
-/** The config directory the tests point `_setConfigDir` at. */
+/** The config directory {@link usersPlatform} points `CLERK_CONFIG_DIR` at. */
 export const USERS_CONFIG_DIR = "/fake-clerk";
 
 /** The directory the commands run in. */
@@ -65,8 +66,6 @@ export interface UsersPlatformOptions extends Omit<FakePlatformOptions, "files">
   readonly respond?: FakePlatformOptions["respond"];
 }
 
-const pathOf = (request: RecordedRequest) => new URL(request.url).pathname;
-
 /**
  * The application `appId` with `instances`, as PLAPI returns it.
  */
@@ -85,11 +84,16 @@ export function usersPlatform(options: UsersPlatformOptions = {}) {
   return fakePlatform({
     spawn: notARepo,
     ...options,
-    env: { CLERK_PLATFORM_API_KEY: "ak_test_key", CLERK_BACKEND_API_URL: BAPI_URL, ...env },
+    env: {
+      CLERK_CONFIG_DIR: USERS_CONFIG_DIR,
+      CLERK_PLATFORM_API_KEY: "ak_test_key",
+      CLERK_BACKEND_API_URL: BAPI_URL,
+      ...env,
+    },
     files: { [`${USERS_CONFIG_DIR}/config.json`]: JSON.stringify({ profiles }), ...files },
     respond: (request) => {
       const url = new URL(request.url);
-      const path = pathOf(request);
+      const path = url.pathname;
       if (url.host === FAPI_HOST) {
         if (path === "/v1/dev_browser") return jsonResponse({ token: "dev-jwt" });
         if (path === "/v1/environment" && userSettings) {

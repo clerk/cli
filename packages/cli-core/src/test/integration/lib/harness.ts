@@ -1,45 +1,47 @@
 /**
  * Shared setup for integration tests.
  *
- * Exports controllable platform state, mock data, CLI harness, and test
- * harness setup/teardown functions. Commands run for real over the
- * integration platform (`./platform.ts`); nothing is module-mocked.
+ * Exports controllable platform state, mock data, the CLI harness, and
+ * `useIntegrationTestHarness`. Commands run for real over the integration
+ * platform (`./platform.ts`), the layer every command's `MainLayer` is built
+ * over while a test runs; nothing is module-mocked or spied on.
  */
 
-import { spyOn, beforeEach, afterEach } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { Effect, Exit, Layer, Scope } from "effect";
+import { beforeEach, vi } from "vitest";
 import { createProgram, runProgram } from "../../../cli-program.ts";
-import { _setConfigDir } from "../../../startup/config.ts";
-import { capturedOutput } from "../../lib/stubs.ts";
-import { setActiveCapture } from "../../../startup/log.ts";
-import { _setPlatformOverride } from "../../../lib/runtime.ts";
+import { _setPlatformOverride, type PlatformServices } from "../../../lib/runtime.ts";
 import { _resetInterruptState } from "../../../startup/signals.ts";
 import { _resetMode } from "../../../startup/mode.ts";
-import { http } from "../../lib/http.ts";
+import { captureLog, type CapturedOutput } from "../../lib/effect.ts";
 import { unansweredUntilAborted } from "../../lib/platform.ts";
 import { PASTE_REDIRECT_PROMPT } from "../../../commands/auth/login.ts";
 import type { Application, ApplicationInstance } from "../../../lib/plapi.ts";
+import { http } from "./http.ts";
 import { integrationPlatform, unavailablePlatform } from "./platform.ts";
 
-export { capturedOutput, http };
+export { http };
 export { readConfig, setProfile } from "../../../startup/config.ts";
 
 // ── Controllable mock state ──────────────────────────────────────────────────
 
-/**
- * Mutable state the integration platform reads. Tests can modify these values
- * between `clerk()` calls to simulate different environmental conditions.
- *
- * All values are reset to defaults in {@link setupTest}.
- */
-export const mockState = {
+const DEFAULT_MOCK_STATE = {
   storedToken: "mock_token" as string | null,
   gitNormalizedRemote: "github.com/test/project" as string | undefined,
   gitRepoRoot: "/repo" as string | undefined,
   gitRepoIdentifier: "/repo/.git" as string | undefined,
 };
+
+/**
+ * Mutable state the integration platform reads. Tests can modify these values
+ * between `clerk()` calls to simulate different environmental conditions.
+ *
+ * All values are reset to defaults before each test.
+ */
+export const mockState = { ...DEFAULT_MOCK_STATE };
 
 // ── Prompt queue (answers the integration platform's prompts) ────────────────
 
@@ -75,8 +77,8 @@ function dequeuePrompt(name: PromptType) {
  * second call, and so on.
  *
  * If a prompt is called with no queued responses, the test fails immediately
- * with a descriptive error. Unconsumed responses are detected during
- * {@link teardownTest} and also fail the test.
+ * with a descriptive error. Unconsumed responses are detected after the
+ * test and also fail it.
  *
  * @example
  * ```ts
@@ -117,9 +119,9 @@ function assertPromptQueuesEmpty() {
 
 // ── Effect platform ──────────────────────────────────────────────────────────
 
-// Commands run over the platform `setupTest` installs. Until then, and after
-// `teardownTest`, one fails loudly rather than touch the real keyring, git,
-// network, or disk.
+// Commands run over the platform the harness installs for each test. Outside
+// a test, one fails loudly rather than touch the real keyring, git, network,
+// or disk.
 _setPlatformOverride(unavailablePlatform);
 
 // ── Mock data ────────────────────────────────────────────────────────────────
@@ -283,7 +285,8 @@ export function parseEnvFile(content: string, filePath: string): Map<string, str
 
 // ── CLI harness ──────────────────────────────────────────────────────────────
 
-let currentHarness: TestHarness | null = null;
+/** What `log.*` wrote during the running test; `clerk()` clears it per command. */
+let output: CapturedOutput | null = null;
 
 export interface CLIResult {
   stdout: string;
@@ -291,19 +294,24 @@ export interface CLIResult {
   exitCode: number;
 }
 
+/** How `runProgram` ended the run, in place of `process.exit`. */
+class ProcessExit {
+  constructor(readonly code: number) {}
+}
+
+const exitWith = (code: number): never => {
+  throw new ProcessExit(code);
+};
+
 async function execCLI(...args: string[]): Promise<CLIResult> {
   const program = createProgram();
   program.exitOverride();
 
-  if (!currentHarness) {
-    throw new Error("clerk() called outside of setupTest/teardownTest lifecycle");
+  if (!output) {
+    throw new Error("clerk() called outside a test that uses useIntegrationTestHarness()");
   }
 
-  currentHarness.logSpy.mockClear();
-  currentHarness.errorSpy.mockClear();
-  currentHarness.exitSpy.mockClear();
-  currentHarness.captured.stdout.length = 0;
-  currentHarness.captured.stderr.length = 0;
+  output.clear();
   // Signals state is module-level and this harness runs many commands in one
   // process. A latched interrupt would make every later `runProgram` return
   // early before telemetry, and the failure would read as a signals bug.
@@ -312,29 +320,18 @@ async function execCLI(...args: string[]): Promise<CLIResult> {
   let exitCode = 0;
 
   try {
-    await runProgram(program, args, { from: "user" });
+    await runProgram(program, args, { from: "user", exit: exitWith });
   } catch (error: unknown) {
     if ((error as any)?.code?.startsWith?.("commander.")) {
       exitCode = (error as any).exitCode ?? 1;
-    } else if (error instanceof Error && error.message === "process.exit") {
-      const calls = currentHarness.exitSpy.mock.calls;
-      exitCode = calls.length > 0 ? (calls[calls.length - 1][0] as number) : 1;
+    } else if (error instanceof ProcessExit) {
+      exitCode = error.code;
     } else {
       throw error;
     }
   }
 
-  // Merge output from both console spies (non-migrated code) and scoped log capture.
-  const consoleStdout = capturedOutput(currentHarness.logSpy);
-  const consoleStderr = capturedOutput(currentHarness.errorSpy);
-  const hookStdout = currentHarness.captured.stdout.join("\n");
-  const hookStderr = currentHarness.captured.stderr.join("\n");
-
-  return {
-    stdout: [consoleStdout, hookStdout].filter(Boolean).join("\n"),
-    stderr: [consoleStderr, hookStderr].filter(Boolean).join("\n"),
-    exitCode,
-  };
+  return { stdout: output.out, stderr: output.err, exitCode };
 }
 
 async function clerkStrict(...args: string[]): Promise<CLIResult> {
@@ -361,34 +358,6 @@ export const clerk = clerkStrict;
 
 // ── Test harness ─────────────────────────────────────────────────────────────
 
-export interface TestHarness {
-  tempDir: string;
-  logSpy: ReturnType<typeof spyOn>;
-  errorSpy: ReturnType<typeof spyOn>;
-  exitSpy: ReturnType<typeof spyOn>;
-  /** Output captured from log.* calls via the scoped capture context. */
-  captured: { stdout: string[]; stderr: string[] };
-}
-
-const originalCwd = process.cwd;
-const originalFetch = globalThis.fetch;
-const originalStdinIsTTY = process.stdin.isTTY;
-
-let envMutations: Map<string, string | undefined> = new Map();
-
-function setEnv(key: string, value: string) {
-  if (!envMutations.has(key)) {
-    envMutations.set(key, process.env[key]);
-  }
-  process.env[key] = value;
-}
-
-/**
- * Initialize the test environment. Call in `beforeEach`.
- *
- * Creates a temporary directory, sets environment variables, resets mock state,
- * and installs console/process spies.
- */
 /** How a test file's harness differs from the default. */
 export interface IntegrationTestHarnessOptions {
   /**
@@ -398,97 +367,131 @@ export interface IntegrationTestHarnessOptions {
   readonly advanceClockOnSleep?: boolean;
 }
 
-export async function setupTest(options: IntegrationTestHarnessOptions = {}): Promise<TestHarness> {
-  const tempDir = await mkdtemp(join(tmpdir(), "clerk-integration-"));
-  _setConfigDir(tempDir);
-  // Tests run without a TTY, which reads as agent mode; each starts as a human
-  // unless it passes `--mode agent` or sets `CLERK_MODE`.
-  _resetMode();
-  setEnv("CLERK_MODE", "human");
-  process.cwd = () => tempDir;
-  setEnv("CLERK_PLATFORM_API_KEY", "test_platform_key");
-  setEnv("CLERK_PLATFORM_API_URL", "https://test-api.clerk.com");
-  setEnv("CLERK_BACKEND_API_URL", "https://test-bapi.clerk.dev");
-  mockState.storedToken = "mock_token";
-  mockState.gitNormalizedRemote = "github.com/test/project";
-  mockState.gitRepoRoot = "/repo";
-  mockState.gitRepoIdentifier = "/repo/.git";
-  _setPlatformOverride(
-    integrationPlatform({
-      tempDir,
-      storedToken: () => mockState.storedToken,
-      git: () => ({
-        root: mockState.gitRepoRoot,
-        identifier: mockState.gitRepoIdentifier,
-        normalizedRemote: mockState.gitNormalizedRemote,
-      }),
-      isRealFetch: () => globalThis.fetch === originalFetch,
-      confirm: async () => (await dequeuePrompt("confirm")()) as boolean,
-      select: dequeuePrompt("select"),
-      search: dequeuePrompt("search"),
-      // Login's paste-back prompt races the browser redirect; with nothing
-      // queued it stays open, as one nobody types into would.
-      text: async (options, signal) =>
-        options.message === PASTE_REDIRECT_PROMPT && promptQueues.input.length === 0
-          ? unansweredUntilAborted(signal)
-          : ((await dequeuePrompt("input")()) as string),
-      password: async () => (await dequeuePrompt("password")()) as string,
-      multiselect: async () => (await dequeuePrompt("multiselect")()) as unknown[],
-      editor: async () => (await dequeuePrompt("editor")()) as string,
-      advanceClockOnSleep: options.advanceClockOnSleep,
-    }),
-  );
-  resetPromptQueues();
-  http.reset();
-  process.stdin.isTTY = true;
+export interface TestHarness {
+  /** The test's working directory, which holds its CLI config too. */
+  readonly tempDir: string;
+  /** What `log.*` has written since the current `clerk()` call started. */
+  readonly output: CapturedOutput;
+}
 
-  const logSpy = spyOn(console, "log").mockImplementation(() => {});
-  const errorSpy = spyOn(console, "error").mockImplementation(() => {});
-  const exitSpy = spyOn(process, "exit").mockImplementation(() => {
-    throw new Error("process.exit");
+/** A fresh directory, removed when the scope closes. */
+const tempDirectory = Effect.acquireRelease(
+  // Resolved, so it reads the same as `process.cwd()` inside it.
+  Effect.promise(async () => realpath(await mkdtemp(join(tmpdir(), "clerk-integration-")))),
+  (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true })),
+);
+
+/** Runs the scope with `dir` as the working directory, as a shell in it would. */
+const workingIn = (dir: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const previous = process.cwd();
+      process.chdir(dir);
+      return previous;
+    }),
+    (previous) => Effect.sync(() => process.chdir(previous)),
+  );
+
+/** Builds every command's `MainLayer` over `platform` until the scope closes. */
+const commandsRunOver = (platform: Layer.Layer<PlatformServices>) =>
+  Effect.acquireRelease(
+    Effect.sync(() => _setPlatformOverride(platform)),
+    () => Effect.sync(() => _setPlatformOverride(unavailablePlatform)),
+  );
+
+/**
+ * Leaves the mode unforced for the scope: a `--mode` from an earlier test's
+ * command would otherwise still hold, since the CLI keeps it in module state.
+ */
+const unforcedMode = Effect.acquireRelease(Effect.sync(_resetMode), () => Effect.sync(_resetMode));
+
+/**
+ * Gives the CLI a terminal on stdin for the scope, as a person's shell does.
+ * The worker's stdin is a pipe, which a command (`clerk mcp run`) would read
+ * and wait on forever.
+ */
+const terminalStdin = Effect.acquireRelease(
+  Effect.sync(() => {
+    const previous = process.stdin.isTTY;
+    process.stdin.isTTY = true;
+    return previous;
+  }),
+  (previous) =>
+    Effect.sync(() => {
+      process.stdin.isTTY = previous;
+    }),
+);
+
+/**
+ * One test's sandbox: a temp dir that is the working directory and the CLI
+ * config dir, a clean environment, a terminal on stdin, the integration
+ * platform under every command, and a capture of the CLI's output.
+ */
+const integrationHarness = (options: IntegrationTestHarnessOptions) =>
+  Effect.gen(function* () {
+    const tempDir = yield* tempDirectory;
+    yield* workingIn(tempDir);
+    // The Effect-free startup code (the `preAction` hook, the mode, the
+    // telemetry send) reads `process.env` and the global `fetch`, which no
+    // layer reaches; vitest undoes both stubs after the test. The platform
+    // reads the same environment.
+    yield* Effect.sync(() => {
+      vi.stubEnv("CLERK_CONFIG_DIR", tempDir);
+      // Tests run without a TTY, which reads as agent mode; each starts as a
+      // human unless it passes `--mode agent` or sets `CLERK_MODE`.
+      vi.stubEnv("CLERK_MODE", "human");
+      vi.stubEnv("CLERK_PLATFORM_API_KEY", "test_platform_key");
+      vi.stubEnv("CLERK_PLATFORM_API_URL", "https://test-api.clerk.com");
+      vi.stubEnv("CLERK_BACKEND_API_URL", "https://test-bapi.clerk.dev");
+      vi.stubGlobal("fetch", http.fetch);
+      Object.assign(mockState, DEFAULT_MOCK_STATE);
+      resetPromptQueues();
+      http.reset();
+    });
+    yield* unforcedMode;
+    yield* terminalStdin;
+    yield* commandsRunOver(
+      integrationPlatform({
+        tempDir,
+        storedToken: () => mockState.storedToken,
+        git: () => ({
+          root: mockState.gitRepoRoot,
+          identifier: mockState.gitRepoIdentifier,
+          normalizedRemote: mockState.gitNormalizedRemote,
+        }),
+        fetch: http.fetch,
+        confirm: async () => (await dequeuePrompt("confirm")()) as boolean,
+        select: dequeuePrompt("select"),
+        search: dequeuePrompt("search"),
+        // Login's paste-back prompt races the browser redirect; with nothing
+        // queued it stays open, as one nobody types into would.
+        text: async (options, signal) =>
+          options.message === PASTE_REDIRECT_PROMPT && promptQueues.input.length === 0
+            ? unansweredUntilAborted(signal)
+            : ((await dequeuePrompt("input")()) as string),
+        password: async () => (await dequeuePrompt("password")()) as string,
+        multiselect: async () => (await dequeuePrompt("multiselect")()) as unknown[],
+        editor: async () => (await dequeuePrompt("editor")()) as string,
+        advanceClockOnSleep: options.advanceClockOnSleep,
+      }),
+    );
+    const captured = yield* captureLog;
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        output = captured;
+      }),
+      () =>
+        Effect.sync(() => {
+          output = null;
+        }),
+    );
+    return { tempDir, output: captured } satisfies TestHarness;
   });
 
-  const captured = { stdout: [] as string[], stderr: [] as string[] };
-  setActiveCapture(captured);
-  const harness = { tempDir, logSpy, errorSpy, exitSpy, captured };
-  currentHarness = harness;
-  return harness;
-}
-
 /**
- * Tear down the test environment. Call in `afterEach`.
- *
- * Asserts prompt queues are empty, restores process state, and removes the
- * temporary directory.
- */
-export async function teardownTest(harness: TestHarness): Promise<void> {
-  currentHarness = null;
-  setActiveCapture(null);
-  assertPromptQueuesEmpty();
-  http.assertRoutesConsumed();
-  _setConfigDir(undefined);
-  _setPlatformOverride(unavailablePlatform);
-  _resetMode();
-  process.cwd = originalCwd;
-  for (const [key, original] of envMutations) {
-    if (original === undefined) {
-      delete process.env[key];
-    } else {
-      process.env[key] = original;
-    }
-  }
-  envMutations = new Map();
-  globalThis.fetch = originalFetch;
-  process.stdin.isTTY = originalStdinIsTTY;
-  harness.logSpy.mockRestore();
-  harness.errorSpy.mockRestore();
-  harness.exitSpy.mockRestore();
-  await rm(harness.tempDir, { recursive: true, force: true });
-}
-
-/**
- * Register `beforeEach`/`afterEach` hooks that set up and tear down the
- * integration test harness. Returns a proxy with a lazy `tempDir` getter.
+ * Give every test in the file (or `describe`) its own harness, torn down
+ * after it. After the teardown, a queued prompt answer or a mocked route the
+ * test never used fails it. Returns a proxy onto the current test's harness.
  *
  * @example
  * ```ts
@@ -501,14 +504,26 @@ export async function teardownTest(harness: TestHarness): Promise<void> {
 export function useIntegrationTestHarness(options: IntegrationTestHarnessOptions = {}) {
   let harness: TestHarness;
   beforeEach(async () => {
-    harness = await setupTest(options);
-  });
-  afterEach(async () => {
-    await teardownTest(harness);
+    const scope = Scope.makeUnsafe();
+    harness = await Effect.runPromise(
+      integrationHarness(options).pipe(
+        Scope.provide(scope),
+        // A failed setup returns no cleanup, so undo what it had acquired.
+        Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause))),
+      ),
+    );
+    return async () => {
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+      assertPromptQueuesEmpty();
+      http.assertRoutesConsumed();
+    };
   });
   return {
     get tempDir() {
       return harness.tempDir;
+    },
+    get output() {
+      return harness.output;
     },
   };
 }

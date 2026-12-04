@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vitest";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { capabilitySettings } from "./project.ts";
@@ -50,7 +50,7 @@ test("a .pbxproj target's synchronized folders are resolved from SRCROOT, in pro
 test("a .xcproj target's member folders are resolved through their groups", async () => {
   let source = await readFile(
     join(
-      import.meta.dir,
+      import.meta.dirname,
       "../../../../../../test/e2e/fixtures/ios-json/MyApp.xcodeproj/project.xcproj",
     ),
     "utf8",

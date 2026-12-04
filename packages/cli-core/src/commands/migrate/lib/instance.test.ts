@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import {
   DEV_USER_LIMIT,
   resolveUserLimit,
@@ -50,7 +50,7 @@ describe("resolveUserLimit", () => {
     ["0", { limit: 100, source: "default" }],
     ["-5", { limit: 100, source: "default" }],
     ["lots", { limit: 100, source: "default" }],
-  ] as const)("CLERK_MIGRATE_DEV_USER_LIMIT=%p gives %p", (value, expected) => {
+  ] as const)("CLERK_MIGRATE_DEV_USER_LIMIT=%j gives %o", (value, expected) => {
     expect(resolveUserLimit(undefined, "dev", { CLERK_MIGRATE_DEV_USER_LIMIT: value })).toEqual(
       expected,
     );
@@ -98,7 +98,7 @@ describe("resolveLimits", () => {
   });
 
   test.each([["0"], ["-5"], ["fast"], [""]])(
-    "ignores the unusable override %p in favour of the default",
+    "ignores the unusable override %o in favour of the default",
     (value) => {
       expect(resolveLimits("sk_test_x", { CLERK_MIGRATE_RATE_LIMIT: value }).rateLimit).toBe(10);
     },
@@ -110,7 +110,7 @@ describe("getRetryDelay", () => {
     [undefined, 10_000, 10_000, 10],
     [15, 10_000, 15_000, 15],
     [1, 10_000, 1000, 1],
-  ])("Retry-After %p -> %i ms", (retryAfter, fallback, delayMs, delaySeconds) => {
+  ])("Retry-After %o -> %i ms", (retryAfter, fallback, delayMs, delaySeconds) => {
     expect(getRetryDelay(retryAfter, fallback)).toEqual({ delayMs, delaySeconds });
   });
 });

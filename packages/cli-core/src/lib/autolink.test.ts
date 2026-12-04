@@ -1,7 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Option } from "effect";
-import { _resetMode } from "../startup/mode.ts";
-import { runCommandEffect } from "../test/lib/command.ts";
+import { captureLog, runCommand } from "../test/lib/effect.ts";
 import {
   fakePlatform,
   type FakePlatformOptions,
@@ -9,7 +8,6 @@ import {
   notARepo,
   type SpawnedCommand,
 } from "../test/lib/platform.ts";
-import { useCaptureLog } from "../test/lib/stubs.ts";
 import { AutoLink, matchKeyToApp } from "./autolink.ts";
 import type { Application } from "./plapi.ts";
 
@@ -72,98 +70,111 @@ function setup(options: FakePlatformOptions = {}) {
 const run = <A, E>(
   platform: ReturnType<typeof fakePlatform>,
   program: Effect.Effect<A, E, AutoLink>,
-) => runCommandEffect(program, platform.layer, "human");
+) => runCommand(program, platform.layer, "human");
 
 const profiles = (platform: ReturnType<typeof fakePlatform>) =>
   (JSON.parse(platform.files[CONFIG_PATH]!) as { profiles: Record<string, unknown> }).profiles;
 
-afterEach(() => {
-  _resetMode();
-});
-
 describe("AutoLink.findClerkKeys", () => {
   const find = AutoLink.use((autoLink) => autoLink.findClerkKeys(CWD));
 
-  test("finds nothing when no key is set anywhere", async () => {
-    expect(await run(setup(), find)).toStrictEqual(Exit.succeed([]));
-  });
+  it.effect("finds nothing when no key is set anywhere", () =>
+    Effect.gen(function* () {
+      expect(yield* run(setup(), find)).toStrictEqual(Exit.succeed([]));
+    }),
+  );
 
-  test("finds CLERK_PUBLISHABLE_KEY in the environment", async () => {
-    const platform = setup({ env: { CLERK_PUBLISHABLE_KEY: "pk_test_abc" } });
+  it.effect("finds CLERK_PUBLISHABLE_KEY in the environment", () =>
+    Effect.gen(function* () {
+      const platform = setup({ env: { CLERK_PUBLISHABLE_KEY: "pk_test_abc" } });
 
-    expect(await run(platform, find)).toStrictEqual(
-      Exit.succeed([{ key: "pk_test_abc", source: "CLERK_PUBLISHABLE_KEY env var" }]),
-    );
-  });
+      expect(yield* run(platform, find)).toStrictEqual(
+        Exit.succeed([{ key: "pk_test_abc", source: "CLERK_PUBLISHABLE_KEY env var" }]),
+      );
+    }),
+  );
 
-  test("reads the framework's publishable key variable", async () => {
-    const platform = setup({
-      env: { NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_test_next", CLERK_PUBLISHABLE_KEY: "pk_other" },
-      files: {
-        [`${CWD}/package.json`]: NEXT_PACKAGE_JSON,
-        [`${CWD}/.env.local`]: "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_file\n",
-      },
-    });
+  it.effect("reads the framework's publishable key variable", () =>
+    Effect.gen(function* () {
+      const platform = setup({
+        env: {
+          NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_test_next",
+          CLERK_PUBLISHABLE_KEY: "pk_other",
+        },
+        files: {
+          [`${CWD}/package.json`]: NEXT_PACKAGE_JSON,
+          [`${CWD}/.env.local`]: "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_file\n",
+        },
+      });
 
-    expect(await run(platform, find)).toStrictEqual(
-      Exit.succeed([
-        { key: "pk_test_next", source: "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY env var" },
-        { key: "pk_test_file", source: ".env.local" },
-      ]),
-    );
-  });
+      expect(yield* run(platform, find)).toStrictEqual(
+        Exit.succeed([
+          { key: "pk_test_next", source: "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY env var" },
+          { key: "pk_test_file", source: ".env.local" },
+        ]),
+      );
+    }),
+  );
 
-  test.each([
+  it.effect.each<[string, string, string]>([
     [".env", "CLERK_PUBLISHABLE_KEY=pk_test_dotenv\n", "pk_test_dotenv"],
     [".env.local", "CLERK_PUBLISHABLE_KEY=pk_test_local\n", "pk_test_local"],
     [".env", 'CLERK_PUBLISHABLE_KEY="pk_test_quoted"\n', "pk_test_quoted"],
-  ])("finds the key in %s (%j)", async (file, contents, key) => {
-    const platform = setup({ files: { [`${CWD}/${file}`]: contents } });
+  ])("finds the key in %s (%j)", ([file, contents, key]) =>
+    Effect.gen(function* () {
+      const platform = setup({ files: { [`${CWD}/${file}`]: contents } });
 
-    expect(await run(platform, find)).toStrictEqual(Exit.succeed([{ key, source: file }]));
-  });
+      expect(yield* run(platform, find)).toStrictEqual(Exit.succeed([{ key, source: file }]));
+    }),
+  );
 
-  test("lists the environment first, then .env, then .env.local", async () => {
-    const platform = setup({
-      env: { CLERK_PUBLISHABLE_KEY: "pk_env" },
-      files: {
-        [`${CWD}/.env`]: "CLERK_PUBLISHABLE_KEY=pk_dotenv\n",
-        [`${CWD}/.env.local`]: "CLERK_PUBLISHABLE_KEY=pk_local\n",
-      },
-    });
+  it.effect("lists the environment first, then .env, then .env.local", () =>
+    Effect.gen(function* () {
+      const platform = setup({
+        env: { CLERK_PUBLISHABLE_KEY: "pk_env" },
+        files: {
+          [`${CWD}/.env`]: "CLERK_PUBLISHABLE_KEY=pk_dotenv\n",
+          [`${CWD}/.env.local`]: "CLERK_PUBLISHABLE_KEY=pk_local\n",
+        },
+      });
 
-    expect(await run(platform, find)).toStrictEqual(
-      Exit.succeed([
-        { key: "pk_env", source: "CLERK_PUBLISHABLE_KEY env var" },
-        { key: "pk_dotenv", source: ".env" },
-        { key: "pk_local", source: ".env.local" },
-      ]),
-    );
-  });
+      expect(yield* run(platform, find)).toStrictEqual(
+        Exit.succeed([
+          { key: "pk_env", source: "CLERK_PUBLISHABLE_KEY env var" },
+          { key: "pk_dotenv", source: ".env" },
+          { key: "pk_local", source: ".env.local" },
+        ]),
+      );
+    }),
+  );
 
-  test("a key found twice keeps the last source", async () => {
-    const platform = setup({
-      env: { CLERK_PUBLISHABLE_KEY: "pk_same" },
-      files: { [`${CWD}/.env.local`]: "CLERK_PUBLISHABLE_KEY=pk_same\n" },
-    });
+  it.effect("a key found twice keeps the last source", () =>
+    Effect.gen(function* () {
+      const platform = setup({
+        env: { CLERK_PUBLISHABLE_KEY: "pk_same" },
+        files: { [`${CWD}/.env.local`]: "CLERK_PUBLISHABLE_KEY=pk_same\n" },
+      });
 
-    expect(await run(platform, find)).toStrictEqual(
-      Exit.succeed([{ key: "pk_same", source: ".env.local" }]),
-    );
-  });
+      expect(yield* run(platform, find)).toStrictEqual(
+        Exit.succeed([{ key: "pk_same", source: ".env.local" }]),
+      );
+    }),
+  );
 
-  test("skips empty values", async () => {
-    const platform = setup({
-      env: { CLERK_PUBLISHABLE_KEY: "" },
-      files: { [`${CWD}/.env`]: "CLERK_PUBLISHABLE_KEY=\n" },
-    });
+  it.effect("skips empty values", () =>
+    Effect.gen(function* () {
+      const platform = setup({
+        env: { CLERK_PUBLISHABLE_KEY: "" },
+        files: { [`${CWD}/.env`]: "CLERK_PUBLISHABLE_KEY=\n" },
+      });
 
-    expect(await run(platform, find)).toStrictEqual(Exit.succeed([]));
-  });
+      expect(yield* run(platform, find)).toStrictEqual(Exit.succeed([]));
+    }),
+  );
 });
 
 describe("matchKeyToApp", () => {
-  test("matches a development or production publishable key", () => {
+  it("matches a development or production publishable key", () => {
     expect(matchKeyToApp([{ key: "pk_live_abc", source: ".env" }], APPS)).toStrictEqual({
       app: APPS[0]!,
       instance: APPS[0]!.instances[1]!,
@@ -171,7 +182,7 @@ describe("matchKeyToApp", () => {
     });
   });
 
-  test("the first key with a match wins", () => {
+  it("the first key with a match wins", () => {
     const keys = [
       { key: "pk_unknown", source: "CLERK_PUBLISHABLE_KEY env var" },
       { key: "pk_test_def", source: ".env" },
@@ -181,7 +192,7 @@ describe("matchKeyToApp", () => {
     expect(matchKeyToApp(keys, APPS)?.app.application_id).toBe("app_456");
   });
 
-  test.each([
+  it.each([
     ["no key matches", [{ key: "pk_unknown", source: ".env" }], APPS],
     ["a secret key never matches", [{ key: "sk_test_abc", source: ".env" }], APPS],
     ["there are no keys", [], APPS],
@@ -192,84 +203,98 @@ describe("matchKeyToApp", () => {
 });
 
 describe("AutoLink.autolink", () => {
-  const captured = useCaptureLog();
   const autolink = AutoLink.use((autoLink) => autoLink.autolink(CWD));
   const KEY_IN_ENV = { env: { CLERK_PUBLISHABLE_KEY: "pk_test_abc" } };
   const listing = (body: unknown = APPS, status = 200) => ({
     respond: () => jsonResponse(body, status),
   });
 
-  test("does nothing without a detected key, never listing applications", async () => {
-    const platform = setup(listing());
+  it.effect("does nothing without a detected key, never listing applications", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const platform = setup(listing());
 
-    expect(await run(platform, autolink)).toStrictEqual(Exit.succeed(Option.none()));
-    expect(platform.requests).toStrictEqual([]);
-  });
+      expect(yield* run(platform, autolink)).toStrictEqual(Exit.succeed(Option.none()));
+      expect(platform.requests).toStrictEqual([]);
+    }),
+  );
 
-  test("links the app whose key matches, under the normalized remote", async () => {
-    const platform = setup({
-      ...KEY_IN_ENV,
-      ...listing(),
-      spawn: inRepo("git@github.com:acme/web.git"),
-    });
+  it.effect("links the app whose key matches, under the normalized remote", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const platform = setup({
+        ...KEY_IN_ENV,
+        ...listing(),
+        spawn: inRepo("git@github.com:acme/web.git"),
+      });
 
-    const profile = {
-      workspaceId: "",
-      appId: "app_123",
-      appName: "My App",
-      instances: { development: "ins_dev", production: "ins_prod" },
-    };
-    expect(await run(platform, autolink)).toStrictEqual(
-      Exit.succeed(Option.some({ path: "github.com/acme/web", profile })),
-    );
-    expect(profiles(platform)).toStrictEqual({ "github.com/acme/web": profile });
-    expect(Bun.stripANSI(captured.err)).toContain(
-      "Auto-linked to My App (detected key in CLERK_PUBLISHABLE_KEY env var)",
-    );
-  });
+      const profile = {
+        workspaceId: "",
+        appId: "app_123",
+        appName: "My App",
+        instances: { development: "ins_dev", production: "ins_prod" },
+      };
+      expect(yield* run(platform, autolink)).toStrictEqual(
+        Exit.succeed(Option.some({ path: "github.com/acme/web", profile })),
+      );
+      expect(profiles(platform)).toStrictEqual({ "github.com/acme/web": profile });
+      expect(Bun.stripANSI(captured.err)).toContain(
+        "Auto-linked to My App (detected key in CLERK_PUBLISHABLE_KEY env var)",
+      );
+    }),
+  );
 
-  test.each([
+  it.effect.each<[string, FakePlatformOptions["spawn"], string]>([
     ["the repository identifier without a remote", inRepo(undefined), `${CWD}/.git`],
     ["the directory outside a repository", notARepo, CWD],
-  ])("falls back to %s", async (_, spawn, path) => {
-    const platform = setup({
-      files: { [`${CWD}/.env`]: "CLERK_PUBLISHABLE_KEY=pk_test_def\n" },
-      ...listing(),
-      spawn,
-    });
+  ])("falls back to %s", ([, spawn, path]) =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const platform = setup({
+        files: { [`${CWD}/.env`]: "CLERK_PUBLISHABLE_KEY=pk_test_def\n" },
+        ...listing(),
+        spawn,
+      });
 
-    await run(platform, autolink);
+      yield* run(platform, autolink);
 
-    expect(profiles(platform)).toStrictEqual({
-      [path]: {
-        workspaceId: "",
-        appId: "app_456",
-        appName: "Other App",
-        instances: { development: "ins_dev_2" },
-      },
-    });
-  });
+      expect(profiles(platform)).toStrictEqual({
+        [path]: {
+          workspaceId: "",
+          appId: "app_456",
+          appName: "Other App",
+          instances: { development: "ins_dev_2" },
+        },
+      });
+    }),
+  );
 
-  test.each<[string, FakePlatformOptions]>([
+  it.effect.each<[string, FakePlatformOptions]>([
     ["listing fails", listing({ errors: [] }, 500)],
     ["not signed in", { respond: () => jsonResponse(APPS), env: { CLERK_PLATFORM_API_KEY: "" } }],
     ["no app matches the key", listing([APPS[1]])],
-  ])("does nothing when %s", async (_, options) => {
-    const platform = setup({ ...options, env: { ...KEY_IN_ENV.env, ...options.env } });
+  ])("does nothing when %s", ([, options]) =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const platform = setup({ ...options, env: { ...KEY_IN_ENV.env, ...options.env } });
 
-    expect(await run(platform, autolink)).toStrictEqual(Exit.succeed(Option.none()));
-    expect(profiles(platform)).toStrictEqual({});
-  });
+      expect(yield* run(platform, autolink)).toStrictEqual(Exit.succeed(Option.none()));
+      expect(profiles(platform)).toStrictEqual({});
+    }),
+  );
 
-  test("does nothing when the matched app has no development instance", async () => {
-    const productionOnly = { ...APPS[0]!, instances: [APPS[0]!.instances[1]!] };
-    const platform = setup({
-      env: { CLERK_PUBLISHABLE_KEY: "pk_live_abc" },
-      ...listing([productionOnly]),
-    });
+  it.effect("does nothing when the matched app has no development instance", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const productionOnly = { ...APPS[0]!, instances: [APPS[0]!.instances[1]!] };
+      const platform = setup({
+        env: { CLERK_PUBLISHABLE_KEY: "pk_live_abc" },
+        ...listing([productionOnly]),
+      });
 
-    expect(await run(platform, autolink)).toStrictEqual(Exit.succeed(Option.none()));
-    expect(profiles(platform)).toStrictEqual({});
-    expect(captured.err).not.toContain("Auto-linked");
-  });
+      expect(yield* run(platform, autolink)).toStrictEqual(Exit.succeed(Option.none()));
+      expect(profiles(platform)).toStrictEqual({});
+      expect(captured.err).not.toContain("Auto-linked");
+    }),
+  );
 });

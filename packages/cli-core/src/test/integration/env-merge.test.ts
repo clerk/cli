@@ -5,7 +5,7 @@
  * the --file flag.
  */
 
-import { test, expect, beforeEach } from "bun:test";
+import { beforeEach, expect, test } from "vitest";
 import { join } from "node:path";
 import {
   useIntegrationTestHarness,
@@ -21,6 +21,15 @@ const h = useIntegrationTestHarness();
 
 const devInstance = getInstance(MOCK_APP, "development");
 
+async function writePackageJson(dependencies: Record<string, string>): Promise<void> {
+  await Bun.write(join(h.tempDir, "package.json"), JSON.stringify({ name: "test", dependencies }));
+}
+
+async function readEnvFile(name: string): Promise<{ content: string; env: Map<string, string> }> {
+  const content = await Bun.file(join(h.tempDir, name)).text();
+  return { content, env: parseEnvFile(content, name) };
+}
+
 beforeEach(async () => {
   await setProfile("github.com/test/project", {
     workspaceId: "",
@@ -35,10 +44,7 @@ beforeEach(async () => {
 
 test("preserves existing non-Clerk vars and appends Clerk section", async () => {
   // Write a package.json (Express) so framework detection finds a match
-  await Bun.write(
-    join(h.tempDir, "package.json"),
-    JSON.stringify({ name: "test", dependencies: { express: "4.21.0" } }),
-  );
+  await writePackageJson({ express: "4.21.0" });
 
   // Write an existing .env.local with non-Clerk vars
   const existing = "DATABASE_URL=postgres://localhost/mydb\nREDIS_URL=redis://localhost\n";
@@ -46,8 +52,7 @@ test("preserves existing non-Clerk vars and appends Clerk section", async () => 
 
   await clerk("--mode", "human", "env", "pull");
 
-  const content = await Bun.file(join(h.tempDir, ".env.local")).text();
-  const env = parseEnvFile(content, ".env.local");
+  const { content, env } = await readEnvFile(".env.local");
 
   // Non-Clerk vars preserved
   expect(env.get("DATABASE_URL")).toBe("postgres://localhost/mydb");
@@ -62,10 +67,7 @@ test("preserves existing non-Clerk vars and appends Clerk section", async () => 
 });
 
 test("updates stale Clerk keys in-place without duplicates", async () => {
-  await Bun.write(
-    join(h.tempDir, "package.json"),
-    JSON.stringify({ name: "test", dependencies: { next: "15.0.0" } }),
-  );
+  await writePackageJson({ next: "15.0.0" });
 
   // Write .env.local with stale Clerk keys
   const stale =
@@ -74,8 +76,7 @@ test("updates stale Clerk keys in-place without duplicates", async () => {
 
   await clerk("--mode", "human", "env", "pull");
 
-  const content = await Bun.file(join(h.tempDir, ".env.local")).text();
-  const env = parseEnvFile(content, ".env.local");
+  const { content, env } = await readEnvFile(".env.local");
 
   // Keys updated to new values
   expect(env.get("NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY")).toBe(devInstance.publishable_key);
@@ -89,16 +90,12 @@ test("updates stale Clerk keys in-place without duplicates", async () => {
 });
 
 test("--file flag writes to specified file instead of .env.local", async () => {
-  await Bun.write(
-    join(h.tempDir, "package.json"),
-    JSON.stringify({ name: "test", dependencies: { express: "4.21.0" } }),
-  );
+  await writePackageJson({ express: "4.21.0" });
 
   await clerk("--mode", "human", "env", "pull", "--file", ".env.development");
 
   // Specified file has Clerk vars
-  const content = await Bun.file(join(h.tempDir, ".env.development")).text();
-  const env = parseEnvFile(content, ".env.development");
+  const { env } = await readEnvFile(".env.development");
   expect(env.get("CLERK_PUBLISHABLE_KEY")).toBe(devInstance.publishable_key);
   expect(env.get("CLERK_SECRET_KEY")).toBe(devInstance.secret_key);
 
@@ -108,10 +105,7 @@ test("--file flag writes to specified file instead of .env.local", async () => {
 });
 
 test("falls back to .env when it has Clerk keys and .env.local does not exist", async () => {
-  await Bun.write(
-    join(h.tempDir, "package.json"),
-    JSON.stringify({ name: "test", dependencies: { express: "4.21.0" } }),
-  );
+  await writePackageJson({ express: "4.21.0" });
 
   // .env has existing Clerk keys (backwards compat: keep writing there)
   await Bun.write(join(h.tempDir, ".env"), "EXISTING=value\nCLERK_PUBLISHABLE_KEY=old_pk\n");
@@ -119,8 +113,7 @@ test("falls back to .env when it has Clerk keys and .env.local does not exist", 
   await clerk("--mode", "human", "env", "pull");
 
   // Should write to .env (backwards compat: it already had Clerk keys)
-  const content = await Bun.file(join(h.tempDir, ".env")).text();
-  const env = parseEnvFile(content, ".env");
+  const { env } = await readEnvFile(".env");
   expect(env.get("EXISTING")).toBe("value");
   expect(env.get("CLERK_PUBLISHABLE_KEY")).toBe(devInstance.publishable_key);
 

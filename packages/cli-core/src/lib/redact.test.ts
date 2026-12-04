@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { homedir } from "node:os";
 import { FEEDBACK_FIELD_MAX_LENGTH } from "../startup/constants.ts";
 import {
@@ -254,7 +254,7 @@ describe("the count is one per secret for the common shapes", () => {
     const { text } = redact('PASSWORD="hunter2 sk_test_abc" next');
     expect(text).not.toContain("hunter2");
     expect(text).not.toContain("sk_test_abc");
-    expect(text).toEndWith(" next");
+    expect(text.endsWith(" next")).toBe(true);
   });
 
   // The key-block pass runs first, so a credential inside the block is part
@@ -961,7 +961,10 @@ describe("known limitations", () => {
  * times as long when the input doubles; a linear one about twice. The ratio
  * is checked only when the smaller run took long enough to time (a run under
  * a few milliseconds is noise), and the 128 KB run must also finish within
- * a quarter of a second on a busy machine.
+ * a quarter of a second. Time is the CPU time of the thread running the test
+ * (`process.threadCpuUsage`), not the wall clock: `redact` is synchronous
+ * and never yields, so its CPU time barely moves on a busy machine, where the
+ * wall clock would also count the time other processes hold the CPU.
  */
 describe("large pastes stay linear", () => {
   const NAME_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -1045,12 +1048,16 @@ describe("large pastes stay linear", () => {
     ["URL-encoded and JSON-escaped separators", (n) => fill("a%3Db%40c\\u003a", n)],
   ];
 
+  const cpuMs = () => {
+    const { user, system } = process.threadCpuUsage();
+    return (user + system) / 1000;
+  };
   const timed = (input: string): number => {
     let best = Infinity;
     for (let i = 0; i < 3; i++) {
-      const started = performance.now();
+      const started = cpuMs();
       redact(input);
-      best = Math.min(best, performance.now() - started);
+      best = Math.min(best, cpuMs() - started);
     }
     return best;
   };

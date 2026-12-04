@@ -1,15 +1,17 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { describe, expect, it } from "@effect/vitest";
+import { Effect } from "effect";
+import { afterEach, beforeEach, test, vi } from "vitest";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  _setConfigDir,
+  getTelemetryDisabled,
+  getTelemetryNoticeShown,
   markTelemetryNoticeShown,
   readConfig,
   setProfile,
   writeConfig,
 } from "./config.ts";
-import * as config from "./config.ts";
 import {
   declareSoftExitError,
   declareSoftExitOutcome,
@@ -26,30 +28,41 @@ import {
   telemetryEnabled,
   telemetryResultForError,
   telemetryResultForSoftExit,
-  type TelemetryCommand,
   type TelemetryResult,
 } from "./telemetry.ts";
 import { CliError, ERROR_CODE, EXIT_CODE, UserAbortError } from "./errors.ts";
 import { apiFailure, CommandFailure, failureOfThrown } from "./failure.ts";
 import { abortInFlight, beginInterrupt, _resetInterruptState } from "./signals.ts";
-import { setLogLevel } from "./log.ts";
-import { captureTelemetryPayload, fakeTelemetryCommand, useCaptureLog } from "../test/lib/stubs.ts";
+import { captureLog, captureTelemetry, forceMode, withLogLevel } from "../test/lib/effect.ts";
+import { fakeTelemetryCommand } from "../test/lib/stubs.ts";
 
-/** What `clerk telemetry disable` persists. */
-async function setTelemetryDisabled(disabled: boolean): Promise<void> {
-  await writeConfig({ ...(await readConfig()), telemetryDisabled: disabled });
-}
+// Counts the config reads two tests pin, passing every call through to the
+// real module: `vi.spyOn` cannot patch an ESM namespace export.
+vi.mock(import("./config.ts"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    getTelemetryDisabled: vi.fn(actual.getTelemetryDisabled),
+    getTelemetryNoticeShown: vi.fn(actual.getTelemetryNoticeShown),
+  };
+});
 
-// Isolate config I/O (machine uuid, notice flag) from the real user config dir.
-let configDir: string;
+// A fresh config dir per test (machine uuid, notice flag), inside the file's
+// sandbox temp dir. The config undoes every `vi.stubEnv` and `vi.stubGlobal`
+// after each test.
 beforeEach(async () => {
-  configDir = await mkdtemp(join(tmpdir(), "clerk-telemetry-test-"));
-  _setConfigDir(configDir);
+  vi.stubEnv("CLERK_CONFIG_DIR", await mkdtemp(join(tmpdir(), "clerk-telemetry-test-")));
 });
-afterEach(async () => {
-  _setConfigDir(undefined);
-  await rm(configDir, { recursive: true, force: true });
-});
+
+/**
+ * Clears the telemetry env, so a pre-set CLERK_TELEMETRY_DISABLED, DO_NOT_TRACK
+ * or CLERK_TELEMETRY_URL in the shell can't decide whether telemetry is on.
+ */
+function clearTelemetryEnv(): void {
+  vi.stubEnv("CLERK_TELEMETRY_URL", undefined);
+  vi.stubEnv("CLERK_TELEMETRY_DISABLED", undefined);
+  vi.stubEnv("DO_NOT_TRACK", undefined);
+}
 
 describe("telemetryEnabled", () => {
   const RELEASE_BUILD = false;
@@ -191,79 +204,67 @@ describe("telemetryResultForError", () => {
 });
 
 describe("finalizeAndSendTelemetry", () => {
-  const originalFetch = globalThis.fetch;
+  beforeEach(clearTelemetryEnv);
 
-  // Isolate from ambient env: clear before each test too (not just after) so a
-  // pre-set CLERK_TELEMETRY_DISABLED/DO_NOT_TRACK/CLERK_TELEMETRY_URL in the
-  // shell can't change whether telemetry is enabled for the first test.
-  beforeEach(() => {
-    delete process.env.CLERK_TELEMETRY_URL;
-    delete process.env.CLERK_TELEMETRY_DISABLED;
-    delete process.env.DO_NOT_TRACK;
-  });
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-    delete process.env.CLERK_TELEMETRY_URL;
-    delete process.env.CLERK_TELEMETRY_DISABLED;
-    delete process.env.DO_NOT_TRACK;
-  });
-
-  function fakeCommand(): TelemetryCommand {
-    return fakeTelemetryCommand("list");
+  /** Stubs `fetch` with a 200 and counts the events it is sent. */
+  function countingFetch(): { calls: number } {
+    const fetches = { calls: 0 };
+    vi.stubGlobal("fetch", async () => {
+      fetches.calls += 1;
+      return new Response("{}");
+    });
+    return fetches;
   }
 
   /** Captures the payload of the single event a finalize call sends. */
-  async function sendAndCapturePayload(
-    run: () => void | Promise<void>,
+  const sendAndCapturePayload = (
+    run: () => void,
     result: TelemetryResult | (() => TelemetryResult),
-  ): Promise<Record<string, unknown>> {
-    return (await captureTelemetryPayload("list", run, { result })).payload;
-  }
+  ) =>
+    Effect.gen(function* () {
+      const telemetry = yield* captureTelemetry("list");
+      run();
+      return yield* telemetry.payload({
+        result: typeof result === "function" ? result() : result,
+      });
+    });
 
   test("no-op when telemetry is disabled (no fetch, no throw)", async () => {
-    let called = 0;
-    globalThis.fetch = (async () => {
-      called += 1;
-      return new Response("{}");
-    }) as unknown as typeof fetch;
+    const fetches = countingFetch();
     // dev version + no CLERK_TELEMETRY_URL → disabled
-    startCommandTelemetry(fakeCommand());
+    startCommandTelemetry(fakeTelemetryCommand("list"));
     await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-    expect(called).toBe(0);
+    expect(fetches.calls).toBe(0);
   });
 
   test("swallows network failures", async () => {
     await markTelemetryNoticeShown(); // past the grace run — reach the send path
-    process.env.CLERK_TELEMETRY_URL = "https://unreachable.invalid/v1/event";
-    globalThis.fetch = (async () => {
+    vi.stubEnv("CLERK_TELEMETRY_URL", "https://unreachable.invalid/v1/event");
+    vi.stubGlobal("fetch", async () => {
       throw new Error("network down");
-    }) as unknown as typeof fetch;
-    startCommandTelemetry(fakeCommand());
+    });
+    startCommandTelemetry(fakeTelemetryCommand("list"));
     // Must resolve, not reject.
     await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
   });
 
   test("the deadline bounds the whole telemetry job, not just the fetch", async () => {
     await markTelemetryNoticeShown();
-    process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
-    globalThis.fetch = (() => new Promise(() => {})) as unknown as typeof fetch; // hangs forever
-    startCommandTelemetry(fakeCommand());
+    vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
+    vi.stubGlobal("fetch", () => new Promise(() => {})); // hangs forever
+    startCommandTelemetry(fakeTelemetryCommand("list"));
     const started = Date.now();
     await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 }, 100);
     expect(Date.now() - started).toBeLessThan(500);
   });
 
   test("no send when telemetry is disabled via persisted config", async () => {
-    let called = 0;
-    globalThis.fetch = (async () => {
-      called += 1;
-      return new Response("{}");
-    }) as unknown as typeof fetch;
-    process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
+    const fetches = countingFetch();
+    vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
     await writeConfig({ ...(await readConfig()), telemetryDisabled: true });
-    startCommandTelemetry(fakeCommand());
+    startCommandTelemetry(fakeTelemetryCommand("list"));
     await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-    expect(called).toBe(0);
+    expect(fetches.calls).toBe(0);
   });
 
   // A run gets one event across both flushes: the normal end-of-command one and
@@ -293,10 +294,10 @@ describe("finalizeAndSendTelemetry", () => {
 
     test("an aborted normal flush leaves the run for the shutdown flush to report", async () => {
       await markTelemetryNoticeShown();
-      process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
+      vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
       const landed: string[] = [];
-      globalThis.fetch = fetchThatOnlyLandsAborts(landed);
-      startCommandTelemetry(fakeCommand());
+      vi.stubGlobal("fetch", fetchThatOnlyLandsAborts(landed));
+      startCommandTelemetry(fakeTelemetryCommand("list"));
 
       beginInterrupt();
       abortInFlight();
@@ -311,10 +312,10 @@ describe("finalizeAndSendTelemetry", () => {
 
     test("a flush still in flight when the interrupt lands still yields one event", async () => {
       await markTelemetryNoticeShown();
-      process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
+      vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
       const landed: string[] = [];
-      globalThis.fetch = fetchThatOnlyLandsAborts(landed);
-      startCommandTelemetry(fakeCommand());
+      vi.stubGlobal("fetch", fetchThatOnlyLandsAborts(landed));
+      startCommandTelemetry(fakeTelemetryCommand("list"));
 
       const normal = finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 }, 1000);
       beginInterrupt();
@@ -328,9 +329,9 @@ describe("finalizeAndSendTelemetry", () => {
 
     test("the shutdown flush is not held up by a normal flush that ignores the interrupt", async () => {
       await markTelemetryNoticeShown();
-      process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
+      vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
       const landed: string[] = [];
-      globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
         const body = String(init?.body ?? "");
         if (body.includes('"outcome":"abort"')) {
           landed.push(body);
@@ -339,8 +340,8 @@ describe("finalizeAndSendTelemetry", () => {
         // Stands in for the config, Git, and user-agent reads a normal flush
         // does around its POST: slow, and blind to the interrupt signal.
         return new Promise<Response>(() => {});
-      }) as unknown as typeof fetch;
-      startCommandTelemetry(fakeCommand());
+      });
+      startCommandTelemetry(fakeTelemetryCommand("list"));
 
       const normal = finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 }, 300);
       beginInterrupt();
@@ -355,13 +356,13 @@ describe("finalizeAndSendTelemetry", () => {
 
     test("a landed normal flush is not reported a second time", async () => {
       await markTelemetryNoticeShown();
-      process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
+      vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
       const bodies: string[] = [];
-      globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
         bodies.push(String(init?.body ?? ""));
         return new Response("{}");
-      }) as unknown as typeof fetch;
-      startCommandTelemetry(fakeCommand());
+      });
+      startCommandTelemetry(fakeTelemetryCommand("list"));
 
       await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
       await finalizeAndSendTelemetry({ outcome: "abort", exitCode: EXIT_CODE.SIGINT }, 250, true);
@@ -372,178 +373,175 @@ describe("finalizeAndSendTelemetry", () => {
   });
 
   describe("sandbox-looking failures", () => {
-    const captured = useCaptureLog();
-
-    test("permission-shaped telemetry failures never trigger the sandbox warning", async () => {
-      await markTelemetryNoticeShown();
-      process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
-      globalThis.fetch = (async () => {
-        throw new Error("EPERM: operation not permitted");
-      }) as unknown as typeof fetch;
-      // Agent mode (no TTY in tests) — the mode where the sandbox hint fires.
-      startCommandTelemetry(fakeCommand());
-      await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-      expect(captured.err).not.toContain("Host-only");
-    });
+    it.live("permission-shaped telemetry failures never trigger the sandbox warning", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        // Agent mode: the mode where the sandbox hint fires.
+        yield* forceMode("agent");
+        yield* Effect.promise(async () => {
+          await markTelemetryNoticeShown();
+          vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
+          vi.stubGlobal("fetch", async () => {
+            throw new Error("EPERM: operation not permitted");
+          });
+          startCommandTelemetry(fakeTelemetryCommand("list"));
+          await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
+          expect(captured.err).not.toContain("Host-only");
+        });
+      }),
+    );
   });
 
   describe("verbose payload dump", () => {
-    const captured = useCaptureLog();
-
-    test("dumps the event payload at debug level before the POST", async () => {
-      await markTelemetryNoticeShown();
-      globalThis.fetch = (async () => new Response("{}")) as unknown as typeof fetch;
-      process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
-      setLogLevel("debug");
-      try {
-        startCommandTelemetry(fakeCommand());
-        await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-      } finally {
-        setLogLevel("info");
-      }
-      expect(captured.err).toContain("telemetry: event {");
-      expect(captured.err).toContain('"machine_uuid"');
-    });
+    it.live("dumps the event payload at debug level before the POST", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        yield* withLogLevel("debug");
+        yield* Effect.promise(async () => {
+          await markTelemetryNoticeShown();
+          vi.stubGlobal("fetch", async () => new Response("{}"));
+          vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
+          startCommandTelemetry(fakeTelemetryCommand("list"));
+          await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
+          expect(captured.err).toContain("telemetry: event {");
+          expect(captured.err).toContain('"machine_uuid"');
+        });
+      }),
+    );
   });
 
   describe("first-run notice (agent mode, non-CI)", () => {
-    const captured = useCaptureLog();
-    let originalCi: string | undefined;
-
     beforeEach(() => {
-      originalCi = process.env.CI;
-      delete process.env.CI;
-      process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
-    });
-    afterEach(() => {
-      if (originalCi === undefined) delete process.env.CI;
-      else process.env.CI = originalCi;
+      vi.stubEnv("CI", undefined);
+      vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
     });
 
-    test("agents get the notice and the no-send grace run too", async () => {
-      let called = 0;
-      globalThis.fetch = (async () => {
-        called += 1;
-        return new Response("{}");
-      }) as unknown as typeof fetch;
+    it.live("agents get the notice and the no-send grace run too", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        yield* forceMode("agent");
+        yield* Effect.promise(async () => {
+          const fetches = countingFetch();
 
-      // No CLERK_MODE and no TTY in tests → agent mode.
-      startCommandTelemetry(fakeCommand());
-      await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-      expect(called).toBe(0);
-      expect(captured.err).toContain("Nothing has been sent during this run");
+          startCommandTelemetry(fakeTelemetryCommand("list"));
+          await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
+          expect(fetches.calls).toBe(0);
+          expect(captured.err).toContain("Nothing has been sent during this run");
 
-      startCommandTelemetry(fakeCommand());
-      await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-      expect(called).toBe(1);
-    });
+          startCommandTelemetry(fakeTelemetryCommand("list"));
+          await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
+          expect(fetches.calls).toBe(1);
+        });
+      }),
+    );
 
-    test("CI sends from the first run with no notice", async () => {
-      process.env.CI = "true";
-      let called = 0;
-      globalThis.fetch = (async () => {
-        called += 1;
-        return new Response("{}");
-      }) as unknown as typeof fetch;
+    it.live("CI sends from the first run with no notice", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        yield* forceMode("agent");
+        yield* Effect.promise(async () => {
+          vi.stubEnv("CI", "true");
+          const fetches = countingFetch();
 
-      startCommandTelemetry(fakeCommand());
-      await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-      expect(called).toBe(1);
-      expect(captured.err).not.toContain("usage telemetry");
-    });
+          startCommandTelemetry(fakeTelemetryCommand("list"));
+          await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
+          expect(fetches.calls).toBe(1);
+          expect(captured.err).not.toContain("usage telemetry");
+        });
+      }),
+    );
   });
 
   describe("first-run notice (human, non-CI)", () => {
-    const captured = useCaptureLog();
-    let originalCi: string | undefined;
-    let originalMode: string | undefined;
-
     beforeEach(() => {
-      originalCi = process.env.CI;
-      originalMode = process.env.CLERK_MODE;
-      delete process.env.CI;
-      process.env.CLERK_MODE = "human";
-      process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
-    });
-    afterEach(() => {
-      if (originalCi === undefined) delete process.env.CI;
-      else process.env.CI = originalCi;
-      if (originalMode === undefined) delete process.env.CLERK_MODE;
-      else process.env.CLERK_MODE = originalMode;
+      vi.stubEnv("CI", undefined);
+      vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
     });
 
-    test("the run that shows the notice sends nothing; the next run sends", async () => {
-      let called = 0;
-      globalThis.fetch = (async () => {
-        called += 1;
-        return new Response("{}");
-      }) as unknown as typeof fetch;
+    it.live("the run that shows the notice sends nothing; the next run sends", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        yield* forceMode("human");
+        yield* Effect.promise(async () => {
+          const fetches = countingFetch();
 
-      startCommandTelemetry(fakeCommand());
-      await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-      expect(called).toBe(0);
-      expect(captured.err).toContain("Nothing has been sent during this run");
+          startCommandTelemetry(fakeTelemetryCommand("list"));
+          await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
+          expect(fetches.calls).toBe(0);
+          expect(captured.err).toContain("Nothing has been sent during this run");
 
-      startCommandTelemetry(fakeCommand());
-      await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-      expect(called).toBe(1);
-    });
+          startCommandTelemetry(fakeTelemetryCommand("list"));
+          await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
+          expect(fetches.calls).toBe(1);
+        });
+      }),
+    );
 
-    test("no notice and no skip once it has already been shown", async () => {
-      await markTelemetryNoticeShown();
-      let called = 0;
-      globalThis.fetch = (async () => {
-        called += 1;
-        return new Response("{}");
-      }) as unknown as typeof fetch;
+    it.live("no notice and no skip once it has already been shown", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        yield* forceMode("human");
+        yield* Effect.promise(async () => {
+          await markTelemetryNoticeShown();
+          const fetches = countingFetch();
 
-      startCommandTelemetry(fakeCommand());
-      await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-      expect(called).toBe(1);
-      expect(captured.err).not.toContain("usage telemetry");
-    });
+          startCommandTelemetry(fakeTelemetryCommand("list"));
+          await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
+          expect(fetches.calls).toBe(1);
+          expect(captured.err).not.toContain("usage telemetry");
+        });
+      }),
+    );
   });
 
   describe("stage", () => {
-    test("reports the furthest stage reached on success", async () => {
-      const payload = await sendAndCapturePayload(
-        () => {
-          setTelemetryStage("detect");
-          setTelemetryStage("scaffold");
-          setTelemetryStage("done");
-        },
-        { outcome: "success", exitCode: 0 },
-      );
-      expect(payload.stage).toBe("done");
-    });
+    it.effect("reports the furthest stage reached on success", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => {
+            setTelemetryStage("detect");
+            setTelemetryStage("scaffold");
+            setTelemetryStage("done");
+          },
+          { outcome: "success", exitCode: 0 },
+        );
+        expect(payload.stage).toBe("done");
+      }),
+    );
 
-    test("reports where an error stopped the command", async () => {
-      const payload = await sendAndCapturePayload(
-        () => {
-          setTelemetryStage("detect");
-          setTelemetryStage("bootstrap");
-        },
-        telemetryResultForError(new CliError("boom", { code: ERROR_CODE.GENERATOR_FAILED })),
-      );
-      expect(payload.stage).toBe("bootstrap");
-      expect(payload.error_code).toBe("generator_failed");
-    });
+    it.effect("reports where an error stopped the command", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => {
+            setTelemetryStage("detect");
+            setTelemetryStage("bootstrap");
+          },
+          telemetryResultForError(new CliError("boom", { code: ERROR_CODE.GENERATOR_FAILED })),
+        );
+        expect(payload.stage).toBe("bootstrap");
+        expect(payload.error_code).toBe("generator_failed");
+      }),
+    );
 
     // The whole point of stage: an abort is a drop-off, and drop-offs are only
     // legible if you can see which step the user backed out of.
-    test("reports the stage on abort", async () => {
-      const payload = await sendAndCapturePayload(
-        () => setTelemetryStage("scaffold"),
-        telemetryResultForError(new UserAbortError()),
-      );
-      expect(payload.outcome).toBe("abort");
-      expect(payload.stage).toBe("scaffold");
-    });
+    it.effect("reports the stage on abort", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => setTelemetryStage("scaffold"),
+          telemetryResultForError(new UserAbortError()),
+        );
+        expect(payload.outcome).toBe("abort");
+        expect(payload.stage).toBe("scaffold");
+      }),
+    );
 
-    test("stage is null when the command never sets one", async () => {
-      const payload = await sendAndCapturePayload(() => {}, { outcome: "success", exitCode: 0 });
-      expect(payload.stage).toBeNull();
-    });
+    it.effect("stage is null when the command never sets one", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(() => {}, { outcome: "success", exitCode: 0 });
+        expect(payload.stage).toBeNull();
+      }),
+    );
 
     test("setting a stage with no active context is a no-op", () => {
       expect(() => setTelemetryStage("flags")).not.toThrow();
@@ -556,42 +554,55 @@ describe("finalizeAndSendTelemetry", () => {
   describe("components", () => {
     const success = { outcome: "success" as const, exitCode: 0 };
 
-    test("null until observed", async () => {
-      const payload = await sendAndCapturePayload(() => {}, success);
-      expect(payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: null });
-    });
+    it.effect("null until observed", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(() => {}, success);
+        expect(payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: null });
+      }),
+    );
 
-    test("the domain setter leaves oauth alone", async () => {
-      const payload = await sendAndCapturePayload(
-        () => setTelemetryDomainComponents({ dns: true, ssl: false, mail: true }),
-        success,
-      );
-      expect(payload.components).toEqual({ dns: true, ssl: false, mail: true, oauth: null });
-    });
+    it.effect("the domain setter leaves oauth alone", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => setTelemetryDomainComponents({ dns: true, ssl: false, mail: true }),
+          success,
+        );
+        expect(payload.components).toEqual({ dns: true, ssl: false, mail: true, oauth: null });
+      }),
+    );
 
-    test("the oauth setter leaves the domain group alone", async () => {
-      const payload = await sendAndCapturePayload(() => setTelemetryOAuthComplete(false), success);
-      expect(payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: false });
-    });
+    it.effect("the oauth setter leaves the domain group alone", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => setTelemetryOAuthComplete(false),
+          success,
+        );
+        expect(payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: false });
+      }),
+    );
 
-    test("within a group the last write wins, across groups each keeps its own", async () => {
-      const payload = await sendAndCapturePayload(() => {
-        setTelemetryOAuthComplete(true);
-        setTelemetryDomainComponents({ dns: false, ssl: false, mail: false });
-        setTelemetryDomainComponents({ dns: true, ssl: false, mail: true });
-      }, success);
-      expect(payload.components).toEqual({ dns: true, ssl: false, mail: true, oauth: true });
-    });
+    it.effect("within a group the last write wins, across groups each keeps its own", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(() => {
+          setTelemetryOAuthComplete(true);
+          setTelemetryDomainComponents({ dns: false, ssl: false, mail: false });
+          setTelemetryDomainComponents({ dns: true, ssl: false, mail: true });
+        }, success);
+        expect(payload.components).toEqual({ dns: true, ssl: false, mail: true, oauth: true });
+      }),
+    );
 
-    test("does not leak into the next run", async () => {
-      await sendAndCapturePayload(() => {
-        setTelemetryOAuthComplete(true);
-        setTelemetryDomainComponents({ dns: true, ssl: true, mail: true });
-      }, success);
+    it.effect("does not leak into the next run", () =>
+      Effect.gen(function* () {
+        yield* sendAndCapturePayload(() => {
+          setTelemetryOAuthComplete(true);
+          setTelemetryDomainComponents({ dns: true, ssl: true, mail: true });
+        }, success);
 
-      const payload = await sendAndCapturePayload(() => {}, success);
-      expect(payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: null });
-    });
+        const payload = yield* sendAndCapturePayload(() => {}, success);
+        expect(payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: null });
+      }),
+    );
 
     test("setting with no active context is a no-op", () => {
       expect(() =>
@@ -606,13 +617,13 @@ describe("finalizeAndSendTelemetry", () => {
   // taken when finalization began, so that late write changes nothing.
   test("a component written after finalization begins does not reach the event", async () => {
     await markTelemetryNoticeShown();
-    process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
+    vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
     const posted: string[] = [];
-    globalThis.fetch = (async (_url: unknown, init?: { body?: string }) => {
+    vi.stubGlobal("fetch", async (_url: unknown, init?: { body?: string }) => {
       posted.push(init?.body ?? "");
       return new Response("{}");
-    }) as unknown as typeof fetch;
-    startCommandTelemetry(fakeCommand());
+    });
+    startCommandTelemetry(fakeTelemetryCommand("list"));
 
     const sending = finalizeAndSendTelemetry({ outcome: "error", exitCode: 1 });
     setTelemetryDomainComponents({ dns: true, ssl: true, mail: true });
@@ -627,39 +638,45 @@ describe("finalizeAndSendTelemetry", () => {
   // `telemetryResultForError`, so without a declaration the only thing the
   // soft-exit branch can say is "nonzero, therefore error".
   describe("soft-exit declarations", () => {
-    test("a declared outcome is recorded when the exit code is nonzero", async () => {
-      const payload = await sendAndCapturePayload(
-        () => declareSoftExitOutcome("incomplete"),
-        () => telemetryResultForSoftExit(EXIT_CODE.GENERAL),
-      );
-      expect(payload.outcome).toBe("incomplete");
-      expect(payload.exit_code).toBe(EXIT_CODE.GENERAL);
-      expect(payload.error_code).toBeNull();
-    });
+    it.effect("a declared outcome is recorded when the exit code is nonzero", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => declareSoftExitOutcome("incomplete"),
+          () => telemetryResultForSoftExit(EXIT_CODE.GENERAL),
+        );
+        expect(payload.outcome).toBe("incomplete");
+        expect(payload.exit_code).toBe(EXIT_CODE.GENERAL);
+        expect(payload.error_code).toBeNull();
+      }),
+    );
 
     // The declaration says what a *failure* meant. A run that ended at 0 did
     // not fail, and honoring a stale declaration would invent one.
-    test("a declared outcome is ignored when the run exits 0", async () => {
-      const payload = await sendAndCapturePayload(
-        () => declareSoftExitOutcome("incomplete"),
-        () => telemetryResultForSoftExit(EXIT_CODE.SUCCESS),
-      );
-      expect(payload.outcome).toBe("success");
-    });
+    it.effect("a declared outcome is ignored when the run exits 0", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => declareSoftExitOutcome("incomplete"),
+          () => telemetryResultForSoftExit(EXIT_CODE.SUCCESS),
+        );
+        expect(payload.outcome).toBe("success");
+      }),
+    );
 
-    test("an undeclared nonzero soft exit is still an error", async () => {
-      const payload = await sendAndCapturePayload(
-        () => {},
-        () => telemetryResultForSoftExit(EXIT_CODE.GENERAL),
-      );
-      expect(payload.outcome).toBe("error");
-      expect(payload.error_code).toBeNull();
-    });
+    it.effect("an undeclared nonzero soft exit is still an error", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => {},
+          () => telemetryResultForSoftExit(EXIT_CODE.GENERAL),
+        );
+        expect(payload.outcome).toBe("error");
+        expect(payload.error_code).toBeNull();
+      }),
+    );
 
     // The shape the status-based split below extends: `clerk api` holds a code
     // its own catch swallowed.
     test("a declaration can carry an error code", () => {
-      startCommandTelemetry(fakeCommand());
+      startCommandTelemetry(fakeTelemetryCommand("list"));
       declareSoftExitOutcome("error", "api_not_found");
       expect(telemetryResultForSoftExit(EXIT_CODE.GENERAL)).toEqual({
         outcome: "error",
@@ -673,21 +690,23 @@ describe("finalizeAndSendTelemetry", () => {
     // sites read alike, and so this keeps holding if `telemetryResultForError`
     // ever starts reading context — it is pure today, so the ordering itself
     // makes no difference.
-    test("a thrown error keeps its own code regardless of a declaration", async () => {
-      const payload = await sendAndCapturePayload(
-        () => declareSoftExitOutcome("incomplete"),
-        () => telemetryResultForError(new CliError("boom", { code: ERROR_CODE.NOT_LINKED })),
-      );
-      expect(payload.outcome).toBe("error");
-      expect(payload.error_code).toBe("not_linked");
-    });
+    it.effect("a thrown error keeps its own code regardless of a declaration", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => declareSoftExitOutcome("incomplete"),
+          () => telemetryResultForError(new CliError("boom", { code: ERROR_CODE.NOT_LINKED })),
+        );
+        expect(payload.outcome).toBe("error");
+        expect(payload.error_code).toBe("not_linked");
+      }),
+    );
 
     // Tests share the module, and so would two runs in one process: a stale
     // declaration would relabel the next command's failure.
     test("a declaration does not leak into the next run", () => {
-      startCommandTelemetry(fakeCommand());
+      startCommandTelemetry(fakeTelemetryCommand("list"));
       declareSoftExitOutcome("incomplete");
-      startCommandTelemetry(fakeCommand());
+      startCommandTelemetry(fakeTelemetryCommand("list"));
       expect(telemetryResultForSoftExit(EXIT_CODE.GENERAL)).toEqual({
         outcome: "error",
         exitCode: EXIT_CODE.GENERAL,
@@ -703,7 +722,7 @@ describe("finalizeAndSendTelemetry", () => {
     // would, so `--json` and human mode of the same command record one code.
     describe("a caught error carries the code a throw would", () => {
       function codeFor(error: unknown): string | undefined {
-        startCommandTelemetry(fakeCommand());
+        startCommandTelemetry(fakeTelemetryCommand("list"));
         declareSoftExitError(failureOfThrown(error), { userSuppliedPath: false });
         return telemetryResultForSoftExit(EXIT_CODE.GENERAL).errorCode;
       }
@@ -745,11 +764,11 @@ describe("finalizeAndSendTelemetry", () => {
 
       // Only a path the person typed can be the person's mistake.
       test("an uncoded 404 on a path the person supplied is api_not_found", () => {
-        startCommandTelemetry(fakeCommand());
+        startCommandTelemetry(fakeTelemetryCommand("list"));
         declareSoftExitError(apiFailure(404, "404 page not found"), { userSuppliedPath: true });
         expect(telemetryResultForSoftExit(EXIT_CODE.GENERAL).errorCode).toBe("api_not_found");
 
-        startCommandTelemetry(fakeCommand());
+        startCommandTelemetry(fakeTelemetryCommand("list"));
         declareSoftExitError(apiFailure(404, clerkBody("resource_not_found")), {
           userSuppliedPath: true,
         });
@@ -768,74 +787,92 @@ describe("finalizeAndSendTelemetry", () => {
         expect(codeFor("just a string")).toBe("unexpected_error");
       });
 
-      test("the outcome is error, and only on a nonzero exit", async () => {
-        const failed = await sendAndCapturePayload(
-          () => declareSoftExitError(apiFailure(404, ""), { userSuppliedPath: false }),
-          () => telemetryResultForSoftExit(EXIT_CODE.GENERAL),
-        );
-        expect(failed.outcome).toBe("error");
-        expect(failed.error_code).toBe("cli_endpoint_not_found");
+      it.effect("the outcome is error, and only on a nonzero exit", () =>
+        Effect.gen(function* () {
+          const failed = yield* sendAndCapturePayload(
+            () => declareSoftExitError(apiFailure(404, ""), { userSuppliedPath: false }),
+            () => telemetryResultForSoftExit(EXIT_CODE.GENERAL),
+          );
+          expect(failed.outcome).toBe("error");
+          expect(failed.error_code).toBe("cli_endpoint_not_found");
 
-        const recovered = await sendAndCapturePayload(
-          () => declareSoftExitError(apiFailure(404, ""), { userSuppliedPath: false }),
-          () => telemetryResultForSoftExit(EXIT_CODE.SUCCESS),
-        );
-        expect(recovered.outcome).toBe("success");
-        expect(recovered.error_code).toBeNull();
-      });
+          const recovered = yield* sendAndCapturePayload(
+            () => declareSoftExitError(apiFailure(404, ""), { userSuppliedPath: false }),
+            () => telemetryResultForSoftExit(EXIT_CODE.SUCCESS),
+          );
+          expect(recovered.outcome).toBe("success");
+          expect(recovered.error_code).toBeNull();
+        }),
+      );
     });
   });
 
   // The warehouse parses this payload by key. A rename splits a column in two
   // without failing anything here, so the key set itself is the contract.
   describe("payload shape", () => {
-    test("carries exactly the agreed keys", async () => {
-      const payload = await sendAndCapturePayload(() => {}, { outcome: "success", exitCode: 0 });
-      expect(payload.command).toBe("list");
-      expect(Object.keys(payload).sort()).toEqual(
-        [
-          "ai_agent",
-          "app_id",
-          "arch",
-          "ci",
-          "command",
-          "components",
-          "duration_ms",
-          "env",
-          "error_code",
-          "exit_code",
-          "flags",
-          "in_screen",
-          "in_tmux",
-          "install_method",
-          "instance_id",
-          "machine_uuid",
-          "migrate_source",
-          "mode",
-          "os",
-          "outcome",
-          "pause_step",
-          "stage",
-          "terminal_program",
-          "workspace_id",
-        ].sort(),
-      );
-    });
+    it.effect("carries exactly the agreed keys", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(() => {}, { outcome: "success", exitCode: 0 });
+        expect(payload.command).toBe("list");
+        expect(Object.keys(payload).sort()).toEqual(
+          [
+            "ai_agent",
+            "app_id",
+            "arch",
+            "ci",
+            "command",
+            "components",
+            "duration_ms",
+            "env",
+            "error_code",
+            "exit_code",
+            "flags",
+            "in_screen",
+            "in_tmux",
+            "install_method",
+            "instance_id",
+            "machine_uuid",
+            "migrate_source",
+            "mode",
+            "os",
+            "outcome",
+            "pause_step",
+            "stage",
+            "terminal_program",
+            "workspace_id",
+          ].sort(),
+        );
+      }),
+    );
 
     // The deploy fields are on every event; a command that never observes them
     // sends null. Null means never observed, and the warehouse reads it that
     // way — it must not arrive as `false` or as an absent key.
-    test("pause_step and components are present and null on a command that never sets them", async () => {
-      const payload = await sendAndCapturePayload(() => {}, { outcome: "success", exitCode: 0 });
-      expect(payload.pause_step).toBeNull();
-      expect(payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: null });
-    });
+    it.effect(
+      "pause_step and components are present and null on a command that never sets them",
+      () =>
+        Effect.gen(function* () {
+          const payload = yield* sendAndCapturePayload(() => {}, {
+            outcome: "success",
+            exitCode: 0,
+          });
+          expect(payload.pause_step).toBeNull();
+          expect(payload.components).toEqual({ dns: null, ssl: null, mail: null, oauth: null });
+        }),
+    );
 
-    test("instance_id and migrate_source are present and null on a command that never sets them", async () => {
-      const payload = await sendAndCapturePayload(() => {}, { outcome: "success", exitCode: 0 });
-      expect(payload.instance_id).toBeNull();
-      expect(payload.migrate_source).toBeNull();
-    });
+    it.effect(
+      "instance_id and migrate_source are present and null on a command that never sets them",
+      () =>
+        Effect.gen(function* () {
+          const payload = yield* sendAndCapturePayload(() => {}, {
+            outcome: "success",
+            exitCode: 0,
+          });
+          expect(payload.instance_id).toBeNull();
+          expect(payload.migrate_source).toBeNull();
+        }),
+    );
   });
 
   describe("target and migrate source", () => {
@@ -846,138 +883,153 @@ describe("finalizeAndSendTelemetry", () => {
     };
     const ok = { outcome: "success", exitCode: 0 } as const;
 
-    test("a command that sets no target reports the linked profile, as before", async () => {
-      await setProfile(process.cwd(), linked);
-      const payload = await sendAndCapturePayload(() => {}, ok);
-      expect(payload.app_id).toBe("app_linked");
-      expect(payload.workspace_id).toBe("ws_linked");
-      expect(payload.instance_id).toBeNull();
-    });
+    it.effect("a command that sets no target reports the linked profile, as before", () =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => setProfile(process.cwd(), linked));
+        const payload = yield* sendAndCapturePayload(() => {}, ok);
+        expect(payload.app_id).toBe("app_linked");
+        expect(payload.workspace_id).toBe("ws_linked");
+        expect(payload.instance_id).toBeNull();
+      }),
+    );
 
-    test("the target's app overrides the linked profile, and drops its workspace", async () => {
-      await setProfile(process.cwd(), linked);
-      const payload = await sendAndCapturePayload(
-        () => setTelemetryTarget({ appId: "app_other", instanceId: "ins_other" }),
-        ok,
-      );
-      expect(payload.app_id).toBe("app_other");
-      expect(payload.instance_id).toBe("ins_other");
-      expect(payload.workspace_id).toBeNull();
-    });
+    it.effect("the target's app overrides the linked profile, and drops its workspace", () =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => setProfile(process.cwd(), linked));
+        const payload = yield* sendAndCapturePayload(
+          () => setTelemetryTarget({ appId: "app_other", instanceId: "ins_other" }),
+          ok,
+        );
+        expect(payload.app_id).toBe("app_other");
+        expect(payload.instance_id).toBe("ins_other");
+        expect(payload.workspace_id).toBeNull();
+      }),
+    );
 
-    test("a key-only target borrows the profile's app when the profile owns the instance", async () => {
-      await setProfile(process.cwd(), linked);
-      const payload = await sendAndCapturePayload(
-        () => setTelemetryTarget({ instanceId: "ins_linked_prod" }),
-        ok,
-      );
-      expect(payload.app_id).toBe("app_linked");
-      expect(payload.workspace_id).toBe("ws_linked");
-      expect(payload.instance_id).toBe("ins_linked_prod");
-    });
+    it.effect(
+      "a key-only target borrows the profile's app when the profile owns the instance",
+      () =>
+        Effect.gen(function* () {
+          yield* Effect.promise(() => setProfile(process.cwd(), linked));
+          const payload = yield* sendAndCapturePayload(
+            () => setTelemetryTarget({ instanceId: "ins_linked_prod" }),
+            ok,
+          );
+          expect(payload.app_id).toBe("app_linked");
+          expect(payload.workspace_id).toBe("ws_linked");
+          expect(payload.instance_id).toBe("ins_linked_prod");
+        }),
+    );
 
-    test("a key-only target for another instance names no app", async () => {
-      await setProfile(process.cwd(), linked);
-      const payload = await sendAndCapturePayload(
-        () => setTelemetryTarget({ instanceId: "ins_elsewhere" }),
-        ok,
-      );
-      expect(payload.app_id).toBeNull();
-      expect(payload.workspace_id).toBeNull();
-      expect(payload.instance_id).toBe("ins_elsewhere");
-    });
+    it.effect("a key-only target for another instance names no app", () =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => setProfile(process.cwd(), linked));
+        const payload = yield* sendAndCapturePayload(
+          () => setTelemetryTarget({ instanceId: "ins_elsewhere" }),
+          ok,
+        );
+        expect(payload.app_id).toBeNull();
+        expect(payload.workspace_id).toBeNull();
+        expect(payload.instance_id).toBe("ins_elsewhere");
+      }),
+    );
 
     // A `key_` stand-in is a hash of the secret key; an alias or label is not an ID.
-    test("drops anything that is not an app_ or ins_ ID", async () => {
-      const payload = await sendAndCapturePayload(
-        () => setTelemetryTarget({ appId: "My App", instanceId: "key_0123456789abcdef" }),
-        ok,
-      );
-      expect(payload.app_id).toBeNull();
-      expect(payload.instance_id).toBeNull();
-      expect(JSON.stringify(payload)).not.toContain("key_0123456789abcdef");
-    });
+    it.effect("drops anything that is not an app_ or ins_ ID", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => setTelemetryTarget({ appId: "My App", instanceId: "key_0123456789abcdef" }),
+          ok,
+        );
+        expect(payload.app_id).toBeNull();
+        expect(payload.instance_id).toBeNull();
+        expect(JSON.stringify(payload)).not.toContain("key_0123456789abcdef");
+      }),
+    );
 
     // A key whose instance Clerk didn't confirm may be any app's, not the linked one.
-    test("a key_ stand-in counts as a target, not the linked profile", async () => {
-      await setProfile(process.cwd(), linked);
-      const payload = await sendAndCapturePayload(
-        () => setTelemetryTarget({ instanceId: "key_0123456789abcdef" }),
-        ok,
-      );
-      expect(payload.app_id).toBeNull();
-      expect(payload.workspace_id).toBeNull();
-      expect(payload.instance_id).toBeNull();
-    });
+    it.effect("a key_ stand-in counts as a target, not the linked profile", () =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => setProfile(process.cwd(), linked));
+        const payload = yield* sendAndCapturePayload(
+          () => setTelemetryTarget({ instanceId: "key_0123456789abcdef" }),
+          ok,
+        );
+        expect(payload.app_id).toBeNull();
+        expect(payload.workspace_id).toBeNull();
+        expect(payload.instance_id).toBeNull();
+      }),
+    );
 
-    test("an alias-only hint counts as no target", async () => {
-      await setProfile(process.cwd(), linked);
-      const payload = await sendAndCapturePayload(
-        () => setTelemetryTarget({ instanceId: "dev" }),
-        ok,
-      );
-      expect(payload.app_id).toBe("app_linked");
-      expect(payload.instance_id).toBeNull();
-    });
+    it.effect("an alias-only hint counts as no target", () =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => setProfile(process.cwd(), linked));
+        const payload = yield* sendAndCapturePayload(
+          () => setTelemetryTarget({ instanceId: "dev" }),
+          ok,
+        );
+        expect(payload.app_id).toBe("app_linked");
+        expect(payload.instance_id).toBeNull();
+      }),
+    );
 
-    test("a later target replaces an earlier one whole", async () => {
-      const payload = await sendAndCapturePayload(() => {
-        setTelemetryTarget({ appId: "app_hint", instanceId: "ins_hint" });
-        setTelemetryTarget({ instanceId: "ins_resolved" });
-      }, ok);
-      expect(payload.app_id).toBeNull();
-      expect(payload.instance_id).toBe("ins_resolved");
-    });
+    it.effect("a later target replaces an earlier one whole", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(() => {
+          setTelemetryTarget({ appId: "app_hint", instanceId: "ins_hint" });
+          setTelemetryTarget({ instanceId: "ins_resolved" });
+        }, ok);
+        expect(payload.app_id).toBeNull();
+        expect(payload.instance_id).toBe("ins_resolved");
+      }),
+    );
 
-    test("the last migrate source set is the one sent", async () => {
-      const payload = await sendAndCapturePayload(() => {
-        setTelemetryMigrateSource("auth0");
-        setTelemetryMigrateSource("custom");
-      }, ok);
-      expect(payload.migrate_source).toBe("custom");
-    });
+    it.effect("the last migrate source set is the one sent", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(() => {
+          setTelemetryMigrateSource("auth0");
+          setTelemetryMigrateSource("custom");
+        }, ok);
+        expect(payload.migrate_source).toBe("custom");
+      }),
+    );
   });
 
   describe("pause step", () => {
-    test("the step a run stopped on reaches the payload", async () => {
-      const payload = await sendAndCapturePayload(() => setTelemetryPauseStep("oauth"), {
-        outcome: "error",
-        exitCode: EXIT_CODE.GENERAL,
-      });
-      expect(payload.pause_step).toBe("oauth");
-    });
+    it.effect("the step a run stopped on reaches the payload", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(() => setTelemetryPauseStep("oauth"), {
+          outcome: "error",
+          exitCode: EXIT_CODE.GENERAL,
+        });
+        expect(payload.pause_step).toBe("oauth");
+      }),
+    );
 
     // A resume enters OAuth setup after the DNS handoff, so both steps can be
     // reached in one run; the one the run actually stopped on is the last set.
-    test("the last step set is the one sent", async () => {
-      const payload = await sendAndCapturePayload(
-        () => {
-          setTelemetryPauseStep("dns");
-          setTelemetryPauseStep("oauth");
-        },
-        { outcome: "error", exitCode: EXIT_CODE.GENERAL },
-      );
-      expect(payload.pause_step).toBe("oauth");
-    });
+    it.effect("the last step set is the one sent", () =>
+      Effect.gen(function* () {
+        const payload = yield* sendAndCapturePayload(
+          () => {
+            setTelemetryPauseStep("dns");
+            setTelemetryPauseStep("oauth");
+          },
+          { outcome: "error", exitCode: EXIT_CODE.GENERAL },
+        );
+        expect(payload.pause_step).toBe("oauth");
+      }),
+    );
   });
 });
 
 // The per-run flush decides the first-run notice from the opt-out it read, so
 // it posts without reading it again.
 describe("the per-run flush reads the opt-out once", () => {
-  const originalFetch = globalThis.fetch;
   beforeEach(() => {
-    delete process.env.CLERK_TELEMETRY_URL;
-    delete process.env.CLERK_TELEMETRY_DISABLED;
-    delete process.env.DO_NOT_TRACK;
-    process.env.CLERK_TELEMETRY_URL = "https://capture.invalid/v1/event";
-    globalThis.fetch = (async () => new Response("{}")) as unknown as typeof fetch;
-  });
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-    delete process.env.CLERK_TELEMETRY_URL;
-    delete process.env.CLERK_TELEMETRY_DISABLED;
-    delete process.env.DO_NOT_TRACK;
+    clearTelemetryEnv();
+    vi.stubEnv("CLERK_TELEMETRY_URL", "https://capture.invalid/v1/event");
+    vi.stubGlobal("fetch", async () => new Response("{}"));
   });
 
   test("one read of the persisted opt-out per flush", async () => {
@@ -985,14 +1037,10 @@ describe("the per-run flush reads the opt-out once", () => {
     // Warms the User-Agent cache, which reads the config on first use.
     startCommandTelemetry(fakeTelemetryCommand("list"));
     await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-    const reads = spyOn(config, "getTelemetryDisabled");
-    try {
-      startCommandTelemetry(fakeTelemetryCommand("list"));
-      await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
-      expect(reads).toHaveBeenCalledTimes(1);
-    } finally {
-      reads.mockRestore();
-    }
+    vi.mocked(getTelemetryDisabled).mockClear();
+    startCommandTelemetry(fakeTelemetryCommand("list"));
+    await finalizeAndSendTelemetry({ outcome: "success", exitCode: 0 });
+    expect(getTelemetryDisabled).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1000,24 +1048,14 @@ describe("the per-run flush reads the opt-out once", () => {
 // every command, so it must cost one config read: the CI check, then the one
 // read-and-mark.
 describe("showTelemetryNoticeOnce reads the config once", () => {
-  const originalCi = process.env.CI;
-  afterEach(() => {
-    if (originalCi === undefined) delete process.env.CI;
-    else process.env.CI = originalCi;
-  });
-
   test.each([
     ["a machine that has shown the notice", true],
     ["a fresh machine", false],
   ])("%s: no separate read of the notice flag", async (_label, alreadyShown) => {
-    delete process.env.CI;
+    vi.stubEnv("CI", undefined);
     if (alreadyShown) await markTelemetryNoticeShown();
-    const peek = spyOn(config, "getTelemetryNoticeShown");
-    try {
-      await showTelemetryNoticeOnce();
-      expect(peek).not.toHaveBeenCalled();
-    } finally {
-      peek.mockRestore();
-    }
+    vi.mocked(getTelemetryNoticeShown).mockClear();
+    await showTelemetryNoticeOnce();
+    expect(getTelemetryNoticeShown).not.toHaveBeenCalled();
   });
 });

@@ -13,7 +13,7 @@ import {
 import { run } from "./lib/npm.ts";
 
 const DEFAULT_ARTIFACTS_DIR =
-  process.env.ARTIFACTS_DIR ?? join(import.meta.dir, "../dist/artifacts");
+  process.env.ARTIFACTS_DIR ?? join(import.meta.dirname, "../dist/artifacts");
 
 const { values } = parseArgs({
   options: {

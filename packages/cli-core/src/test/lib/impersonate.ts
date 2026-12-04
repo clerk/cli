@@ -6,8 +6,8 @@
 
 import {
   jsonResponse,
+  pathOf,
   type ProcessResult,
-  type RecordedRequest,
   SESSION_KEYCHAIN_KEY,
   storedSession,
 } from "./platform.ts";
@@ -29,11 +29,6 @@ export interface ImpersonatePlatformOptions extends UsersPlatformOptions {
   /** Whether launching the browser fails. */
   readonly browserFails?: boolean;
 }
-
-/**
- * The path of `request`'s URL.
- */
-export const pathOf = (request: RecordedRequest) => new URL(request.url).pathname;
 
 /**
  * A fake platform for the impersonate commands. `respond` answers what the

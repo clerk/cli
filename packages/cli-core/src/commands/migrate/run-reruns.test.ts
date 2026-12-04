@@ -1,25 +1,25 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
-import { Exit } from "effect";
-import { _setConfigDir } from "../../startup/config.ts";
-import { toFailure } from "../../lib/errors.ts";
-import type { Failure } from "../../startup/failure.ts";
-import { _resetMode } from "../../startup/mode.ts";
+import { describe, expect, it } from "@effect/vitest";
+import { Effect } from "effect";
 import {
-  failureOf,
   fakePlatform,
   jsonResponse,
   notARepo,
   type FakePlatformOptions,
   type RecordedRequest,
 } from "../../test/lib/platform.ts";
-import { useCaptureLog } from "../../test/lib/stubs.ts";
-import { newRunId, type RunRecord, type UserLine } from "./lib/run-store.ts";
+import { captureLog } from "../../test/lib/effect.ts";
+import { newRunId, type RunRecord } from "./lib/run-store.ts";
 import { migrateImportProgram, type MigrateRunOptions } from "./run.ts";
-import { type DriveOptions, driveEffect } from "./test-helpers.ts";
-
-/** A real-shaped bcrypt digest: the checks reject anything that is not. */
-const BCRYPT = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
+import {
+  drive,
+  type DriveOptions,
+  export2,
+  baseOptions,
+  errorOf,
+  exitCodeOf,
+  sha256,
+  runReaders,
+} from "./test-helpers.ts";
 
 const CWD = "/project";
 const CONFIG_DIR = "/fake-clerk";
@@ -104,16 +104,6 @@ const fakeClerk =
     return jsonResponse({ id: "ok" });
   };
 
-const export2 = [
-  {
-    id: "u1",
-    primary_email_address: "a@x.dev",
-    password_digest: BCRYPT,
-    password_hasher: "bcrypt",
-  },
-  { id: "u2", primary_email_address: "b@x.dev" },
-];
-
 interface SetupOptions {
   readonly stub?: Stub;
   /** The export's contents; `export2` unless given. */
@@ -128,7 +118,7 @@ interface SetupOptions {
  */
 function setup({ stub = {}, exported = export2, env = {}, files = {} }: SetupOptions = {}) {
   const platform = fakePlatform({
-    env: { CLERK_BACKEND_API_URL: BAPI_URL, ...env },
+    env: { CLERK_BACKEND_API_URL: BAPI_URL, CLERK_CONFIG_DIR: CONFIG_DIR, ...env },
     files: {
       [EXPORT_PATH]: typeof exported === "string" ? exported : JSON.stringify(exported),
       ...files,
@@ -137,70 +127,16 @@ function setup({ stub = {}, exported = export2, env = {}, files = {} }: SetupOpt
     spawn: notARepo,
   } satisfies FakePlatformOptions);
 
-  const run = (options: MigrateRunOptions, drive: DriveOptions = {}) =>
-    driveEffect(migrateImportProgram({ ...options, cwd: CWD }), platform.layer, {
+  const run = (options: MigrateRunOptions, driveOptions: DriveOptions = {}) =>
+    drive(migrateImportProgram({ ...options, cwd: CWD }), platform.layer, {
       mode: "agent",
-      ...drive,
+      ...driveOptions,
     });
 
-  /** The source IDs each `POST /v1/users` carried, in order. */
-  const created = () =>
-    platform.requests
-      .filter((r) => r.method === "POST" && new URL(r.url).pathname === "/v1/users")
-      .map((r) => (JSON.parse(r.body) as { external_id: string }).external_id);
-
-  /** The runs in `dir`, newest first. */
-  const runsIn = (dir = RUNS_DIR): RunRecord[] =>
-    Object.entries(platform.files)
-      .filter(([file]) => file.startsWith(`${dir}/`) && file.endsWith("/run.json"))
-      .map(([, contents]) => JSON.parse(contents) as RunRecord)
-      .sort((a, b) => b.id.localeCompare(a.id));
-
-  /** Each source ID's latest line in a run. */
-  const latestLines = (id: string, dir = RUNS_DIR) => {
-    const latest = new Map<string, UserLine>();
-    for (const line of (platform.files[`${dir}/${id}/users.ndjson`] ?? "").split("\n")) {
-      if (!line) continue;
-      const parsed = JSON.parse(line) as UserLine;
-      latest.set(parsed.sourceId, parsed);
-    }
-    return latest;
-  };
+  const { created, runsIn, latestLines } = runReaders(platform, RUNS_DIR);
 
   return { platform, run, created, runsIn, latestLines };
 }
-
-const baseOptions: MigrateRunOptions = {
-  source: "clerk",
-  input: "export.json",
-  yes: true,
-  secretKey: "sk_test_x",
-};
-
-/** A reported failure, with the fields any kind may carry readable without narrowing. */
-type ReportedFailure = Failure & {
-  code?: string | null;
-  exitCode?: number;
-  examples?: ReadonlyArray<{ command: string; description: string }>;
-};
-
-/** What a failed run reports to the global handler. */
-const errorOf = <A, E>(exit: Exit.Exit<A, E>) => toFailure(failureOf(exit)) as ReportedFailure;
-
-/** The exit code a run that succeeded leaves the process with. */
-const exitCodeOf = <A, E>(exit: Exit.Exit<A, E>) => {
-  if (Exit.isFailure(exit)) return errorOf(exit).exitCode;
-  return (exit.value as { exitCode?: number } | undefined)?.exitCode ?? 0;
-};
-
-beforeEach(() => {
-  _setConfigDir(CONFIG_DIR);
-});
-
-afterEach(() => {
-  _setConfigDir(undefined);
-  _resetMode();
-});
 
 /** A `POST /v1/users` for these source IDs gets a 503: Clerk may or may not hold them. */
 const unanswered = (ids: ReadonlyArray<string>) => (body: Record<string, unknown>) =>
@@ -209,8 +145,6 @@ const unanswered = (ids: ReadonlyArray<string>) => (body: Record<string, unknown
     : undefined;
 
 type Setup = ReturnType<typeof setup>;
-
-const sha256 = (contents: string) => createHash("sha256").update(contents).digest("hex");
 
 let exportSeq = 0;
 
@@ -267,194 +201,238 @@ const firebaseEnvelope = (signer: string, rounds = 8) => ({
 });
 
 describe("run", () => {
-  useCaptureLog();
-
   describe("export envelopes", () => {
-    test("refuses a run ID that is not an export", async () => {
-      const { run, runsIn } = setup();
-      await run(baseOptions);
-      const [imported] = runsIn();
+    it.effect("refuses a run ID that is not an export", () =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        const { run, runsIn } = setup();
+        yield* run(baseOptions);
+        const [imported] = runsIn();
 
-      const exit = await run({ ...noSource, input: imported!.id });
+        const exit = yield* run({ ...noSource, input: imported!.id });
 
-      expect(errorOf(exit).message).toMatch(/is an import run, which has no file to import/);
-    });
+        expect(errorOf(exit).message).toMatch(/is an import run, which has no file to import/);
+      }),
+    );
 
-    test("refuses a run ID with no run behind it", async () => {
-      const { run, platform } = setup();
+    it.effect("refuses a run ID with no run behind it", () =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        const { run, platform } = setup();
 
-      const exit = await run({ ...noSource, input: "20260101-000000-abcd" });
+        const exit = yield* run({ ...noSource, input: "20260101-000000-abcd" });
 
-      expect(errorOf(exit).message).toMatch(/No run `20260101-000000-abcd`/);
-      expect(platform.requests).toHaveLength(0);
-    });
+        expect(errorOf(exit).message).toMatch(/No run `20260101-000000-abcd`/);
+        expect(platform.requests).toHaveLength(0);
+      }),
+    );
 
-    test("reads Firebase's hash parameters from the envelope", async () => {
-      const { run, platform } = setup();
-      const { record } = exportRun(platform, "firebase", firebaseRows, firebaseEnvelope("SIGNER"));
+    it.effect("reads Firebase's hash parameters from the envelope", () =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        const { run, platform } = setup();
+        const { record } = exportRun(
+          platform,
+          "firebase",
+          firebaseRows,
+          firebaseEnvelope("SIGNER"),
+        );
 
-      await run({ ...noSource, input: record.id });
+        yield* run({ ...noSource, input: record.id });
 
-      expect(createBodies(platform)[0]).toMatchObject({
-        password_hasher: "scrypt_firebase",
-        password_digest: "HASH$SALT$SIGNER$Bw==$8$14",
-      });
-    });
+        expect(createBodies(platform)[0]).toMatchObject({
+          password_hasher: "scrypt_firebase",
+          password_digest: "HASH$SALT$SIGNER$Bw==$8$14",
+        });
+      }),
+    );
 
     // Each goes into every digest: a bad one would cost every password.
-    test("refuses Firebase hash parameters Clerk would reject, from the envelope or the flags", async () => {
-      const { run, platform } = setup();
-      const { record } = exportRun(
-        platform,
-        "firebase",
-        firebaseRows,
-        firebaseEnvelope("SIGNER", 0),
-      );
+    it.effect(
+      "refuses Firebase hash parameters Clerk would reject, from the envelope or the flags",
+      () =>
+        Effect.gen(function* () {
+          yield* captureLog;
+          const { run, platform } = setup();
+          const { record } = exportRun(
+            platform,
+            "firebase",
+            firebaseRows,
+            firebaseEnvelope("SIGNER", 0),
+          );
 
-      const fromFile = await run({ ...noSource, input: record.id });
-      expect(errorOf(fromFile).message).toMatch(
-        /from the export file won't work: rounds must be a whole number from 1 to 16/,
-      );
-      const fromFlags = await run({
-        ...noSource,
-        input: record.id,
-        firebaseSignerKey: "SIGNER",
-        firebaseSaltSeparator: "Bw==",
-        firebaseRounds: 8,
-        firebaseMemCost: 17,
-      });
-      expect(errorOf(fromFlags).message).toMatch(
-        /from the --firebase-\* flags won't work: memory cost/,
-      );
-      expect(createBodies(platform)).toHaveLength(0);
-    });
+          const fromFile = yield* run({ ...noSource, input: record.id });
+          expect(errorOf(fromFile).message).toMatch(
+            /from the export file won't work: rounds must be a whole number from 1 to 16/,
+          );
+          const fromFlags = yield* run({
+            ...noSource,
+            input: record.id,
+            firebaseSignerKey: "SIGNER",
+            firebaseSaltSeparator: "Bw==",
+            firebaseRounds: 8,
+            firebaseMemCost: 17,
+          });
+          expect(errorOf(fromFlags).message).toMatch(
+            /from the --firebase-\* flags won't work: memory cost/,
+          );
+          expect(createBodies(platform)).toHaveLength(0);
+        }),
+    );
 
-    test("lets the --firebase-* flags override the envelope", async () => {
-      const { run, platform } = setup();
-      const { record } = exportRun(platform, "firebase", firebaseRows, firebaseEnvelope("OLD"));
+    it.effect("lets the --firebase-* flags override the envelope", () =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        const { run, platform } = setup();
+        const { record } = exportRun(platform, "firebase", firebaseRows, firebaseEnvelope("OLD"));
 
-      await run({
-        ...noSource,
-        input: record.id,
-        firebaseSignerKey: "NEW",
-        firebaseSaltSeparator: "Bw==",
-        firebaseRounds: 8,
-        firebaseMemCost: 14,
-      });
+        yield* run({
+          ...noSource,
+          input: record.id,
+          firebaseSignerKey: "NEW",
+          firebaseSaltSeparator: "Bw==",
+          firebaseRounds: 8,
+          firebaseMemCost: 14,
+        });
 
-      expect(createBodies(platform)[0]!.password_digest).toContain("$NEW$");
-    });
+        expect(createBodies(platform)[0]!.password_digest).toContain("$NEW$");
+      }),
+    );
 
     // Variables left over from another project would hash every password wrongly.
-    test("keeps the envelope's parameters over the CLERK_FIREBASE_* variables", async () => {
-      const { run, platform } = setup({
-        env: {
-          CLERK_FIREBASE_SIGNER_KEY: "STALE",
-          CLERK_FIREBASE_SALT_SEPARATOR: "Bw==",
-          CLERK_FIREBASE_ROUNDS: "8",
-          CLERK_FIREBASE_MEM_COST: "14",
-        },
-      });
-      const { record } = exportRun(platform, "firebase", firebaseRows, firebaseEnvelope("FILE"));
+    it.effect("keeps the envelope's parameters over the CLERK_FIREBASE_* variables", () =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        const { run, platform } = setup({
+          env: {
+            CLERK_FIREBASE_SIGNER_KEY: "STALE",
+            CLERK_FIREBASE_SALT_SEPARATOR: "Bw==",
+            CLERK_FIREBASE_ROUNDS: "8",
+            CLERK_FIREBASE_MEM_COST: "14",
+          },
+        });
+        const { record } = exportRun(platform, "firebase", firebaseRows, firebaseEnvelope("FILE"));
 
-      await run({ ...noSource, input: record.id });
+        yield* run({ ...noSource, input: record.id });
 
-      expect(createBodies(platform)[0]!.password_digest).toContain("$FILE$");
-    });
+        expect(createBodies(platform)[0]!.password_digest).toContain("$FILE$");
+      }),
+    );
 
-    test("does not complete a partial flag set from the variables when the envelope has parameters", async () => {
-      const { run, platform } = setup({
-        env: {
-          CLERK_FIREBASE_SALT_SEPARATOR: "Bw==",
-          CLERK_FIREBASE_ROUNDS: "8",
-          CLERK_FIREBASE_MEM_COST: "14",
-        },
-      });
-      const { record } = exportRun(platform, "firebase", firebaseRows, firebaseEnvelope("FILE"));
+    it.effect(
+      "does not complete a partial flag set from the variables when the envelope has parameters",
+      () =>
+        Effect.gen(function* () {
+          yield* captureLog;
+          const { run, platform } = setup({
+            env: {
+              CLERK_FIREBASE_SALT_SEPARATOR: "Bw==",
+              CLERK_FIREBASE_ROUNDS: "8",
+              CLERK_FIREBASE_MEM_COST: "14",
+            },
+          });
+          const { record } = exportRun(
+            platform,
+            "firebase",
+            firebaseRows,
+            firebaseEnvelope("FILE"),
+          );
 
-      const exit = await run({ ...noSource, input: record.id, firebaseSignerKey: "NEW" });
+          const exit = yield* run({ ...noSource, input: record.id, firebaseSignerKey: "NEW" });
 
-      expect(errorOf(exit).message).toMatch(/must be supplied together/);
-      expect(createBodies(platform)).toHaveLength(0);
-    });
+          expect(errorOf(exit).message).toMatch(/must be supplied together/);
+          expect(createBodies(platform)).toHaveLength(0);
+        }),
+    );
   });
 });
 
 describe("run", () => {
-  const captured = useCaptureLog();
+  it.effect("after failures with an exported key, the retry and undo name the key", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { run, runsIn } = setup({
+        stub: { failing: new Set(["u2"]) },
+        env: { CLERK_SECRET_KEY: "sk_test_x" },
+      });
 
-  test("after failures with an exported key, the retry and undo name the key", async () => {
-    const { run, runsIn } = setup({
-      stub: { failing: new Set(["u2"]) },
-      env: { CLERK_SECRET_KEY: "sk_test_x" },
-    });
+      yield* run({ source: "clerk", input: "export.json", yes: true });
 
-    await run({ source: "clerk", input: "export.json", yes: true });
-
-    const [record] = runsIn();
-    const err = Bun.stripANSI(captured.err);
-    expect(err).toContain("--source clerk --secret-key <key> --yes` to retry them");
-    expect(err).toContain(`\`clerk migrate undo ${record!.id} --secret-key <key>\``);
-  });
+      const [record] = runsIn();
+      const err = Bun.stripANSI(captured.err);
+      expect(err).toContain("--source clerk --secret-key <key> --yes` to retry them");
+      expect(err).toContain(`\`clerk migrate undo ${record!.id} --secret-key <key>\``);
+    }),
+  );
 
   // `runs` reads only a runs folder; the retry is the same import, which
   // continues this run, so it drops --new-run.
-  test("after failures, names the runs listing and the import that retries them", async () => {
-    const { run, runsIn } = setup({ stub: { failing: new Set(["u2"]) } });
-    const dir = `${CWD}/runs`;
+  it.effect("after failures, names the runs listing and the import that retries them", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { run, runsIn } = setup({ stub: { failing: new Set(["u2"]) } });
+      const dir = `${CWD}/runs`;
 
-    await run({ ...baseOptions, runsDir: dir, newRun: true });
+      yield* run({ ...baseOptions, runsDir: dir, newRun: true });
 
-    const [record] = runsIn(dir);
-    const err = Bun.stripANSI(captured.err);
-    expect(err).toContain(`\`clerk migrate runs ${record!.id} --runs-dir ${dir}\``);
-    expect(err).toContain(
-      `\`clerk migrate import export.json --source clerk --secret-key <key> --runs-dir ${dir} --yes\` to retry them`,
-    );
-    expect(err).not.toContain("--new-run");
-  });
+      const [record] = runsIn(dir);
+      const err = Bun.stripANSI(captured.err);
+      expect(err).toContain(`\`clerk migrate runs ${record!.id} --runs-dir ${dir}\``);
+      expect(err).toContain(
+        `\`clerk migrate import export.json --source clerk --secret-key <key> --runs-dir ${dir} --yes\` to retry them`,
+      );
+      expect(err).not.toContain("--new-run");
+    }),
+  );
 });
 
 describe("migrate import", () => {
-  const captured = useCaptureLog();
+  it.effect("names the run folder once", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { run, runsIn } = setup();
 
-  test("names the run folder once", async () => {
-    const { run, runsIn } = setup();
+      yield* run(baseOptions);
 
-    await run(baseOptions);
-
-    const [record] = runsIn();
-    expect(record).toBeDefined();
-    const line = `Run ${record!.id}: ${RUNS_DIR}/${record!.id}`;
-    expect(captured.err).toContain(line);
-    expect(captured.err.split(line)).toHaveLength(2);
-  });
+      const [record] = runsIn();
+      expect(record).toBeDefined();
+      const line = `Run ${record!.id}: ${RUNS_DIR}/${record!.id}`;
+      expect(captured.err).toContain(line);
+      expect(captured.err.split(line)).toHaveLength(2);
+    }),
+  );
 
   // Clerk may hold a user whose create got no answer, so it isn't a failure:
   // it reads as `runs <id>` reads it, and a continue checks.
-  test("counts a create with no answer as not confirmed, not failed", async () => {
-    const { run } = setup({ stub: { create: unanswered(["u2"]) } });
+  it.effect("counts a create with no answer as not confirmed, not failed", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { run } = setup({ stub: { create: unanswered(["u2"]) } });
 
-    const exit = await run(baseOptions);
+      const exit = yield* run(baseOptions);
 
-    const err = Bun.stripANSI(captured.err);
-    expect(err).toContain("Imported: 1");
-    expect(err).toContain("Failed: 0");
-    expect(err).toContain("Not confirmed: 1");
-    expect(exitCodeOf(exit)).toBe(1);
-    // The run is partial, so the next step is the continue that checks.
-    expect(err).toContain("to retry them, in the same run");
-  });
+      const err = Bun.stripANSI(captured.err);
+      expect(err).toContain("Imported: 1");
+      expect(err).toContain("Failed: 0");
+      expect(err).toContain("Not confirmed: 1");
+      expect(exitCodeOf(exit)).toBe(1);
+      // The run is partial, so the next step is the continue that checks.
+      expect(err).toContain("to retry them, in the same run");
+    }),
+  );
 
-  test("puts a create with no answer under result.unconfirmed in --json", async () => {
-    const { run } = setup({ stub: { create: unanswered(["u2"]) } });
+  it.effect("puts a create with no answer under result.unconfirmed in --json", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { run } = setup({ stub: { create: unanswered(["u2"]) } });
 
-    await run({ ...baseOptions, json: true });
+      yield* run({ ...baseOptions, json: true });
 
-    expect(JSON.parse(captured.out).result).toMatchObject({
-      created: 1,
-      failed: 0,
-      unconfirmed: 1,
-    });
-  });
+      expect(JSON.parse(captured.out).result).toMatchObject({
+        created: 1,
+        failed: 0,
+        unconfirmed: 1,
+      });
+    }),
+  );
 });

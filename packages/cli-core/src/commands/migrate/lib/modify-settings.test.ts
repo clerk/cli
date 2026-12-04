@@ -1,46 +1,7 @@
-import { describe, expect, test } from "bun:test";
-import type { UserSettingsJSON } from "../../../lib/fapi.ts";
-import type { FieldAnalysis } from "./analysis.ts";
+import { describe, expect, it } from "vitest";
 import { buildReadinessReport } from "./readiness.ts";
 import { buildChangePayload, buildSettingChanges } from "./modify-settings.ts";
-
-/** Instance settings carrying only the attributes and providers a test names. */
-function settings(config: {
-  attributes?: Record<string, { enabled: boolean; required?: boolean }>;
-  social?: Record<string, { enabled: boolean }>;
-}): UserSettingsJSON {
-  return {
-    attributes: Object.fromEntries(
-      Object.entries(config.attributes ?? {}).map(([name, value]) => [
-        name,
-        { enabled: value.enabled, required: value.required ?? false },
-      ]),
-    ),
-    social: config.social ?? {},
-  } as unknown as UserSettingsJSON;
-}
-
-function analysis(overrides: Partial<FieldAnalysis> & { totalUsers: number }): FieldAnalysis {
-  const identifiers = {
-    verifiedEmails: 0,
-    unverifiedEmails: 0,
-    verifiedPhones: 0,
-    unverifiedPhones: 0,
-    username: 0,
-    hasAnyIdentifier: overrides.totalUsers,
-    ...overrides.identifiers,
-  };
-  return {
-    identifiers: {
-      // Hand-built rows have no user overlap, so "any" is the sum.
-      anyEmail: identifiers.verifiedEmails + identifiers.unverifiedEmails,
-      anyPhone: identifiers.verifiedPhones + identifiers.unverifiedPhones,
-      ...identifiers,
-    },
-    fieldCounts: overrides.fieldCounts ?? {},
-    totalUsers: overrides.totalUsers,
-  };
-}
+import { settings, analysis } from "../test-helpers.ts";
 
 /**
  * Changes are built from a real report rather than hand-written rows, so a row
@@ -52,7 +13,7 @@ function changesFor(input: Parameters<typeof buildReadinessReport>[0]) {
 }
 
 describe("what gets offered", () => {
-  test("a required field not every user has is offered as a relaxation", () => {
+  it("a required field not every user has is offered as a relaxation", () => {
     const changes = changesFor({
       analysis: analysis({
         totalUsers: 5,
@@ -72,7 +33,7 @@ describe("what gets offered", () => {
     ]);
   });
 
-  test("a field the file carries but Clerk has switched off is offered as an enable", () => {
+  it("a field the file carries but Clerk has switched off is offered as an enable", () => {
     const changes = changesFor({
       analysis: analysis({
         totalUsers: 2,
@@ -98,7 +59,7 @@ describe("what gets offered", () => {
    * verification` — and switching the attribute off empties the strategies, so
    * every enable that turned one off has to put one back.
    */
-  test.each([
+  it.each([
     ["phone_number", "auth_phone", "phone_code"],
     ["email_address", "auth_email", "email_code"],
   ])("enabling %s also restores its verification strategy", (attribute, group, strategy) => {
@@ -122,7 +83,7 @@ describe("what gets offered", () => {
   });
 
   // Not verifiable, so no strategy to restore — one write is the whole change.
-  test("enabling username takes a single write", () => {
+  it("enabling username takes a single write", () => {
     const changes = changesFor({
       analysis: analysis({ totalUsers: 2, identifiers: { username: 2 } as never }),
       settings: settings({ attributes: { username: { enabled: false } } }),
@@ -130,7 +91,7 @@ describe("what gets offered", () => {
     expect(changes[0]?.writes).toHaveLength(1);
   });
 
-  test("a disabled social provider is offered under Clerk's own strategy name", () => {
+  it("a disabled social provider is offered under Clerk's own strategy name", () => {
     const changes = changesFor({
       analysis: analysis({
         totalUsers: 2,
@@ -157,7 +118,7 @@ describe("what gets offered", () => {
 
   // "Could not read" is not "switched off", so nothing is flagged and nothing
   // is offered — the report already degrades to a coverage-only listing.
-  test("nothing is offered when the instance settings could not be read", () => {
+  it("nothing is offered when the instance settings could not be read", () => {
     const changes = changesFor({
       analysis: analysis({
         totalUsers: 2,
@@ -169,7 +130,7 @@ describe("what gets offered", () => {
     expect(changes).toEqual([]);
   });
 
-  test("nothing is offered when every field is already configured", () => {
+  it("nothing is offered when every field is already configured", () => {
     const changes = changesFor({
       analysis: analysis({
         totalUsers: 2,
@@ -183,7 +144,7 @@ describe("what gets offered", () => {
 });
 
 describe("the payload", () => {
-  test("collapses changes that share a parent into one branch", () => {
+  it("collapses changes that share a parent into one branch", () => {
     const changes = changesFor({
       analysis: analysis({
         totalUsers: 3,
@@ -204,7 +165,7 @@ describe("the payload", () => {
     });
   });
 
-  test("carries only the changes it is given", () => {
+  it("carries only the changes it is given", () => {
     const changes = changesFor({
       analysis: analysis({
         totalUsers: 3,
@@ -225,7 +186,7 @@ describe("the payload", () => {
     });
   });
 
-  test("is empty when nothing was selected", () => {
+  it("is empty when nothing was selected", () => {
     expect(buildChangePayload([])).toEqual({});
   });
 });

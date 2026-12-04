@@ -23,10 +23,10 @@ import { PROJECT } from "../../../test/lib/scaffold-platform.ts";
 
 /** Where a fixture builder reads and writes its files, by absolute path. */
 export interface FixtureFiles {
-  read(path: string): Promise<string>;
+  read(path: string): string | Promise<string>;
   /** Write `contents`, creating missing folders and keeping an existing file's identity. */
-  write(path: string, contents: string): Promise<void>;
-  remove(path: string): Promise<void>;
+  write(path: string, contents: string): void | Promise<void>;
+  remove(path: string): void | Promise<void>;
 }
 
 /** The real disk, for the probes in `scripts/apple-setup`. */
@@ -45,6 +45,9 @@ export const diskFiles: FixtureFiles = {
  * carry over from a preview to its apply.
  */
 export interface NativeProject extends FixtureFiles {
+  read(path: string): string;
+  write(path: string, contents: string): void;
+  remove(path: string): void;
   readonly root: string;
   readonly files: Record<string, string>;
   readonly safeFiles: ReturnType<typeof inMemorySafeFiles>;
@@ -52,19 +55,19 @@ export interface NativeProject extends FixtureFiles {
   failure?: (call: SafeFilesCall) => string | undefined;
   /** Sees every SafeFiles call first, as `onSafeFilesCall`. */
   onCall?: (call: SafeFilesCall, controls: SafeFilesControls) => void;
-  exists(path: string): Promise<boolean>;
-  mkdir(path: string): Promise<void>;
+  exists(path: string): boolean;
+  mkdir(path: string): void;
   /** Make `path` a symbolic link to `target`, in `node:fs` argument order. */
-  symlink(target: string, path: string): Promise<void>;
-  chmod(path: string, mode: number): Promise<void>;
-  rename(from: string, to: string): Promise<void>;
+  symlink(target: string, path: string): void;
+  chmod(path: string, mode: number): void;
+  rename(from: string, to: string): void;
   /** Copy `from` to `to` as a new file, with a new inode. */
-  copyFile(from: string, to: string): Promise<void>;
-  readdir(path: string): Promise<string[]>;
+  copyFile(from: string, to: string): void;
+  readdir(path: string): string[];
   /** A regular file's permission bits and inode. */
-  stat(path: string): Promise<{ mode: number; ino: number }>;
+  stat(path: string): { mode: number; ino: number };
   /** One line per entry under `root`: its kind, path, and for files the mode and a content hash. */
-  digest(): Promise<string[]>;
+  digest(): string[];
   /** Make the project a Git repository with nothing committed. */
   gitInit(): void;
   /** Commit every file under `root` that `.gitignore` doesn't list. */
@@ -105,18 +108,18 @@ export function nativeProject(root = PROJECT): NativeProject {
     root,
     files,
     safeFiles,
-    async read(path) {
+    read(path) {
       const contents = files[path];
       if (contents === undefined) throw new Error(`ENOENT: no such file '${path}'`);
       return contents;
     },
-    async write(path, contents) {
+    write(path, contents) {
       files[path] = contents;
     },
-    async remove(path) {
+    remove(path) {
       run(service.unlink(path));
     },
-    async exists(path) {
+    exists(path) {
       return run(
         service.isSymbolicLink(path).pipe(
           Effect.as(true),
@@ -124,30 +127,30 @@ export function nativeProject(root = PROJECT): NativeProject {
         ),
       );
     },
-    async mkdir(path) {
+    mkdir(path) {
       run(service.makeDirectory(path));
     },
-    async symlink(target, path) {
+    symlink(target, path) {
       safeFiles.controls.symlink(path, target);
     },
-    async chmod(path, mode) {
+    chmod(path, mode) {
       safeFiles.controls.chmod(path, mode);
     },
-    async rename(from, to) {
+    rename(from, to) {
       run(service.rename(from, to));
     },
-    async copyFile(from, to) {
-      safeFiles.controls.replace(to, await project.read(from));
+    copyFile(from, to) {
+      safeFiles.controls.replace(to, project.read(from));
     },
-    async readdir(path) {
+    readdir(path) {
       return run(service.readDirectory(path)).map((entry) => entry.name);
     },
-    async stat(path) {
+    stat(path) {
       const file = run(service.readNoFollow(path, Number.MAX_SAFE_INTEGER));
       if (!file) throw new Error(`EISDIR: not a regular file '${path}'`);
       return { mode: file.mode, ino: file.inode };
     },
-    async digest() {
+    digest() {
       const visit = (path: string): string[] => {
         const name = relative(root, path) || ".";
         if (run(service.isSymbolicLink(path))) return [`l:${name}`];
@@ -204,22 +207,22 @@ export function nativeInitWorld(project: NativeProject, directory = PROJECT): In
     project: directory,
     configDir,
     bin,
-    async write(written) {
+    write(written) {
       for (const [path, contents] of Object.entries(written))
         files[join(directory, path)] = contents;
     },
-    async read(path) {
+    read(path) {
       return files[join(directory, path)];
     },
-    async profiles() {
+    profiles() {
       const config = files[join(configDir, "config.json")] ?? "{}";
       return (JSON.parse(config) as { profiles?: Record<string, Profile> }).profiles ?? {};
     },
-    async addExecutable(name) {
+    addExecutable(name) {
       files[join(bin, name)] = "#!/bin/sh\n";
       executables.push(join(bin, name));
     },
-    async writeConfig(contents) {
+    writeConfig(contents) {
       files[join(configDir, "config.json")] = contents;
     },
     platformFiles: () => ({
@@ -228,6 +231,5 @@ export function nativeInitWorld(project: NativeProject, directory = PROJECT): In
     }),
     // The run wrote through to `files` already.
     settle() {},
-    async cleanup() {},
   };
 }

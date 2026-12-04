@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Option } from "effect";
 import { ProjectFileError } from "./errors.ts";
 import {
@@ -12,17 +12,18 @@ import { Git } from "./git.ts";
 
 const CWD = "/project/packages/web";
 
-async function run<A, E>(
+const run = <A, E>(
   program: Effect.Effect<A, E, Git>,
   spawn: FakePlatformOptions["spawn"],
   options: FakePlatformOptions = {},
-) {
-  const platform = fakePlatform({ spawn, ...options });
-  const exit = await Effect.runPromiseExit(
-    program.pipe(Effect.provide(Git.layer), Effect.provide(platform.layer)),
-  );
-  return { exit, spawned: platform.spawned, files: platform.files };
-}
+) =>
+  Effect.gen(function* () {
+    const platform = fakePlatform({ spawn, ...options });
+    const exit = yield* Effect.exit(
+      program.pipe(Effect.provide(Git.layer), Effect.provide(platform.layer)),
+    );
+    return { exit, spawned: platform.spawned, files: platform.files };
+  });
 
 const inRepo = ({ args }: SpawnedCommand) =>
   args[0] === "rev-parse"
@@ -30,57 +31,67 @@ const inRepo = ({ args }: SpawnedCommand) =>
     : { stdout: "git@github.com:acme/web.git\n" };
 
 describe("Git", () => {
-  test("repoRoot is the repository's top-level directory", async () => {
-    const { exit } = await run(
-      Git.use((git) => git.repoRoot(CWD)),
-      inRepo,
-    );
+  it.effect("repoRoot is the repository's top-level directory", () =>
+    Effect.gen(function* () {
+      const { exit } = yield* run(
+        Git.use((git) => git.repoRoot(CWD)),
+        inRepo,
+      );
 
-    expect(exit).toStrictEqual(Exit.succeed(Option.some("/project")));
-  });
+      expect(exit).toStrictEqual(Exit.succeed(Option.some("/project")));
+    }),
+  );
 
-  test("repoRoot is None outside a repository", async () => {
-    const { exit } = await run(
-      Git.use((git) => git.repoRoot(CWD)),
-      notARepo,
-    );
+  it.effect("repoRoot is None outside a repository", () =>
+    Effect.gen(function* () {
+      const { exit } = yield* run(
+        Git.use((git) => git.repoRoot(CWD)),
+        notARepo,
+      );
 
-    expect(exit).toStrictEqual(Exit.succeed(Option.none()));
-  });
+      expect(exit).toStrictEqual(Exit.succeed(Option.none()));
+    }),
+  );
 
-  test("lookups for one directory share a single git run", async () => {
-    const { spawned } = await run(
-      Git.use((git) =>
-        Effect.all([git.repoRoot(CWD), git.repoIdentifier(CWD), git.normalizedRemote(CWD)]),
-      ),
-      inRepo,
-    );
+  it.effect("lookups for one directory share a single git run", () =>
+    Effect.gen(function* () {
+      const { spawned } = yield* run(
+        Git.use((git) =>
+          Effect.all([git.repoRoot(CWD), git.repoIdentifier(CWD), git.normalizedRemote(CWD)]),
+        ),
+        inRepo,
+      );
 
-    expect(spawned.map(({ args }) => args[0])).toStrictEqual(["rev-parse", "remote"]);
-  });
+      expect(spawned.map(({ args }) => args[0])).toStrictEqual(["rev-parse", "remote"]);
+    }),
+  );
 });
 
 describe("Git.ensureGitignoreEntry", () => {
   const GITIGNORE = "/project/.gitignore";
   const ensure = Git.use((git) => git.ensureGitignoreEntry("/project", ".clerk/"));
 
-  test("creates .gitignore with the entry when there is none", async () => {
-    const { exit, files } = await run(ensure, notARepo);
+  it.effect("creates .gitignore with the entry when there is none", () =>
+    Effect.gen(function* () {
+      const { exit, files } = yield* run(ensure, notARepo);
 
-    expect(exit).toStrictEqual(Exit.succeed(undefined));
-    expect(files[GITIGNORE]).toBe(".clerk/\n");
-  });
+      expect(exit).toStrictEqual(Exit.succeed(undefined));
+      expect(files[GITIGNORE]).toBe(".clerk/\n");
+    }),
+  );
 
-  test.each([
+  it.effect.each<[string, string, string]>([
     ["ends with a newline", "node_modules\n", "node_modules\n.clerk/\n"],
     ["has no trailing newline", "node_modules", "node_modules\n.clerk/\n"],
-  ])("appends the entry when the file %s", async (_, before, after) => {
-    const { files } = await run(ensure, notARepo, { files: { [GITIGNORE]: before } });
+  ])("appends the entry when the file %s", ([, before, after]) =>
+    Effect.gen(function* () {
+      const { files } = yield* run(ensure, notARepo, { files: { [GITIGNORE]: before } });
 
-    expect(files[GITIGNORE]).toBe(after);
-  });
+      expect(files[GITIGNORE]).toBe(after);
+    }),
+  );
 
-  test.each([
+  it.effect.each([
     ".clerk/",
     "/.clerk/",
     "/.clerk",
@@ -90,63 +101,79 @@ describe("Git.ensureGitignoreEntry", () => {
     "/.clerk/  ",
     "/.clerk/\r",
     "/.clerk/ \r",
-  ])("leaves .gitignore unchanged when %p is already listed", async (existing) => {
-    const before = `node_modules\n# clerk configuration (can include secrets)\n${existing}\n`;
-    const { files } = await run(ensure, notARepo, { files: { [GITIGNORE]: before } });
+  ])("leaves .gitignore unchanged when %j is already listed", (existing) =>
+    Effect.gen(function* () {
+      const before = `node_modules\n# clerk configuration (can include secrets)\n${existing}\n`;
+      const { files } = yield* run(ensure, notARepo, { files: { [GITIGNORE]: before } });
 
-    expect(files[GITIGNORE]).toBe(before);
-  });
+      expect(files[GITIGNORE]).toBe(before);
+    }),
+  );
 
-  test.each([
+  it.effect.each<[string, string]>([
     ["a commented-out entry", "# .clerk/\n"],
     ["a negated entry", "!.clerk/\n"],
     ["an entry with leading whitespace", "  /.clerk/\n"],
     ["an entry with a trailing tab", "/.clerk/\t\n"],
     ["an entry that a later negation re-includes", "/.clerk/\n!.clerk/\n"],
     ["a nested path", "apps/web/.clerk/\n"],
-  ])("appends the entry when the file only has %s", async (_, before) => {
-    const { files } = await run(ensure, notARepo, { files: { [GITIGNORE]: before } });
+  ])("appends the entry when the file only has %s", ([, before]) =>
+    Effect.gen(function* () {
+      const { files } = yield* run(ensure, notARepo, { files: { [GITIGNORE]: before } });
 
-    expect(files[GITIGNORE]).toBe(`${before}.clerk/\n`);
-  });
+      expect(files[GITIGNORE]).toBe(`${before}.clerk/\n`);
+    }),
+  );
 
-  test("leaves .gitignore unchanged when the entry follows a negation", async () => {
-    const before = "!.clerk/\n/.clerk/\n";
-    const { files } = await run(ensure, notARepo, { files: { [GITIGNORE]: before } });
+  it.effect("leaves .gitignore unchanged when the entry follows a negation", () =>
+    Effect.gen(function* () {
+      const before = "!.clerk/\n/.clerk/\n";
+      const { files } = yield* run(ensure, notARepo, { files: { [GITIGNORE]: before } });
 
-    expect(files[GITIGNORE]).toBe(before);
-  });
+      expect(files[GITIGNORE]).toBe(before);
+    }),
+  );
 
-  test("fails with ProjectFileError when the file can't be written", async () => {
-    const { exit } = await run(ensure, notARepo, { unwritable: [GITIGNORE] });
+  it.effect("fails with ProjectFileError when the file can't be written", () =>
+    Effect.gen(function* () {
+      const { exit } = yield* run(ensure, notARepo, { unwritable: [GITIGNORE] });
 
-    const error = failureOf(exit);
-    expect(error).toBeInstanceOf(ProjectFileError);
-    expect(error).toMatchObject({ path: GITIGNORE });
-  });
+      const error = failureOf(exit);
+      expect(error).toBeInstanceOf(ProjectFileError);
+      expect(error).toMatchObject({ path: GITIGNORE });
+    }),
+  );
 });
 
 describe("Git.hasUncommittedChanges", () => {
   const dirty = Git.use((git) => git.hasUncommittedChanges(CWD));
 
-  test("is true when `git status --porcelain` lists anything", async () => {
-    const { exit, spawned } = await run(dirty, () => ({ stdout: " M src/index.ts\n" }));
+  it.effect("is true when `git status --porcelain` lists anything", () =>
+    Effect.gen(function* () {
+      const { exit, spawned } = yield* run(dirty, () => ({ stdout: " M src/index.ts\n" }));
 
-    expect(exit).toStrictEqual(Exit.succeed(true));
-    expect(spawned).toStrictEqual([{ command: "git", args: ["status", "--porcelain"], cwd: CWD }]);
-  });
+      expect(exit).toStrictEqual(Exit.succeed(true));
+      expect(spawned).toStrictEqual([
+        { command: "git", args: ["status", "--porcelain"], cwd: CWD },
+      ]);
+    }),
+  );
 
-  test("is false for a clean working tree", async () => {
-    const { exit } = await run(dirty, () => ({ stdout: "\n" }));
+  it.effect("is false for a clean working tree", () =>
+    Effect.gen(function* () {
+      const { exit } = yield* run(dirty, () => ({ stdout: "\n" }));
 
-    expect(exit).toStrictEqual(Exit.succeed(false));
-  });
+      expect(exit).toStrictEqual(Exit.succeed(false));
+    }),
+  );
 
-  test("is false when git can't run", async () => {
-    const { exit } = await run(dirty, () => ({ notFound: true }));
+  it.effect("is false when git can't run", () =>
+    Effect.gen(function* () {
+      const { exit } = yield* run(dirty, () => ({ notFound: true }));
 
-    expect(exit).toStrictEqual(Exit.succeed(false));
-  });
+      expect(exit).toStrictEqual(Exit.succeed(false));
+    }),
+  );
 });
 
 const OWN_REPOSITORY = {
@@ -163,78 +190,96 @@ const OWN_REPOSITORY = {
 describe("Git.fileStatus", () => {
   const status = Git.use((git) => git.fileStatus(CWD, "app[A]/src/clerk.xml"));
 
-  test("reads the path literally, without the variables that pin git to another repository", async () => {
-    const { exit, spawned } = await run(status, () => ({ stdout: " M app[A]/src/clerk.xml\n" }));
+  it.effect(
+    "reads the path literally, without the variables that pin git to another repository",
+    () =>
+      Effect.gen(function* () {
+        const { exit, spawned } = yield* run(status, () => ({
+          stdout: " M app[A]/src/clerk.xml\n",
+        }));
 
-    expect(exit).toStrictEqual(Exit.succeed("dirty"));
-    expect(spawned).toStrictEqual([
-      {
-        command: "git",
-        args: ["--literal-pathspecs", "status", "--porcelain", "--", "app[A]/src/clerk.xml"],
-        cwd: CWD,
-        env: OWN_REPOSITORY,
-      },
-    ]);
-  });
+        expect(exit).toStrictEqual(Exit.succeed("dirty"));
+        expect(spawned).toStrictEqual([
+          {
+            command: "git",
+            args: ["--literal-pathspecs", "status", "--porcelain", "--", "app[A]/src/clerk.xml"],
+            cwd: CWD,
+            env: OWN_REPOSITORY,
+          },
+        ]);
+      }),
+  );
 
-  test("is clean for an unchanged path", async () => {
-    const { exit } = await run(status, () => ({ stdout: "" }));
+  it.effect("is clean for an unchanged path", () =>
+    Effect.gen(function* () {
+      const { exit } = yield* run(status, () => ({ stdout: "" }));
 
-    expect(exit).toStrictEqual(Exit.succeed("clean"));
-  });
+      expect(exit).toStrictEqual(Exit.succeed("clean"));
+    }),
+  );
 
-  test.each([
+  it.effect.each([
     ["outside a repository", () => ({ exitCode: 128 })],
     ["when git can't run", () => ({ notFound: true })],
-  ] as const)("is unknown %s", async (_, spawn) => {
-    const { exit } = await run(status, spawn);
+  ] as const)("is unknown %s", ([, spawn]) =>
+    Effect.gen(function* () {
+      const { exit } = yield* run(status, spawn);
 
-    expect(exit).toStrictEqual(Exit.succeed("unknown"));
-  });
+      expect(exit).toStrictEqual(Exit.succeed("unknown"));
+    }),
+  );
 });
 
 describe("Git.tracks", () => {
   const tracked = Git.use((git) => git.tracks(CWD, "App/App.entitlements"));
 
-  test("is true when git tracks the file as a normal entry", async () => {
-    const { exit, spawned } = await run(tracked, () => ({ stdout: "H App/App.entitlements\n" }));
+  it.effect("is true when git tracks the file as a normal entry", () =>
+    Effect.gen(function* () {
+      const { exit, spawned } = yield* run(tracked, () => ({ stdout: "H App/App.entitlements\n" }));
 
-    expect(exit).toStrictEqual(Exit.succeed(true));
-    expect(spawned).toStrictEqual([
-      {
-        command: "git",
-        args: [
-          "--literal-pathspecs",
-          "ls-files",
-          "-v",
-          "--error-unmatch",
-          "--",
-          "App/App.entitlements",
-        ],
-        cwd: CWD,
-        env: OWN_REPOSITORY,
-      },
-    ]);
-  });
+      expect(exit).toStrictEqual(Exit.succeed(true));
+      expect(spawned).toStrictEqual([
+        {
+          command: "git",
+          args: [
+            "--literal-pathspecs",
+            "ls-files",
+            "-v",
+            "--error-unmatch",
+            "--",
+            "App/App.entitlements",
+          ],
+          cwd: CWD,
+          env: OWN_REPOSITORY,
+        },
+      ]);
+    }),
+  );
 
-  test.each([
+  it.effect.each([
     ["assume-unchanged", "h App/App.entitlements\n"],
     ["skip-worktree", "S App/App.entitlements\n"],
-  ])("is false for a %s entry, whose edits git hides", async (_, stdout) => {
-    const { exit } = await run(tracked, () => ({ stdout }));
+  ])("is false for a %s entry, whose edits git hides", ([, stdout]) =>
+    Effect.gen(function* () {
+      const { exit } = yield* run(tracked, () => ({ stdout }));
 
-    expect(exit).toStrictEqual(Exit.succeed(false));
-  });
+      expect(exit).toStrictEqual(Exit.succeed(false));
+    }),
+  );
 
-  test("is false for an untracked file", async () => {
-    const { exit } = await run(tracked, () => ({ exitCode: 1 }));
+  it.effect("is false for an untracked file", () =>
+    Effect.gen(function* () {
+      const { exit } = yield* run(tracked, () => ({ exitCode: 1 }));
 
-    expect(exit).toStrictEqual(Exit.succeed(false));
-  });
+      expect(exit).toStrictEqual(Exit.succeed(false));
+    }),
+  );
 
-  test("is false when git can't run", async () => {
-    const { exit } = await run(tracked, () => ({ notFound: true }));
+  it.effect("is false when git can't run", () =>
+    Effect.gen(function* () {
+      const { exit } = yield* run(tracked, () => ({ notFound: true }));
 
-    expect(exit).toStrictEqual(Exit.succeed(false));
-  });
+      expect(exit).toStrictEqual(Exit.succeed(false));
+    }),
+  );
 });

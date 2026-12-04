@@ -8,7 +8,7 @@ These scripts exercise actual Xcode against disposable fixtures. They use fake
 Clerk APIs and never modify a customer application or live Clerk settings.
 
 ```sh
-bun test packages/cli-core/src/commands/init/ios --parallel
+bun --bun vitest run --project unit packages/cli-core/src/commands/init/ios
 bun scripts/apple-setup/verify-xcode.ts
 bun scripts/apple-setup/verify-capabilities.ts
 bun scripts/apple-setup/verify-packages.ts

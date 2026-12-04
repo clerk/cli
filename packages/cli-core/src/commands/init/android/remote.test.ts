@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest";
+import { Effect } from "effect";
 import { PlapiRequestError } from "../../../lib/errors.ts";
 import {
   applyRemote,
@@ -14,8 +15,10 @@ import {
   FIXTURE_KEY,
   RELEASE_FINGERPRINT,
   fakeNativeAPI,
-  runAndroid,
+  runAndroidEffect,
   type NativeAndroidAPI,
+  failureMessage,
+  failure,
 } from "./test-helpers.ts";
 
 const context: RemoteContext = {
@@ -39,11 +42,12 @@ const registration = (
 });
 
 const audit = (api: NativeAndroidAPI, remote: RemoteContext = context) =>
-  runAndroid(auditRemote(remote), { api });
-const apply = (api: NativeAndroidAPI, plan: RemotePlan) => runAndroid(applyRemote(plan), { api });
+  runAndroidEffect(auditRemote(remote), { api });
+const apply = (api: NativeAndroidAPI, plan: RemotePlan) =>
+  runAndroidEffect(applyRemote(plan), { api });
 
 describe("registrations", () => {
-  test("matches the package exactly and accepts extra fingerprints", () => {
+  it("matches the package exactly and accepts extra fingerprints", () => {
     expect(
       matchingRegistration(context, [registration([DEBUG_FINGERPRINT, RELEASE_FINGERPRINT])]),
     ).toEqual({ registration: expect.objectContaining({ id: "androidapp_1" }) });
@@ -55,7 +59,7 @@ describe("registrations", () => {
     ).toBeDefined();
   });
 
-  test("a registration that lacks a known fingerprint is kept, with the Dashboard remedy as a blocker", () => {
+  it("a registration that lacks a known fingerprint is kept, with the Dashboard remedy as a blocker", () => {
     expect(matchingRegistration(context, [registration([RELEASE_FINGERPRINT])])).toMatchObject({
       registration: { id: "androidapp_1" },
       blocker: expect.stringContaining("Native Applications page"),
@@ -66,17 +70,21 @@ describe("registrations", () => {
     expect(plan.blocker).toBeDefined();
   });
 
-  test("applying a blocked plan enables Native API and reports the registration as manual", async () => {
-    const { api, state } = fakeNativeAPI();
-    state.registrations.push(registration([RELEASE_FINGERPRINT]));
-    const plan = await audit(api);
-    expect(await apply(api, plan)).toBe("manual");
-    expect(state.enabled).toBe(true);
-    expect(state.registrations).toHaveLength(1);
-    expect(await apply(api, await audit(api))).toBe("manual");
-  });
+  it.effect(
+    "applying a blocked plan enables Native API and reports the registration as manual",
+    () =>
+      Effect.gen(function* () {
+        const { api, state } = fakeNativeAPI();
+        state.registrations.push(registration([RELEASE_FINGERPRINT]));
+        const plan = yield* audit(api);
+        expect(yield* apply(api, plan)).toBe("manual");
+        expect(state.enabled).toBe(true);
+        expect(state.registrations).toHaveLength(1);
+        expect(yield* apply(api, yield* audit(api))).toBe("manual");
+      }),
+  );
 
-  test("refuses duplicate or foreign-namespace registrations", () => {
+  it("refuses duplicate or foreign-namespace registrations", () => {
     expect(() =>
       matchingRegistration(context, [
         registration([DEBUG_FINGERPRINT]),
@@ -88,7 +96,7 @@ describe("registrations", () => {
     ).toThrow('namespace "web"');
   });
 
-  test("lists what the instance still needs", () => {
+  it("lists what the instance still needs", () => {
     expect(remoteActions(context, false, []).actions).toEqual([
       "register-application",
       "enable-native-api",
@@ -98,62 +106,76 @@ describe("registrations", () => {
 });
 
 describe("applying remote setup", () => {
-  test("registers with a deterministic idempotency key, then enables Native API, then verifies", async () => {
-    const { api, state } = fakeNativeAPI();
-    const plan = await audit(api);
-    expect(plan.actions).toEqual(["register-application", "enable-native-api"]);
-    expect(await apply(api, plan)).toBe("verified");
-    expect(state.events).toEqual(["register", "enable-native"]);
-    expect(state.registrations[0]).toMatchObject({
-      namespace: "android_app",
-      package_name: "com.example.app",
-      fingerprints: [DEBUG_FINGERPRINT],
-    });
-    expect(state.keys[0]).toMatch(/^android-init-[a-f0-9]{64}$/);
-    const { api: again, state: second } = fakeNativeAPI();
-    await apply(again, await audit(again));
-    expect(second.keys).toEqual(state.keys);
-  });
+  it.effect(
+    "registers with a deterministic idempotency key, then enables Native API, then verifies",
+    () =>
+      Effect.gen(function* () {
+        const { api, state } = fakeNativeAPI();
+        const plan = yield* audit(api);
+        expect(plan.actions).toEqual(["register-application", "enable-native-api"]);
+        expect(yield* apply(api, plan)).toBe("verified");
+        expect(state.events).toEqual(["register", "enable-native"]);
+        expect(state.registrations[0]).toMatchObject({
+          namespace: "android_app",
+          package_name: "com.example.app",
+          fingerprints: [DEBUG_FINGERPRINT],
+        });
+        expect(state.keys[0]).toMatch(/^android-init-[a-f0-9]{64}$/);
+        const { api: again, state: second } = fakeNativeAPI();
+        yield* apply(again, yield* audit(again));
+        expect(second.keys).toEqual(state.keys);
+      }),
+  );
 
-  test("a rerun changes nothing", async () => {
-    const { api, state } = fakeNativeAPI();
-    await apply(api, await audit(api));
-    state.events.length = 0;
-    const plan = await audit(api);
-    expect(plan.actions).toEqual([]);
-    await apply(api, plan);
-    expect(state.events).toEqual([]);
-  });
+  it.effect("a rerun changes nothing", () =>
+    Effect.gen(function* () {
+      const { api, state } = fakeNativeAPI();
+      yield* apply(api, yield* audit(api));
+      state.events.length = 0;
+      const plan = yield* audit(api);
+      expect(plan.actions).toEqual([]);
+      yield* apply(api, plan);
+      expect(state.events).toEqual([]);
+    }),
+  );
 
-  test("reconciles a registration whose response was lost", async () => {
-    const { api, state } = fakeNativeAPI();
-    state.lostCreate = true;
-    await apply(api, await audit(api));
-    expect(state.registrations).toHaveLength(1);
-  });
+  it.effect("reconciles a registration whose response was lost", () =>
+    Effect.gen(function* () {
+      const { api, state } = fakeNativeAPI();
+      state.lostCreate = true;
+      yield* apply(api, yield* audit(api));
+      expect(state.registrations).toHaveLength(1);
+    }),
+  );
 
-  test("reports a failed registration and never registers twice", async () => {
-    const { api, state } = fakeNativeAPI();
-    state.createError = new ApiAnswer(500, "{}");
-    const plan = await audit(api);
-    await expect(apply(api, plan)).rejects.toBeInstanceOf(PlapiRequestError);
-    expect(state.events).toEqual(["register"]);
-    expect(state.enabled).toBe(false);
-  });
+  it.effect("reports a failed registration and never registers twice", () =>
+    Effect.gen(function* () {
+      const { api, state } = fakeNativeAPI();
+      state.createError = new ApiAnswer(500, "{}");
+      const plan = yield* audit(api);
+      expect(yield* failure(apply(api, plan))).toBeInstanceOf(PlapiRequestError);
+      expect(state.events).toEqual(["register"]);
+      expect(state.enabled).toBe(false);
+    }),
+  );
 
-  test("needs a fingerprint to register", async () => {
-    const { api } = fakeNativeAPI();
-    const plan = await audit(api, { ...context, fingerprints: [] });
-    await expect(apply(api, plan)).rejects.toThrow("--android-fingerprint");
-  });
+  it.effect("needs a fingerprint to register", () =>
+    Effect.gen(function* () {
+      const { api } = fakeNativeAPI();
+      const plan = yield* audit(api, { ...context, fingerprints: [] });
+      expect(yield* failureMessage(apply(api, plan))).toContain("--android-fingerprint");
+    }),
+  );
 
-  test("refuses a stale plan", async () => {
-    const { api, state } = fakeNativeAPI();
-    const plan = await audit(api);
-    state.changedKey = true;
-    await expect(apply(api, plan)).rejects.toThrow("instance key changed");
-    state.changedKey = false;
-    state.production = true;
-    await expect(apply(api, plan)).rejects.toThrow("exactly one development instance");
-  });
+  it.effect("refuses a stale plan", () =>
+    Effect.gen(function* () {
+      const { api, state } = fakeNativeAPI();
+      const plan = yield* audit(api);
+      state.changedKey = true;
+      expect(yield* failureMessage(apply(api, plan))).toContain("instance key changed");
+      state.changedKey = false;
+      state.production = true;
+      expect(yield* failureMessage(apply(api, plan))).toContain("exactly one development instance");
+    }),
+  );
 });

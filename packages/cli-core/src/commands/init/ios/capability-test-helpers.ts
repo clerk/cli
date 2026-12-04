@@ -1,4 +1,4 @@
-import { expect } from "bun:test";
+import { expect } from "vitest";
 import { parse } from "@bacons/xcode/json";
 import { join } from "node:path";
 import { createIOSFixture, IOS_FIXTURE_IDS as ids } from "./test-helpers.ts";
@@ -123,7 +123,7 @@ export async function capabilityFixture(
   // test scaffolding, not a substitute implementation of Xcode's evaluator.
   const run: CommandRunner = async (command) => {
     const configuration = command[command.indexOf("-configuration") + 1];
-    const objects = parse(await project.read(path)).objects as Record<string, any>;
+    const objects = parse(project.read(path)).objects as Record<string, any>;
     const settings =
       objects[configuration === "Release" ? ids.targetRelease : ids.targetDebug].buildSettings;
     const sdk = platform === "macos" ? "macosx" : "iphoneos";

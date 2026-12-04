@@ -1,13 +1,11 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest";
+import { captureLog, runCommand } from "../../test/lib/effect.ts";
 import { createHmac, randomBytes } from "node:crypto";
 import { Effect, Exit } from "effect";
 import { TestClock } from "effect/testing";
 import { ERROR_CODE, EXIT_CODE } from "../../startup/errors.ts";
 import { toFailure, UsageError } from "../../lib/errors.ts";
-import { runCommandEffect } from "../../test/lib/command.ts";
 import { failureOf, fakePlatform } from "../../test/lib/platform.ts";
-import { useCaptureLog } from "../../test/lib/stubs.ts";
-import { _resetMode } from "../../startup/mode.ts";
 import {
   decodeWebhookSecret,
   parseDeliveryLine,
@@ -31,7 +29,7 @@ function sign(id: string, timestamp: string, payload: string, key: Buffer = KEY)
 const VALID_SIGNATURE = `v1,${sign(ID, TIMESTAMP, PAYLOAD)}`;
 
 describe("decodeWebhookSecret", () => {
-  test.each([
+  it.each([
     { label: "valid whsec_ secret", secret: SECRET, expected: true },
     { label: "missing whsec_ prefix", secret: KEY.toString("base64"), expected: false },
     { label: "empty suffix", secret: "whsec_", expected: false },
@@ -46,11 +44,11 @@ describe("decodeWebhookSecret", () => {
 describe("verifyWebhookSignature", () => {
   const base = { secret: SECRET, id: ID, timestamp: TIMESTAMP, payload: PAYLOAD };
 
-  test("accepts a valid single signature", () => {
+  it("accepts a valid single signature", () => {
     expect(verifyWebhookSignature({ ...base, signature: VALID_SIGNATURE })).toBe(true);
   });
 
-  test("accepts when any space-separated entry matches (rotation grace window)", () => {
+  it("accepts when any space-separated entry matches (rotation grace window)", () => {
     const oldKey = randomBytes(24);
     const staleEntry = `v1,${sign(ID, TIMESTAMP, PAYLOAD, oldKey)}`;
     expect(verifyWebhookSignature({ ...base, signature: `${staleEntry} ${VALID_SIGNATURE}` })).toBe(
@@ -58,7 +56,7 @@ describe("verifyWebhookSignature", () => {
     );
   });
 
-  test.each([
+  it.each([
     { label: "tampered body", input: { ...base, payload: PAYLOAD + " " } },
     { label: "wrong timestamp", input: { ...base, timestamp: String(Number(TIMESTAMP) + 1) } },
     { label: "wrong id", input: { ...base, id: "msg_other" } },
@@ -70,7 +68,7 @@ describe("verifyWebhookSignature", () => {
     expect(verifyWebhookSignature({ ...input, signature: VALID_SIGNATURE })).toBe(false);
   });
 
-  test.each([
+  it.each([
     { label: "non-v1 version entries", signature: `v1a,${sign(ID, TIMESTAMP, PAYLOAD)}` },
     { label: "entry without a comma", signature: "v1" },
     { label: "empty header", signature: "" },
@@ -81,7 +79,7 @@ describe("verifyWebhookSignature", () => {
     expect(verifyWebhookSignature({ ...base, signature })).toBe(false);
   });
 
-  test("rejects everything when the secret is malformed", () => {
+  it("rejects everything when the secret is malformed", () => {
     expect(
       verifyWebhookSignature({ ...base, secret: "not-a-secret", signature: VALID_SIGNATURE }),
     ).toBe(false);
@@ -89,7 +87,7 @@ describe("verifyWebhookSignature", () => {
 });
 
 describe("parseDeliveryLine", () => {
-  test("extracts the four fields from a listen event line", () => {
+  it("extracts the four fields from a listen event line", () => {
     const line = JSON.stringify({
       type: "event",
       svix_id: ID,
@@ -112,14 +110,14 @@ describe("parseDeliveryLine", () => {
     });
   });
 
-  test.each([
+  it.each([
     { label: "invalid JSON", raw: "{nope" },
     { label: "non-object JSON", raw: '"hello"' },
   ])("fails with a usage error on $label", ({ raw }) => {
     expect(failureOf(Effect.runSyncExit(parseDeliveryLine(raw)))).toBeInstanceOf(UsageError);
   });
 
-  test("returns undefined fields when headers are missing", () => {
+  it("returns undefined fields when headers are missing", () => {
     expect(Effect.runSync(parseDeliveryLine("{}"))).toEqual({
       id: undefined,
       timestamp: undefined,
@@ -147,7 +145,7 @@ function runVerify(
   }: { files?: Record<string, string>; stdin?: string; mode?: "human" | "agent" } = {},
 ) {
   const platform = fakePlatform({ files, stdin });
-  return runCommandEffect(
+  return runCommand(
     Effect.andThen(TestClock.setTime(NOW_SECONDS * 1000), webhooksVerifyProgram(options)),
     platform.layer,
     mode,
@@ -157,12 +155,6 @@ function runVerify(
 const reportedFailureOf = <A, E>(exit: Exit.Exit<A, E>) => toFailure(failureOf(exit));
 
 describe("webhooks verify command", () => {
-  const captured = useCaptureLog();
-
-  afterEach(() => {
-    _resetMode();
-  });
-
   const explicitFlags = () => ({
     secret: SECRET,
     id: ID,
@@ -170,100 +162,121 @@ describe("webhooks verify command", () => {
     signature: VALID_SIGNATURE,
   });
 
-  test("verifies with explicit flags and a payload file", async () => {
-    const exit = await runVerify(
-      { ...explicitFlags(), payload: "@/work/body.json" },
-      { files: { "/work/body.json": PAYLOAD } },
-    );
+  it.effect("verifies with explicit flags and a payload file", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const exit = yield* runVerify(
+        { ...explicitFlags(), payload: "@/work/body.json" },
+        { files: { "/work/body.json": PAYLOAD } },
+      );
 
-    expect(Exit.isSuccess(exit)).toBe(true);
-    expect(captured.err).toContain("Signature verified.");
-    expect(captured.out).toBe("");
-  });
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(captured.err).toContain("Signature verified.");
+      expect(captured.out).toBe("");
+    }),
+  );
 
-  test("verifies from a --delivery event file alone", async () => {
-    const exit = await runVerify(
-      { secret: SECRET, delivery: "@/work/event.json" },
-      { files: { "/work/event.json": `${deliveryLine()}\n` } },
-    );
+  it.effect("verifies from a --delivery event file alone", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const exit = yield* runVerify(
+        { secret: SECRET, delivery: "@/work/event.json" },
+        { files: { "/work/event.json": `${deliveryLine()}\n` } },
+      );
 
-    expect(Exit.isSuccess(exit)).toBe(true);
-    expect(captured.err).toContain("Signature verified.");
-  });
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(captured.err).toContain("Signature verified.");
+    }),
+  );
 
-  test("a multi-line --delivery file verifies against the first non-empty line", async () => {
-    const secondLine = deliveryLine({
-      id: "msg_later",
-      signature: "v1,deadbeef",
-      payload: '{"type":"user.deleted"}',
-    });
+  it.effect("a multi-line --delivery file verifies against the first non-empty line", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const secondLine = deliveryLine({
+        id: "msg_later",
+        signature: "v1,deadbeef",
+        payload: '{"type":"user.deleted"}',
+      });
 
-    const exit = await runVerify(
-      { secret: SECRET, delivery: "@/work/events.ndjson" },
-      { files: { "/work/events.ndjson": `${deliveryLine()}\n${secondLine}\n` } },
-    );
+      const exit = yield* runVerify(
+        { secret: SECRET, delivery: "@/work/events.ndjson" },
+        { files: { "/work/events.ndjson": `${deliveryLine()}\n${secondLine}\n` } },
+      );
 
-    expect(Exit.isSuccess(exit)).toBe(true);
-    expect(captured.err).toContain("Signature verified.");
-  });
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(captured.err).toContain("Signature verified.");
+    }),
+  );
 
-  test("skips the `ready` line of a full `listen --json` stream", async () => {
-    const ready = JSON.stringify({ type: "ready", relayUrl: "https://relay.test/c_AbCd123456" });
+  it.effect("skips the `ready` line of a full `listen --json` stream", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const ready = JSON.stringify({ type: "ready", relayUrl: "https://relay.test/c_AbCd123456" });
 
-    const exit = await runVerify(
-      { secret: SECRET, delivery: "@/work/stream.ndjson" },
-      { files: { "/work/stream.ndjson": `${ready}\n${deliveryLine()}\n` } },
-    );
+      const exit = yield* runVerify(
+        { secret: SECRET, delivery: "@/work/stream.ndjson" },
+        { files: { "/work/stream.ndjson": `${ready}\n${deliveryLine()}\n` } },
+      );
 
-    expect(Exit.isSuccess(exit)).toBe(true);
-    expect(captured.err).toContain("Signature verified.");
-  });
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(captured.err).toContain("Signature verified.");
+    }),
+  );
 
-  test("explicit flags override --delivery fields", async () => {
-    // The file's svix-id would fail; the explicit --id matching the signature wins.
-    const exit = await runVerify(
-      { secret: SECRET, delivery: "@/work/event.json", id: ID },
-      { files: { "/work/event.json": deliveryLine({ id: "msg_other" }) } },
-    );
+  it.effect("explicit flags override --delivery fields", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      // The file's svix-id would fail; the explicit --id matching the signature wins.
+      const exit = yield* runVerify(
+        { secret: SECRET, delivery: "@/work/event.json", id: ID },
+        { files: { "/work/event.json": deliveryLine({ id: "msg_other" }) } },
+      );
 
-    expect(Exit.isSuccess(exit)).toBe(true);
-    expect(captured.err).toContain("Signature verified.");
-  });
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(captured.err).toContain("Signature verified.");
+    }),
+  );
 
-  test("a signature mismatch fails with exit 1 and invalid_webhook_signature", async () => {
-    const exit = await runVerify(
-      { ...explicitFlags(), payload: "@/work/body.json" },
-      { files: { "/work/body.json": PAYLOAD + "tampered" } },
-    );
+  it.effect("a signature mismatch fails with exit 1 and invalid_webhook_signature", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const exit = yield* runVerify(
+        { ...explicitFlags(), payload: "@/work/body.json" },
+        { files: { "/work/body.json": PAYLOAD + "tampered" } },
+      );
 
-    const error = reportedFailureOf(exit);
-    expect(error.message).toBe("Signature verification failed: no signature entry matched.");
-    expect(error).toMatchObject({
-      code: ERROR_CODE.INVALID_WEBHOOK_SIGNATURE,
-      exitCode: EXIT_CODE.GENERAL,
-    });
-  });
+      const error = reportedFailureOf(exit);
+      expect(error.message).toBe("Signature verification failed: no signature entry matched.");
+      expect(error).toMatchObject({
+        code: ERROR_CODE.INVALID_WEBHOOK_SIGNATURE,
+        exitCode: EXIT_CODE.GENERAL,
+      });
+    }),
+  );
 
-  test.each([
+  it.effect.each([
     { label: "agent mode without --json", flags: {}, mode: "agent" as const },
     { label: "--json in a human TTY", flags: { json: true }, mode: "human" as const },
-  ])("success in $label emits {valid: true} on stdout", async ({ flags, mode }) => {
-    await runVerify(
-      { ...explicitFlags(), ...flags, payload: "@/work/body.json" },
-      { files: { "/work/body.json": PAYLOAD }, mode },
-    );
+  ])("success in $label emits {valid: true} on stdout", ({ flags, mode }) =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      yield* runVerify(
+        { ...explicitFlags(), ...flags, payload: "@/work/body.json" },
+        { files: { "/work/body.json": PAYLOAD }, mode },
+      );
 
-    expect(captured.out).toBe('{"valid":true}');
-    expect(captured.err).toBe("");
-  });
+      expect(captured.out).toBe('{"valid":true}');
+      expect(captured.err).toBe("");
+    }),
+  );
 
-  test.each([
+  it.effect.each([
     { label: "stale", offset: -3600, expected: "the timestamp is 60 minutes in the past" },
     { label: "future", offset: 3600, expected: "the timestamp is 60 minutes in the future" },
-  ])(
-    "mismatch on a $label timestamp includes a humanized skew hint",
-    async ({ offset, expected }) => {
-      const exit = await runVerify(
+  ])("mismatch on a $label timestamp includes a humanized skew hint", ({ offset, expected }) =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const exit = yield* runVerify(
         {
           ...explicitFlags(),
           timestamp: String(NOW_SECONDS + offset),
@@ -273,30 +286,36 @@ describe("webhooks verify command", () => {
       );
 
       expect(reportedFailureOf(exit).message).toContain(expected);
-    },
+    }),
   );
 
-  test("mismatch on a fresh timestamp has no skew hint", async () => {
-    const exit = await runVerify(
-      { ...explicitFlags(), payload: "@/work/body.json" },
-      { files: { "/work/body.json": PAYLOAD + "tampered" } },
-    );
+  it.effect("mismatch on a fresh timestamp has no skew hint", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const exit = yield* runVerify(
+        { ...explicitFlags(), payload: "@/work/body.json" },
+        { files: { "/work/body.json": PAYLOAD + "tampered" } },
+      );
 
-    expect(reportedFailureOf(exit).message).not.toContain("Note: the timestamp");
-  });
+      expect(reportedFailureOf(exit).message).not.toContain("Note: the timestamp");
+    }),
+  );
 
-  test("mismatch with a trailing newline in --payload points at it", async () => {
-    const exit = await runVerify(
-      { ...explicitFlags(), payload: "@/work/body.json" },
-      { files: { "/work/body.json": `${PAYLOAD}\n` } },
-    );
+  it.effect("mismatch with a trailing newline in --payload points at it", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const exit = yield* runVerify(
+        { ...explicitFlags(), payload: "@/work/body.json" },
+        { files: { "/work/body.json": `${PAYLOAD}\n` } },
+      );
 
-    expect(reportedFailureOf(exit).message).toContain(
-      "Note: the --payload file ends with a trailing newline",
-    );
-  });
+      expect(reportedFailureOf(exit).message).toContain(
+        "Note: the --payload file ends with a trailing newline",
+      );
+    }),
+  );
 
-  test.each([
+  it.effect.each([
     { label: "missing --secret", options: {} },
     { label: "malformed --secret", options: { secret: "sk_nope" } },
     {
@@ -339,49 +358,67 @@ describe("webhooks verify command", () => {
       label: "--delivery - with --payload -",
       options: { secret: SECRET, delivery: "-", payload: "-" },
     },
-  ])("$label is a usage error", async ({ options }) => {
-    const exit = await runVerify(options);
+  ])("$label is a usage error", ({ options }) =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const exit = yield* runVerify(options);
 
-    expect(reportedFailureOf(exit)).toMatchObject({
-      code: ERROR_CODE.USAGE_ERROR,
-      exitCode: EXIT_CODE.USAGE,
-    });
-  });
+      expect(reportedFailureOf(exit)).toMatchObject({
+        code: ERROR_CODE.USAGE_ERROR,
+        exitCode: EXIT_CODE.USAGE,
+      });
+    }),
+  );
 
-  test.each([
+  it.effect.each([
     { label: "--payload", options: { ...explicitFlags(), payload: "@/definitely/not/here.json" } },
     { label: "--delivery", options: { secret: SECRET, delivery: "@/definitely/not/here.json" } },
-  ])("a missing $label file maps to file_not_found", async ({ options }) => {
-    const exit = await runVerify(options);
+  ])("a missing $label file maps to file_not_found", ({ options }) =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const exit = yield* runVerify(options);
 
-    const error = reportedFailureOf(exit);
-    expect(error.message).toStartWith("Could not read /definitely/not/here.json: ");
-    expect(error).toMatchObject({ code: ERROR_CODE.FILE_NOT_FOUND });
-  });
+      const error = reportedFailureOf(exit);
+      expect(
+        error.message?.startsWith("Could not read /definitely/not/here.json: "),
+        error.message,
+      ).toBe(true);
+      expect(error).toMatchObject({ code: ERROR_CODE.FILE_NOT_FOUND });
+    }),
+  );
 
-  test("reads the --delivery event line from stdin with -", async () => {
-    const exit = await runVerify(
-      { secret: SECRET, delivery: "-" },
-      { stdin: `${deliveryLine()}\n` },
-    );
+  it.effect("reads the --delivery event line from stdin with -", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const exit = yield* runVerify(
+        { secret: SECRET, delivery: "-" },
+        { stdin: `${deliveryLine()}\n` },
+      );
 
-    expect(Exit.isSuccess(exit)).toBe(true);
-    expect(captured.err).toContain("Signature verified.");
-  });
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(captured.err).toContain("Signature verified.");
+    }),
+  );
 
-  test("reads the --payload body from stdin with -", async () => {
-    const exit = await runVerify({ ...explicitFlags(), payload: "-" }, { stdin: PAYLOAD });
+  it.effect("reads the --payload body from stdin with -", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const exit = yield* runVerify({ ...explicitFlags(), payload: "-" }, { stdin: PAYLOAD });
 
-    expect(Exit.isSuccess(exit)).toBe(true);
-    expect(captured.err).toContain("Signature verified.");
-  });
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(captured.err).toContain("Signature verified.");
+    }),
+  );
 
-  test("empty --delivery input is a usage error", async () => {
-    const exit = await runVerify(
-      { secret: SECRET, delivery: "@/work/empty.json" },
-      { files: { "/work/empty.json": "\n\n" } },
-    );
+  it.effect("empty --delivery input is a usage error", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const exit = yield* runVerify(
+        { secret: SECRET, delivery: "@/work/empty.json" },
+        { files: { "/work/empty.json": "\n\n" } },
+      );
 
-    expect(reportedFailureOf(exit)).toMatchObject({ code: ERROR_CODE.USAGE_ERROR });
-  });
+      expect(reportedFailureOf(exit)).toMatchObject({ code: ERROR_CODE.USAGE_ERROR });
+    }),
+  );
 });

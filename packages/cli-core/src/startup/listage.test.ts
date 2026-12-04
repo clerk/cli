@@ -1,4 +1,11 @@
-import { test, expect, describe, mock, beforeEach, spyOn } from "bun:test";
+import { test, expect, describe, beforeEach, vi } from "vitest";
+
+// The controlling terminal is opened with `createReadStream`; tests that run
+// without a TTY substitute the stream.
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, createReadStream: vi.fn(fs.createReadStream) };
+});
 
 // Sentinel for cancellation. Tests choose this symbol; the mocked
 // @clack/prompts.isCancel below treats it as the clack cancel signal.
@@ -13,7 +20,7 @@ let selectResult: unknown = undefined;
 let lastAutocompleteCall: RecordedCall | undefined;
 let autocompleteResult: unknown = undefined;
 
-mock.module("@clack/prompts", () => ({
+vi.mock("@clack/prompts", () => ({
   select: async (config: Record<string, unknown>) => {
     lastSelectCall = { config };
     return selectResult;
@@ -23,15 +30,6 @@ mock.module("@clack/prompts", () => ({
     return autocompleteResult;
   },
   isCancel: (value: unknown): value is symbol => value === cancelSymbol,
-  // Stubs for sibling tests that may share this process.
-  confirm: async () => true,
-  text: async () => "",
-  password: async () => "",
-  intro: () => {},
-  outro: () => {},
-  cancel: () => {},
-  log: { info: () => {}, warn: () => {}, error: () => {}, success: () => {} },
-  spinner: () => ({ start: () => {}, stop: () => {}, message: () => {} }),
 }));
 
 const { select, search, filterChoices, normalizeChoices, Separator } = await import("./listage.ts");
@@ -198,10 +196,10 @@ describe("select", () => {
   test("opens the controlling terminal when stdin is not a TTY", async () => {
     Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: false });
     selectResult = "a";
-    const mockStream = { close: mock(() => {}), on: mock(() => mockStream) };
-    const createReadStreamSpy = spyOn(await import("node:fs"), "createReadStream").mockReturnValue(
-      mockStream as never,
-    );
+    const mockStream = { close: vi.fn(() => {}), on: vi.fn(() => mockStream) };
+    const createReadStreamSpy = vi
+      .mocked((await import("node:fs")).createReadStream)
+      .mockReturnValueOnce(mockStream as never);
 
     await select<string>({ message: "Pick", choices: [{ value: "a" }] });
 
@@ -209,12 +207,29 @@ describe("select", () => {
     expect(createReadStreamSpy).toHaveBeenCalledWith(expectedPath);
     expect(lastSelectCall?.config.input).toBe(mockStream);
     expect(mockStream.close).toHaveBeenCalled();
-
-    createReadStreamSpy.mockRestore();
   });
 });
 
 describe("search", () => {
+  /** The prompt state clack's autocomplete binds as `this` when it asks for options. */
+  interface AutocompletePrompt {
+    userInput: string;
+    filteredOptions: Array<Record<string, unknown>>;
+    selectedValues: unknown[];
+    focusedValue: unknown;
+    render: ReturnType<typeof vi.fn<() => void>>;
+  }
+
+  function autocompletePrompt(userInput: string): AutocompletePrompt {
+    return {
+      userInput,
+      filteredOptions: [],
+      selectedValues: [],
+      focusedValue: undefined,
+      render: vi.fn(),
+    };
+  }
+
   test("invokes source once, forwards options to clack, and returns the result", async () => {
     autocompleteResult = "a";
     let sourceCalls = 0;
@@ -280,26 +295,10 @@ describe("search", () => {
       ],
     });
 
-    const options = lastAutocompleteCall?.config.options as (this: {
-      userInput: string;
-      filteredOptions: Array<Record<string, unknown>>;
-      selectedValues: unknown[];
-      focusedValue: unknown;
-      render: () => void;
-    }) => Array<Record<string, unknown>>;
-    const prompt: {
-      userInput: string;
-      filteredOptions: Array<Record<string, unknown>>;
-      selectedValues: unknown[];
-      focusedValue: unknown;
-      render: ReturnType<typeof mock>;
-    } = {
-      userInput: "remote",
-      filteredOptions: [],
-      selectedValues: [],
-      focusedValue: undefined,
-      render: mock(),
-    };
+    const options = lastAutocompleteCall?.config.options as (
+      this: AutocompletePrompt,
+    ) => Array<Record<string, unknown>>;
+    const prompt = autocompletePrompt("remote");
     const loading = options.call(prompt);
     expect(loading[0]).toMatchObject({ label: "Loading results...", disabled: true });
 
@@ -335,26 +334,10 @@ describe("search", () => {
       },
     });
 
-    const options = lastAutocompleteCall?.config.options as (this: {
-      userInput: string;
-      filteredOptions: Array<Record<string, unknown>>;
-      selectedValues: unknown[];
-      focusedValue: unknown;
-      render: () => void;
-    }) => Array<Record<string, unknown>>;
-    const prompt: {
-      userInput: string;
-      filteredOptions: Array<Record<string, unknown>>;
-      selectedValues: unknown[];
-      focusedValue: unknown;
-      render: ReturnType<typeof mock>;
-    } = {
-      userInput: "remote",
-      filteredOptions: [],
-      selectedValues: [],
-      focusedValue: undefined,
-      render: mock(),
-    };
+    const options = lastAutocompleteCall?.config.options as (
+      this: AutocompletePrompt,
+    ) => Array<Record<string, unknown>>;
+    const prompt = autocompletePrompt("remote");
 
     options.call(prompt);
     await new Promise((resolve) => queueMicrotask(resolve));

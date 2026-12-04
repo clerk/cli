@@ -1,8 +1,6 @@
-import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { log } from "./logger.ts";
-
-const CLI_PATH = join(import.meta.dir, "../../../packages/cli-core/src/cli.ts");
+import { clerk } from "./cli.ts";
 
 export interface TestUser {
   id: string;
@@ -38,6 +36,11 @@ function targetArgs(target: TestUserTarget): string[] {
   return "appId" in target ? ["--app", target.appId] : [];
 }
 
+/** The CLI's error output, falling back to stdout, for a failure message. */
+function outputDetail(result: { stdout: Buffer; stderr: Buffer }): string {
+  return result.stderr.toString().trim() || result.stdout.toString().trim() || "(no output)";
+}
+
 /**
  * Create a test user via `clerk users create`. Uses +clerk_test email suffix
  * so OTP code 424242 works without real email delivery. Passes the BAPI body
@@ -56,17 +59,13 @@ export async function createTestUser(configDir: string, target: TestUserTarget):
 
   log(`creating test user: ${email}`);
 
-  const result =
-    await Bun.$`bun ${CLI_PATH} users create -d ${body} --json --yes ${targetArgs(target)}`
-      .env(clerkEnv(configDir, target))
-      .quiet()
-      .nothrow();
+  const result = await clerk`users create -d ${body} --json --yes ${targetArgs(target)}`
+    .env(clerkEnv(configDir, target))
+    .quiet()
+    .nothrow();
 
   if (result.exitCode !== 0) {
-    const stdout = result.stdout.toString().trim();
-    const stderr = result.stderr.toString().trim();
-    const detail = stderr || stdout || "(no output)";
-    throw new Error(`Failed to create test user:\n${detail}`);
+    throw new Error(`Failed to create test user:\n${outputDetail(result)}`);
   }
 
   const user: { id: string } = JSON.parse(result.stdout.toString());
@@ -83,17 +82,13 @@ export async function deleteTestUser(
 ): Promise<void> {
   log(`deleting test user: ${userId}`);
 
-  const result =
-    await Bun.$`bun ${CLI_PATH} api /users/${userId} -X DELETE --yes ${targetArgs(target)}`
-      .env(clerkEnv(configDir, target))
-      .quiet()
-      .nothrow();
+  const result = await clerk`api /users/${userId} -X DELETE --yes ${targetArgs(target)}`
+    .env(clerkEnv(configDir, target))
+    .quiet()
+    .nothrow();
 
   if (result.exitCode !== 0) {
-    const stdout = result.stdout.toString().trim();
-    const stderr = result.stderr.toString().trim();
-    const detail = stderr || stdout || "(no output)";
-    log(`warning: failed to delete test user ${userId}: ${detail}`);
+    log(`warning: failed to delete test user ${userId}: ${outputDetail(result)}`);
   } else {
     log(`test user deleted: ${userId}`);
   }

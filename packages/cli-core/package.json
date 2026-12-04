@@ -14,7 +14,7 @@
     "lint": "oxlint --report-unused-disable-directives-severity=error src/",
     "format": "oxfmt --write src/",
     "format:check": "oxfmt --check src/",
-    "test": "bun test src/ --parallel"
+    "test": "bun --bun vitest run --root ../.. --project unit packages/cli-core/src/"
   },
   "dependencies": {
     "@bacons/xcode": "1.0.0-alpha.33",

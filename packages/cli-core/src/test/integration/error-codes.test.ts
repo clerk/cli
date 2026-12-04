@@ -3,7 +3,7 @@
  * Agents receive JSON errors on stderr with machine-readable codes.
  */
 
-import { test, expect } from "bun:test";
+import { expect, test, vi } from "vitest";
 import { useIntegrationTestHarness, clerk, mockState } from "./lib/harness.ts";
 
 useIntegrationTestHarness();
@@ -22,7 +22,7 @@ test("not_linked error includes code in agent mode", async () => {
 });
 
 test("auth_required error includes code in agent mode", async () => {
-  delete process.env.CLERK_PLATFORM_API_KEY;
+  vi.stubEnv("CLERK_PLATFORM_API_KEY", undefined);
   mockState.storedToken = null;
   const result = await clerk.raw("--mode", "agent", "env", "pull", "--app", "app_test");
   expect(result.exitCode).toBe(1);
@@ -32,7 +32,7 @@ test("auth_required error includes code in agent mode", async () => {
 });
 
 test("invalid_key_format error includes code in agent mode", async () => {
-  process.env.CLERK_PLATFORM_API_KEY = "sk_wrong_prefix";
+  vi.stubEnv("CLERK_PLATFORM_API_KEY", "sk_wrong_prefix");
   const result = await clerk.raw("--mode", "agent", "env", "pull", "--app", "app_test");
   expect(result.exitCode).toBe(1);
   const error = parseJsonError(result.stderr);
@@ -42,7 +42,7 @@ test("invalid_key_format error includes code in agent mode", async () => {
 
 test("usage_error code for invalid mode flag", async () => {
   // The invalid flag is rejected before it could apply, so agent mode comes from the env.
-  process.env.CLERK_MODE = "agent";
+  vi.stubEnv("CLERK_MODE", "agent");
   const result = await clerk.raw("--mode", "banana", "env", "pull");
   expect(result.exitCode).toBe(2);
   const error = parseJsonError(result.stderr);

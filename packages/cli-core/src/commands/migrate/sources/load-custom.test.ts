@@ -1,7 +1,7 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { describe, expect, it } from "@effect/vitest";
 import { Cause, Effect, Exit, FileSystem } from "effect";
 import { toFailure, UsageError } from "../../../lib/errors.ts";
 import { realFileSystem } from "../test-helpers.ts";
@@ -10,28 +10,28 @@ import { loadCustomSource as loadEffect, validateSource as validateEffect } from
 import { __resetCustomSourcesForTesting } from "./registry.ts";
 import { resolveSource as resolveEffect } from "./resolve.ts";
 
-let workDir: string;
+// The file's own temp dir (see `src/test/setup.ts`), removed after the file.
+const workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "clerk-migrate-custom-")));
 let counter = 0;
 
-beforeAll(() => {
-  workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "clerk-migrate-custom-")));
-});
-
-afterAll(() => {
-  fs.rmSync(workDir, { recursive: true, force: true });
-});
-
-/** Runs a load on the real disk, rejecting with what the global handler would print. */
-async function onDisk<A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>): Promise<A> {
-  const exit = await Effect.runPromiseExit(
-    effect.pipe(Effect.provideService(FileSystem.FileSystem, realFileSystem())),
+/**
+ * Runs a load on the real disk, failing with the message the global handler
+ * would print. Forgets the sources it registered when it ends.
+ */
+const onDisk = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
+  effect.pipe(
+    Effect.provideService(FileSystem.FileSystem, realFileSystem()),
+    Effect.exit,
+    Effect.flatMap((exit) =>
+      Exit.isFailure(exit)
+        ? Effect.fail(toFailure(Cause.squash(exit.cause)).message)
+        : Effect.succeed(exit.value),
+    ),
+    Effect.ensuring(Effect.sync(__resetCustomSourcesForTesting)),
   );
-  if (Exit.isFailure(exit)) throw new Error(toFailure(Cause.squash(exit.cause)).message);
-  return exit.value;
-}
 
-const loadCustomSource = async (file: string) => onDisk(loadEffect(file, { cwd: workDir }));
-const resolveSource = async (value: string) => onDisk(resolveEffect(value, { cwd: workDir }));
+const loadCustomSource = (file: string) => onDisk(loadEffect(file, { cwd: workDir }));
+const resolveSource = (value: string) => onDisk(resolveEffect(value, { cwd: workDir }));
 
 /** Validates synchronously, throwing the tagged failure. */
 function validateSource(value: unknown, file: string, reserved?: readonly string[]): SourceEntry {
@@ -39,10 +39,6 @@ function validateSource(value: unknown, file: string, reserved?: readonly string
   if (result._tag === "Failure") throw result.failure;
   return result.success;
 }
-
-afterEach(() => {
-  __resetCustomSourcesForTesting();
-});
 
 /**
  * Writes a source file with a unique name.
@@ -69,103 +65,129 @@ const VALID = `export default {
 };`;
 
 describe("loadCustomSource", () => {
-  test("loads a user-authored TypeScript source", async () => {
-    const entry = await loadCustomSource(writeSource(VALID));
+  it.effect("loads a user-authored TypeScript source", () =>
+    Effect.gen(function* () {
+      const entry = yield* loadCustomSource(writeSource(VALID));
 
-    expect(entry).toMatchObject({
-      key: "myplatform",
-      label: "My Platform",
-      transformer: { account_ref: "userId", contact_email: "email" },
-    });
-  });
+      expect(entry).toMatchObject({
+        key: "myplatform",
+        label: "My Platform",
+        transformer: { account_ref: "userId", contact_email: "email" },
+      });
+    }),
+  );
 
-  test("loads plain JavaScript too", async () => {
-    const entry = await loadCustomSource(writeSource(VALID, "js"));
-    expect(entry.key).toBe("myplatform");
-  });
+  it.effect("loads plain JavaScript too", () =>
+    Effect.gen(function* () {
+      const entry = yield* loadCustomSource(writeSource(VALID, "js"));
+      expect(entry.key).toBe("myplatform");
+    }),
+  );
 
   // The file is the user's own code; the CLI must transpile whatever they wrote.
-  test("transpiles TypeScript syntax the runtime has to strip", async () => {
-    const entry = await loadCustomSource(
-      writeSource(`
-        interface Entry { key: string; label: string; transformer: Record<string, string>; carries: unknown }
-        const mapping = { my_id: "userId" } as const;
-        const custom: Entry = { key: "tsplatform", label: "TS", transformer: { ...mapping }, carries: { passwords: { level: "no", note: "-" }, mfa: { level: "no", note: "-" }, metadata: { level: "no", note: "-" } } };
-        export default custom satisfies Entry;
-      `),
-    );
-    expect(entry.key).toBe("tsplatform");
-  });
+  it.effect("transpiles TypeScript syntax the runtime has to strip", () =>
+    Effect.gen(function* () {
+      const entry = yield* loadCustomSource(
+        writeSource(`
+          interface Entry { key: string; label: string; transformer: Record<string, string>; carries: unknown }
+          const mapping = { my_id: "userId" } as const;
+          const custom: Entry = { key: "tsplatform", label: "TS", transformer: { ...mapping }, carries: { passwords: { level: "no", note: "-" }, mfa: { level: "no", note: "-" }, metadata: { level: "no", note: "-" } } };
+          export default custom satisfies Entry;
+        `),
+      );
+      expect(entry.key).toBe("tsplatform");
+    }),
+  );
 
-  test("carries the optional hooks through", async () => {
-    const entry = await loadCustomSource(
-      writeSource(`export default {
-        key: "hooked", label: "Hooked",
-        transformer: { id: "userId" },
-        carries: { passwords: { level: "no", note: "-" }, mfa: { level: "no", note: "-" }, metadata: { level: "no", note: "-" } },
-        defaults: { passwordHasher: "bcrypt" },
-        postTransform: (user) => { user.firstName = "set"; },
-      };`),
-    );
+  it.effect("carries the optional hooks through", () =>
+    Effect.gen(function* () {
+      const entry = yield* loadCustomSource(
+        writeSource(`export default {
+          key: "hooked", label: "Hooked",
+          transformer: { id: "userId" },
+          carries: { passwords: { level: "no", note: "-" }, mfa: { level: "no", note: "-" }, metadata: { level: "no", note: "-" } },
+          defaults: { passwordHasher: "bcrypt" },
+          postTransform: (user) => { user.firstName = "set"; },
+        };`),
+      );
 
-    expect(entry.defaults).toEqual({ passwordHasher: "bcrypt" });
-    const user: Record<string, unknown> = {};
-    entry.postTransform?.(user, {});
-    expect(user.firstName).toBe("set");
-  });
+      expect(entry.defaults).toEqual({ passwordHasher: "bcrypt" });
+      const user: Record<string, unknown> = {};
+      entry.postTransform?.(user, {});
+      expect(user.firstName).toBe("set");
+    }),
+  );
 
-  test("supplies a description when the author omitted one", async () => {
-    const entry = await loadCustomSource(
-      writeSource(
-        `export default { key: "bare", label: "Bare", transformer: { id: "userId" }, carries: { passwords: { level: "no", note: "-" }, mfa: { level: "no", note: "-" }, metadata: { level: "no", note: "-" } } };`,
-      ),
-    );
-    expect(entry.description).toBe("Custom source");
-  });
+  it.effect("supplies a description when the author omitted one", () =>
+    Effect.gen(function* () {
+      const entry = yield* loadCustomSource(
+        writeSource(
+          `export default { key: "bare", label: "Bare", transformer: { id: "userId" }, carries: { passwords: { level: "no", note: "-" }, mfa: { level: "no", note: "-" }, metadata: { level: "no", note: "-" } } };`,
+        ),
+      );
+      expect(entry.description).toBe("Custom source");
+    }),
+  );
 
-  test("reports a path that is not there", async () => {
-    await expect(loadCustomSource("./nope.ts")).rejects.toThrow(/No source file at/);
-  });
+  it.effect("reports a path that is not there", () =>
+    Effect.gen(function* () {
+      expect(yield* Effect.flip(loadCustomSource("./nope.ts"))).toMatch(/No source file at/);
+    }),
+  );
 
-  test("reports a directory given instead of a file", async () => {
-    fs.mkdirSync(path.join(workDir, "adir"), { recursive: true });
-    await expect(loadCustomSource("./adir")).rejects.toThrow(/is a directory/);
-  });
+  it.effect("reports a directory given instead of a file", () =>
+    Effect.gen(function* () {
+      fs.mkdirSync(path.join(workDir, "adir"), { recursive: true });
+      expect(yield* Effect.flip(loadCustomSource("./adir"))).toMatch(/is a directory/);
+    }),
+  );
 
   // `--source` hashes the file before loading it, and reading a directory
   // threw a raw EISDIR ahead of the usage error.
-  test("--source reports a directory as a usage error, not EISDIR", async () => {
-    fs.mkdirSync(path.join(workDir, "adir"), { recursive: true });
-    await expect(resolveSource("./adir")).rejects.toThrow(/is a directory/);
-  });
+  it.effect("--source reports a directory as a usage error, not EISDIR", () =>
+    Effect.gen(function* () {
+      fs.mkdirSync(path.join(workDir, "adir"), { recursive: true });
+      expect(yield* Effect.flip(resolveSource("./adir"))).toMatch(/is a directory/);
+    }),
+  );
 
-  test("reports a file that does not parse, quoting the syntax error", async () => {
-    await expect(loadCustomSource(writeSource("export default { key: ,,, }"))).rejects.toThrow(
-      /Could not load/,
-    );
-  });
+  it.effect("reports a file that does not parse, quoting the syntax error", () =>
+    Effect.gen(function* () {
+      expect(
+        yield* Effect.flip(loadCustomSource(writeSource("export default { key: ,,, }"))),
+      ).toMatch(/Could not load/);
+    }),
+  );
 
-  test("reports a file that throws while loading", async () => {
-    await expect(
-      loadCustomSource(writeSource(`throw new Error("boom"); export default {};`)),
-    ).rejects.toThrow(/Could not load .*boom/s);
-  });
+  it.effect("reports a file that throws while loading", () =>
+    Effect.gen(function* () {
+      expect(
+        yield* Effect.flip(
+          loadCustomSource(writeSource(`throw new Error("boom"); export default {};`)),
+        ),
+      ).toMatch(/Could not load .*boom/s);
+    }),
+  );
 
-  test("points at a named export when the default is missing", async () => {
-    const file = writeSource(
-      `export const myPlatform = { key: "x", label: "X", transformer: { a: "userId" } };`,
-    );
+  it.effect("points at a named export when the default is missing", () =>
+    Effect.gen(function* () {
+      const file = writeSource(
+        `export const myPlatform = { key: "x", label: "X", transformer: { a: "userId" } };`,
+      );
 
-    await expect(loadCustomSource(file)).rejects.toThrow(
-      /has no default export.*`myPlatform`.*did you mean `export default`/s,
-    );
-  });
+      expect(yield* Effect.flip(loadCustomSource(file))).toMatch(
+        /has no default export.*`myPlatform`.*did you mean `export default`/s,
+      );
+    }),
+  );
 
-  test("reports a missing default with no named exports to suggest", async () => {
-    await expect(loadCustomSource(writeSource("const unused = 1;"))).rejects.toThrow(
-      /has no default export\.$/m,
-    );
-  });
+  it.effect("reports a missing default with no named exports to suggest", () =>
+    Effect.gen(function* () {
+      expect(yield* Effect.flip(loadCustomSource(writeSource("const unused = 1;")))).toMatch(
+        /has no default export\.$/m,
+      );
+    }),
+  );
 });
 
 describe("validateSource", () => {
@@ -180,13 +202,13 @@ describe("validateSource", () => {
     },
   };
 
-  test("accepts a minimal valid entry", () => {
+  it("accepts a minimal valid entry", () => {
     expect(validateSource(valid, "f.ts").key).toBe("myplatform");
   });
 
   // The old migration-tool's docs say nothing about this file, and an agent
   // with only the CLI learns the format from wherever the error points.
-  test("points a rejection at how to write a source", () => {
+  it("points a rejection at how to write a source", () => {
     try {
       validateSource(null, "f.ts");
       throw new Error("expected a rejection");
@@ -197,7 +219,7 @@ describe("validateSource", () => {
     }
   });
 
-  test.each([
+  it.each([
     ["a null default export", null, /is null, not an object/],
     ["a number default export", 42, /is number, not an object/],
     ["a string default export", "nope", /is string, not an object/],
@@ -205,7 +227,7 @@ describe("validateSource", () => {
     expect(() => validateSource(value, "f.ts")).toThrow(expected);
   });
 
-  test.each([
+  it.each([
     ["key", { ...valid, key: undefined }],
     ["key", { ...valid, key: "" }],
     ["key", { ...valid, key: "   " }],
@@ -216,13 +238,13 @@ describe("validateSource", () => {
     expect(() => validateSource(value, "f.ts")).toThrow(new RegExp(`\`${field}\``));
   });
 
-  test("rejects a non-string description", () => {
+  it("rejects a non-string description", () => {
     expect(() => validateSource({ ...valid, description: 7 }, "f.ts")).toThrow(
       /`description` must be a string/,
     );
   });
 
-  test.each([
+  it.each([
     ["missing", { ...valid, transformer: undefined }],
     ["null", { ...valid, transformer: null }],
     ["an array", { ...valid, transformer: [] }],
@@ -231,7 +253,7 @@ describe("validateSource", () => {
     expect(() => validateSource(value, "f.ts")).toThrow(/`transformer`|`transformer\./);
   });
 
-  test("names the offending entry when a mapping target is not a field name", () => {
+  it("names the offending entry when a mapping target is not a field name", () => {
     expect(() =>
       validateSource({ ...valid, transformer: { account_ref: "userId", bad: 7 } }, "f.ts"),
     ).toThrow(/`transformer.bad` must map to a Clerk field name, got number/);
@@ -239,13 +261,13 @@ describe("validateSource", () => {
 
   // Without it the import runs to completion and creates every user with no
   // external_id — which is what makes a migration reversible.
-  test("rejects a mapping with no userId target", () => {
+  it("rejects a mapping with no userId target", () => {
     expect(() => validateSource({ ...valid, transformer: { a: "email" } }, "f.ts")).toThrow(
       /no source field maps to `userId`/,
     );
   });
 
-  test.each([
+  it.each([
     ["defaults", { ...valid, defaults: "nope" }],
     ["preTransform", { ...valid, preTransform: "nope" }],
     ["postTransform", { ...valid, postTransform: 7 }],
@@ -255,7 +277,7 @@ describe("validateSource", () => {
 
   // `migrate sources` wraps each caveat as text: a number crashed it, and a
   // string printed one bullet per character.
-  test.each([
+  it.each([
     ["a non-string caveat", [42]],
     ["a string instead of a list", "text"],
   ])("rejects caveats holding %s", (_label, caveats) => {
@@ -264,7 +286,7 @@ describe("validateSource", () => {
     );
   });
 
-  test.each([["clerk"], ["auth0"], ["supabase"]])(
+  it.each([["clerk"], ["auth0"], ["supabase"]])(
     "rejects %s, which would shadow a built-in",
     (key) => {
       expect(() =>
@@ -275,13 +297,13 @@ describe("validateSource", () => {
 
   // What a source brings across is the first thing `sources` shows, and only
   // its author knows it.
-  test("requires carries", () => {
+  it("requires carries", () => {
     expect(() => validateSource({ ...valid, carries: undefined }, "f.ts")).toThrow(
       /`carries` must say what the source brings across/,
     );
   });
 
-  test.each([
+  it.each([
     ["a level that is not yes, no or partial", { level: "maybe", note: "x" }],
     ["no note", { level: "yes" }],
   ])("rejects a carries entry with %s", (_label, mfa) => {
@@ -290,11 +312,11 @@ describe("validateSource", () => {
     );
   });
 
-  test("names the file in every message, so the author knows which one", () => {
+  it("names the file in every message, so the author knows which one", () => {
     expect(() => validateSource({}, "./their-file.ts")).toThrow(/\.\/their-file\.ts/);
   });
 
-  test("fails with a usage error, so the global handler formats it", () => {
+  it("fails with a usage error, so the global handler formats it", () => {
     expect(() => validateSource({}, "f.ts")).toThrow(UsageError);
   });
 });

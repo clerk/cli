@@ -1,4 +1,4 @@
-import { test, expect, describe, beforeEach, afterEach } from "bun:test";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { dirname, join } from "node:path";
 import {
   chmod,
@@ -7,14 +7,13 @@ import {
   mkdtemp,
   readFile,
   readdir,
-  rm,
   stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 
-const {
+import {
   readConfig,
   writeConfig,
   setProfile,
@@ -23,20 +22,16 @@ const {
   getTelemetryDisabled,
   getTelemetryNoticeShown,
   markTelemetryNoticeShown,
-  _setConfigDir,
-} = await import("./config.ts");
+} from "./config.ts";
 
 describe("config", () => {
   let tempDir: string;
 
+  // A fresh config dir per test, inside the file's sandbox temp dir, which
+  // the setup file removes.
   beforeEach(async () => {
     tempDir = await mkdtemp(join(tmpdir(), "clerk-config-test-"));
-    _setConfigDir(tempDir);
-  });
-
-  afterEach(async () => {
-    _setConfigDir(undefined);
-    await rm(tempDir, { recursive: true, force: true });
+    vi.stubEnv("CLERK_CONFIG_DIR", tempDir);
   });
 
   test("readConfig returns defaults when no file exists", async () => {
@@ -90,7 +85,6 @@ describe("config", () => {
 
   test("writeConfig leaves no temporary file behind", async () => {
     await writeConfig({ profiles: {} });
-    const { readdir } = await import("node:fs/promises");
     expect(await readdir(tempDir)).toEqual(["config.json"]);
   });
 

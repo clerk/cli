@@ -1,12 +1,12 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { Exit } from "effect";
-import { _resetMode } from "../../startup/mode.ts";
-import { _setConfigDir } from "../../startup/config.ts";
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, Exit } from "effect";
 import { toFailure } from "../../lib/errors.ts";
-import { runCommandEffect } from "../../test/lib/command.ts";
+import {
+  captureLog,
+  type CapturedOutput,
+  captureTelemetry,
+  runCommand,
+} from "../../test/lib/effect.ts";
 import {
   binPath,
   DEFAULT_MCP_URL,
@@ -16,7 +16,6 @@ import {
   readJson,
 } from "../../test/lib/mcp-platform.ts";
 import { failureOf, type ProcessResult, type SpawnedCommand } from "../../test/lib/platform.ts";
-import { captureTelemetryPayload, useCaptureLog } from "../../test/lib/stubs.ts";
 import type { McpOptions } from "./shared.ts";
 import { mcpUninstallProgram } from "./uninstall.ts";
 
@@ -41,284 +40,335 @@ type RunOptions = Omit<McpPlatformOptions, "spawn"> & {
   spawn?: (command: SpawnedCommand, files: Record<string, string>) => ProcessResult | undefined;
 };
 
-async function runUninstall(
+const runUninstall = Effect.fn("runUninstall")(function* (
   options: McpOptions,
   { mode = "agent", spawn, ...rest }: RunOptions = {},
 ) {
   let files: Record<string, string> = {};
   const platform = mcpPlatform({ ...rest, spawn: spawn && ((command) => spawn(command, files)) });
   files = platform.files;
-  const exit = await runCommandEffect(mcpUninstallProgram(options), platform.layer, mode);
+  const exit = yield* runCommand(mcpUninstallProgram(options), platform.layer, mode);
   return { exit, ...platform };
-}
+});
+
+const payload = <T>(captured: CapturedOutput) => JSON.parse(captured.out) as T;
 
 describe("mcp uninstall", () => {
-  const captured = useCaptureLog();
+  it.effect("removing the only entry leaves no trace under mcpServers", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { files } = yield* runUninstall(
+        { client: ["cursor"] },
+        { files: { [CURSOR_CONFIG]: CURSOR_INSTALLED } },
+      );
 
-  afterEach(() => {
-    _resetMode();
-  });
+      // Removing the only entry drops the now-empty `mcpServers` key entirely
+      // rather than leaving `{ "mcpServers": {} }` behind.
+      expect(readJson(files, CURSOR_CONFIG)).toEqual({});
+    }),
+  );
 
-  const payload = <T>() => JSON.parse(captured.out) as T;
+  it.effect("emits JSON results on stdout in agent mode", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { exit } = yield* runUninstall(
+        { client: ["cursor"] },
+        { files: { [CURSOR_CONFIG]: CURSOR_INSTALLED } },
+      );
 
-  test("removing the only entry leaves no trace under mcpServers", async () => {
-    const { files } = await runUninstall(
-      { client: ["cursor"] },
-      { files: { [CURSOR_CONFIG]: servers({ clerk: { url: DEFAULT_MCP_URL } }) } },
-    );
+      expect(exit).toStrictEqual(Exit.succeed(undefined));
+      expect(payload<unknown>(captured)).toEqual({
+        name: "clerk",
+        results: [{ client: "cursor", configPath: CURSOR_CONFIG, removed: true }],
+        failures: [],
+      });
+    }),
+  );
 
-    // Removing the only entry drops the now-empty `mcpServers` key entirely
-    // rather than leaving `{ "mcpServers": {} }` behind.
-    expect(readJson(files, CURSOR_CONFIG)).toEqual({});
-  });
-
-  test("emits JSON results on stdout in agent mode", async () => {
-    const { exit } = await runUninstall(
-      { client: ["cursor"] },
-      { files: { [CURSOR_CONFIG]: servers({ clerk: { url: DEFAULT_MCP_URL } }) } },
-    );
-
-    expect(exit).toStrictEqual(Exit.succeed(undefined));
-    expect(payload<unknown>()).toEqual({
-      name: "clerk",
-      results: [{ client: "cursor", configPath: CURSOR_CONFIG, removed: true }],
-      failures: [],
-    });
-  });
-
-  test("also removes legacy bridge entries saved under other names", async () => {
-    const { files } = await runUninstall(
-      { client: ["cursor"] },
-      {
-        files: {
-          [CURSOR_CONFIG]: servers({
-            "clerk-dev": RUN_SHAPE,
-            other: { url: "https://x.test/mcp" },
-          }),
+  it.effect("also removes legacy bridge entries saved under other names", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { files } = yield* runUninstall(
+        { client: ["cursor"] },
+        {
+          files: {
+            [CURSOR_CONFIG]: servers({
+              "clerk-dev": RUN_SHAPE,
+              other: { url: "https://x.test/mcp" },
+            }),
+          },
         },
-      },
-    );
+      );
 
-    expect(payload<{ results: unknown[] }>().results).toEqual([
-      expect.objectContaining({ client: "cursor", removed: true }),
-    ]);
-    expect(readJson(files, CURSOR_CONFIG)).toEqual({
-      mcpServers: { other: { url: "https://x.test/mcp" } },
-    });
-  });
+      expect(payload<{ results: unknown[] }>(captured).results).toEqual([
+        expect.objectContaining({ client: "cursor", removed: true }),
+      ]);
+      expect(readJson(files, CURSOR_CONFIG)).toEqual({
+        mcpServers: { other: { url: "https://x.test/mcp" } },
+      });
+    }),
+  );
 
-  test("keeps the client successful when a legacy entry can't be removed", async () => {
-    // The named entry goes; the other-name bridge's removal fails.
-    await runUninstall(
-      { client: ["claude"] },
-      {
-        binaries: ["claude"],
-        files: {
-          [CLAUDE_CONFIG]: servers({
-            clerk: { type: "http", url: DEFAULT_MCP_URL },
-            "clerk-dev": RUN_SHAPE,
-          }),
+  it.effect("keeps the client successful when a legacy entry can't be removed", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      // The named entry goes; the other-name bridge's removal fails.
+      yield* runUninstall(
+        { client: ["claude"] },
+        {
+          binaries: ["claude"],
+          files: {
+            [CLAUDE_CONFIG]: servers({
+              clerk: { type: "http", url: DEFAULT_MCP_URL },
+              "clerk-dev": RUN_SHAPE,
+            }),
+          },
+          spawn: ({ args }, live) => {
+            if (args.at(-1) === "clerk-dev") return { exitCode: 1, stderr: "boom" };
+            live[CLAUDE_CONFIG] = servers({ "clerk-dev": RUN_SHAPE });
+            return {};
+          },
         },
-        spawn: ({ args }, live) => {
-          if (args.at(-1) === "clerk-dev") return { exitCode: 1, stderr: "boom" };
-          live[CLAUDE_CONFIG] = servers({ "clerk-dev": RUN_SHAPE });
-          return {};
+      );
+
+      const result = payload<{ results: unknown[]; failures: unknown[] }>(captured);
+      expect(result.results).toEqual([
+        expect.objectContaining({
+          client: "claude",
+          removed: true,
+          legacyRemaining: ["clerk-dev"],
+        }),
+      ]);
+      expect(result.failures).toEqual([]);
+      expect(captured.err).toContain("could not remove the legacy `clerk-dev` entry");
+    }),
+  );
+
+  it.effect("delegates Claude Code removal to `claude mcp remove`", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { spawned } = yield* runUninstall(
+        { client: ["claude"] },
+        {
+          binaries: ["claude"],
+          files: { [CLAUDE_CONFIG]: servers({ clerk: { type: "http", url: DEFAULT_MCP_URL } }) },
+          // The CLI mutates its own config; the removal is re-read and verified.
+          spawn: (_command, live) => {
+            live[CLAUDE_CONFIG] = servers({});
+            return {};
+          },
         },
-      },
-    );
+      );
 
-    const result = payload<{ results: unknown[]; failures: unknown[] }>();
-    expect(result.results).toEqual([
-      expect.objectContaining({ client: "claude", removed: true, legacyRemaining: ["clerk-dev"] }),
-    ]);
-    expect(result.failures).toEqual([]);
-    expect(captured.err).toContain("could not remove the legacy `clerk-dev` entry");
-  });
+      expect(payload<{ results: unknown[] }>(captured).results).toEqual([
+        expect.objectContaining({ client: "claude", removed: true }),
+      ]);
+      expect(spawned).toEqual([
+        { command: binPath("claude"), args: ["mcp", "remove", "--scope", "user", "clerk"] },
+      ]);
+    }),
+  );
 
-  test("delegates Claude Code removal to `claude mcp remove`", async () => {
-    const { spawned } = await runUninstall(
-      { client: ["claude"] },
-      {
-        binaries: ["claude"],
-        files: { [CLAUDE_CONFIG]: servers({ clerk: { type: "http", url: DEFAULT_MCP_URL } }) },
-        // The CLI mutates its own config; the removal is re-read and verified.
-        spawn: (_command, live) => {
-          live[CLAUDE_CONFIG] = servers({});
-          return {};
+  it.effect("removes the healthy client and warns when another's config is corrupt", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      yield* runUninstall(
+        { client: ["cursor", "windsurf"] },
+        {
+          files: {
+            [CURSOR_CONFIG]: "{ not json",
+            [WINDSURF_CONFIG]: WINDSURF_INSTALLED,
+          },
         },
-      },
-    );
+      );
 
-    expect(payload<{ results: unknown[] }>().results).toEqual([
-      expect.objectContaining({ client: "claude", removed: true }),
-    ]);
-    expect(spawned).toEqual([
-      { command: binPath("claude"), args: ["mcp", "remove", "--scope", "user", "clerk"] },
-    ]);
-  });
+      const result = payload<{ results: unknown[]; failures: unknown[] }>(captured);
+      expect(result.results).toEqual([
+        expect.objectContaining({ client: "windsurf", removed: true }),
+      ]);
+      expect(result.failures).toEqual([expect.objectContaining({ client: "cursor" })]);
+      expect(captured.err).toContain("Cursor:");
+    }),
+  );
 
-  test("removes the healthy client and warns when another's config is corrupt", async () => {
-    await runUninstall(
-      { client: ["cursor", "windsurf"] },
-      {
-        files: {
-          [CURSOR_CONFIG]: "{ not json",
-          [WINDSURF_CONFIG]: WINDSURF_INSTALLED,
+  it.effect("agent mode: reports removed:false when nothing is registered (no error)", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { exit } = yield* runUninstall({ client: ["cursor"] });
+
+      expect(exit).toStrictEqual(Exit.succeed(undefined));
+      expect(payload<{ results: unknown[] }>(captured).results).toEqual([
+        expect.objectContaining({ client: "cursor", removed: false }),
+      ]);
+    }),
+  );
+
+  it.effect("agent mode: targets every client without a binary for absent CLI entries", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { spawned, files } = yield* runUninstall({}, { files: BOTH_INSTALLED });
+
+      expect(spawned).toEqual([]);
+      expect(readJson(files, CURSOR_CONFIG)).toEqual({});
+      expect(readJson(files, WINDSURF_CONFIG)).toEqual({});
+    }),
+  );
+
+  it.effect("respects --name", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { files } = yield* runUninstall(
+        { client: ["cursor"], name: "clerk-staging" },
+        {
+          files: {
+            [CURSOR_CONFIG]: servers({
+              "clerk-staging": { url: DEFAULT_MCP_URL },
+              clerk: { url: DEFAULT_MCP_URL },
+            }),
+          },
         },
-      },
-    );
+      );
 
-    const result = payload<{ results: unknown[]; failures: unknown[] }>();
-    expect(result.results).toEqual([
-      expect.objectContaining({ client: "windsurf", removed: true }),
-    ]);
-    expect(result.failures).toEqual([expect.objectContaining({ client: "cursor" })]);
-    expect(captured.err).toContain("Cursor:");
-  });
+      expect(readJson(files, CURSOR_CONFIG)).toEqual({
+        mcpServers: { clerk: { url: DEFAULT_MCP_URL } },
+      });
+    }),
+  );
 
-  test("agent mode: reports removed:false when nothing is registered (no error)", async () => {
-    const { exit } = await runUninstall({ client: ["cursor"] });
+  it.effect("rejects an unknown --client id", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { exit } = yield* runUninstall({ client: ["bogus"] });
 
-    expect(exit).toStrictEqual(Exit.succeed(undefined));
-    expect(payload<{ results: unknown[] }>().results).toEqual([
-      expect.objectContaining({ client: "cursor", removed: false }),
-    ]);
-  });
+      expect(toFailure(failureOf(exit))).toMatchObject({ code: "mcp_client_not_supported" });
+    }),
+  );
 
-  test("agent mode: targets every client without a binary for absent CLI entries", async () => {
-    const { spawned, files } = await runUninstall({}, { files: BOTH_INSTALLED });
+  it.effect("human mode: warns how to install when nothing is registered (no error)", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      yield* runUninstall({ client: ["cursor"] }, { mode: "human" });
 
-    expect(spawned).toEqual([]);
-    expect(readJson(files, CURSOR_CONFIG)).toEqual({});
-    expect(readJson(files, WINDSURF_CONFIG)).toEqual({});
-  });
+      expect(captured.err).toContain("clerk mcp install");
+      expect(captured.err).not.toContain("Removing MCP entry"); // no success gutter for a no-op
+    }),
+  );
 
-  test("respects --name", async () => {
-    const { files } = await runUninstall(
-      { client: ["cursor"], name: "clerk-staging" },
-      {
-        files: {
-          [CURSOR_CONFIG]: servers({
-            "clerk-staging": { url: DEFAULT_MCP_URL },
-            clerk: { url: DEFAULT_MCP_URL },
-          }),
-        },
-      },
-    );
+  it.effect("human mode: prints reload next steps after a successful removal", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      yield* runUninstall({ client: ["cursor"] }, { mode: "human", files: BOTH_INSTALLED });
 
-    expect(readJson(files, CURSOR_CONFIG)).toEqual({
-      mcpServers: { clerk: { url: DEFAULT_MCP_URL } },
-    });
-  });
+      expect(captured.err).toContain("Next steps");
+      expect(captured.err).toContain("Reload Cursor");
+    }),
+  );
 
-  test("rejects an unknown --client id", async () => {
-    const { exit } = await runUninstall({ client: ["bogus"] });
+  it.effect("human mode: removes the selected clients and leaves the rest", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { files, multiselected } = yield* runUninstall(
+        {},
+        { mode: "human", files: BOTH_INSTALLED, multiselects: [["cursor"]] },
+      );
 
-    expect(toFailure(failureOf(exit))).toMatchObject({ code: "mcp_client_not_supported" });
-  });
+      expect(multiselected).toHaveLength(1);
+      expect(readJson(files, CURSOR_CONFIG)).toEqual({});
+      expect(files[WINDSURF_CONFIG]).toBe(WINDSURF_INSTALLED);
+    }),
+  );
 
-  test("human mode: warns how to install when nothing is registered (no error)", async () => {
-    await runUninstall({ client: ["cursor"] }, { mode: "human" });
+  it.effect(
+    "human mode: picker only lists clients that actually have the entry, none pre-checked",
+    () =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        const { multiselected } = yield* runUninstall(
+          {},
+          {
+            mode: "human",
+            files: { [CURSOR_CONFIG]: CURSOR_INSTALLED },
+            multiselects: [[]],
+          },
+        );
 
-    expect(captured.err).toContain("clerk mcp install");
-    expect(captured.err).not.toContain("Removing MCP entry"); // no success gutter for a no-op
-  });
+        expect(multiselected[0]?.options.map((o) => o.value)).toEqual(["cursor"]);
+        expect(multiselected[0]).toMatchObject({ initialValues: [], required: false });
+      }),
+  );
 
-  test("human mode: prints reload next steps after a successful removal", async () => {
-    await runUninstall({ client: ["cursor"] }, { mode: "human", files: BOTH_INSTALLED });
+  it.effect("human mode: warns when no client has the entry, without prompting", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { multiselected } = yield* runUninstall({}, { mode: "human" });
 
-    expect(captured.err).toContain("Next steps");
-    expect(captured.err).toContain("Reload Cursor");
-  });
+      expect(multiselected).toEqual([]);
+      expect(captured.err).toContain("No `clerk` MCP entry is installed");
+    }),
+  );
 
-  test("human mode: removes the selected clients and leaves the rest", async () => {
-    const { files, multiselected } = await runUninstall(
-      {},
-      { mode: "human", files: BOTH_INSTALLED, multiselects: [["cursor"]] },
-    );
+  it.effect("human mode: selecting nothing removes nothing", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const { files } = yield* runUninstall(
+        {},
+        { mode: "human", files: BOTH_INSTALLED, multiselects: [[]] },
+      );
 
-    expect(multiselected).toHaveLength(1);
-    expect(readJson(files, CURSOR_CONFIG)).toEqual({});
-    expect(files[WINDSURF_CONFIG]).toBe(WINDSURF_INSTALLED);
-  });
+      expect(captured.err).toContain("Nothing removed");
+      expect(files).toMatchObject(BOTH_INSTALLED);
+    }),
+  );
 
-  test("human mode: picker only lists clients that actually have the entry, none pre-checked", async () => {
-    const { multiselected } = await runUninstall(
-      {},
-      {
-        mode: "human",
-        files: { [CURSOR_CONFIG]: CURSOR_INSTALLED },
-        multiselects: [[]],
-      },
-    );
+  it.effect(
+    "human mode: --json alone still prompts the picker instead of removing everywhere",
+    () =>
+      Effect.gen(function* () {
+        const captured = yield* captureLog;
+        // `--json` only changes the output format; treating it as targeting would
+        // let a human inspecting machine output wipe every client unprompted.
+        const { files, multiselected } = yield* runUninstall(
+          { json: true },
+          { mode: "human", files: BOTH_INSTALLED, multiselects: [["cursor"]] },
+        );
 
-    expect(multiselected[0]?.options.map((o) => o.value)).toEqual(["cursor"]);
-    expect(multiselected[0]).toMatchObject({ initialValues: [], required: false });
-  });
+        expect(multiselected).toHaveLength(1);
+        expect(payload<{ results: unknown[] }>(captured).results).toEqual([
+          expect.objectContaining({ client: "cursor", removed: true }),
+        ]);
+        expect(files[WINDSURF_CONFIG]).toBe(WINDSURF_INSTALLED);
+      }),
+  );
 
-  test("human mode: warns when no client has the entry, without prompting", async () => {
-    const { multiselected } = await runUninstall({}, { mode: "human" });
+  it.effect("human mode: --all removes from every client without prompting", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { files, multiselected } = yield* runUninstall(
+        { all: true },
+        { mode: "human", files: BOTH_INSTALLED },
+      );
 
-    expect(multiselected).toEqual([]);
-    expect(captured.err).toContain("No `clerk` MCP entry is installed");
-  });
-
-  test("human mode: selecting nothing removes nothing", async () => {
-    const { files } = await runUninstall(
-      {},
-      { mode: "human", files: BOTH_INSTALLED, multiselects: [[]] },
-    );
-
-    expect(captured.err).toContain("Nothing removed");
-    expect(files).toMatchObject(BOTH_INSTALLED);
-  });
-
-  test("human mode: --json alone still prompts the picker instead of removing everywhere", async () => {
-    // `--json` only changes the output format; treating it as targeting would
-    // let a human inspecting machine output wipe every client unprompted.
-    const { files, multiselected } = await runUninstall(
-      { json: true },
-      { mode: "human", files: BOTH_INSTALLED, multiselects: [["cursor"]] },
-    );
-
-    expect(multiselected).toHaveLength(1);
-    expect(payload<{ results: unknown[] }>().results).toEqual([
-      expect.objectContaining({ client: "cursor", removed: true }),
-    ]);
-    expect(files[WINDSURF_CONFIG]).toBe(WINDSURF_INSTALLED);
-  });
-
-  test("human mode: --all removes from every client without prompting", async () => {
-    const { files, multiselected } = await runUninstall(
-      { all: true },
-      { mode: "human", files: BOTH_INSTALLED },
-    );
-
-    expect(multiselected).toEqual([]);
-    expect(readJson(files, CURSOR_CONFIG)).toEqual({});
-  });
+      expect(multiselected).toEqual([]);
+      expect(readJson(files, CURSOR_CONFIG)).toEqual({});
+    }),
+  );
 
   // Shares `failWhenAllFailed` with install, so the same fix reaches it: a
   // total failure under `--json` records the code human mode would throw.
   describe("telemetry", () => {
-    let configDir: string;
-    beforeEach(async () => {
-      configDir = await mkdtemp(join(tmpdir(), "clerk-mcp-uninstall-"));
-      _setConfigDir(configDir);
-    });
-    afterEach(async () => {
-      _setConfigDir(undefined);
-      await rm(configDir, { recursive: true, force: true });
-    });
+    // Telemetry reads and writes the CLI config (machine id, notice flag) in
+    // the per-file `CLERK_CONFIG_DIR` that `test/setup.ts` creates.
+    it.effect("a total failure in JSON mode records the first client's error code", () =>
+      Effect.gen(function* () {
+        yield* captureLog;
+        const telemetry = yield* captureTelemetry("mcp uninstall");
+        yield* runUninstall({ client: ["cursor"] }, { files: { [CURSOR_CONFIG]: "{ not json" } });
+        const recorded = yield* telemetry.payload();
 
-    test("a total failure in JSON mode records the first client's error code", async () => {
-      const { payload: recorded } = await captureTelemetryPayload("mcp uninstall", async () => {
-        await runUninstall({ client: ["cursor"] }, { files: { [CURSOR_CONFIG]: "{ not json" } });
-      });
-
-      expect(recorded.outcome).toBe("error");
-      expect(recorded.exit_code).toBe(1);
-      expect(recorded.error_code).toBe("mcp_client_config_invalid");
-    });
+        expect(recorded.outcome).toBe("error");
+        expect(recorded.exit_code).toBe(1);
+        expect(recorded.error_code).toBe("mcp_client_config_invalid");
+      }),
+    );
   });
 });

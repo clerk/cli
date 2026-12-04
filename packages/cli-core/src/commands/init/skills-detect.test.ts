@@ -1,4 +1,3 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, symlink, utimes } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,8 +6,9 @@ import * as BunChildProcessSpawner from "@effect/platform-bun/BunChildProcessSpa
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import * as BunPath from "@effect/platform-bun/BunPath";
 import { Effect, Layer, Option } from "effect";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { Log } from "../../lib/log.ts";
-import { useCaptureLog } from "../../test/lib/stubs.ts";
+import { captureLog } from "../../test/lib/effect.ts";
 import {
   claudeSessionFolderFromPid,
   claudeSessionStartFromPid,
@@ -27,7 +27,7 @@ const live = Layer.mergeAll(
   Log.layer,
 );
 const run = async <A>(effect: Effect.Effect<A, never, Layer.Success<typeof live>>): Promise<A> =>
-  Effect.runPromise(effect.pipe(Effect.provide(live)));
+  Effect.runPromise(Effect.scoped(Effect.andThen(captureLog, effect)).pipe(Effect.provide(live)));
 const detect = async (skills: readonly string[], options: DetectOptions) =>
   Option.getOrUndefined(await run(findExistingSkills(skills, options)));
 
@@ -58,7 +58,6 @@ describe("detectSkillsHost", () => {
 });
 
 describe("findExistingSkills", () => {
-  useCaptureLog();
   let root: string;
   let home: string;
   let cwd: string;

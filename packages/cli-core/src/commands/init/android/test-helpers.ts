@@ -7,7 +7,6 @@
 
 import { dirname, join } from "node:path";
 import { Effect, FileSystem } from "effect";
-import { _resetMode } from "../../../startup/mode.ts";
 import { toFailure } from "../../../lib/errors.ts";
 import type {
   AndroidApplication,
@@ -16,7 +15,7 @@ import type {
   NativeSettings,
 } from "../../../lib/plapi.ts";
 import type { MainServices } from "../../../lib/runtime.ts";
-import { runCommandEffect } from "../../../test/lib/command.ts";
+import { runCommand } from "../../../test/lib/effect.ts";
 import {
   failureOf,
   fakePlatform,
@@ -87,6 +86,10 @@ export const writeProjectFile = (root: string, path: string, contents: string) =
   projectAt(root).files[join(root, path)] = contents;
 };
 
+/** Rewrite an existing project file, by its path relative to `root`, with `change`. */
+export const editFile = (root: string, path: string, change: (source: string) => string) =>
+  writeProjectFile(root, path, change(readProjectFile(root, path)!));
+
 /** The paths of a folder's files and folders, relative to it, without recursing. */
 export const projectEntries = (root: string, path = "."): string[] => {
   const base = join(root, path);
@@ -100,10 +103,7 @@ export const projectEntries = (root: string, path = "."): string[] => {
 };
 
 /** Writes an Android Studio style project into a new in-memory project (or `root`'s), answering its root. */
-export async function createAndroidFixture(
-  options: AndroidFixtureOptions = {},
-  root?: string,
-): Promise<string> {
+export function createAndroidFixture(options: AndroidFixtureOptions = {}, root?: string): string {
   const project = root ? (projects.get(root) ?? androidProject(root)) : androidProject();
   root = project.root;
   const module = options.rootModule ? "." : "app";
@@ -113,13 +113,13 @@ export async function createAndroidFixture(
   const catalog = options.catalog ?? false;
   const kotlin = options.kotlin === undefined ? "2.3.21" : options.kotlin;
   const agp = options.agp ?? "9.2.1";
-  const write = async (path: string, content: string) => project.write(join(root!, path), content);
+  const write = (path: string, content: string) => project.write(join(root!, path), content);
   const at = (path: string) => (module === "." ? path : join(module, path));
   const clerkCoordinate = options.clerk
     ? `com.clerk:clerk-android-${options.clerk.product === "ui" ? "ui" : "api"}:${options.clerk.version}`
     : "";
   if (catalog) {
-    await write(
+    write(
       "gradle/libs.versions.toml",
       [
         "[versions]",
@@ -177,7 +177,7 @@ export async function createAndroidFixture(
         ]
       : []),
   ];
-  await write(
+  write(
     at(kts ? "build.gradle.kts" : "build.gradle"),
     [
       "plugins {",
@@ -210,7 +210,7 @@ export async function createAndroidFixture(
     ].join("\n"),
   );
   if (module !== ".")
-    await write(
+    write(
       "build.gradle.kts",
       catalog
         ? "plugins {\n    alias(libs.plugins.android.application) apply false\n}\n"
@@ -218,32 +218,32 @@ export async function createAndroidFixture(
     );
   const applicationName =
     options.application === "java" ? ".JavaApp" : options.application ? ".CustomApp" : undefined;
-  await write(
+  write(
     at("src/main/AndroidManifest.xml"),
     `<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n${options.internetPermission ? '    <uses-permission android:name="android.permission.INTERNET" />\n' : ""}    <!-- android:name=".Commented" -->\n    <application${applicationName ? `\n        android:name="${applicationName}"` : ""}\n        android:label="My App">\n        <activity android:name=".MainActivity" android:exported="true" />\n    </application>\n</manifest>\n`,
   );
   if (options.application === "custom")
-    await write(
+    write(
       at("src/main/java/com/example/myapp/CustomApp.kt"),
       "package com.example.myapp\n\nimport android.app.Application\n\nclass CustomApp : Application() {\n    override fun onCreate() {\n        super.onCreate() // keep\n        startExistingService()\n    }\n\n    private fun startExistingService() {}\n}\n",
     );
   if (options.application === "custom-initialized")
-    await write(
+    write(
       at("src/main/java/com/example/myapp/CustomApp.kt"),
       `package com.example.myapp\n\nimport android.app.Application\nimport com.clerk.api.Clerk\n\nclass CustomApp : Application() {\n    override fun onCreate() {\n        super.onCreate()\n        Clerk.initialize(this, publishableKey = "${FIXTURE_KEY}")\n    }\n}\n`,
     );
   if (options.application === "unsupported")
-    await write(
+    write(
       at("src/main/java/com/example/myapp/CustomApp.kt"),
       "package com.example.myapp\n\nimport android.app.Application\n\nclass CustomApp : Application() {\n    override fun onCreate() {\n        if (BuildConfig.DEBUG) super.onCreate() else super.onCreate()\n    }\n}\n",
     );
   if (options.application === "java")
-    await write(
+    write(
       at("src/main/java/com/example/myapp/JavaApp.java"),
       "package com.example.myapp;\n\npublic class JavaApp extends android.app.Application {}\n",
     );
   if (options.keyResource)
-    await write(
+    write(
       at("src/main/res/values/clerk.xml"),
       `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <!-- Generated by Clerk CLI -->\n    <string name="clerk_publishable_key" translatable="false">${options.keyResource}</string>\n</resources>\n`,
     );
@@ -423,7 +423,7 @@ function keytoolOutput(script: KeystoreScript | undefined): ProcessResult {
  * Run `program` against `dependencies` and answer what the CLI would see: its result, or the
  * failure the global handler gets, with what it spawned, requested, and asked.
  */
-export async function runAndroidExit<A, E>(
+export const runAndroidExitEffect = Effect.fn("runAndroidExit")(function* <A, E>(
   program: Effect.Effect<A, E, MainServices>,
   dependencies: AndroidDependencies = {},
   { mode = "agent", env = {}, spawn, ...prompts }: AndroidScenario = {},
@@ -473,28 +473,47 @@ export async function runAndroidExit<A, E>(
       }
     },
   });
-  try {
-    const exit = await runCommandEffect(program, platform.layer, mode);
-    const failure = failureOf(exit);
-    return {
-      exit,
-      error: failure === undefined ? undefined : toFailure(failure),
-      failure,
-      spawned: platform.spawned,
-      requests: platform.requests,
-      prompted: platform.prompted,
-      modes,
-      project,
-    };
-  } finally {
-    _resetMode();
-  }
-}
+  const exit = yield* runCommand(program, platform.layer, mode);
+  const failure = failureOf(exit);
+  return {
+    exit,
+    error: failure === undefined ? undefined : toFailure(failure),
+    failure,
+    spawned: platform.spawned,
+    requests: platform.requests,
+    prompted: platform.prompted,
+    modes,
+    project,
+  };
+});
 
 /**
- * {@link runAndroidExit}, answering the program's result or rejecting with the tagged error it
- * failed with (`.message` is what the CLI would print).
+ * {@link runAndroidExitEffect}, succeeding with the program's result or failing with the tagged
+ * error it failed with (`.message` is what the CLI would print).
  */
+export const runAndroidEffect = <A, E>(
+  program: Effect.Effect<A, E, MainServices>,
+  dependencies?: AndroidDependencies,
+  scenario?: AndroidScenario,
+): Effect.Effect<A, unknown> =>
+  runAndroidExitEffect(program, dependencies, scenario).pipe(
+    Effect.flatMap(({ exit, failure }) =>
+      exit._tag === "Success"
+        ? Effect.succeed(exit.value)
+        : Effect.fail(failure ?? new Error("The native setup program was interrupted.")),
+    ),
+  );
+
+/** {@link runAndroidExitEffect} as a promise, for tests not yet on `@effect/vitest`. */
+export async function runAndroidExit<A, E>(
+  program: Effect.Effect<A, E, MainServices>,
+  dependencies?: AndroidDependencies,
+  scenario?: AndroidScenario,
+) {
+  return Effect.runPromise(runAndroidExitEffect(program, dependencies, scenario));
+}
+
+/** {@link runAndroidEffect} as a promise, for tests not yet on `@effect/vitest`. */
 export async function runAndroid<A, E>(
   program: Effect.Effect<A, E, MainServices>,
   dependencies?: AndroidDependencies,
@@ -504,6 +523,24 @@ export async function runAndroid<A, E>(
   if (exit._tag === "Success") return exit.value;
   throw failure ?? new Error("The native setup program was interrupted.");
 }
+
+/** The error `effect` fails with. */
+export const failure = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.flip(effect);
+
+/** The message of the error `effect` fails with, as the CLI would print it. */
+export const failureMessage = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.flip(effect).pipe(
+    Effect.map((error) => (error instanceof Error ? error.message : String(error))),
+  );
+
+/** A registration of the package that lists a release fingerprint but not this machine's. */
+export const releaseOnlyRegistration = () => ({
+  object: "android_application" as const,
+  id: "androidapp_1",
+  namespace: "android_app",
+  package_name: "com.example.myapp",
+  fingerprints: [RELEASE_FINGERPRINT],
+});
 
 /** The `keytool` command lines a run spawned. */
 export const keytoolRuns = (spawned: ReadonlyArray<SpawnedCommand>) =>

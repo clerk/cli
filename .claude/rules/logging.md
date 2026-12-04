@@ -7,7 +7,7 @@ alwaysApply: false
 
 All output goes through the `log` object from `src/startup/log.ts`. **Never use `console.log`, `console.error`, `console.warn`, `console.info`, or `process.stderr.write` directly** — use `log.*` methods so output respects log levels, throttling, and test capture. The `no-console` oxlint rule enforces this in production source; test files (`*.test.ts`, `src/test/**`) and `scripts/**` are exempt.
 
-Commands run on Effect, so command and service code reaches `log` through the `Log` service in `src/lib/log.ts`, which has the same methods as effects and writes through `log`, so its output lands in the same `useCaptureLog()` buffer:
+Commands run on Effect, so command and service code reaches `log` through the `Log` service in `src/lib/log.ts`, which has the same methods as effects and writes through `log`, so its output lands in the same test capture buffer:
 
 ```ts
 import { Log } from "<relative-path>/lib/log.ts";
@@ -71,27 +71,23 @@ log.info("Linked to `my-app` on `development`");
 
 ## Testing log output
 
-Use `useCaptureLog()` from `src/test/lib/stubs.ts` at file or `describe` scope. It registers `beforeEach`/`afterEach` hooks that install a fresh buffer for each test and clear it after — no per-test wiring needed:
+Yield the scoped `captureLog` fixture from `src/test/lib/effect.ts` inside an `it.effect` test. It installs a fresh buffer for that test and removes it when the test ends:
 
 ```ts
-import { useCaptureLog } from "../../test/lib/stubs.ts";
+import { it, expect } from "@effect/vitest";
+import { Effect } from "effect";
+import { captureLog } from "../../test/lib/effect.ts";
 
-describe("my command", () => {
-  const captured = useCaptureLog();
-
-  test("outputs result", async () => {
-    await myCommand();
+it.effect("outputs result", () =>
+  Effect.gen(function* () {
+    const captured = yield* captureLog;
+    yield* myCommand();
     expect(captured.out).toContain("expected stdout"); // log.data()
     expect(captured.err).toContain("expected stderr"); // log.info/warn/etc.
-  });
-
-  test("ignores setup noise", async () => {
-    await setUp();
-    captured.clear();
-    await myCommand();
-    expect(captured.err).toContain("done");
-  });
-});
+  }),
+);
 ```
 
-Just suppressing log noise without assertions? Call `useCaptureLog()` without keeping the return.
+Call `captured.clear()` to drop setup noise before the part you assert on. Clack UI output (spinner, intro, outro) goes through `captureUi` instead.
+
+Just suppressing log noise without assertions? Yield `captureLog` without keeping the result.

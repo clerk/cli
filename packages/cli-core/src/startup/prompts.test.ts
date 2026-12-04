@@ -1,5 +1,12 @@
-import { test, expect, mock, beforeEach, spyOn } from "bun:test";
-import { captureLog } from "../test/lib/stubs.ts";
+import { test, expect, beforeEach, onTestFinished, vi } from "vitest";
+
+// The controlling terminal is opened with `createReadStream`; tests that run
+// without a TTY substitute the stream.
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, createReadStream: vi.fn(fs.createReadStream) };
+});
+import { type CapturedLogs, setActiveCapture } from "./log.ts";
 
 // Sentinel for cancellation. Tests choose this symbol; the mocked
 // @clack/prompts.isCancel below treats it as the clack cancel signal.
@@ -13,7 +20,7 @@ let textResults: Array<string | symbol> = [];
 let lastPasswordConfig: Record<string, unknown> | undefined;
 let passwordResult: string | symbol = "";
 
-mock.module("@clack/prompts", () => ({
+vi.mock("@clack/prompts", () => ({
   confirm: async (config: Record<string, unknown>) => {
     lastConfirmConfig = config;
     return confirmResult;
@@ -27,13 +34,6 @@ mock.module("@clack/prompts", () => ({
     return passwordResult;
   },
   isCancel: (value: unknown): value is symbol => value === cancelSymbol,
-  // Stubs for other exports so this mock doesn't break sibling test files
-  // that share this process and may import @clack/prompts.
-  intro: () => {},
-  outro: () => {},
-  cancel: () => {},
-  log: { info: () => {}, warn: () => {}, error: () => {}, success: () => {} },
-  spinner: () => ({ start: () => {}, stop: () => {}, message: () => {} }),
 }));
 
 const { confirm, text, password } = await import("./prompts.ts");
@@ -75,10 +75,10 @@ test("confirm translates default to initialValue", async () => {
 
 test("confirm opens the controlling terminal when stdin is not a TTY", async () => {
   Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: false });
-  const mockStream = { close: mock(() => {}), on: mock(() => mockStream) };
-  const createReadStreamSpy = spyOn(await import("node:fs"), "createReadStream").mockReturnValue(
-    mockStream as never,
-  );
+  const mockStream = { close: vi.fn(() => {}), on: vi.fn(() => mockStream) };
+  const createReadStreamSpy = vi
+    .mocked((await import("node:fs")).createReadStream)
+    .mockReturnValueOnce(mockStream as never);
 
   await confirm({ message: "Continue?" });
 
@@ -86,8 +86,6 @@ test("confirm opens the controlling terminal when stdin is not a TTY", async () 
   expect(createReadStreamSpy).toHaveBeenCalledWith(expectedPath);
   expect(lastConfirmConfig?.input).toBe(mockStream);
   expect(mockStream.close).toHaveBeenCalled();
-
-  createReadStreamSpy.mockRestore();
 });
 
 test("confirm throws UserAbortError when clack returns cancel symbol", async () => {
@@ -140,17 +138,17 @@ test("text maps true validation results to clack success", async () => {
 
 test("text re-prompts when async validation rejects a submitted value", async () => {
   textResults = ["missing.json", "valid.json"];
-  const captured = captureLog();
+  const captured: CapturedLogs = { stdout: [], stderr: [] };
+  setActiveCapture(captured);
+  onTestFinished(() => setActiveCapture(null));
 
-  const result = await captured.run(() =>
-    text({
-      message: "Path?",
-      validate: async (value) => (value === "valid.json" ? true : "File not found"),
-    }),
-  );
+  const result = await text({
+    message: "Path?",
+    validate: async (value) => (value === "valid.json" ? true : "File not found"),
+  });
 
   expect(result).toBe("valid.json");
-  expect(captured.err).toContain("File not found");
+  expect(captured.stderr.join("\n")).toContain("File not found");
 });
 
 test("password passes message to clack and returns the typed value", async () => {

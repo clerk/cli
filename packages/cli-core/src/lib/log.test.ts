@@ -1,62 +1,63 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { expect, layer } from "@effect/vitest";
 import { Effect } from "effect";
-import { useCaptureLog } from "../test/lib/stubs.ts";
-import { setLogLevel } from "../startup/log.ts";
+import { captureLog, withLogLevel } from "../test/lib/effect.ts";
 import { Log } from "./log.ts";
 
-const run = (program: Effect.Effect<void, never, Log>) =>
-  Effect.runSync(program.pipe(Effect.provide(Log.layer)));
+layer(Log.layer)("Log", (it) => {
+  it.effect("data writes to stdout", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      yield* Log.use((log) => log.data('{"ok":true}'));
 
-describe("Log", () => {
-  const captured = useCaptureLog();
+      expect(captured.out).toBe('{"ok":true}');
+      expect(captured.err).toBe("");
+    }),
+  );
 
-  afterEach(() => {
-    setLogLevel("info");
-  });
+  it.effect("info and warn write to stderr", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      const log = yield* Log;
+      yield* log.info("hello");
+      yield* log.warn("careful");
 
-  test("data writes to stdout", () => {
-    run(Log.use((log) => log.data('{"ok":true}')));
+      expect(captured.out).toBe("");
+      expect(captured.err).toContain("hello");
+      expect(captured.err).toContain("careful");
+    }),
+  );
 
-    expect(captured.out).toBe('{"ok":true}');
-    expect(captured.err).toBe("");
-  });
+  it.effect("raw writes to stderr verbatim, even below the info level", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      yield* withLogLevel("warn");
+      yield* Log.use((log) => log.raw("  session:"));
 
-  test("info and warn write to stderr", () => {
-    run(
-      Effect.gen(function* () {
-        const log = yield* Log;
-        yield* log.info("hello");
-        yield* log.warn("careful");
-      }),
-    );
+      expect(captured.out).toBe("");
+      expect(captured.err).toBe("  session:");
+    }),
+  );
 
-    expect(captured.out).toBe("");
-    expect(captured.err).toContain("hello");
-    expect(captured.err).toContain("careful");
-  });
+  it.effect("ui writes pre-formatted text to stderr byte for byte", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      yield* Log.use((log) => log.ui("--> user.created\n"));
 
-  test("raw writes to stderr verbatim, even below the info level", () => {
-    setLogLevel("warn");
-    run(Log.use((log) => log.raw("  session:")));
+      expect(captured.out).toBe("");
+      expect(captured.err).toBe("--> user.created\n");
+    }),
+  );
 
-    expect(captured.out).toBe("");
-    expect(captured.err).toBe("  session:");
-  });
+  it.effect("debug is silent unless --verbose raised the level", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureLog;
+      yield* withLogLevel("info");
+      yield* Log.use((log) => log.debug("plapi: GET https://x"));
+      expect(captured.err).toBe("");
 
-  test("ui writes pre-formatted text to stderr byte for byte", () => {
-    run(Log.use((log) => log.ui("--> user.created\n")));
-
-    expect(captured.out).toBe("");
-    expect(captured.err).toBe("--> user.created\n");
-  });
-
-  test("debug is silent unless --verbose raised the level", () => {
-    setLogLevel("info");
-    run(Log.use((log) => log.debug("plapi: GET https://x")));
-    expect(captured.err).toBe("");
-
-    setLogLevel("debug");
-    run(Log.use((log) => log.debug("plapi: GET https://x")));
-    expect(captured.err).toContain("plapi: GET https://x");
-  });
+      yield* withLogLevel("debug");
+      yield* Log.use((log) => log.debug("plapi: GET https://x"));
+      expect(captured.err).toContain("plapi: GET https://x");
+    }),
+  );
 });

@@ -1,48 +1,30 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Cause, Exit } from "effect";
-import { runCommandEffect } from "../../../test/lib/command.ts";
+import { describe, expect, it } from "@effect/vitest";
+import { captureLog, runCommand } from "../../../test/lib/effect.ts";
+import { Cause, Exit, Effect } from "effect";
 import {
   failureOf,
   fakePlatform,
   type FakePlatformOptions,
   jsonResponse,
   notARepo,
-  type RecordedRequest,
+  pathOf,
+  reportedFailureOf,
 } from "../../../test/lib/platform.ts";
-import { useCaptureLog } from "../../../test/lib/stubs.ts";
-import { _resetMode } from "../../../startup/mode.ts";
-import { _setConfigDir, type Profile } from "../../../startup/config.ts";
-import { ERROR_CODE } from "../../../startup/errors.ts";
 import {
-  InvalidKeyFormatError,
-  NotLinkedError,
-  toFailure,
-  UsageError,
-} from "../../../lib/errors.ts";
+  DEV_INSTANCE,
+  FAPI_HOST,
+  PK_TEST,
+  PROD_INSTANCE,
+  USERS_CONFIG_DIR,
+  USERS_CWD,
+} from "../../../test/lib/users.ts";
+import { type Profile } from "../../../startup/config.ts";
+import { ERROR_CODE } from "../../../startup/errors.ts";
+import { InvalidKeyFormatError, NotLinkedError, UsageError } from "../../../lib/errors.ts";
 import {
   resolveUsersInstanceContext,
   type ResolveUsersInstanceContextOptions,
 } from "./instance-context.ts";
-
-const CONFIG_DIR = "/fake-clerk";
-const CWD = "/projects/my-app";
-// base64("ideal-louse-61.clerk.accounts.dev$")
-const PK_TEST = "pk_test_aWRlYWwtbG91c2UtNjEuY2xlcmsuYWNjb3VudHMuZGV2JA";
-const PK_LIVE = "pk_live_aWRlYWwtbG91c2UtNjEuY2xlcmsuYWNjb3VudHMuZGV2JA";
-const FAPI_HOST = "ideal-louse-61.clerk.accounts.dev";
-
-const DEV = {
-  instance_id: "ins_dev",
-  environment_type: "development",
-  publishable_key: PK_TEST,
-  secret_key: "sk_test_dev",
-};
-const PROD = {
-  instance_id: "ins_prod",
-  environment_type: "production",
-  publishable_key: PK_LIVE,
-  secret_key: "sk_live_prod",
-};
 
 const application = (appId: string, instances: unknown[]) => ({
   application_id: appId,
@@ -56,8 +38,6 @@ const linked: Profile = {
   appName: "Linked",
   instances: { development: "ins_dev" },
 };
-
-const pathOf = (request: RecordedRequest) => new URL(request.url).pathname;
 
 function setup(
   {
@@ -75,8 +55,8 @@ function setup(
   prompts: Partial<FakePlatformOptions> = {},
 ) {
   const platform = fakePlatform({
-    env: { CLERK_PLATFORM_API_KEY: "ak_test_key" },
-    files: { [`${CONFIG_DIR}/config.json`]: JSON.stringify({ profiles }) },
+    env: { CLERK_CONFIG_DIR: USERS_CONFIG_DIR, CLERK_PLATFORM_API_KEY: "ak_test_key" },
+    files: { [`${USERS_CONFIG_DIR}/config.json`]: JSON.stringify({ profiles }) },
     spawn: notARepo,
     ...prompts,
     respond: (request) => {
@@ -94,231 +74,278 @@ function setup(
     options: Omit<ResolveUsersInstanceContextOptions, "cwd">,
     mode: "human" | "agent" = "human",
   ) =>
-    runCommandEffect(resolveUsersInstanceContext({ cwd: CWD, ...options }), platform.layer, mode);
+    runCommand(resolveUsersInstanceContext({ cwd: USERS_CWD, ...options }), platform.layer, mode);
   return { run, platform };
 }
 
 describe("resolveUsersInstanceContext", () => {
-  useCaptureLog();
+  it.effect("resolves labels, keys, and the FAPI host when --app is passed", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { run } = setup({ apps: { app_123: [DEV_INSTANCE] } });
 
-  beforeEach(() => {
-    _setConfigDir(CONFIG_DIR);
-  });
+      const exit = yield* run({ app: "app_123" });
 
-  afterEach(() => {
-    _setConfigDir(undefined);
-    _resetMode();
-  });
+      expect(exit).toEqual(
+        Exit.succeed({
+          secretKey: "sk_test_dev",
+          appId: "app_123",
+          appLabel: "My App",
+          instanceId: "ins_dev",
+          instanceLabel: "development",
+          publishableKey: PK_TEST,
+          fapiHost: FAPI_HOST,
+        }),
+      );
+    }),
+  );
 
-  test("resolves labels, keys, and the FAPI host when --app is passed", async () => {
-    const { run } = setup({ apps: { app_123: [DEV] } });
+  it.effect("a bare --secret-key is used as is, with no app or FAPI host", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { run, platform } = setup({});
 
-    const exit = await run({ app: "app_123" });
+      const exit = yield* run({ secretKey: "sk_test_raw" });
 
-    expect(exit).toEqual(
-      Exit.succeed({
-        secretKey: "sk_test_dev",
-        appId: "app_123",
-        appLabel: "My App",
-        instanceId: "ins_dev",
-        instanceLabel: "development",
-        publishableKey: PK_TEST,
-        fapiHost: FAPI_HOST,
-      }),
-    );
-  });
+      expect(exit).toEqual(Exit.succeed({ secretKey: "sk_test_raw" }));
+      expect(platform.requests).toHaveLength(0);
+    }),
+  );
 
-  test("a bare --secret-key is used as is, with no app or FAPI host", async () => {
-    const { run, platform } = setup({});
+  it.effect("a Platform API key passed as --secret-key fails with InvalidKeyFormatError", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { run } = setup({});
 
-    const exit = await run({ secretKey: "sk_test_raw" });
+      const exit = yield* run({ secretKey: "ak_test_wrong" });
 
-    expect(exit).toEqual(Exit.succeed({ secretKey: "sk_test_raw" }));
-    expect(platform.requests).toHaveLength(0);
-  });
+      expect(failureOf(exit)).toBeInstanceOf(InvalidKeyFormatError);
+    }),
+  );
 
-  test("a Platform API key passed as --secret-key fails with InvalidKeyFormatError", async () => {
-    const { run } = setup({});
+  it.effect("--secret-key with --app reads the instance from BAPI, not PLAPI", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { run, platform } = setup({ instance: { id: "ins_dev", publishable_key: PK_TEST } });
 
-    const exit = await run({ secretKey: "ak_test_wrong" });
+      const exit = yield* run({ secretKey: "sk_test_raw", app: "app_123" });
 
-    expect(failureOf(exit)).toBeInstanceOf(InvalidKeyFormatError);
-  });
+      expect(exit).toEqual(
+        Exit.succeed({
+          secretKey: "sk_test_raw",
+          appId: "app_123",
+          appLabel: "app_123",
+          instanceId: "ins_dev",
+          instanceLabel: "development",
+          publishableKey: PK_TEST,
+          fapiHost: FAPI_HOST,
+        }),
+      );
+      expect(platform.requests.map(pathOf)).toEqual(["/v1/instance"]);
+    }),
+  );
 
-  test("--secret-key with --app reads the instance from BAPI, not PLAPI", async () => {
-    const { run, platform } = setup({ instance: { id: "ins_dev", publishable_key: PK_TEST } });
+  it.effect("--secret-key with --app labels the app from a matching linked profile", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { run } = setup({
+        profiles: { [USERS_CWD]: linked },
+        instance: { id: "ins_dev", publishable_key: PK_TEST },
+      });
 
-    const exit = await run({ secretKey: "sk_test_raw", app: "app_123" });
+      const exit = yield* run({ secretKey: "sk_test_raw", app: "app_linked" });
 
-    expect(exit).toEqual(
-      Exit.succeed({
-        secretKey: "sk_test_raw",
-        appId: "app_123",
-        appLabel: "app_123",
-        instanceId: "ins_dev",
-        instanceLabel: "development",
-        publishableKey: PK_TEST,
-        fapiHost: FAPI_HOST,
-      }),
-    );
-    expect(platform.requests.map(pathOf)).toEqual(["/v1/instance"]);
-  });
+      expect(Exit.isSuccess(exit) && exit.value.appLabel).toBe("Linked");
+    }),
+  );
 
-  test("--secret-key with --app labels the app from a matching linked profile", async () => {
-    const { run } = setup({
-      profiles: { [CWD]: linked },
-      instance: { id: "ins_dev", publishable_key: PK_TEST },
-    });
+  it.effect("an --instance that doesn't match the --secret-key's instance is a usage error", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { run } = setup({ instance: { id: "ins_dev", publishable_key: PK_TEST } });
 
-    const exit = await run({ secretKey: "sk_test_raw", app: "app_linked" });
+      const exit = yield* run({ secretKey: "sk_test_raw", instance: "prod" });
 
-    expect(Exit.isSuccess(exit) && exit.value.appLabel).toBe("Linked");
-  });
+      const error = failureOf(exit);
+      expect(error).toBeInstanceOf(UsageError);
+      expect((error as UsageError).message).toBe(
+        "--instance prod does not match the supplied --secret-key target (development, ins_dev).",
+      );
+    }),
+  );
 
-  test("an --instance that doesn't match the --secret-key's instance is a usage error", async () => {
-    const { run } = setup({ instance: { id: "ins_dev", publishable_key: PK_TEST } });
+  it.effect("a /v1/instance body without an id fails as an unexpected BAPI response", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { run } = setup({ instance: { publishable_key: PK_TEST } });
 
-    const exit = await run({ secretKey: "sk_test_raw", instance: "prod" });
+      const exit = yield* run({ secretKey: "sk_test_raw", app: "app_123" });
 
-    const error = failureOf(exit);
-    expect(error).toBeInstanceOf(UsageError);
-    expect((error as UsageError).message).toBe(
-      "--instance prod does not match the supplied --secret-key target (development, ins_dev).",
-    );
-  });
+      expect(reportedFailureOf(exit).message).toBe(
+        "BAPI /v1/instance response did not include an instance id.",
+      );
+    }),
+  );
 
-  test("a /v1/instance body without an id fails as an unexpected BAPI response", async () => {
-    const { run } = setup({ instance: { publishable_key: PK_TEST } });
-
-    const exit = await run({ secretKey: "sk_test_raw", app: "app_123" });
-
-    expect(toFailure(failureOf(exit)).message).toBe(
-      "BAPI /v1/instance response did not include an instance id.",
-    );
-  });
-
-  test.each([
+  it.effect.each<[string, () => Response, string]>([
     ["a body that isn't JSON", () => new Response("oops"), "non-JSON response"],
     ["an empty body", () => new Response(""), "non-JSON response"],
     ["a JSON string", () => new Response('"ins_dev"'), "no instance id"],
     ["a JSON number", () => jsonResponse(7), "no instance id"],
-  ])("/v1/instance: %s fails as an unexpected BAPI response", async (_, instanceResponse, kind) => {
-    const { run } = setup({ instanceResponse });
+  ])("/v1/instance: %s fails as an unexpected BAPI response", ([, instanceResponse, kind]) =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { run } = setup({ instanceResponse });
 
-    const exit = await run({ secretKey: "sk_test_raw", app: "app_123" });
+      const exit = yield* run({ secretKey: "sk_test_raw", app: "app_123" });
 
-    expect(toFailure(failureOf(exit))).toMatchObject({
-      kind: "cli",
-      message:
-        kind === "non-JSON response"
-          ? "BAPI returned non-JSON response from /v1/instance."
-          : "BAPI /v1/instance response did not include an instance id.",
-      code: ERROR_CODE.BAPI_UNEXPECTED_RESPONSE,
-    });
-  });
+      expect(reportedFailureOf(exit)).toMatchObject({
+        kind: "cli",
+        message:
+          kind === "non-JSON response"
+            ? "BAPI returned non-JSON response from /v1/instance."
+            : "BAPI /v1/instance response did not include an instance id.",
+        code: ERROR_CODE.BAPI_UNEXPECTED_RESPONSE,
+      });
+    }),
+  );
 
-  test("a null /v1/instance body fails reading it", async () => {
-    const { run } = setup({ instanceResponse: () => jsonResponse(null) });
+  it.effect("a null /v1/instance body fails reading it", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { run } = setup({ instanceResponse: () => jsonResponse(null) });
 
-    const exit = await run({ secretKey: "sk_test_raw", app: "app_123" });
+      const exit = yield* run({ secretKey: "sk_test_raw", app: "app_123" });
 
-    expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBeInstanceOf(TypeError);
-  });
+      expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBeInstanceOf(TypeError);
+    }),
+  );
 
-  test("falls back to the app picker in human mode when nothing is linked", async () => {
-    const { run, platform } = setup({ apps: { app_picked: [DEV] } }, { selects: ["app_picked"] });
+  it.effect("falls back to the app picker in human mode when nothing is linked", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { run, platform } = setup(
+        { apps: { app_picked: [DEV_INSTANCE] } },
+        { selects: ["app_picked"] },
+      );
 
-    const exit = await run({});
+      const exit = yield* run({});
 
-    expect(Exit.isSuccess(exit) && exit.value).toMatchObject({
-      secretKey: "sk_test_dev",
-      appId: "app_picked",
-      instanceId: "ins_dev",
-      fapiHost: FAPI_HOST,
-    });
-    expect(platform.prompted).toEqual(["Select a Clerk application to use:"]);
-  });
+      expect(Exit.isSuccess(exit) && exit.value).toMatchObject({
+        secretKey: "sk_test_dev",
+        appId: "app_picked",
+        instanceId: "ins_dev",
+        fapiHost: FAPI_HOST,
+      });
+      expect(platform.prompted).toEqual(["Select a Clerk application to use:"]);
+    }),
+  );
 
-  test("asks for an instance when the picked app has several", async () => {
-    const { run, platform } = setup(
-      { apps: { app_picked: [DEV, PROD] } },
-      { selects: ["app_picked", "ins_prod"] },
-    );
+  it.effect("asks for an instance when the picked app has several", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { run, platform } = setup(
+        { apps: { app_picked: [DEV_INSTANCE, PROD_INSTANCE] } },
+        { selects: ["app_picked", "ins_prod"] },
+      );
 
-    const exit = await run({});
+      const exit = yield* run({});
 
-    expect(Exit.isSuccess(exit) && exit.value).toMatchObject({
-      secretKey: "sk_live_prod",
-      instanceId: "ins_prod",
-      instanceLabel: "production",
-    });
-    expect(platform.prompted).toEqual([
-      "Select a Clerk application to use:",
-      "Select an instance to use:",
-    ]);
-  });
+      expect(Exit.isSuccess(exit) && exit.value).toMatchObject({
+        secretKey: "sk_live_prod",
+        instanceId: "ins_prod",
+        instanceLabel: "production",
+      });
+      expect(platform.prompted).toEqual([
+        "Select a Clerk application to use:",
+        "Select an instance to use:",
+      ]);
+    }),
+  );
 
-  test("an --instance skips the instance prompt", async () => {
-    const { run, platform } = setup(
-      { apps: { app_picked: [DEV, PROD] } },
-      { selects: ["app_picked"] },
-    );
+  it.effect("an --instance skips the instance prompt", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { run, platform } = setup(
+        { apps: { app_picked: [DEV_INSTANCE, PROD_INSTANCE] } },
+        { selects: ["app_picked"] },
+      );
 
-    const exit = await run({ instance: "production" });
+      const exit = yield* run({ instance: "production" });
 
-    expect(Exit.isSuccess(exit) && exit.value.instanceId).toBe("ins_prod");
-    expect(platform.prompted).toEqual(["Select a Clerk application to use:"]);
-  });
+      expect(Exit.isSuccess(exit) && exit.value.instanceId).toBe("ins_prod");
+      expect(platform.prompted).toEqual(["Select a Clerk application to use:"]);
+    }),
+  );
 
-  test("asks for an instance even when the app comes from the linked profile", async () => {
-    const { run } = setup(
-      { profiles: { [CWD]: linked }, apps: { app_linked: [DEV, PROD] } },
-      { selects: ["ins_prod"] },
-    );
+  it.effect("asks for an instance even when the app comes from the linked profile", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { run } = setup(
+        { profiles: { [USERS_CWD]: linked }, apps: { app_linked: [DEV_INSTANCE, PROD_INSTANCE] } },
+        { selects: ["ins_prod"] },
+      );
 
-    const exit = await run({});
+      const exit = yield* run({});
 
-    expect(Exit.isSuccess(exit) && exit.value).toMatchObject({
-      appId: "app_linked",
-      instanceId: "ins_prod",
-      secretKey: "sk_live_prod",
-    });
-  });
+      expect(Exit.isSuccess(exit) && exit.value).toMatchObject({
+        appId: "app_linked",
+        instanceId: "ins_prod",
+        secretKey: "sk_live_prod",
+      });
+    }),
+  );
 
-  test("agent mode fails on a multi-instance app without --instance", async () => {
-    const { run } = setup({ profiles: { [CWD]: linked }, apps: { app_linked: [DEV, PROD] } });
+  it.effect("agent mode fails on a multi-instance app without --instance", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { run } = setup({
+        profiles: { [USERS_CWD]: linked },
+        apps: { app_linked: [DEV_INSTANCE, PROD_INSTANCE] },
+      });
 
-    const exit = await run({}, "agent");
+      const exit = yield* run({}, "agent");
 
-    const error = failureOf(exit);
-    expect(error).toBeInstanceOf(UsageError);
-    expect((error as UsageError).message).toContain("multiple instances");
-  });
+      const error = failureOf(exit);
+      expect(error).toBeInstanceOf(UsageError);
+      expect((error as UsageError).message).toContain("multiple instances");
+    }),
+  );
 
-  test("agent mode resolves a single-instance app without prompting", async () => {
-    const { run } = setup({ profiles: { [CWD]: linked }, apps: { app_linked: [DEV] } });
+  it.effect("agent mode resolves a single-instance app without prompting", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { run } = setup({
+        profiles: { [USERS_CWD]: linked },
+        apps: { app_linked: [DEV_INSTANCE] },
+      });
 
-    const exit = await run({}, "agent");
+      const exit = yield* run({}, "agent");
 
-    expect(Exit.isSuccess(exit) && exit.value.instanceId).toBe("ins_dev");
-  });
+      expect(Exit.isSuccess(exit) && exit.value.instanceId).toBe("ins_dev");
+    }),
+  );
 
-  test("agent mode keeps the not-linked error instead of picking", async () => {
-    const { run, platform } = setup({});
+  it.effect("agent mode keeps the not-linked error instead of picking", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { run, platform } = setup({});
 
-    const exit = await run({}, "agent");
+      const exit = yield* run({}, "agent");
 
-    expect(failureOf(exit)).toBeInstanceOf(NotLinkedError);
-    expect(platform.requests).toHaveLength(0);
-  });
+      expect(failureOf(exit)).toBeInstanceOf(NotLinkedError);
+      expect(platform.requests).toHaveLength(0);
+    }),
+  );
 
-  test("an instance with no secret key fails with no_secret_key", async () => {
-    const { run } = setup({ apps: { app_123: [{ ...DEV, secret_key: undefined }] } });
+  it.effect("an instance with no secret key fails with no_secret_key", () =>
+    Effect.gen(function* () {
+      yield* captureLog;
+      const { run } = setup({ apps: { app_123: [{ ...DEV_INSTANCE, secret_key: undefined }] } });
 
-    const exit = await run({ app: "app_123" });
+      const exit = yield* run({ app: "app_123" });
 
-    expect(toFailure(failureOf(exit)).message).toBe(
-      "No secret key found for development instance.",
-    );
-  });
+      expect(reportedFailureOf(exit).message).toBe("No secret key found for development instance.");
+    }),
+  );
 });

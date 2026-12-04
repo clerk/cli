@@ -1,24 +1,21 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { beep, insertEntry, loadRankings, removeRanking } from "./flap.ts";
 
-const tmpDirs: string[] = [];
-
+/** A fresh dir in the file's sandbox temp dir, which the setup file removes. */
 function makeTmpDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "flap-rankings-"));
-  tmpDirs.push(dir);
-  return dir;
+  return mkdtempSync(join(tmpdir(), "flap-rankings-"));
 }
 
-afterEach(() => {
-  while (tmpDirs.length > 0) {
-    const dir = tmpDirs.pop();
-    if (dir) rmSync(dir, { recursive: true, force: true });
-  }
-});
+/** Writes `contents` to a rankings file in a fresh temp dir and returns its path. */
+async function writeRankings(contents: string): Promise<string> {
+  const file = join(makeTmpDir(), "rankings.json");
+  await Bun.write(file, contents);
+  return file;
+}
 
 describe("insertEntry", () => {
   it("inserts the first entry at rank 1", () => {
@@ -127,26 +124,19 @@ describe("loadRankings", () => {
   });
 
   it("returns an empty list when the file contains malformed JSON", async () => {
-    const dir = makeTmpDir();
-    const file = join(dir, "rankings.json");
-    await Bun.write(file, "{ this is not json");
+    const file = await writeRankings("{ this is not json");
     const result = await loadRankings(file);
     expect(result).toEqual([]);
   });
 
   it("returns an empty list when the entries field is missing", async () => {
-    const dir = makeTmpDir();
-    const file = join(dir, "rankings.json");
-    await Bun.write(file, JSON.stringify({ version: 1 }));
+    const file = await writeRankings(JSON.stringify({ version: 1 }));
     const result = await loadRankings(file);
     expect(result).toEqual([]);
   });
 
   it("filters out malformed entries while keeping valid ones", async () => {
-    const dir = makeTmpDir();
-    const file = join(dir, "rankings.json");
-    await Bun.write(
-      file,
+    const file = await writeRankings(
       JSON.stringify({
         version: 1,
         entries: [
@@ -163,10 +153,7 @@ describe("loadRankings", () => {
   });
 
   it("truncates overlong names to MAX_NAME_LEN", async () => {
-    const dir = makeTmpDir();
-    const file = join(dir, "rankings.json");
-    await Bun.write(
-      file,
+    const file = await writeRankings(
       JSON.stringify({
         version: 1,
         entries: [{ name: "this-name-is-way-too-long", score: 1, ts: 1 }],
@@ -178,10 +165,7 @@ describe("loadRankings", () => {
   });
 
   it("caps loaded entries to MAX_RANKINGS", async () => {
-    const dir = makeTmpDir();
-    const file = join(dir, "rankings.json");
-    await Bun.write(
-      file,
+    const file = await writeRankings(
       JSON.stringify({
         version: 1,
         entries: Array.from({ length: 50 }, (_, i) => ({ name: `p${i}`, score: i, ts: i })),

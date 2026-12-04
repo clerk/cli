@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe } from "vitest";
 import { createProgram } from "../../cli-program.ts";
 
 describe("impersonate command wiring", () => {

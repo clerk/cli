@@ -1,14 +1,13 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { describe, expect, it, test } from "@effect/vitest";
 import { Effect, Layer, Option } from "effect";
+import { captureDebugLog } from "../test/lib/effect.ts";
 import { fakeHostCapability } from "../test/lib/host-capability.ts";
-import { useCaptureLog } from "../test/lib/stubs.ts";
 import {
   isReleaseSignedMacosBinary,
   Keychain,
   type KeychainHost,
   type KeyringBinding,
 } from "./keychain.ts";
-import { setLogLevel } from "../startup/log.ts";
 import { Log } from "./log.ts";
 
 const ACCOUNT = "oauth-access-token:staging";
@@ -72,8 +71,7 @@ function setup(overrides: Partial<KeychainHost> & { binding?: KeyringBinding | E
     Layer.provide(hostCapability.layer),
     Layer.provide(Log.layer),
   );
-  const run = <A, E>(program: Effect.Effect<A, E, Keychain>) =>
-    Effect.runPromise(program.pipe(Effect.provide(layer)));
+  const run = <A, E>(program: Effect.Effect<A, E, Keychain>) => program.pipe(Effect.provide(layer));
   return { run, hostCapability, codesignCalls: () => codesignCalls };
 }
 
@@ -82,180 +80,202 @@ const get = Effect.gen(function* () {
 });
 
 describe("Keychain", () => {
-  const captured = useCaptureLog();
-
-  beforeEach(() => {
-    setLogLevel("debug");
-  });
-
-  afterEach(() => {
-    setLogLevel("info");
-  });
-
   describe("an unloadable binding", () => {
     const unavailable = new Error("Cannot find module '@napi-rs/keyring'");
 
-    test("reads as absent", async () => {
-      const { run } = setup({ binding: unavailable });
+    it.effect("reads as absent", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureDebugLog;
+        const { run } = setup({ binding: unavailable });
 
-      expect(await run(get)).toStrictEqual(Option.none());
-      expect(captured.err).toContain("credentials: keyring not available");
-    });
+        expect(yield* run(get)).toStrictEqual(Option.none());
+        expect(captured.err).toContain("credentials: keyring not available");
+      }),
+    );
 
-    test("stores and deletes nothing", async () => {
-      const { run } = setup({ binding: unavailable });
+    it.effect("stores and deletes nothing", () =>
+      Effect.gen(function* () {
+        const { run } = setup({ binding: unavailable });
 
-      const result = await run(
+        const result = yield* run(
+          Effect.gen(function* () {
+            const keychain = yield* Keychain;
+            return {
+              stored: yield* keychain.set(ACCOUNT, "value"),
+              deleted: yield* keychain.delete(ACCOUNT),
+            };
+          }),
+        );
+
+        expect(result).toStrictEqual({ stored: false, deleted: false });
+      }),
+    );
+  });
+
+  it.effect("returns the stored value", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureDebugLog;
+      const keyring = fakeKeyring({ [`clerk-cli/${ACCOUNT}`]: "session" });
+      const { run, hostCapability } = setup({ binding: keyring.binding });
+
+      expect(yield* run(get)).toStrictEqual(Option.some("session"));
+      expect(captured.err).toContain(
+        `credentials: checking keyring (service=clerk-cli, account=${ACCOUNT})`,
+      );
+      expect(captured.err).toContain("credentials: found session in keyring");
+      expect(hostCapability.calls).toStrictEqual([
+        {
+          capability: "keychain",
+          details: {
+            operation: "read",
+            target: `clerk-cli/${ACCOUNT}`,
+            label: "credential keychain entry",
+          },
+          failure: undefined,
+        },
+      ]);
+    }),
+  );
+
+  it.effect.each([
+    ["missing", {}],
+    ["empty", { [`clerk-cli/${ACCOUNT}`]: "" }],
+  ] as const)("an %s entry reads as absent", ([, entries]) =>
+    Effect.gen(function* () {
+      const captured = yield* captureDebugLog;
+      const { run } = setup({ binding: fakeKeyring(entries).binding });
+
+      expect(yield* run(get)).toStrictEqual(Option.none());
+      expect(captured.err).toContain("credentials: no session in keyring");
+    }),
+  );
+
+  it.effect("a failed lookup is observed and reads as absent", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureDebugLog;
+      const failure = new Error("EACCES: keychain locked");
+      const { run, hostCapability } = setup({ binding: fakeKeyring({}, failure).binding });
+
+      expect(yield* run(get)).toStrictEqual(Option.none());
+      expect(hostCapability.calls[0]?.failure).toBe(failure);
+      expect(captured.err).toContain("credentials: keyring lookup failed: EACCES: keychain locked");
+    }),
+  );
+
+  it.effect("set then get then delete round-trips through the binding", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureDebugLog;
+      const keyring = fakeKeyring();
+      const { run, hostCapability } = setup({ binding: keyring.binding });
+
+      const result = yield* run(
+        Effect.gen(function* () {
+          const keychain = yield* Keychain;
+          const stored = yield* keychain.set(ACCOUNT, "session");
+          const read = yield* keychain.get(ACCOUNT);
+          const deleted = yield* keychain.delete(ACCOUNT);
+          return { stored, read, deleted, after: yield* keychain.get(ACCOUNT) };
+        }),
+      );
+
+      expect(result).toStrictEqual({
+        stored: true,
+        read: Option.some("session"),
+        deleted: true,
+        after: Option.none(),
+      });
+      expect(hostCapability.calls.map((call) => call.details.operation)).toStrictEqual([
+        "write",
+        "read",
+        "delete",
+        "read",
+      ]);
+      expect(captured.err).toContain(
+        `credentials: storing session in keyring (service=clerk-cli, account=${ACCOUNT})`,
+      );
+      expect(captured.err).toContain(
+        `credentials: deleting session from keyring (service=clerk-cli, account=${ACCOUNT})`,
+      );
+    }),
+  );
+
+  it.effect("failed writes and deletes are observed and report false", () =>
+    Effect.gen(function* () {
+      const captured = yield* captureDebugLog;
+      const failure = new Error("EACCES: keychain locked");
+      const { run, hostCapability } = setup({ binding: fakeKeyring({}, failure).binding });
+
+      const result = yield* run(
         Effect.gen(function* () {
           const keychain = yield* Keychain;
           return {
-            stored: yield* keychain.set(ACCOUNT, "value"),
+            stored: yield* keychain.set(ACCOUNT, "session"),
             deleted: yield* keychain.delete(ACCOUNT),
           };
         }),
       );
 
       expect(result).toStrictEqual({ stored: false, deleted: false });
-    });
-  });
-
-  test("returns the stored value", async () => {
-    const keyring = fakeKeyring({ [`clerk-cli/${ACCOUNT}`]: "session" });
-    const { run, hostCapability } = setup({ binding: keyring.binding });
-
-    expect(await run(get)).toStrictEqual(Option.some("session"));
-    expect(captured.err).toContain(
-      `credentials: checking keyring (service=clerk-cli, account=${ACCOUNT})`,
-    );
-    expect(captured.err).toContain("credentials: found session in keyring");
-    expect(hostCapability.calls).toStrictEqual([
-      {
-        capability: "keychain",
-        details: {
-          operation: "read",
-          target: `clerk-cli/${ACCOUNT}`,
-          label: "credential keychain entry",
-        },
-        failure: undefined,
-      },
-    ]);
-  });
-
-  test.each([
-    ["missing", {}],
-    ["empty", { [`clerk-cli/${ACCOUNT}`]: "" }],
-  ])("an %s entry reads as absent", async (_, entries) => {
-    const { run } = setup({ binding: fakeKeyring(entries).binding });
-
-    expect(await run(get)).toStrictEqual(Option.none());
-    expect(captured.err).toContain("credentials: no session in keyring");
-  });
-
-  test("a failed lookup is observed and reads as absent", async () => {
-    const failure = new Error("EACCES: keychain locked");
-    const { run, hostCapability } = setup({ binding: fakeKeyring({}, failure).binding });
-
-    expect(await run(get)).toStrictEqual(Option.none());
-    expect(hostCapability.calls[0]?.failure).toBe(failure);
-    expect(captured.err).toContain("credentials: keyring lookup failed: EACCES: keychain locked");
-  });
-
-  test("set then get then delete round-trips through the binding", async () => {
-    const keyring = fakeKeyring();
-    const { run, hostCapability } = setup({ binding: keyring.binding });
-
-    const result = await run(
-      Effect.gen(function* () {
-        const keychain = yield* Keychain;
-        const stored = yield* keychain.set(ACCOUNT, "session");
-        const read = yield* keychain.get(ACCOUNT);
-        const deleted = yield* keychain.delete(ACCOUNT);
-        return { stored, read, deleted, after: yield* keychain.get(ACCOUNT) };
-      }),
-    );
-
-    expect(result).toStrictEqual({
-      stored: true,
-      read: Option.some("session"),
-      deleted: true,
-      after: Option.none(),
-    });
-    expect(hostCapability.calls.map((call) => call.details.operation)).toStrictEqual([
-      "write",
-      "read",
-      "delete",
-      "read",
-    ]);
-    expect(captured.err).toContain(
-      `credentials: storing session in keyring (service=clerk-cli, account=${ACCOUNT})`,
-    );
-    expect(captured.err).toContain(
-      `credentials: deleting session from keyring (service=clerk-cli, account=${ACCOUNT})`,
-    );
-  });
-
-  test("failed writes and deletes are observed and report false", async () => {
-    const failure = new Error("EACCES: keychain locked");
-    const { run, hostCapability } = setup({ binding: fakeKeyring({}, failure).binding });
-
-    const result = await run(
-      Effect.gen(function* () {
-        const keychain = yield* Keychain;
-        return {
-          stored: yield* keychain.set(ACCOUNT, "session"),
-          deleted: yield* keychain.delete(ACCOUNT),
-        };
-      }),
-    );
-
-    expect(result).toStrictEqual({ stored: false, deleted: false });
-    expect(hostCapability.calls.map((call) => call.failure)).toStrictEqual([failure, failure]);
-    expect(captured.err).toContain(
-      "credentials: failed to store session in keyring: EACCES: keychain locked",
-    );
-  });
+      expect(hostCapability.calls.map((call) => call.failure)).toStrictEqual([failure, failure]);
+      expect(captured.err).toContain(
+        "credentials: failed to store session in keyring: EACCES: keychain locked",
+      );
+    }),
+  );
 
   describe("service name", () => {
-    const serviceFor = async (overrides: Partial<KeychainHost>) => {
+    const serviceFor = Effect.fn("serviceFor")(function* (overrides: Partial<KeychainHost>) {
       const keyring = fakeKeyring();
-      await setup({ binding: keyring.binding, ...overrides }).run(get);
+      yield* setup({ binding: keyring.binding, ...overrides }).run(get);
       return keyring.services[0];
-    };
-
-    test("is clerk-cli off macOS, even for dev builds", async () => {
-      expect(await serviceFor({ platform: "linux", isDevBuild: true })).toBe("clerk-cli");
     });
 
-    test("is clerk-cli-dev for a macOS dev build", async () => {
-      expect(await serviceFor({ platform: "darwin", isDevBuild: true })).toBe("clerk-cli-dev");
-      expect(captured.err).toContain(
-        "credentials: using local macOS keychain namespace (service=clerk-cli-dev, reason=unversioned-cli)",
-      );
-    });
+    it.effect("is clerk-cli off macOS, even for dev builds", () =>
+      Effect.gen(function* () {
+        expect(yield* serviceFor({ platform: "linux", isDevBuild: true })).toBe("clerk-cli");
+      }),
+    );
 
-    test("is clerk-cli for a Clerk-signed macOS release build", async () => {
-      expect(await serviceFor({ platform: "darwin" })).toBe("clerk-cli");
-    });
+    it.effect("is clerk-cli-dev for a macOS dev build", () =>
+      Effect.gen(function* () {
+        const captured = yield* captureDebugLog;
+        expect(yield* serviceFor({ platform: "darwin", isDevBuild: true })).toBe("clerk-cli-dev");
+        expect(captured.err).toContain(
+          "credentials: using local macOS keychain namespace (service=clerk-cli-dev, reason=unversioned-cli)",
+        );
+      }),
+    );
 
-    test.each([
+    it.effect("is clerk-cli for a Clerk-signed macOS release build", () =>
+      Effect.gen(function* () {
+        expect(yield* serviceFor({ platform: "darwin" })).toBe("clerk-cli");
+      }),
+    );
+
+    it.effect.each([
       ["codesign fails", { exitCode: 1, output: SIGNED }],
       ["the binary is signed by someone else", { exitCode: 0, output: "TeamIdentifier=OTHER" }],
-    ])("is clerk-cli-dev for a macOS release build when %s", async (_, codesign) => {
-      expect(await serviceFor({ platform: "darwin", codesign: () => codesign })).toBe(
-        "clerk-cli-dev",
-      );
-      expect(captured.err).toContain(
-        "credentials: using local macOS keychain namespace (service=clerk-cli-dev, execPath=/usr/local/bin/clerk)",
-      );
-    });
+    ] as const)("is clerk-cli-dev for a macOS release build when %s", ([, codesign]) =>
+      Effect.gen(function* () {
+        const captured = yield* captureDebugLog;
+        expect(yield* serviceFor({ platform: "darwin", codesign: () => codesign })).toBe(
+          "clerk-cli-dev",
+        );
+        expect(captured.err).toContain(
+          "credentials: using local macOS keychain namespace (service=clerk-cli-dev, execPath=/usr/local/bin/clerk)",
+        );
+      }),
+    );
 
-    test("is resolved once per run", async () => {
-      const { run, codesignCalls } = setup({ platform: "darwin" });
+    it.effect("is resolved once per run", () =>
+      Effect.gen(function* () {
+        const { run, codesignCalls } = setup({ platform: "darwin" });
 
-      await run(Effect.andThen(get, get));
+        yield* run(Effect.andThen(get, get));
 
-      expect(codesignCalls()).toBe(1);
-    });
+        expect(codesignCalls()).toBe(1);
+      }),
+    );
   });
 });
 

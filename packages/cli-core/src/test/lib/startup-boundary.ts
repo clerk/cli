@@ -13,7 +13,7 @@
 import path from "node:path";
 
 /** Absolute path of `packages/cli-core/src/`, with a trailing separator. */
-export const CLI_CORE_SRC = path.resolve(import.meta.dir, "../..") + path.sep;
+export const CLI_CORE_SRC = path.resolve(import.meta.dirname, "../..") + path.sep;
 
 const ENTRY_POINTS = new Set(["cli.ts", "cli-program.ts"]);
 

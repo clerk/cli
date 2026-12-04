@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { formatExamplesBlock, type Example } from "./help.ts";
 
 const ANSI_ESCAPE_PATTERN = new RegExp(String.raw`\[[0-9;]*m`, "g");

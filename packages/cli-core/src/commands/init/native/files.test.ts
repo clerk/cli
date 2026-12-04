@@ -1,17 +1,19 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as BunChildProcessSpawner from "@effect/platform-bun/BunChildProcessSpawner";
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import * as BunPath from "@effect/platform-bun/BunPath";
+import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer } from "effect";
+import { vi } from "vitest";
 import { Git } from "../../../lib/git.ts";
-import { REPOSITORY_GIT_VARIABLES } from "../../../startup/git-env.ts";
 import { Log } from "../../../lib/log.ts";
 
 // The per-file checks native setup makes before and after editing a project, against real
-// repositories: what git reads for a path is the behaviour under test.
+// repositories: what git reads for a path is the behaviour under test. The test setup clears
+// the inherited variables that pin Git to a repository, and removes its temp dir (where these
+// repositories live) when the file's tests finish.
 const live = Git.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -23,73 +25,70 @@ const live = Git.layer.pipe(
     ),
   ),
 );
-const gitStatus = async (root: string, path: string) =>
-  Effect.runPromise(Git.use((git) => git.fileStatus(root, path)).pipe(Effect.provide(live)));
-const gitTracked = async (root: string, path: string) =>
-  Effect.runPromise(Git.use((git) => git.tracks(root, path)).pipe(Effect.provide(live)));
+const gitStatus = (root: string, path: string) =>
+  Git.use((git) => git.fileStatus(root, path)).pipe(Effect.provide(live));
+const gitTracked = (root: string, path: string) =>
+  Git.use((git) => git.tracks(root, path)).pipe(Effect.provide(live));
 
-const roots: string[] = [];
-const inheritedGitEnv: Record<string, string | undefined> = {};
-beforeAll(() => {
-  for (const name of Object.keys(process.env).filter((key) => REPOSITORY_GIT_VARIABLES.has(key))) {
-    inheritedGitEnv[name] = process.env[name];
-    delete process.env[name];
-  }
-});
-afterAll(() => Object.assign(process.env, inheritedGitEnv));
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
+const tempRoot = Effect.promise(() => mkdtemp(join(tmpdir(), "clerk-native-files-")));
 
-async function repoWithTrackedFile(tracked: string): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "clerk-native-files-"));
-  roots.push(root);
-  await mkdir(join(root, tracked, ".."), { recursive: true });
-  await writeFile(join(root, tracked), "tracked\n");
-  await Bun.$`git init -q && git add -A && git -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm init`
-    .cwd(root)
-    .quiet();
-  return root;
-}
+const repoWithTrackedFile = (tracked: string) =>
+  Effect.gen(function* () {
+    const root = yield* tempRoot;
+    yield* Effect.promise(async () => {
+      await mkdir(join(root, tracked, ".."), { recursive: true });
+      await writeFile(join(root, tracked), "tracked\n");
+      await Bun.$`git init -q && git add -A && git -c core.hooksPath=/dev/null -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qm init`
+        .cwd(root)
+        .quiet();
+    });
+    return root;
+  });
 
+// Real subprocesses: run on the live clock.
 describe("native file git checks", () => {
-  test("read a path with glob characters literally, not as a pattern matching another file", async () => {
-    const root = await repoWithTrackedFile("appA/src/clerk.xml");
-    const untracked = "app[A]/src/clerk.xml";
-    await mkdir(join(root, "app[A]/src"), { recursive: true });
-    await writeFile(join(root, untracked), "untracked\n");
+  it.live(
+    "read a path with glob characters literally, not as a pattern matching another file",
+    () =>
+      Effect.gen(function* () {
+        const root = yield* repoWithTrackedFile("appA/src/clerk.xml");
+        const untracked = "app[A]/src/clerk.xml";
+        yield* Effect.promise(async () => {
+          await mkdir(join(root, "app[A]/src"), { recursive: true });
+          await writeFile(join(root, untracked), "untracked\n");
+        });
 
-    expect(await gitTracked(root, untracked)).toBe(false);
-    expect(await gitStatus(root, untracked)).toBe("dirty");
-    expect(await gitTracked(root, "appA/src/clerk.xml")).toBe(true);
-    expect(await gitStatus(root, "appA/src/clerk.xml")).toBe("clean");
-  });
+        expect(yield* gitTracked(root, untracked)).toBe(false);
+        expect(yield* gitStatus(root, untracked)).toBe("dirty");
+        expect(yield* gitTracked(root, "appA/src/clerk.xml")).toBe(true);
+        expect(yield* gitStatus(root, "appA/src/clerk.xml")).toBe("clean");
+      }),
+  );
 
-  test("ignore an inherited GIT_DIR and GIT_WORK_TREE that point at another repository", async () => {
-    // A hook of `other` running the CLI inherits variables that pin Git to `other`, where the
-    // same path is clean and tracked; the project's own copy is edited.
-    const other = await repoWithTrackedFile("app/src/clerk.xml");
-    const root = await repoWithTrackedFile("app/src/clerk.xml");
-    await writeFile(join(root, "app/src/clerk.xml"), "edited\n");
-    process.env.GIT_DIR = join(other, ".git");
-    process.env.GIT_WORK_TREE = other;
-    try {
-      expect(await gitStatus(root, "app/src/clerk.xml")).toBe("dirty");
-      expect(await gitTracked(root, "app/src/clerk.xml")).toBe(true);
-      await writeFile(join(root, "app/src/untracked.xml"), "new\n");
-      expect(await gitTracked(root, "app/src/untracked.xml")).toBe(false);
-    } finally {
-      delete process.env.GIT_DIR;
-      delete process.env.GIT_WORK_TREE;
-    }
-  });
+  it.live("ignore an inherited GIT_DIR and GIT_WORK_TREE that point at another repository", () =>
+    Effect.gen(function* () {
+      // A hook of `other` running the CLI inherits variables that pin Git to `other`, where the
+      // same path is clean and tracked; the project's own copy is edited.
+      const other = yield* repoWithTrackedFile("app/src/clerk.xml");
+      const root = yield* repoWithTrackedFile("app/src/clerk.xml");
+      yield* Effect.promise(() => writeFile(join(root, "app/src/clerk.xml"), "edited\n"));
+      vi.stubEnv("GIT_DIR", join(other, ".git"));
+      vi.stubEnv("GIT_WORK_TREE", other);
 
-  test("read a folder outside any repository as unknown", async () => {
-    const root = await mkdtemp(join(tmpdir(), "clerk-native-files-"));
-    roots.push(root);
-    await writeFile(join(root, "clerk.xml"), "new\n");
+      expect(yield* gitStatus(root, "app/src/clerk.xml")).toBe("dirty");
+      expect(yield* gitTracked(root, "app/src/clerk.xml")).toBe(true);
+      yield* Effect.promise(() => writeFile(join(root, "app/src/untracked.xml"), "new\n"));
+      expect(yield* gitTracked(root, "app/src/untracked.xml")).toBe(false);
+    }),
+  );
 
-    expect(await gitStatus(root, "clerk.xml")).toBe("unknown");
-    expect(await gitTracked(root, "clerk.xml")).toBe(false);
-  });
+  it.live("read a folder outside any repository as unknown", () =>
+    Effect.gen(function* () {
+      const root = yield* tempRoot;
+      yield* Effect.promise(() => writeFile(join(root, "clerk.xml"), "new\n"));
+
+      expect(yield* gitStatus(root, "clerk.xml")).toBe("unknown");
+      expect(yield* gitTracked(root, "clerk.xml")).toBe(false);
+    }),
+  );
 });

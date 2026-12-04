@@ -3,7 +3,7 @@
  * Tests generateCompletions against the real CLI command tree from createProgram().
  */
 
-import { test, expect, describe } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { useIntegrationTestHarness } from "./lib/harness.ts";
 import { generateCompletions } from "../../commands/completion/__complete.ts";
 import { createProgram } from "../../cli-program.ts";
@@ -12,12 +12,12 @@ useIntegrationTestHarness();
 
 const program = createProgram();
 
-function completionNames(...args: string[]): string[] {
-  return generateCompletions(program, args).completions.map((c) => c.name);
-}
-
 function complete(...args: string[]) {
   return generateCompletions(program, args);
+}
+
+function completionNames(...args: string[]): string[] {
+  return complete(...args).completions.map((c) => c.name);
 }
 
 describe("generateCompletions", () => {

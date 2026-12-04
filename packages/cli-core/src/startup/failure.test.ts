@@ -1,4 +1,4 @@
-import { test, expect, describe } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { apiFailure } from "./failure.ts";
 
 describe("apiFailure parses the Clerk error envelope", () => {

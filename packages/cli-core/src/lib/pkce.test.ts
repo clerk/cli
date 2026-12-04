@@ -1,4 +1,4 @@
-import { test, expect, describe, spyOn } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { generateCodeVerifier, generateCodeChallenge, generateState } from "./pkce.ts";
 
 describe("PKCE", () => {
@@ -21,26 +21,17 @@ describe("PKCE", () => {
   test("generateCodeVerifier skips bytes at and above rejection threshold", () => {
     const REJECTION_THRESHOLD = 256 - (256 % 66);
     let callCount = 0;
-    const spy = spyOn(crypto, "getRandomValues").mockImplementation(
-      <T extends ArrayBufferView | null>(array: T): T => {
-        callCount++;
-        if (callCount === 1) {
-          (array as Uint8Array).fill(REJECTION_THRESHOLD);
-        } else {
-          (array as Uint8Array).fill(REJECTION_THRESHOLD - 1);
-        }
-        return array;
-      },
-    );
+    const random = (length: number) => {
+      callCount++;
+      return new Uint8Array(length).fill(
+        callCount === 1 ? REJECTION_THRESHOLD : REJECTION_THRESHOLD - 1,
+      );
+    };
 
-    try {
-      const verifier = generateCodeVerifier();
-      expect(callCount).toBe(2);
-      // byte 197 % 66 = 65 → last charset char '~'
-      expect(verifier).toBe("~".repeat(43));
-    } finally {
-      spy.mockRestore();
-    }
+    const verifier = generateCodeVerifier(random);
+    expect(callCount).toBe(2);
+    // byte 197 % 66 = 65 → last charset char '~'
+    expect(verifier).toBe("~".repeat(43));
   });
 
   test("rejection sampling maps each accepted byte uniformly to charset", () => {
@@ -60,7 +51,7 @@ describe("PKCE", () => {
     }
   });
 
-  test("generateCodeChallenge produces valid base64url S256 hash", async () => {
+  test("generateCodeChallenge produces valid base64url S256 hash", () => {
     const verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
     const challenge = generateCodeChallenge(verifier);
     // base64url: no +, /, or = padding
@@ -68,14 +59,14 @@ describe("PKCE", () => {
     expect(challenge.length).toBeGreaterThan(0);
   });
 
-  test("generateCodeChallenge is deterministic for same input", async () => {
+  test("generateCodeChallenge is deterministic for same input", () => {
     const verifier = "test-verifier-value";
     const a = generateCodeChallenge(verifier);
     const b = generateCodeChallenge(verifier);
     expect(a).toBe(b);
   });
 
-  test("generateCodeChallenge differs for different inputs", async () => {
+  test("generateCodeChallenge differs for different inputs", () => {
     const a = generateCodeChallenge("verifier-a");
     const b = generateCodeChallenge("verifier-b");
     expect(a).not.toBe(b);

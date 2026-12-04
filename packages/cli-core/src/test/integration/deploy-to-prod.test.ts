@@ -3,7 +3,7 @@
  * Switch from dev to prod credentials.
  */
 
-import { test, expect } from "bun:test";
+import { expect, test } from "vitest";
 import { join } from "node:path";
 import {
   useIntegrationTestHarness,

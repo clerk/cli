@@ -14,7 +14,7 @@ export async function convertFixtureToXCProj(
 ) {
   let source = await readFile(
     join(
-      import.meta.dir,
+      import.meta.dirname,
       "../../../../../../test/e2e/fixtures/ios-json/MyApp.xcodeproj/project.xcproj",
     ),
     "utf8",

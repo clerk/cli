@@ -12,9 +12,12 @@ function git(args: string[]): GitResult | undefined {
     // Anchor the lookup on this source file rather than the user's current
     // directory. Bun executes this module from the real checkout while it
     // transpiles or bundles the CLI.
-    const process = Bun.spawnSync(["git", "--no-optional-locks", "-C", import.meta.dir, ...args], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const process = Bun.spawnSync(
+      ["git", "--no-optional-locks", "-C", import.meta.dirname, ...args],
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
     return { exitCode: process.exitCode, stdout: process.stdout.toString().trim() };
   } catch {
     return undefined;

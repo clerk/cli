@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { translatePlapiError } from "./errors.ts";
 import { ERROR_CODE } from "../../startup/errors.ts";
 import { DeployRequestError, PlapiRequestError } from "../../lib/errors.ts";

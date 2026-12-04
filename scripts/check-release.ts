@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { appendFile } from "node:fs/promises";
 import { isPublished } from "./lib/npm.ts";
 
-const WRAPPER_PKG_PATH = join(import.meta.dir, "../packages/cli/package.json");
+const WRAPPER_PKG_PATH = join(import.meta.dirname, "../packages/cli/package.json");
 const GITHUB_OUTPUT = process.env.GITHUB_OUTPUT;
 
 const pkg = await Bun.file(WRAPPER_PKG_PATH).json();

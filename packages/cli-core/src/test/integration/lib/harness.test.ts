@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test";
+import { expect, test } from "vitest";
 import { join } from "node:path";
 import { API } from "typescript/unstable/async";
 import {
@@ -48,7 +48,7 @@ function containsTopLevelAwaitedConfigImport(node: Node): boolean {
 }
 
 test("integration harness does not top-level await config imports", async () => {
-  const fileName = join(import.meta.dir, "harness.ts");
+  const fileName = join(import.meta.dirname, "harness.ts");
   const api = new API();
 
   try {

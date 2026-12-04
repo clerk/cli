@@ -1,10 +1,8 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { Exit } from "effect";
-import { _resetMode } from "../../startup/mode.ts";
-import { runCommandEffect } from "../../test/lib/command.ts";
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, Exit } from "effect";
+import { captureLog, runCommand } from "../../test/lib/effect.ts";
 import { homePath, mcpPlatform } from "../../test/lib/mcp-platform.ts";
 import { jsonResponse, type RecordedRequest } from "../../test/lib/platform.ts";
-import { useCaptureLog } from "../../test/lib/stubs.ts";
 import { checkMcp } from "./check-mcp.ts";
 
 const HOSTED = "https://mcp.clerk.com/mcp";
@@ -20,116 +18,133 @@ const configWith = (path: string, clerk: unknown) => ({
 const initialized = () =>
   jsonResponse({ jsonrpc: "2.0", id: 1, result: { serverInfo: { name: "Clerk MCP Server" } } });
 
-async function runCheckMcp(
+const runCheckMcp = Effect.fn("runCheckMcp")(function* (
   files: Record<string, string>,
   servers: Record<string, () => Response> = {},
 ) {
+  yield* captureLog;
   const platform = mcpPlatform({
     files,
     respond: (request: RecordedRequest) => servers[request.url]?.(),
   });
-  const exit = await runCommandEffect(checkMcp(), platform.layer, "human");
-  if (!Exit.isSuccess(exit)) throw new Error("checkMcp failed");
+  const exit = yield* runCommand(checkMcp(), platform.layer, "human");
+  if (!Exit.isSuccess(exit)) return yield* Effect.die(new Error("checkMcp failed"));
   return { result: exit.value, probed: platform.requests.map((r) => r.url) };
-}
+});
 
 describe("checkMcp", () => {
-  useCaptureLog();
+  it.effect("passes as skipped when nothing is installed", () =>
+    Effect.gen(function* () {
+      const { result, probed } = yield* runCheckMcp({});
 
-  afterEach(() => {
-    _resetMode();
-  });
+      expect(result).toEqual({
+        name: "MCP server",
+        status: "pass",
+        message: "Skipped (no Clerk MCP entry installed)",
+      });
+      expect(probed).toEqual([]);
+    }),
+  );
 
-  test("passes as skipped when nothing is installed", async () => {
-    const { result, probed } = await runCheckMcp({});
+  it.effect(
+    "warns naming the client when a config is unreadable, instead of passing as skipped",
+    () =>
+      Effect.gen(function* () {
+        const { result } = yield* runCheckMcp({ [CURSOR_CONFIG]: "{ not json" });
 
-    expect(result).toEqual({
-      name: "MCP server",
-      status: "pass",
-      message: "Skipped (no Clerk MCP entry installed)",
-    });
-    expect(probed).toEqual([]);
-  });
+        expect(result.status).toBe("warn");
+        expect(result.message).toBe("Could not read the MCP config for Cursor");
+        expect(result.detail).toContain("Cursor: ");
+        expect(result.remedy).toContain("clerk mcp install");
+      }),
+  );
 
-  test("warns naming the client when a config is unreadable, instead of passing as skipped", async () => {
-    const { result } = await runCheckMcp({ [CURSOR_CONFIG]: "{ not json" });
+  it.effect("still reports probe failures alongside an unreadable config", () =>
+    Effect.gen(function* () {
+      const { result } = yield* runCheckMcp(
+        { [CURSOR_CONFIG]: "{ not json", ...configWith(WINDSURF_CONFIG, { serverUrl: LOCAL }) },
+        { [LOCAL]: () => new Response("", { status: 502 }) },
+      );
 
-    expect(result.status).toBe("warn");
-    expect(result.message).toBe("Could not read the MCP config for Cursor");
-    expect(result.detail).toContain("Cursor: ");
-    expect(result.remedy).toContain("clerk mcp install");
-  });
+      expect(result.status).toBe("warn");
+      expect(result.message).toContain("Cursor");
+      expect(result.detail).toContain(`${LOCAL}: HTTP 502`);
+    }),
+  );
 
-  test("still reports probe failures alongside an unreadable config", async () => {
-    const { result } = await runCheckMcp(
-      { [CURSOR_CONFIG]: "{ not json", ...configWith(WINDSURF_CONFIG, { serverUrl: LOCAL }) },
-      { [LOCAL]: () => new Response("", { status: 502 }) },
-    );
+  it.effect(
+    "passes with server names when every distinct URL is reachable, probing each once",
+    () =>
+      Effect.gen(function* () {
+        const { result, probed } = yield* runCheckMcp(
+          {
+            ...configWith(CURSOR_CONFIG, { url: HOSTED }),
+            ...configWith(WINDSURF_CONFIG, { serverUrl: HOSTED }),
+          },
+          { [HOSTED]: initialized },
+        );
 
-    expect(result.status).toBe("warn");
-    expect(result.message).toContain("Cursor");
-    expect(result.detail).toContain(`${LOCAL}: HTTP 502`);
-  });
+        expect(result.status).toBe("pass");
+        expect(result.message).toBe(`Reachable — Clerk MCP Server (${HOSTED})`);
+        expect(probed).toEqual([HOSTED]);
+      }),
+  );
 
-  test("passes with server names when every distinct URL is reachable, probing each once", async () => {
-    const { result, probed } = await runCheckMcp(
-      {
-        ...configWith(CURSOR_CONFIG, { url: HOSTED }),
-        ...configWith(WINDSURF_CONFIG, { serverUrl: HOSTED }),
-      },
-      { [HOSTED]: initialized },
-    );
+  it.effect("warns about legacy bridge entries, probing only the URL entries", () =>
+    Effect.gen(function* () {
+      const { result, probed } = yield* runCheckMcp(
+        {
+          ...configWith(CURSOR_CONFIG, LEGACY_SHAPE),
+          ...configWith(WINDSURF_CONFIG, { serverUrl: HOSTED }),
+        },
+        { [HOSTED]: initialized },
+      );
 
-    expect(result.status).toBe("pass");
-    expect(result.message).toBe(`Reachable — Clerk MCP Server (${HOSTED})`);
-    expect(probed).toEqual([HOSTED]);
-  });
+      expect(result.status).toBe("warn");
+      expect(result.message).toBe("Legacy `clerk mcp run` entries no longer connect (cursor)");
+      expect(result.remedy).toContain("clerk mcp install");
+      expect(probed).toEqual([HOSTED]);
+    }),
+  );
 
-  test("warns about legacy bridge entries, probing only the URL entries", async () => {
-    const { result, probed } = await runCheckMcp(
-      {
-        ...configWith(CURSOR_CONFIG, LEGACY_SHAPE),
-        ...configWith(WINDSURF_CONFIG, { serverUrl: HOSTED }),
-      },
-      { [HOSTED]: initialized },
-    );
+  it.effect("passes as reachable (authentication required) when the probe answers 401", () =>
+    Effect.gen(function* () {
+      // A server-side tightening to 401 must not flag a just-installed entry.
+      const { result } = yield* runCheckMcp(configWith(CURSOR_CONFIG, { url: HOSTED }), {
+        [HOSTED]: () => new Response("", { status: 401 }),
+      });
 
-    expect(result.status).toBe("warn");
-    expect(result.message).toBe("Legacy `clerk mcp run` entries no longer connect (cursor)");
-    expect(result.remedy).toContain("clerk mcp install");
-    expect(probed).toEqual([HOSTED]);
-  });
+      expect(result.status).toBe("pass");
+      expect(result.message).toBe(`Reachable — authentication required (${HOSTED})`);
+    }),
+  );
 
-  test("passes as reachable (authentication required) when the probe answers 401", async () => {
-    // A server-side tightening to 401 must not flag a just-installed entry.
-    const { result } = await runCheckMcp(configWith(CURSOR_CONFIG, { url: HOSTED }), {
-      [HOSTED]: () => new Response("", { status: 401 }),
-    });
+  it.effect("warns with singular wording when the only configured server is unreachable", () =>
+    Effect.gen(function* () {
+      const { result } = yield* runCheckMcp(configWith(CURSOR_CONFIG, { url: LOCAL }), {
+        [LOCAL]: () => new Response("", { status: 500 }),
+      });
 
-    expect(result.status).toBe("pass");
-    expect(result.message).toBe(`Reachable — authentication required (${HOSTED})`);
-  });
+      expect(result.status).toBe("warn");
+      expect(result.message).toBe(`Configured MCP server is not reachable (${LOCAL})`);
+      expect(result.detail).toBe(`${LOCAL}: HTTP 500`);
+    }),
+  );
 
-  test("warns with singular wording when the only configured server is unreachable", async () => {
-    const { result } = await runCheckMcp(configWith(CURSOR_CONFIG, { url: LOCAL }), {
-      [LOCAL]: () => new Response("", { status: 500 }),
-    });
+  it.effect("a healthy first URL does not mask a broken second", () =>
+    Effect.gen(function* () {
+      const { result } = yield* runCheckMcp(
+        {
+          ...configWith(CURSOR_CONFIG, { url: HOSTED }),
+          ...configWith(WINDSURF_CONFIG, { serverUrl: LOCAL }),
+        },
+        { [HOSTED]: initialized },
+      );
 
-    expect(result.status).toBe("warn");
-    expect(result.message).toBe(`Configured MCP server is not reachable (${LOCAL})`);
-    expect(result.detail).toBe(`${LOCAL}: HTTP 500`);
-  });
-
-  test("a healthy first URL does not mask a broken second", async () => {
-    const { result } = await runCheckMcp(
-      {
-        ...configWith(CURSOR_CONFIG, { url: HOSTED }),
-        ...configWith(WINDSURF_CONFIG, { serverUrl: LOCAL }),
-      },
-      { [HOSTED]: initialized },
-    );
-
-    expect(result.status).toBe("warn");
-    expect(result.message).toBe(`One or more configured MCP servers are not reachable (${LOCAL})`);
-  });
+      expect(result.status).toBe("warn");
+      expect(result.message).toBe(
+        `One or more configured MCP servers are not reachable (${LOCAL})`,
+      );
+    }),
+  );
 });

@@ -1,7 +1,7 @@
-import { test, expect, describe, beforeEach, afterEach } from "bun:test";
+import { beforeEach, describe, expect, test, onTestFinished } from "vitest";
 import { expandInputJson, toKebabCase } from "./input-json.ts";
 import { join } from "node:path";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 
 describe("toKebabCase", () => {
@@ -56,6 +56,10 @@ describe("expandInputJson", () => {
     // The `mcp run` stub reads stdin for the editor's `initialize` request;
     // an implicit read here would consume it. Without --input-json, argv is
     // returned unchanged and stdin is left alone.
+    const isTTY = process.stdin.isTTY;
+    onTestFinished(() => {
+      process.stdin.isTTY = isTTY;
+    });
     process.stdin.isTTY = false;
     expect(await expandInputJson(argv)).toEqual(argv);
   });
@@ -220,15 +224,12 @@ describe("expandInputJson", () => {
     expect(original).toEqual(["clerk", "init", "--input-json", '{"yes":true}']);
   });
 
+  // Temp dirs live in the file's sandbox temp dir, which the setup file removes.
   describe("@file support", () => {
     let tempDir: string;
 
     beforeEach(async () => {
       tempDir = await mkdtemp(join(tmpdir(), "clerk-input-json-test-"));
-    });
-
-    afterEach(async () => {
-      await rm(tempDir, { recursive: true, force: true });
     });
 
     test("reads JSON from a file", async () => {
@@ -276,7 +277,7 @@ describe("expandInputJson", () => {
       await Bun.write(
         scriptPath,
         `
-        import { expandInputJson } from "${join(import.meta.dir, "input-json.ts")}";
+        import { expandInputJson } from "${join(import.meta.dirname, "input-json.ts")}";
         const argv = JSON.parse(process.argv[2]);
         try {
           const result = await expandInputJson(argv);
@@ -286,10 +287,6 @@ describe("expandInputJson", () => {
         }
         `,
       );
-    });
-
-    afterEach(async () => {
-      await rm(tempDir, { recursive: true, force: true });
     });
 
     /**
@@ -302,6 +299,9 @@ describe("expandInputJson", () => {
       stdinData: string,
     ): Promise<{ result?: string[]; error?: string }> {
       const proc = Bun.spawn(["bun", "run", scriptPath, JSON.stringify(argv)], {
+        // Without an env, Bun passes the env the worker started with, not the
+        // sandboxed one the test setup built.
+        env: process.env,
         stdin: "pipe",
         stdout: "pipe",
         stderr: "pipe",

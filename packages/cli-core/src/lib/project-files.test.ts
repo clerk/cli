@@ -1,8 +1,7 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { Effect, Exit, Option } from "effect";
-import { runCommandEffect } from "../test/lib/command.ts";
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, Option } from "effect";
+import { testMainLayer } from "../test/lib/effect.ts";
 import { fakePlatform } from "../test/lib/platform.ts";
-import { _resetMode } from "../startup/mode.ts";
 import { ProjectFiles } from "./project-files.ts";
 
 const CWD = "/project";
@@ -13,19 +12,17 @@ const withDeps = (field: "dependencies" | "devDependencies", deps: string[]) =>
 /**
  * Run `use` against a project holding `files` (paths relative to the project).
  */
-async function inProject<A>(
+const inProject = <A>(
   files: Record<string, string>,
   use: (projectFiles: ProjectFiles["Service"]) => Effect.Effect<A>,
-) {
+) => {
   const platform = fakePlatform({
     files: Object.fromEntries(
       Object.entries(files).map(([path, contents]) => [`${CWD}/${path}`, contents]),
     ),
   });
-  const exit = await runCommandEffect(ProjectFiles.use(use), platform.layer, "human");
-  if (Exit.isFailure(exit)) throw new Error(`program failed: ${String(exit.cause)}`);
-  return exit.value;
-}
+  return ProjectFiles.use(use).pipe(Effect.provide(testMainLayer(platform.layer)));
+};
 
 const detect = (files: Record<string, string>) =>
   inProject(files, (projectFiles) =>
@@ -33,12 +30,8 @@ const detect = (files: Record<string, string>) =>
   );
 
 describe("ProjectFiles", () => {
-  afterEach(() => {
-    _resetMode();
-  });
-
   describe("detectFramework", () => {
-    test.each([
+    it.effect.each<[string, string[]]>([
       ["Next.js", ["next", "react"]],
       ["Astro", ["astro"]],
       ["Nuxt", ["nuxt", "vue"]],
@@ -49,32 +42,40 @@ describe("ProjectFiles", () => {
       ["Expo", ["expo", "react"]],
       ["Express", ["express"]],
       ["Fastify", ["fastify"]],
-    ])("detects %s from %p", async (name, deps) => {
-      expect(await detect({ "package.json": withDeps("dependencies", deps) })).toBe(name);
-    });
+    ])("detects %s from %j", ([name, deps]) =>
+      Effect.gen(function* () {
+        expect(yield* detect({ "package.json": withDeps("dependencies", deps) })).toBe(name);
+      }),
+    );
 
-    test("detects from devDependencies", async () => {
-      expect(await detect({ "package.json": withDeps("devDependencies", ["next"]) })).toBe(
-        "Next.js",
-      );
-    });
+    it.effect("detects from devDependencies", () =>
+      Effect.gen(function* () {
+        expect(yield* detect({ "package.json": withDeps("devDependencies", ["next"]) })).toBe(
+          "Next.js",
+        );
+      }),
+    );
 
-    test.each([
+    it.effect.each<[string, unknown]>([
       ["dependencies is null", { dependencies: null, devDependencies: { next: "16.0.0" } }],
       ["devDependencies is null", { dependencies: { next: "16.0.0" }, devDependencies: null }],
-    ])("detects from the other section when %s", async (_, pkg) => {
-      expect(await detect({ "package.json": JSON.stringify(pkg) })).toBe("Next.js");
-    });
+    ])("detects from the other section when %s", ([, pkg]) =>
+      Effect.gen(function* () {
+        expect(yield* detect({ "package.json": JSON.stringify(pkg) })).toBe("Next.js");
+      }),
+    );
 
-    test.each([
+    it.effect.each<[string, Record<string, string>]>([
       ["no framework is detected", { "package.json": withDeps("dependencies", ["lodash"]) }],
       ["no package.json exists", {}],
       ["package.json is malformed", { "package.json": "not json" }],
-    ])("returns null when %s", async (_, files) => {
-      expect(await detect(files)).toBeNull();
-    });
+    ])("returns null when %s", ([, files]) =>
+      Effect.gen(function* () {
+        expect(yield* detect(files)).toBeNull();
+      }),
+    );
 
-    test.each([
+    it.effect.each<[string, string, Record<string, string>]>([
       ["iOS (Swift)", ".xcodeproj bundle", { "MyApp.xcodeproj/project.pbxproj": "" }],
       ["iOS (Swift)", ".xcworkspace bundle", { "MyApp.xcworkspace/contents.xcworkspacedata": "" }],
       [
@@ -87,11 +88,13 @@ describe("ProjectFiles", () => {
         "src/main/AndroidManifest.xml",
         { "src/main/AndroidManifest.xml": "<manifest/>" },
       ],
-    ])("detects %s via %s", async (name, _, files) => {
-      expect(await detect(files)).toBe(name);
-    });
+    ])("detects %s via %s", ([name, , files]) =>
+      Effect.gen(function* () {
+        expect(yield* detect(files)).toBe(name);
+      }),
+    );
 
-    test.each([
+    it.effect.each<[string, Record<string, string>]>([
       ["iOS from a bare Package.swift", { "Package.swift": "" }],
       ["Android from a bare build.gradle", { "build.gradle": "" }],
       ["iOS from a plain file named like an Xcode bundle", { "MyApp.xcodeproj": "" }],
@@ -99,28 +102,34 @@ describe("ProjectFiles", () => {
         "Android when the manifest path is a directory",
         { "app/src/main/AndroidManifest.xml/stray": "" },
       ],
-    ])("does not detect %s", async (_, files) => {
-      expect(await detect(files)).toBeNull();
-    });
+    ])("does not detect %s", ([, files]) =>
+      Effect.gen(function* () {
+        expect(yield* detect(files)).toBeNull();
+      }),
+    );
 
-    test("prefers an npm framework over native markers (prebuilt Expo app)", async () => {
-      expect(
-        await detect({
-          "package.json": withDeps("dependencies", ["expo", "react"]),
-          "ios/MyApp.xcodeproj/project.pbxproj": "",
-          "android/app/src/main/AndroidManifest.xml": "<manifest/>",
-        }),
-      ).toBe("Expo");
-    });
+    it.effect("prefers an npm framework over native markers (prebuilt Expo app)", () =>
+      Effect.gen(function* () {
+        expect(
+          yield* detect({
+            "package.json": withDeps("dependencies", ["expo", "react"]),
+            "ios/MyApp.xcodeproj/project.pbxproj": "",
+            "android/app/src/main/AndroidManifest.xml": "<manifest/>",
+          }),
+        ).toBe("Expo");
+      }),
+    );
 
-    test("falls back to native detection when package.json has no framework dep", async () => {
-      expect(
-        await detect({
-          "package.json": withDeps("dependencies", ["lodash"]),
-          "MyApp.xcodeproj/project.pbxproj": "",
-        }),
-      ).toBe("iOS (Swift)");
-    });
+    it.effect("falls back to native detection when package.json has no framework dep", () =>
+      Effect.gen(function* () {
+        expect(
+          yield* detect({
+            "package.json": withDeps("dependencies", ["lodash"]),
+            "MyApp.xcodeproj/project.pbxproj": "",
+          }),
+        ).toBe("iOS (Swift)");
+      }),
+    );
   });
 
   describe("key names and env file", () => {
@@ -133,7 +142,7 @@ describe("ProjectFiles", () => {
         ]),
       );
 
-    test.each([
+    it.effect.each<[string, string[] | null, string[]]>([
       [
         "Next.js",
         ["next"],
@@ -143,9 +152,11 @@ describe("ProjectFiles", () => {
       ["Nuxt", ["nuxt"], ["NUXT_PUBLIC_CLERK_PUBLISHABLE_KEY", "NUXT_CLERK_SECRET_KEY", ".env"]],
       ["unknown deps", ["lodash"], ["CLERK_PUBLISHABLE_KEY", "CLERK_SECRET_KEY", ".env.local"]],
       ["no package.json", null, ["CLERK_PUBLISHABLE_KEY", "CLERK_SECRET_KEY", ".env.local"]],
-    ])("for %s", async (_, deps, expected) => {
-      expect<ReadonlyArray<string>>(await names(deps)).toEqual(expected);
-    });
+    ])("for %s", ([, deps, expected]) =>
+      Effect.gen(function* () {
+        expect<ReadonlyArray<string>>(yield* names(deps)).toEqual(expected);
+      }),
+    );
   });
 
   describe("dependencies", () => {
@@ -154,23 +165,27 @@ describe("ProjectFiles", () => {
         Effect.map(projectFiles.dependencies(CWD), Option.getOrNull),
       );
 
-    test("merges dependencies and devDependencies", async () => {
-      expect(
-        await dependencies({
-          "package.json": JSON.stringify({
-            dependencies: { next: "15.0.0" },
-            devDependencies: { typescript: "5.0.0" },
+    it.effect("merges dependencies and devDependencies", () =>
+      Effect.gen(function* () {
+        expect(
+          yield* dependencies({
+            "package.json": JSON.stringify({
+              dependencies: { next: "15.0.0" },
+              devDependencies: { typescript: "5.0.0" },
+            }),
           }),
-        }),
-      ).toEqual({ next: "15.0.0", typescript: "5.0.0" });
-    });
+        ).toEqual({ next: "15.0.0", typescript: "5.0.0" });
+      }),
+    );
 
-    test.each([
+    it.effect.each<[string, Record<string, string>]>([
       ["no package.json exists", {}],
       ["package.json is malformed", { "package.json": "not json" }],
-    ])("returns null when %s", async (_, files) => {
-      expect(await dependencies(files)).toBeNull();
-    });
+    ])("returns null when %s", ([, files]) =>
+      Effect.gen(function* () {
+        expect(yield* dependencies(files)).toBeNull();
+      }),
+    );
   });
 
   describe("findEnvFile", () => {
@@ -179,39 +194,49 @@ describe("ProjectFiles", () => {
         Effect.map(projectFiles.findEnvFile(CWD, candidates), Option.getOrNull),
       );
 
-    test("returns the first candidate the project has", async () => {
-      expect(await find({ ".env": "", ".env.local": "" }, [".env.local", ".env"])).toBe(
-        ".env.local",
-      );
-      expect(await find({ ".env": "" }, [".env.local", ".env"])).toBe(".env");
-    });
+    it.effect("returns the first candidate the project has", () =>
+      Effect.gen(function* () {
+        expect(yield* find({ ".env": "", ".env.local": "" }, [".env.local", ".env"])).toBe(
+          ".env.local",
+        );
+        expect(yield* find({ ".env": "" }, [".env.local", ".env"])).toBe(".env");
+      }),
+    );
 
-    test("skips a candidate that is a directory", async () => {
-      expect(await find({ ".env.local/stray": "", ".env": "" }, [".env.local", ".env"])).toBe(
-        ".env",
-      );
-    });
+    it.effect("skips a candidate that is a directory", () =>
+      Effect.gen(function* () {
+        expect(yield* find({ ".env.local/stray": "", ".env": "" }, [".env.local", ".env"])).toBe(
+          ".env",
+        );
+      }),
+    );
 
-    test("returns null when the project has none of the candidates", async () => {
-      expect(await find({ ".env.development": "" }, [".env.local", ".env"])).toBeNull();
-    });
+    it.effect("returns null when the project has none of the candidates", () =>
+      Effect.gen(function* () {
+        expect(yield* find({ ".env.development": "" }, [".env.local", ".env"])).toBeNull();
+      }),
+    );
   });
 
   describe("projectName", () => {
     const name = (files: Record<string, string>) =>
       inProject(files, (projectFiles) => projectFiles.projectName(CWD));
 
-    test("uses the trimmed package.json name", async () => {
-      expect(await name({ "package.json": JSON.stringify({ name: "  web  " }) })).toBe("web");
-    });
+    it.effect("uses the trimmed package.json name", () =>
+      Effect.gen(function* () {
+        expect(yield* name({ "package.json": JSON.stringify({ name: "  web  " }) })).toBe("web");
+      }),
+    );
 
-    test.each([
+    it.effect.each<[string, Record<string, string>]>([
       ["no package.json exists", {}],
       ["package.json is malformed", { "package.json": "not json" }],
       ["the name is blank", { "package.json": JSON.stringify({ name: " " }) }],
       ["the name is not a string", { "package.json": JSON.stringify({ name: 42 }) }],
-    ])("falls back to the directory name when %s", async (_, files) => {
-      expect(await name(files)).toBe("project");
-    });
+    ])("falls back to the directory name when %s", ([, files]) =>
+      Effect.gen(function* () {
+        expect(yield* name(files)).toBe("project");
+      }),
+    );
   });
 });

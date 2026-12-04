@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { PASSWORD_HASHERS } from "./types.ts";
 import { userSchema } from "./validator.ts";
 
@@ -18,7 +18,7 @@ describe("userSchema identifiers", () => {
   ] as const;
 
   test.each([...IDENTIFIER_CASES])(
-    "accepts a user identified by %s: %p -> %p",
+    "accepts a user identified by %s: %j -> %o",
     (_label, fields, ok) => {
       expect(userSchema.safeParse({ userId: "user_1", ...fields }).success).toBe(ok);
     },
@@ -76,7 +76,7 @@ describe("userSchema field types", () => {
     ["backupCodes array", { backupCodes: ["a", "b"] }, true],
   ] as const;
 
-  test.each([...FIELD_CASES])("%s -> %p", (_label, fields, ok) => {
+  test.each([...FIELD_CASES])("%s -> %o", (_label, fields, ok) => {
     expect(userSchema.safeParse({ ...base, ...fields }).success).toBe(ok);
   });
 });

@@ -6,10 +6,9 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
 import { log } from "./logger.ts";
+import { clerk } from "./cli.ts";
 
-const CLI_PATH = join(import.meta.dir, "../../../packages/cli-core/src/cli.ts");
 /** The code FAPI accepts for a `+clerk_test` email address. */
 const TEST_CODE = "424242";
 
@@ -21,7 +20,7 @@ export type FapiSignUp = {
 };
 
 async function cliJson<T>(configDir: string, args: string[]): Promise<T> {
-  const result = await Bun.$`bun ${CLI_PATH} ${args}`
+  const result = await clerk`${args}`
     .env({ ...process.env, CLERK_CONFIG_DIR: configDir, CLERK_TELEMETRY_DISABLED: "1" })
     .nothrow()
     .quiet();

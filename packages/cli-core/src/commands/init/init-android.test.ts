@@ -1,7 +1,6 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest";
 import { dirname, join } from "node:path";
 import { Effect, Exit } from "effect";
-import { _resetMode } from "../../startup/mode.ts";
 import {
   APP,
   commandLines,
@@ -11,9 +10,9 @@ import {
   requestLines,
   runInit,
 } from "../../test/lib/init-platform.ts";
+import { captureLog } from "../../test/lib/effect.ts";
 import { jsonResponse, type RecordedRequest } from "../../test/lib/platform.ts";
 import { PROJECT } from "../../test/lib/scaffold-platform.ts";
-import { useCaptureLog } from "../../test/lib/stubs.ts";
 import {
   ApiAnswer,
   androidProject,
@@ -31,10 +30,6 @@ import {
 import { androidManualSteps } from "./frameworks/android.ts";
 import type { InitOptions } from "./init.ts";
 import { nativeInitWorld, type NativeProject } from "./ios/native-project-test-helpers.ts";
-
-let project: NativeProject;
-let world: InitWorld;
-const captured = useCaptureLog();
 
 /**
  * {@link nativeInitWorld} over `project`, whose FileSystem also writes bytes, as the Android
@@ -59,17 +54,6 @@ function androidWorld(project: NativeProject): InitWorld {
     },
   };
 }
-
-beforeEach(() => {
-  project = androidProject(PROJECT);
-  world = androidWorld(project);
-});
-
-afterEach(async () => {
-  _resetMode();
-  process.exitCode = 0;
-  await world.cleanup();
-});
 
 const APPLICATION_PATH = /^\/v1\/platform\/applications\/([^/]+)(?:\/instances\/([^/]+)\/(.+))?$/;
 
@@ -119,7 +103,7 @@ async function answerNative(
  * The Platform API's native Android endpoints, a debug keystore `keytool` reads, and the
  * project's Git repository, scripted for a run in the world's project.
  */
-function nativeAndroid(overrides: Partial<NativeAndroidAPI> = {}) {
+function nativeAndroid(project: NativeProject, overrides: Partial<NativeAndroidAPI> = {}) {
   const { api, state } = fakeNativeAPI();
   const google = fakeGoogleAPI({ enabled: false }).api;
   project.files[DEBUG_KEYSTORE] = "";
@@ -156,291 +140,367 @@ function nativeAndroid(overrides: Partial<NativeAndroidAPI> = {}) {
   return { state, native };
 }
 
-/** An Android Studio project in the world's project directory, with its native fakes. */
-async function androidApp(options: AndroidFixtureOptions = {}, api?: Partial<NativeAndroidAPI>) {
-  await createAndroidFixture(options, PROJECT);
-  return nativeAndroid(api);
+/** An Android Studio project in `project`, with its native fakes. */
+function androidApp(
+  project: NativeProject,
+  options: AndroidFixtureOptions = {},
+  api?: Partial<NativeAndroidAPI>,
+) {
+  createAndroidFixture(options, project.root);
+  return nativeAndroid(project, api);
 }
 
 const linked = { session: "valid", profiles: { [PROJECT]: LINKED_PROFILE } } as const;
-const read = async (path: string) => world.read(path);
-const err = () => Bun.stripANSI(captured.err);
+
+/** A fresh Android project in the world's project directory, with `log.*` output captured. */
+const setup = Effect.gen(function* () {
+  const captured = yield* captureLog;
+  const project = androidProject(PROJECT);
+  const world = androidWorld(project);
+  return {
+    captured,
+    project,
+    world,
+    androidApp: (options?: AndroidFixtureOptions, api?: Partial<NativeAndroidAPI>) =>
+      androidApp(project, options, api),
+    nativeAndroid: (overrides?: Partial<NativeAndroidAPI>) => nativeAndroid(project, overrides),
+    read: (path: string) => world.read(path),
+    err: () => Bun.stripANSI(captured.err),
+  };
+});
 
 describe("clerk init for Android projects", () => {
-  test("sets up the linked app instead of pulling keys into an env file", async () => {
-    const f = await androidApp();
+  it.effect("sets up the linked app instead of pulling keys into an env file", () =>
+    Effect.gen(function* () {
+      const { world, androidApp, read } = yield* setup;
+      const f = androidApp();
 
-    const result = await runInit(world, { androidSdk: "ui", yes: true }, f.native(linked));
+      const result = yield* runInit(world, { androidSdk: "ui", yes: true }, f.native(linked));
 
-    expect(result.exit).toStrictEqual(Exit.succeed(undefined));
-    expect(f.state.registrations).toHaveLength(1);
-    expect(await read("app/build.gradle.kts")).toContain("clerk-android-ui");
-    expect(await read(".env")).toBeUndefined();
-    // Nothing installs a JS SDK or skills.
-    expect(commandLines(result.spawned).filter((line) => !line.startsWith(KEYTOOL))).toEqual([]);
-  });
+      expect(result.exit).toStrictEqual(Exit.succeed(undefined));
+      expect(f.state.registrations).toHaveLength(1);
+      expect(read("app/build.gradle.kts")).toContain("clerk-android-ui");
+      expect(read(".env")).toBeUndefined();
+      // Nothing installs a JS SDK or skills.
+      expect(commandLines(result.spawned).filter((line) => !line.startsWith(KEYTOOL))).toEqual([]);
+    }),
+  );
 
-  test("a layout native setup refuses falls back to the env file and the manual steps", async () => {
-    const f = await androidApp();
-    const build = join(PROJECT, "app/build.gradle.kts");
-    project.files[build] = project.files[build]!.replace(
-      "    defaultConfig {",
-      "    productFlavors {}\n    defaultConfig {",
-    );
-    const reason = "the build declares product flavors or variant-specific build logic.";
+  it.effect("a layout native setup refuses falls back to the env file and the manual steps", () =>
+    Effect.gen(function* () {
+      const { captured, project, world, androidApp, read, err } = yield* setup;
+      const f = androidApp();
+      const build = join(PROJECT, "app/build.gradle.kts");
+      project.files[build] = project.files[build]!.replace(
+        "    defaultConfig {",
+        "    productFlavors {}\n    defaultConfig {",
+      );
+      const reason = "the build declares product flavors or variant-specific build logic.";
 
-    const result = await runInit(world, { json: true }, f.native(linked));
+      const result = yield* runInit(world, { json: true }, f.native(linked));
 
-    expect(result.exit).toStrictEqual(Exit.succeed(undefined));
-    expect(f.state.events).toEqual([]);
-    expect(await read(".env")).toBe("CLERK_PUBLISHABLE_KEY=pk_test_linked\n");
-    expect(err()).toContain(reason);
-    expect(err()).toContain("Pulling the publishable key into the env file");
-    // The scaffold prints the manual steps for the layout it fell back for.
-    expect(err()).toContain(androidManualSteps(".env")[0]!);
-    expect(JSON.parse(captured.out)).toMatchObject({
-      status: "manual-setup-required",
-      appIntegrationComplete: false,
-      reason: expect.stringContaining(reason),
-      envFile: ".env",
-      next: expect.arrayContaining([expect.stringContaining("clerk env pull")]),
-    });
-  });
+      expect(result.exit).toStrictEqual(Exit.succeed(undefined));
+      expect(f.state.events).toEqual([]);
+      expect(read(".env")).toBe("CLERK_PUBLISHABLE_KEY=pk_test_linked\n");
+      expect(err()).toContain(reason);
+      expect(err()).toContain("Pulling the publishable key into the env file");
+      // The scaffold prints the manual steps for the layout it fell back for.
+      expect(err()).toContain(androidManualSteps(".env")[0]!);
+      expect(JSON.parse(captured.out)).toMatchObject({
+        status: "manual-setup-required",
+        appIntegrationComplete: false,
+        reason: expect.stringContaining(reason),
+        envFile: ".env",
+        next: expect.arrayContaining([expect.stringContaining("clerk env pull")]),
+      });
+    }),
+  );
 
-  test("other native setup failures are not swallowed", async () => {
-    const f = await androidApp(
-      {},
-      {
-        getNativeSettings: async () => {
-          throw new ApiAnswer(500, '{"errors":[{"message":"Clerk is down"}]}');
+  it.effect("other native setup failures are not swallowed", () =>
+    Effect.gen(function* () {
+      const { world, androidApp, read } = yield* setup;
+      const f = androidApp(
+        {},
+        {
+          getNativeSettings: async () => {
+            throw new ApiAnswer(500, '{"errors":[{"message":"Clerk is down"}]}');
+          },
         },
-      },
-    );
+      );
 
-    const result = await runInit(world, { yes: true }, f.native(linked));
+      const result = yield* runInit(world, { yes: true }, f.native(linked));
 
-    expect(result.error?.message).toContain("Clerk is down");
-    expect(await read(".env")).toBeUndefined();
-  });
+      expect(result.error?.message).toContain("Clerk is down");
+      expect(read(".env")).toBeUndefined();
+    }),
+  );
 
-  test("links through the usual flow before native setup", async () => {
-    const f = await androidApp();
+  it.effect("links through the usual flow before native setup", () =>
+    Effect.gen(function* () {
+      const { captured, world, androidApp } = yield* setup;
+      const f = androidApp();
 
-    const result = await runInit(
-      world,
-      { yes: true },
-      f.native({ session: "valid", search: async () => APP.application_id }),
-    );
+      const result = yield* runInit(
+        world,
+        { yes: true },
+        f.native({ session: "valid", search: async () => APP.application_id }),
+      );
 
-    expect(result.exit).toStrictEqual(Exit.succeed(undefined));
-    expect(await world.profiles()).toEqual({ [world.project]: LINKED_PROFILE });
-    expect(f.state.registrations).toHaveLength(1);
-    // Native setup continues right after linking, so link's advice is left out.
-    expect(captured.err).not.toContain("clerk env pull");
-  });
+      expect(result.exit).toStrictEqual(Exit.succeed(undefined));
+      expect(world.profiles()).toEqual({ [world.project]: LINKED_PROFILE });
+      expect(f.state.registrations).toHaveLength(1);
+      // Native setup continues right after linking, so link's advice is left out.
+      expect(captured.err).not.toContain("clerk env pull");
+    }),
+  );
 
-  test("an agent with no app or link gets manual guidance naming the continuation", async () => {
-    const f = await androidApp();
+  it.effect("an agent with no app or link gets manual guidance naming the continuation", () =>
+    Effect.gen(function* () {
+      const { world, androidApp, err } = yield* setup;
+      const f = androidApp();
 
-    const result = await runInit(
-      world,
-      { androidModule: "app" },
-      f.native({ mode: "agent", session: "valid" }),
-    );
+      const result = yield* runInit(
+        world,
+        { androidModule: "app" },
+        f.native({ mode: "agent", session: "valid" }),
+      );
 
-    expect(result.exit).toStrictEqual(Exit.succeed(undefined));
-    expect(commandLines(result.spawned)).toEqual([]);
-    expect(f.state.events).toEqual([]);
-    expect(err()).toContain("clerk init --app <app_id> --json --android-module app");
-    expect(err()).not.toContain("clerk env pull");
-  });
+      expect(result.exit).toStrictEqual(Exit.succeed(undefined));
+      expect(commandLines(result.spawned)).toEqual([]);
+      expect(f.state.events).toEqual([]);
+      expect(err()).toContain("clerk init --app <app_id> --json --android-module app");
+      expect(err()).not.toContain("clerk env pull");
+    }),
+  );
 
-  test("an agent asking for JSON with no app gets an application-required status", async () => {
-    const f = await androidApp();
+  it.effect("an agent asking for JSON with no app gets an application-required status", () =>
+    Effect.gen(function* () {
+      const { captured, world, androidApp } = yield* setup;
+      const f = androidApp();
 
-    const result = await runInit(
-      world,
-      { json: true, androidFingerprint: ["ab".repeat(32)], androidSdk: "core" },
-      f.native({ mode: "agent", session: "valid" }),
-    );
+      const result = yield* runInit(
+        world,
+        { json: true, androidFingerprint: ["ab".repeat(32)], androidSdk: "core" },
+        f.native({ mode: "agent", session: "valid" }),
+      );
 
-    expect(result.exit).toStrictEqual(Exit.succeed(undefined));
-    expect(commandLines(result.spawned)).toEqual([]);
-    const status = JSON.parse(captured.out);
-    expect(status).toMatchObject({ status: "application-required", appIntegrationComplete: false });
-    expect(status.next[1]).toContain("configure the Android project");
-    expect(status.next[1]).toContain(
-      `\`clerk init --app <app_id> --json --android-fingerprint ${"ab".repeat(32)} --android-sdk core\``,
-    );
-    expect(result.stage).toBe("done");
-  });
+      expect(result.exit).toStrictEqual(Exit.succeed(undefined));
+      expect(commandLines(result.spawned)).toEqual([]);
+      const status = JSON.parse(captured.out);
+      expect(status).toMatchObject({
+        status: "application-required",
+        appIntegrationComplete: false,
+      });
+      expect(status.next[1]).toContain("configure the Android project");
+      expect(status.next[1]).toContain(
+        `\`clerk init --app <app_id> --json --android-fingerprint ${"ab".repeat(32)} --android-sdk core\``,
+      );
+      expect(result.stage).toBe("done");
+    }),
+  );
 
-  test("a dry run inspects without signing in", async () => {
-    const f = await androidApp();
+  it.effect("a dry run inspects without signing in", () =>
+    Effect.gen(function* () {
+      const { captured, world, androidApp } = yield* setup;
+      const f = androidApp();
 
-    const result = await runInit(world, { dryRun: true, json: true }, f.native());
+      const result = yield* runInit(world, { dryRun: true, json: true }, f.native());
 
-    expect(result.exit).toStrictEqual(Exit.succeed(undefined));
-    expect(JSON.parse(captured.out)).toMatchObject({ mode: "read-only" });
-    expect(requestLines(result.requests)).toEqual([]);
-    expect(f.state.events).toEqual([]);
-  });
+      expect(result.exit).toStrictEqual(Exit.succeed(undefined));
+      expect(JSON.parse(captured.out)).toMatchObject({ mode: "read-only" });
+      expect(requestLines(result.requests)).toEqual([]);
+      expect(f.state.events).toEqual([]);
+    }),
+  );
 
-  test("--android-* flags select Android setup without a root manifest", async () => {
-    const f = await androidApp();
-    const app = `${PROJECT}/app/`;
-    for (const path of Object.keys(project.files).filter((path) => path.startsWith(app)))
-      await project.rename(path, path.replace(app, `${PROJECT}/mobile/`));
+  it.effect("--android-* flags select Android setup without a root manifest", () =>
+    Effect.gen(function* () {
+      const { project, world, androidApp, read, err } = yield* setup;
+      const f = androidApp();
+      const app = `${PROJECT}/app/`;
+      for (const path of Object.keys(project.files).filter((path) => path.startsWith(app)))
+        project.rename(path, path.replace(app, `${PROJECT}/mobile/`));
 
-    const result = await runInit(world, { androidModule: "mobile", yes: true }, f.native(linked));
+      const result = yield* runInit(
+        world,
+        { androidModule: "mobile", yes: true },
+        f.native(linked),
+      );
 
-    expect(result.exit).toStrictEqual(Exit.succeed(undefined));
-    expect(f.state.registrations).toHaveLength(1);
-    expect(await read("mobile/build.gradle.kts")).toContain("com.clerk:clerk-android-");
-    // No starter was offered or written.
-    expect(result.prompted).toEqual([]);
-    expect(err()).not.toContain("Android app...");
-  });
+      expect(result.exit).toStrictEqual(Exit.succeed(undefined));
+      expect(f.state.registrations).toHaveLength(1);
+      expect(read("mobile/build.gradle.kts")).toContain("com.clerk:clerk-android-");
+      // No starter was offered or written.
+      expect(result.prompted).toEqual([]);
+      expect(err()).not.toContain("Android app...");
+    }),
+  );
 
-  test("--framework android without package.json does not trigger bootstrap", async () => {
-    const f = await androidApp();
+  it.effect("--framework android without package.json does not trigger bootstrap", () =>
+    Effect.gen(function* () {
+      const { world, androidApp, err } = yield* setup;
+      const f = androidApp();
 
-    const result = await runInit(world, { yes: true, framework: "android" }, f.native(linked));
+      const result = yield* runInit(world, { yes: true, framework: "android" }, f.native(linked));
 
-    expect(result.exit).toStrictEqual(Exit.succeed(undefined));
-    expect(err()).not.toContain("Android app...");
-    expect(f.state.registrations).toHaveLength(1);
-  });
+      expect(result.exit).toStrictEqual(Exit.succeed(undefined));
+      expect(err()).not.toContain("Android app...");
+      expect(f.state.registrations).toHaveLength(1);
+    }),
+  );
 
-  test("Android flags are usage errors on other frameworks and with --starter", async () => {
-    await world.write({ "package.json": JSON.stringify({ dependencies: { react: "^19.0.0" } }) });
+  it.effect("Android flags are usage errors on other frameworks and with --starter", () =>
+    Effect.gen(function* () {
+      const { world } = yield* setup;
+      world.write({ "package.json": JSON.stringify({ dependencies: { react: "^19.0.0" } }) });
 
-    // An Android flag alone selects Android setup, so the other framework is named.
-    const other = await runInit(
-      world,
-      { framework: "react", androidPackage: "com.example.app" },
-      linked,
-    );
-    const starter = await runInit(world, { starter: true, androidModule: "app" }, linked);
-    const fingerprint = await runInit(world, { androidFingerprint: ["nope"] }, linked);
+      // An Android flag alone selects Android setup, so the other framework is named.
+      const other = yield* runInit(
+        world,
+        { framework: "react", androidPackage: "com.example.app" },
+        linked,
+      );
+      const starter = yield* runInit(world, { starter: true, androidModule: "app" }, linked);
+      const fingerprint = yield* runInit(world, { androidFingerprint: ["nope"] }, linked);
 
-    expect(other.error?.message).toContain(
-      "--android-package applies only to Android (Kotlin) projects.",
-    );
-    expect(starter.error?.message).toContain("--starter");
-    expect(fingerprint.error?.message).toContain("SHA-256");
-    expect(requestLines([...other.requests, ...starter.requests, ...fingerprint.requests])).toEqual(
-      [],
-    );
-  });
+      expect(other.error?.message).toContain(
+        "--android-package applies only to Android (Kotlin) projects.",
+      );
+      expect(starter.error?.message).toContain("--starter");
+      expect(fingerprint.error?.message).toContain("SHA-256");
+      expect(
+        requestLines([...other.requests, ...starter.requests, ...fingerprint.requests]),
+      ).toEqual([]);
+    }),
+  );
 
-  test("Apple flags are usage errors on an Android project", async () => {
-    const f = await androidApp();
+  it.effect("Apple flags are usage errors on an Android project", () =>
+    Effect.gen(function* () {
+      const { world, androidApp } = yield* setup;
+      const f = androidApp();
 
-    const withApple = await runInit(world, { signInWithApple: true }, f.native(linked));
-    const appleSdk = await runInit(world, { appleSdk: "ui" }, f.native(linked));
+      const withApple = yield* runInit(world, { signInWithApple: true }, f.native(linked));
+      const appleSdk = yield* runInit(world, { appleSdk: "ui" }, f.native(linked));
 
-    expect(withApple.error?.message).toContain("only to iOS (Swift) projects");
-    expect(appleSdk.error?.message).toContain("only to iOS (Swift) projects");
-  });
+      expect(withApple.error?.message).toContain("only to iOS (Swift) projects");
+      expect(appleSdk.error?.message).toContain("only to iOS (Swift) projects");
+    }),
+  );
 
-  test("--prebuilt-auth-ui reaches Android setup", async () => {
-    const f = await androidApp();
+  it.effect("--prebuilt-auth-ui reaches Android setup", () =>
+    Effect.gen(function* () {
+      const { world, androidApp } = yield* setup;
+      const f = androidApp();
 
-    const result = await runInit(world, { prebuiltAuthUi: true, yes: true }, f.native(linked));
+      const result = yield* runInit(world, { prebuiltAuthUi: true, yes: true }, f.native(linked));
 
-    // --yes takes the core artifact for an existing app, which Android setup refuses the
-    // prebuilt screen for: the flag got there.
-    expect(result.error?.message).toBe(
-      "The prebuilt sign-in screen requires clerk-android-ui; use --android-sdk ui.",
-    );
-    expect(f.state.events).toEqual([]);
-  });
+      // --yes takes the core artifact for an existing app, which Android setup refuses the
+      // prebuilt screen for: the flag got there.
+      expect(result.error?.message).toBe(
+        "The prebuilt sign-in screen requires clerk-android-ui; use --android-sdk ui.",
+      );
+      expect(f.state.events).toEqual([]);
+    }),
+  );
 });
 
 describe("clerk init --starter --framework android", () => {
-  test("writes the app, then sets it up without a confirmation and with the UI default", async () => {
-    const f = nativeAndroid();
+  it.effect("writes the app, then sets it up without a confirmation and with the UI default", () =>
+    Effect.gen(function* () {
+      const { world, nativeAndroid, read, err } = yield* setup;
+      const f = nativeAndroid();
 
-    const result = await runInit(
-      world,
-      { starter: true, framework: "android", name: "MyApp", prebuiltAuthUi: true },
-      f.native({ ...linked, texts: ["com.example.myapp"], confirms: [false] }),
-    );
+      const result = yield* runInit(
+        world,
+        { starter: true, framework: "android", name: "MyApp", prebuiltAuthUi: true },
+        f.native({ ...linked, texts: ["com.example.myapp"], confirms: [false] }),
+      );
 
-    expect(result.exit).toStrictEqual(Exit.succeed(undefined));
-    expect(await read("MyApp/gradle/libs.versions.toml")).toContain("clerk-android-ui");
-    expect(await read("MyApp/app/build.gradle.kts")).toContain("libs.clerk.android.ui");
-    expect(f.state.registrations).toMatchObject([{ package_name: "com.example.myapp" }]);
-    // The starter's own questions, then Google; neither the SDK artifact nor "Apply this setup?".
-    expect(result.prompted).toEqual([
-      "Application ID (package name):",
-      "Enable native Sign in with Google?",
-    ]);
-    expect(err()).toContain("sign-in screen added");
-    expect(await read("MyApp/.env")).toBeUndefined();
-  });
+      expect(result.exit).toStrictEqual(Exit.succeed(undefined));
+      expect(read("MyApp/gradle/libs.versions.toml")).toContain("clerk-android-ui");
+      expect(read("MyApp/app/build.gradle.kts")).toContain("libs.clerk.android.ui");
+      expect(f.state.registrations).toMatchObject([{ package_name: "com.example.myapp" }]);
+      // The starter's own questions, then Google; neither the SDK artifact nor "Apply this setup?".
+      expect(result.prompted).toEqual([
+        "Application ID (package name):",
+        "Enable native Sign in with Google?",
+      ]);
+      expect(err()).toContain("sign-in screen added");
+      expect(read("MyApp/.env")).toBeUndefined();
+    }),
+  );
 
-  test("passes --android-package and the name to the starter", async () => {
-    const f = nativeAndroid();
+  it.effect("passes --android-package and the name to the starter", () =>
+    Effect.gen(function* () {
+      const { world, nativeAndroid, read } = yield* setup;
+      const f = nativeAndroid();
 
-    const result = await runInit(
-      world,
-      {
-        starter: true,
-        framework: "android",
-        name: "MyApp",
-        androidPackage: "org.acme.app",
-        androidSdk: "ui",
-        yes: true,
-      },
-      f.native(linked),
-    );
+      const result = yield* runInit(
+        world,
+        {
+          starter: true,
+          framework: "android",
+          name: "MyApp",
+          androidPackage: "org.acme.app",
+          androidSdk: "ui",
+          yes: true,
+        },
+        f.native(linked),
+      );
 
-    expect(result.exit).toStrictEqual(Exit.succeed(undefined));
-    expect(await read("MyApp/app/build.gradle.kts")).toContain('applicationId = "org.acme.app"');
-    expect(f.state.registrations).toMatchObject([{ package_name: "org.acme.app" }]);
-  });
+      expect(result.exit).toStrictEqual(Exit.succeed(undefined));
+      expect(read("MyApp/app/build.gradle.kts")).toContain('applicationId = "org.acme.app"');
+      expect(f.state.registrations).toMatchObject([{ package_name: "org.acme.app" }]);
+    }),
+  );
 
-  test("an agent with --json and no app creates the app and reports application-required with the continuation", async () => {
-    const f = nativeAndroid();
+  it.effect(
+    "an agent with --json and no app creates the app and reports application-required with the continuation",
+    () =>
+      Effect.gen(function* () {
+        const { captured, world, nativeAndroid, read } = yield* setup;
+        const f = nativeAndroid();
 
-    const result = await runInit(
-      world,
-      { starter: true, framework: "android", json: true, name: "MyApp" },
-      f.native({ mode: "agent", session: "valid" }),
-    );
+        const result = yield* runInit(
+          world,
+          { starter: true, framework: "android", json: true, name: "MyApp" },
+          f.native({ mode: "agent", session: "valid" }),
+        );
 
-    expect(result.exit).toStrictEqual(Exit.succeed(undefined));
-    expect(await read("MyApp/app/build.gradle.kts")).toBeDefined();
-    expect(f.state.events).toEqual([]);
-    expect(JSON.parse(captured.out)).toMatchObject({
-      status: "application-required",
-      starter: expect.objectContaining({ projectName: "MyApp", platform: "android" }),
-      next: [
-        expect.any(String),
-        expect.stringContaining("cd MyApp && clerk init --app <app_id> --json"),
-      ],
-    });
-  });
+        expect(result.exit).toStrictEqual(Exit.succeed(undefined));
+        expect(read("MyApp/app/build.gradle.kts")).toBeDefined();
+        expect(f.state.events).toEqual([]);
+        expect(JSON.parse(captured.out)).toMatchObject({
+          status: "application-required",
+          starter: expect.objectContaining({ projectName: "MyApp", platform: "android" }),
+          next: [
+            expect.any(String),
+            expect.stringContaining("cd MyApp && clerk init --app <app_id> --json"),
+          ],
+        });
+      }),
+  );
 
-  test("an answer only the user can give is an input-required status with --json", async () => {
-    const f = nativeAndroid();
+  it.effect("an answer only the user can give is an input-required status with --json", () =>
+    Effect.gen(function* () {
+      const { captured, world, nativeAndroid } = yield* setup;
+      const f = nativeAndroid();
 
-    const result = await runInit(
-      world,
-      { starter: true, framework: "android", json: true },
-      f.native({ mode: "agent", session: "valid" }),
-    );
+      const result = yield* runInit(
+        world,
+        { starter: true, framework: "android", json: true },
+        f.native({ mode: "agent", session: "valid" }),
+      );
 
-    expect(result.error?.message).toContain("--name is required");
-    expect(JSON.parse(captured.out)).toMatchObject({
-      status: "input-required",
-      input: { field: "name", flag: "--name", suggestion: "MyClerkApp" },
-    });
-  });
+      expect(result.error?.message).toContain("--name is required");
+      expect(JSON.parse(captured.out)).toMatchObject({
+        status: "input-required",
+        input: { field: "name", flag: "--name", suggestion: "MyClerkApp" },
+      });
+    }),
+  );
 
-  test.each<{ flag: string; options: InitOptions; input: Record<string, unknown> }>([
+  it.effect.each<{ flag: string; options: InitOptions; input: Record<string, unknown> }>([
     {
       flag: "--name",
       options: { name: "class" },
@@ -461,84 +521,98 @@ describe("clerk init --starter --framework android", () => {
           'Invalid --android-package "myapp": Enter a reverse-DNS applicationId with at least two segments, like com.example.myapp.',
       },
     },
-  ])("--json reports an invalid $flag as input-required", async ({ flag, options, input }) => {
-    const f = nativeAndroid();
+  ])("--json reports an invalid $flag as input-required", ({ flag, options, input }) =>
+    Effect.gen(function* () {
+      const { captured, world, nativeAndroid } = yield* setup;
+      const f = nativeAndroid();
 
-    const result = await runInit(
-      world,
-      { starter: true, framework: "android", json: true, ...options },
-      f.native({ mode: "agent", session: "valid" }),
-    );
+      const result = yield* runInit(
+        world,
+        { starter: true, framework: "android", json: true, ...options },
+        f.native({ mode: "agent", session: "valid" }),
+      );
 
-    expect(result.error).toMatchObject({ message: input.issue, exitCode: 2 });
-    expect(JSON.parse(captured.out)).toMatchObject({
-      status: "input-required",
-      input: { ...input, flag },
-    });
-  });
+      expect(result.error).toMatchObject({ message: input.issue, exitCode: 2 });
+      expect(JSON.parse(captured.out)).toMatchObject({
+        status: "input-required",
+        input: { ...input, flag },
+      });
+    }),
+  );
 
-  test("refuses the accountless flags and --android-module before writing", async () => {
-    const f = nativeAndroid();
+  it.effect("refuses the accountless flags and --android-module before writing", () =>
+    Effect.gen(function* () {
+      const { project, world, nativeAndroid } = yield* setup;
+      const f = nativeAndroid();
 
-    const accountless = await runInit(
-      world,
-      { starter: true, framework: "android", accountless: true },
-      f.native(linked),
-    );
-    const module = await runInit(
-      world,
-      { starter: true, framework: "android", androidModule: "app" },
-      f.native(linked),
-    );
-    const sdk = await runInit(
-      world,
-      { starter: true, framework: "android", androidSdk: "core", prebuiltAuthUi: true },
-      f.native(linked),
-    );
+      const accountless = yield* runInit(
+        world,
+        { starter: true, framework: "android", accountless: true },
+        f.native(linked),
+      );
+      const module = yield* runInit(
+        world,
+        { starter: true, framework: "android", androidModule: "app" },
+        f.native(linked),
+      );
+      const sdk = yield* runInit(
+        world,
+        { starter: true, framework: "android", androidSdk: "core", prebuiltAuthUi: true },
+        f.native(linked),
+      );
 
-    expect(accountless.error?.message).toContain("link a Clerk application instead");
-    expect(module.error?.message).toContain("--starter");
-    expect(sdk.error?.message).toContain("--android-sdk ui");
-    expect(Object.keys(project.files).filter((path) => path.startsWith(`${PROJECT}/`))).toEqual([]);
-  });
+      expect(accountless.error?.message).toContain("link a Clerk application instead");
+      expect(module.error?.message).toContain("--starter");
+      expect(sdk.error?.message).toContain("--android-sdk ui");
+      expect(Object.keys(project.files).filter((path) => path.startsWith(`${PROJECT}/`))).toEqual(
+        [],
+      );
+    }),
+  );
 });
 
 describe("clerk init --sign-in-with-google flags", () => {
-  test("the Google flags reach native setup and the agent continuation", async () => {
-    const f = await androidApp();
+  it.effect("the Google flags reach native setup and the agent continuation", () =>
+    Effect.gen(function* () {
+      const { captured, world, androidApp } = yield* setup;
+      const f = androidApp();
 
-    const result = await runInit(
-      world,
-      {
-        json: true,
-        signInWithGoogle: true,
-        googleClientId: "1-a.apps.googleusercontent.com",
-        googleClientSecretFile: "-",
-      },
-      f.native({ mode: "agent", session: "valid" }),
-    );
+      const result = yield* runInit(
+        world,
+        {
+          json: true,
+          signInWithGoogle: true,
+          googleClientId: "1-a.apps.googleusercontent.com",
+          googleClientSecretFile: "-",
+        },
+        f.native({ mode: "agent", session: "valid" }),
+      );
 
-    expect(result.exit).toStrictEqual(Exit.succeed(undefined));
-    expect(JSON.parse(captured.out).next[1]).toContain(
-      "--sign-in-with-google --google-client-id 1-a.apps.googleusercontent.com --google-client-secret-file -",
-    );
-  });
+      expect(result.exit).toStrictEqual(Exit.succeed(undefined));
+      expect(JSON.parse(captured.out).next[1]).toContain(
+        "--sign-in-with-google --google-client-id 1-a.apps.googleusercontent.com --google-client-secret-file -",
+      );
+    }),
+  );
 
-  test("the credential flags need --sign-in-with-google, and a dry run takes no secret", async () => {
-    const f = await androidApp();
+  it.effect("the credential flags need --sign-in-with-google, and a dry run takes no secret", () =>
+    Effect.gen(function* () {
+      const { world, androidApp } = yield* setup;
+      const f = androidApp();
 
-    const clientId = await runInit(
-      world,
-      { googleClientId: "1-a.apps.googleusercontent.com" },
-      f.native(linked),
-    );
-    const dryRun = await runInit(
-      world,
-      { dryRun: true, signInWithGoogle: true, googleClientSecretFile: "x" },
-      f.native(linked),
-    );
+      const clientId = yield* runInit(
+        world,
+        { googleClientId: "1-a.apps.googleusercontent.com" },
+        f.native(linked),
+      );
+      const dryRun = yield* runInit(
+        world,
+        { dryRun: true, signInWithGoogle: true, googleClientSecretFile: "x" },
+        f.native(linked),
+      );
 
-    expect(clientId.error?.message).toContain("apply with --sign-in-with-google");
-    expect(dryRun.error?.message).toContain("--dry-run never configures");
-  });
+      expect(clientId.error?.message).toContain("apply with --sign-in-with-google");
+      expect(dryRun.error?.message).toContain("--dry-run never configures");
+    }),
+  );
 });

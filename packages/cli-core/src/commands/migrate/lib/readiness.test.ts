@@ -1,52 +1,13 @@
-import { describe, expect, test } from "bun:test";
-import type { UserSettingsJSON } from "../../../lib/fapi.ts";
-import { analyzeFields, type FieldAnalysis } from "./analysis.ts";
+import { describe, expect, it } from "vitest";
+import { analyzeFields } from "./analysis.ts";
 import { buildReadinessReport, type ReadinessItem } from "./readiness.ts";
-
-/** Instance settings carrying only the attributes and providers a test names. */
-function settings(config: {
-  attributes?: Record<string, { enabled: boolean; required?: boolean }>;
-  social?: Record<string, { enabled: boolean }>;
-}): UserSettingsJSON {
-  return {
-    attributes: Object.fromEntries(
-      Object.entries(config.attributes ?? {}).map(([name, value]) => [
-        name,
-        { enabled: value.enabled, required: value.required ?? false },
-      ]),
-    ),
-    social: config.social ?? {},
-  } as unknown as UserSettingsJSON;
-}
-
-/** Field analysis with everything absent unless the test says otherwise. */
-function analysis(overrides: Partial<FieldAnalysis> & { totalUsers: number }): FieldAnalysis {
-  const identifiers = {
-    verifiedEmails: 0,
-    unverifiedEmails: 0,
-    verifiedPhones: 0,
-    unverifiedPhones: 0,
-    username: 0,
-    hasAnyIdentifier: overrides.totalUsers,
-    ...overrides.identifiers,
-  };
-  return {
-    identifiers: {
-      // Hand-built rows have no user overlap, so "any" is the sum.
-      anyEmail: identifiers.verifiedEmails + identifiers.unverifiedEmails,
-      anyPhone: identifiers.verifiedPhones + identifiers.unverifiedPhones,
-      ...identifiers,
-    },
-    fieldCounts: overrides.fieldCounts ?? {},
-    totalUsers: overrides.totalUsers,
-  };
-}
+import { settings, analysis } from "../test-helpers.ts";
 
 const item = (report: { items: ReadinessItem[] }, label: string) =>
   report.items.find((entry) => entry.label === label);
 
 describe("which rows appear", () => {
-  test("reports only the fields the file actually carries", () => {
+  it("reports only the fields the file actually carries", () => {
     const report = buildReadinessReport({
       analysis: analysis({ totalUsers: 3, identifiers: { verifiedEmails: 3 } as never }),
       settings: settings({ attributes: { email_address: { enabled: true } } }),
@@ -54,7 +15,7 @@ describe("which rows appear", () => {
     expect(report.items.map((entry) => entry.label)).toEqual(["Email"]);
   });
 
-  test("counts verified and unverified identifiers together", () => {
+  it("counts verified and unverified identifiers together", () => {
     const report = buildReadinessReport({
       analysis: analysis({
         totalUsers: 5,
@@ -66,7 +27,7 @@ describe("which rows appear", () => {
   });
 
   // A user with both a verified and an unverified phone is one user, not two.
-  test("counts a user with both kinds of phone once", () => {
+  it("counts a user with both kinds of phone once", () => {
     const users = [
       { userId: "a", phone: "+15555550100", unverifiedPhoneNumbers: ["+15555550101"] },
       { userId: "b", phone: "+15555550102", unverifiedPhoneNumbers: ["+15555550103"] },
@@ -79,7 +40,7 @@ describe("which rows appear", () => {
     expect(item(report, "Phone")?.userCount).toBe(2);
   });
 
-  test("groups rows into identifiers, auth and user model", () => {
+  it("groups rows into identifiers, auth and user model", () => {
     const report = buildReadinessReport({
       analysis: analysis({
         totalUsers: 2,
@@ -101,7 +62,7 @@ describe("which rows appear", () => {
 describe("required in Clerk but missing from the file", () => {
   // The expensive case: those users fail one at a time, mid-import, after
   // earlier users have already been created.
-  test("flags an attribute Clerk requires that not every user has", () => {
+  it("flags an attribute Clerk requires that not every user has", () => {
     const report = buildReadinessReport({
       analysis: analysis({
         totalUsers: 10,
@@ -123,7 +84,7 @@ describe("required in Clerk but missing from the file", () => {
     expect(report.blocking).toHaveLength(1);
   });
 
-  test("does not flag a required attribute every user has", () => {
+  it("does not flag a required attribute every user has", () => {
     const report = buildReadinessReport({
       analysis: analysis({
         totalUsers: 4,
@@ -134,7 +95,7 @@ describe("required in Clerk but missing from the file", () => {
     expect(report.blocking).toHaveLength(0);
   });
 
-  test("does not flag an enabled-but-optional attribute that some users lack", () => {
+  it("does not flag an enabled-but-optional attribute that some users lack", () => {
     const report = buildReadinessReport({
       analysis: analysis({
         totalUsers: 10,
@@ -150,7 +111,7 @@ describe("required in Clerk but missing from the file", () => {
 
   // The import sends `skip_password_requirement`, so a required password costs
   // the user their password rather than their whole account.
-  test("a required password drops rather than rejects", () => {
+  it("a required password drops rather than rejects", () => {
     const report = buildReadinessReport({
       analysis: analysis({
         totalUsers: 4,
@@ -169,7 +130,7 @@ describe("required in Clerk but missing from the file", () => {
 });
 
 describe("present in the file but disabled in Clerk", () => {
-  test("flags an attribute the instance has switched off", () => {
+  it("flags an attribute the instance has switched off", () => {
     const report = buildReadinessReport({
       analysis: analysis({
         totalUsers: 3,
@@ -185,7 +146,7 @@ describe("present in the file but disabled in Clerk", () => {
     expect(username?.detail).toBe("not enabled in Clerk");
   });
 
-  test("flags a social provider users signed up with that Clerk lacks", () => {
+  it("flags a social provider users signed up with that Clerk lacks", () => {
     const report = buildReadinessReport({
       analysis: analysis({
         totalUsers: 4,
@@ -203,7 +164,7 @@ describe("present in the file but disabled in Clerk", () => {
     expect(report.blocking.map((entry) => entry.label)).toEqual(["Discord"]);
   });
 
-  test("maps a provider whose Clerk strategy name differs", () => {
+  it("maps a provider whose Clerk strategy name differs", () => {
     const report = buildReadinessReport({
       analysis: analysis({ totalUsers: 1, identifiers: { verifiedEmails: 1 } as never }),
       settings: settings({
@@ -216,7 +177,7 @@ describe("present in the file but disabled in Clerk", () => {
   });
 
   // Supabase's Twitter users sign in to either of Clerk's strategies for X.
-  test("counts the legacy Twitter strategy as enabling X", () => {
+  it("counts the legacy Twitter strategy as enabling X", () => {
     const report = buildReadinessReport({
       analysis: analysis({ totalUsers: 1, identifiers: { verifiedEmails: 1 } as never }),
       settings: settings({
@@ -228,7 +189,7 @@ describe("present in the file but disabled in Clerk", () => {
     expect(item(report, "Twitter (X)")?.blocking).toBe(false);
   });
 
-  test("ignores a provider no user actually signed up with", () => {
+  it("ignores a provider no user actually signed up with", () => {
     const report = buildReadinessReport({
       analysis: analysis({ totalUsers: 1, identifiers: { verifiedEmails: 1 } as never }),
       settings: settings({ attributes: { email_address: { enabled: true } } }),
@@ -248,25 +209,25 @@ describe("when the instance settings cannot be read", () => {
       settings: null,
     });
 
-  test("marks the report as degraded rather than failing", () => {
+  it("marks the report as degraded rather than failing", () => {
     expect(unreadable().settingsUnavailable).toBe(true);
   });
 
   // `null` means "not read", which must not be confused with `false`
   // ("read, and it is off") — the latter blocks, the former cannot.
-  test("claims nothing about Clerk, so nothing blocks", () => {
+  it("claims nothing about Clerk, so nothing blocks", () => {
     const report = unreadable();
     expect(item(report, "Email")?.clerkEnabled).toBeNull();
     expect(report.blocking).toHaveLength(0);
   });
 
-  test("still reports what the file contains", () => {
+  it("still reports what the file contains", () => {
     expect(unreadable().items.map((entry) => entry.label)).toEqual(["Email"]);
   });
 });
 
 describe("file-level totals", () => {
-  test("counts users with no identifier at all", () => {
+  it("counts users with no identifier at all", () => {
     const report = buildReadinessReport({
       analysis: analysis({
         totalUsers: 10,
@@ -277,7 +238,7 @@ describe("file-level totals", () => {
     expect(report.withoutIdentifier).toBe(3);
   });
 
-  test("carries the validation failure count through", () => {
+  it("carries the validation failure count through", () => {
     const report = buildReadinessReport({
       analysis: analysis({ totalUsers: 2 }),
       settings: settings({}),

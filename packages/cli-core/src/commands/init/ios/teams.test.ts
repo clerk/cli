@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { parseTeams } from "./teams.ts";
 
 const team = (teamID: string, teamName: string, isFreeProvisioningTeam = false) => ({
@@ -45,7 +45,7 @@ describe("parseTeams", () => {
     expect(parseTeams({ account: [team("COMPANY001", "")] })[0]!.name).toBe("COMPANY001");
   });
 
-  test.each([undefined, null, "teams", 42])("reads %p as no teams", (value) => {
+  test.each([undefined, null, "teams", 42])("reads %j as no teams", (value) => {
     expect(parseTeams(value)).toEqual([]);
   });
 });

@@ -3,37 +3,32 @@
  * one place native Apple setup's file safety still touches the disk in tests.
  */
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest";
 import {
-  chmod,
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  realpath,
-  rm,
-  stat,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Exit } from "effect";
 import { SafeFiles, SafeFilesError } from "./safe-files.ts";
 
-const roots: string[] = [];
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
-
-async function scratch() {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "clerk-safe-files-")));
-  roots.push(root);
-  return root;
-}
+/** A real temporary directory, removed when the test's scope closes. */
+const scratch = Effect.acquireRelease(
+  Effect.sync(() => realpathSync(mkdtempSync(join(tmpdir(), "clerk-safe-files-")))),
+  (root) => Effect.sync(() => rmSync(root, { recursive: true, force: true })),
+);
 
 const run = <A>(use: (files: SafeFiles["Service"]) => Effect.Effect<A, SafeFilesError>) =>
-  Effect.runPromiseExit(
+  Effect.exit(
     Effect.gen(function* () {
       return yield* use(yield* SafeFiles);
     }).pipe(Effect.provide(SafeFiles.layer)),
@@ -47,226 +42,280 @@ function codeOf<A>(exit: Exit.Exit<A, SafeFilesError>) {
   return error.code;
 }
 
-async function value<A>(exit: Promise<Exit.Exit<A, SafeFilesError>>) {
-  const result = await exit;
-  if (Exit.isFailure(result)) throw new Error(`expected a success: ${String(result.cause)}`);
-  return result.value;
-}
+const value = <A>(exit: Effect.Effect<Exit.Exit<A, SafeFilesError>>) =>
+  Effect.map(exit, (result) => {
+    if (Exit.isFailure(result)) throw new Error(`expected a success: ${String(result.cause)}`);
+    return result.value;
+  });
 
 describe("readNoFollow", () => {
-  test("reads a regular file's bytes, permission bits, and identity", async () => {
-    const root = await scratch();
-    const path = join(root, "project.pbxproj");
-    await writeFile(path, "original");
-    await chmod(path, 0o640);
-    const info = await stat(path);
-    const file = await value(run((files) => files.readNoFollow(path, 100)));
-    expect(file && new TextDecoder().decode(file.bytes)).toBe("original");
-    expect(file).toMatchObject({ mode: 0o640, device: info.dev, inode: info.ino });
-  });
+  it.effect("reads a regular file's bytes, permission bits, and identity", () =>
+    Effect.gen(function* () {
+      const root = yield* scratch;
+      const path = join(root, "project.pbxproj");
+      writeFileSync(path, "original");
+      chmodSync(path, 0o640);
+      const info = statSync(path);
+      const file = yield* value(run((files) => files.readNoFollow(path, 100)));
+      expect(file && new TextDecoder().decode(file.bytes)).toBe("original");
+      expect(file).toMatchObject({ mode: 0o640, device: info.dev, inode: info.ino });
+    }),
+  );
 
-  test("refuses to follow a symbolic link with ELOOP", async () => {
-    const root = await scratch();
-    await writeFile(join(root, "target"), "original");
-    await symlink(join(root, "target"), join(root, "link"));
-    expect(codeOf(await run((files) => files.readNoFollow(join(root, "link"), 100)))).toBe("ELOOP");
-  });
+  it.effect("refuses to follow a symbolic link with ELOOP", () =>
+    Effect.gen(function* () {
+      const root = yield* scratch;
+      writeFileSync(join(root, "target"), "original");
+      symlinkSync(join(root, "target"), join(root, "link"));
+      expect(codeOf(yield* run((files) => files.readNoFollow(join(root, "link"), 100)))).toBe(
+        "ELOOP",
+      );
+    }),
+  );
 
-  test("answers undefined for a directory or a file over the size limit", async () => {
-    const root = await scratch();
-    await mkdir(join(root, "folder"));
-    await writeFile(join(root, "large"), "0123456789");
-    expect(await value(run((files) => files.readNoFollow(join(root, "folder"), 100)))).toBe(
-      undefined,
-    );
-    expect(await value(run((files) => files.readNoFollow(join(root, "large"), 9)))).toBe(undefined);
-  });
+  it.effect("answers undefined for a directory or a file over the size limit", () =>
+    Effect.gen(function* () {
+      const root = yield* scratch;
+      mkdirSync(join(root, "folder"));
+      writeFileSync(join(root, "large"), "0123456789");
+      expect(yield* value(run((files) => files.readNoFollow(join(root, "folder"), 100)))).toBe(
+        undefined,
+      );
+      expect(yield* value(run((files) => files.readNoFollow(join(root, "large"), 9)))).toBe(
+        undefined,
+      );
+    }),
+  );
 
-  test("fails a missing file with ENOENT", async () => {
-    const root = await scratch();
-    expect(codeOf(await run((files) => files.readNoFollow(join(root, "missing"), 100)))).toBe(
-      "ENOENT",
-    );
-  });
+  it.effect("fails a missing file with ENOENT", () =>
+    Effect.gen(function* () {
+      const root = yield* scratch;
+      expect(codeOf(yield* run((files) => files.readNoFollow(join(root, "missing"), 100)))).toBe(
+        "ENOENT",
+      );
+    }),
+  );
 
-  test("reports a new identity once the file is replaced between reads", async () => {
-    const root = await scratch();
-    const path = join(root, "Info.plist");
-    await writeFile(path, "original");
-    const before = await value(run((files) => files.readNoFollow(path, 100)));
-    // An editor's atomic save: a new file renamed over the old one.
-    await writeFile(join(root, "replacement"), "original");
-    await value(run((files) => files.rename(join(root, "replacement"), path)));
-    const after = await value(run((files) => files.readNoFollow(path, 100)));
-    expect(after?.inode).not.toBe(before?.inode);
-    expect(after && new TextDecoder().decode(after.bytes)).toBe("original");
-  });
+  it.effect("reports a new identity once the file is replaced between reads", () =>
+    Effect.gen(function* () {
+      const root = yield* scratch;
+      const path = join(root, "Info.plist");
+      writeFileSync(path, "original");
+      const before = yield* value(run((files) => files.readNoFollow(path, 100)));
+      // An editor's atomic save: a new file renamed over the old one.
+      writeFileSync(join(root, "replacement"), "original");
+      yield* value(run((files) => files.rename(join(root, "replacement"), path)));
+      const after = yield* value(run((files) => files.readNoFollow(path, 100)));
+      expect(after?.inode).not.toBe(before?.inode);
+      expect(after && new TextDecoder().decode(after.bytes)).toBe("original");
+    }),
+  );
 });
 
 describe("isSymbolicLink", () => {
-  test("tells a link from a file or folder without following it", async () => {
-    const root = await scratch();
-    await writeFile(join(root, "file"), "");
-    await mkdir(join(root, "folder"));
-    await symlink(join(root, "missing"), join(root, "dangling"));
-    expect(await value(run((files) => files.isSymbolicLink(join(root, "file"))))).toBe(false);
-    expect(await value(run((files) => files.isSymbolicLink(join(root, "folder"))))).toBe(false);
-    expect(await value(run((files) => files.isSymbolicLink(join(root, "dangling"))))).toBe(true);
-  });
+  it.effect("tells a link from a file or folder without following it", () =>
+    Effect.gen(function* () {
+      const root = yield* scratch;
+      writeFileSync(join(root, "file"), "");
+      mkdirSync(join(root, "folder"));
+      symlinkSync(join(root, "missing"), join(root, "dangling"));
+      expect(yield* value(run((files) => files.isSymbolicLink(join(root, "file"))))).toBe(false);
+      expect(yield* value(run((files) => files.isSymbolicLink(join(root, "folder"))))).toBe(false);
+      expect(yield* value(run((files) => files.isSymbolicLink(join(root, "dangling"))))).toBe(true);
+    }),
+  );
 
-  test("fails a missing path with ENOENT", async () => {
-    const root = await scratch();
-    expect(codeOf(await run((files) => files.isSymbolicLink(join(root, "missing"))))).toBe(
-      "ENOENT",
-    );
-  });
+  it.effect("fails a missing path with ENOENT", () =>
+    Effect.gen(function* () {
+      const root = yield* scratch;
+      expect(codeOf(yield* run((files) => files.isSymbolicLink(join(root, "missing"))))).toBe(
+        "ENOENT",
+      );
+    }),
+  );
 });
 
 describe("stat", () => {
-  test("tells a folder from a file or link without following it, even a folder it can't list", async () => {
-    const root = await scratch();
-    await writeFile(join(root, "file"), "");
-    await mkdir(join(root, "folder"));
-    await mkdir(join(root, "closed"));
-    await chmod(join(root, "closed"), 0o000);
-    await symlink(join(root, "folder"), join(root, "link"));
-    try {
-      expect(await value(run((files) => files.stat(join(root, "file"))))).toEqual({
-        directory: false,
-        symbolicLink: false,
-      });
-      expect(await value(run((files) => files.stat(join(root, "folder"))))).toEqual({
-        directory: true,
-        symbolicLink: false,
-      });
-      expect(await value(run((files) => files.stat(join(root, "closed"))))).toEqual({
-        directory: true,
-        symbolicLink: false,
-      });
-      expect(await value(run((files) => files.stat(join(root, "link"))))).toEqual({
-        directory: false,
-        symbolicLink: true,
-      });
-    } finally {
-      await chmod(join(root, "closed"), 0o755);
-    }
-  });
+  it.effect(
+    "tells a folder from a file or link without following it, even a folder it can't list",
+    () =>
+      Effect.gen(function* () {
+        const root = yield* scratch;
+        writeFileSync(join(root, "file"), "");
+        mkdirSync(join(root, "folder"));
+        mkdirSync(join(root, "closed"));
+        chmodSync(join(root, "closed"), 0o000);
+        symlinkSync(join(root, "folder"), join(root, "link"));
+        try {
+          expect(yield* value(run((files) => files.stat(join(root, "file"))))).toEqual({
+            directory: false,
+            symbolicLink: false,
+          });
+          expect(yield* value(run((files) => files.stat(join(root, "folder"))))).toEqual({
+            directory: true,
+            symbolicLink: false,
+          });
+          expect(yield* value(run((files) => files.stat(join(root, "closed"))))).toEqual({
+            directory: true,
+            symbolicLink: false,
+          });
+          expect(yield* value(run((files) => files.stat(join(root, "link"))))).toEqual({
+            directory: false,
+            symbolicLink: true,
+          });
+        } finally {
+          chmodSync(join(root, "closed"), 0o755);
+        }
+      }),
+  );
 
-  test("fails a missing path with ENOENT", async () => {
-    const root = await scratch();
-    expect(codeOf(await run((files) => files.stat(join(root, "missing"))))).toBe("ENOENT");
-  });
+  it.effect("fails a missing path with ENOENT", () =>
+    Effect.gen(function* () {
+      const root = yield* scratch;
+      expect(codeOf(yield* run((files) => files.stat(join(root, "missing"))))).toBe("ENOENT");
+    }),
+  );
 });
 
 describe("writeExclusive", () => {
-  test("creates a new file with the requested permission bits", async () => {
-    const root = await scratch();
-    const path = join(root, "copy");
-    await value(run((files) => files.writeExclusive(path, "contents", 0o600)));
-    expect(await readFile(path, "utf8")).toBe("contents");
-    expect((await stat(path)).mode & 0o777).toBe(0o600);
-  });
+  it.effect("creates a new file with the requested permission bits", () =>
+    Effect.gen(function* () {
+      const root = yield* scratch;
+      const path = join(root, "copy");
+      yield* value(run((files) => files.writeExclusive(path, "contents", 0o600)));
+      expect(readFileSync(path, "utf8")).toBe("contents");
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+    }),
+  );
 
-  test("refuses an existing path with EEXIST and leaves it alone", async () => {
-    const root = await scratch();
-    const path = join(root, "existing");
-    await writeFile(path, "original");
-    expect(codeOf(await run((files) => files.writeExclusive(path, "contents")))).toBe("EEXIST");
-    expect(await readFile(path, "utf8")).toBe("original");
-  });
+  it.effect("refuses an existing path with EEXIST and leaves it alone", () =>
+    Effect.gen(function* () {
+      const root = yield* scratch;
+      const path = join(root, "existing");
+      writeFileSync(path, "original");
+      expect(codeOf(yield* run((files) => files.writeExclusive(path, "contents")))).toBe("EEXIST");
+      expect(readFileSync(path, "utf8")).toBe("original");
+    }),
+  );
 
-  test("fails a missing folder with ENOENT", async () => {
-    const root = await scratch();
-    expect(
-      codeOf(await run((files) => files.writeExclusive(join(root, "missing", "file"), ""))),
-    ).toBe("ENOENT");
-  });
+  it.effect("fails a missing folder with ENOENT", () =>
+    Effect.gen(function* () {
+      const root = yield* scratch;
+      expect(
+        codeOf(yield* run((files) => files.writeExclusive(join(root, "missing", "file"), ""))),
+      ).toBe("ENOENT");
+    }),
+  );
 });
 
 describe("link", () => {
-  test("hard-links a new name to the same file", async () => {
-    const root = await scratch();
-    await writeFile(join(root, "candidate"), "contents");
-    await value(run((files) => files.link(join(root, "candidate"), join(root, "destination"))));
-    expect(await readFile(join(root, "destination"), "utf8")).toBe("contents");
-    expect((await stat(join(root, "destination"))).ino).toBe(
-      (await stat(join(root, "candidate"))).ino,
-    );
-  });
+  it.effect("hard-links a new name to the same file", () =>
+    Effect.gen(function* () {
+      const root = yield* scratch;
+      writeFileSync(join(root, "candidate"), "contents");
+      yield* value(run((files) => files.link(join(root, "candidate"), join(root, "destination"))));
+      expect(readFileSync(join(root, "destination"), "utf8")).toBe("contents");
+      expect(statSync(join(root, "destination")).ino).toBe(statSync(join(root, "candidate")).ino);
+    }),
+  );
 
-  test("refuses an existing destination with EEXIST", async () => {
-    const root = await scratch();
-    await writeFile(join(root, "candidate"), "contents");
-    await writeFile(join(root, "destination"), "original");
-    expect(
-      codeOf(await run((files) => files.link(join(root, "candidate"), join(root, "destination")))),
-    ).toBe("EEXIST");
-    expect(await readFile(join(root, "destination"), "utf8")).toBe("original");
-  });
+  it.effect("refuses an existing destination with EEXIST", () =>
+    Effect.gen(function* () {
+      const root = yield* scratch;
+      writeFileSync(join(root, "candidate"), "contents");
+      writeFileSync(join(root, "destination"), "original");
+      expect(
+        codeOf(
+          yield* run((files) => files.link(join(root, "candidate"), join(root, "destination"))),
+        ),
+      ).toBe("EEXIST");
+      expect(readFileSync(join(root, "destination"), "utf8")).toBe("original");
+    }),
+  );
 
-  test("fails a missing source with ENOENT", async () => {
-    const root = await scratch();
-    expect(
-      codeOf(await run((files) => files.link(join(root, "missing"), join(root, "destination")))),
-    ).toBe("ENOENT");
-  });
+  it.effect("fails a missing source with ENOENT", () =>
+    Effect.gen(function* () {
+      const root = yield* scratch;
+      expect(
+        codeOf(yield* run((files) => files.link(join(root, "missing"), join(root, "destination")))),
+      ).toBe("ENOENT");
+    }),
+  );
 });
 
 describe("the remaining primitives", () => {
-  test("realPath resolves a symbolic link", async () => {
-    const root = await scratch();
-    await mkdir(join(root, "real"));
-    await symlink(join(root, "real"), join(root, "alias"));
-    expect(await value(run((files) => files.realPath(join(root, "alias"))))).toBe(
-      join(root, "real"),
-    );
-  });
+  it.effect("realPath resolves a symbolic link", () =>
+    Effect.gen(function* () {
+      const root = yield* scratch;
+      mkdirSync(join(root, "real"));
+      symlinkSync(join(root, "real"), join(root, "alias"));
+      expect(yield* value(run((files) => files.realPath(join(root, "alias"))))).toBe(
+        join(root, "real"),
+      );
+    }),
+  );
 
-  test("unlink removes a file and fails a missing one with ENOENT", async () => {
-    const root = await scratch();
-    await writeFile(join(root, "file"), "");
-    await value(run((files) => files.unlink(join(root, "file"))));
-    expect(await readdir(root)).toEqual([]);
-    expect(codeOf(await run((files) => files.unlink(join(root, "file"))))).toBe("ENOENT");
-  });
+  it.effect("unlink removes a file and fails a missing one with ENOENT", () =>
+    Effect.gen(function* () {
+      const root = yield* scratch;
+      writeFileSync(join(root, "file"), "");
+      yield* value(run((files) => files.unlink(join(root, "file"))));
+      expect(readdirSync(root)).toEqual([]);
+      expect(codeOf(yield* run((files) => files.unlink(join(root, "file"))))).toBe("ENOENT");
+    }),
+  );
 
-  test("makeDirectory creates every missing folder", async () => {
-    const root = await scratch();
-    await value(run((files) => files.makeDirectory(join(root, ".clerk", "backups"))));
-    expect(await readdir(join(root, ".clerk"))).toEqual(["backups"]);
-  });
+  it.effect("makeDirectory creates every missing folder", () =>
+    Effect.gen(function* () {
+      const root = yield* scratch;
+      yield* value(run((files) => files.makeDirectory(join(root, ".clerk", "backups"))));
+      expect(readdirSync(join(root, ".clerk"))).toEqual(["backups"]);
+    }),
+  );
 
-  test("removeDirectory removes only an empty folder", async () => {
-    const root = await scratch();
-    await mkdir(join(root, "full"));
-    await writeFile(join(root, "full", "file"), "");
-    await mkdir(join(root, "empty"));
-    expect(codeOf(await run((files) => files.removeDirectory(join(root, "full"))))).toBe(
-      "ENOTEMPTY",
-    );
-    await value(run((files) => files.removeDirectory(join(root, "empty"))));
-    expect(await readdir(root)).toEqual(["full"]);
-  });
+  it.effect("removeDirectory removes only an empty folder", () =>
+    Effect.gen(function* () {
+      const root = yield* scratch;
+      mkdirSync(join(root, "full"));
+      writeFileSync(join(root, "full", "file"), "");
+      mkdirSync(join(root, "empty"));
+      expect(codeOf(yield* run((files) => files.removeDirectory(join(root, "full"))))).toBe(
+        "ENOTEMPTY",
+      );
+      yield* value(run((files) => files.removeDirectory(join(root, "empty"))));
+      expect(readdirSync(root)).toEqual(["full"]);
+    }),
+  );
 
-  test("readDirectory lists entries, telling folders from files and links without following them", async () => {
-    const root = await scratch();
-    await mkdir(join(root, "App.xcodeproj"));
-    await writeFile(join(root, "README"), "");
-    await symlink(join(root, "App.xcodeproj"), join(root, "Linked.xcodeproj"));
-    const entries = await value(run((files) => files.readDirectory(root)));
-    expect([...entries].sort((a, b) => a.name.localeCompare(b.name))).toEqual([
-      { name: "App.xcodeproj", directory: true },
-      { name: "Linked.xcodeproj", directory: false },
-      { name: "README", directory: false },
-    ]);
-    expect(codeOf(await run((files) => files.readDirectory(join(root, "missing"))))).toBe("ENOENT");
-    expect(codeOf(await run((files) => files.readDirectory(join(root, "README"))))).toBe("ENOTDIR");
-  });
+  it.effect(
+    "readDirectory lists entries, telling folders from files and links without following them",
+    () =>
+      Effect.gen(function* () {
+        const root = yield* scratch;
+        mkdirSync(join(root, "App.xcodeproj"));
+        writeFileSync(join(root, "README"), "");
+        symlinkSync(join(root, "App.xcodeproj"), join(root, "Linked.xcodeproj"));
+        const entries = yield* value(run((files) => files.readDirectory(root)));
+        expect([...entries].sort((a, b) => a.name.localeCompare(b.name))).toEqual([
+          { name: "App.xcodeproj", directory: true },
+          { name: "Linked.xcodeproj", directory: false },
+          { name: "README", directory: false },
+        ]);
+        expect(codeOf(yield* run((files) => files.readDirectory(join(root, "missing"))))).toBe(
+          "ENOENT",
+        );
+        expect(codeOf(yield* run((files) => files.readDirectory(join(root, "README"))))).toBe(
+          "ENOTDIR",
+        );
+      }),
+  );
 
-  test("rename fails a missing source with ENOENT", async () => {
-    const root = await scratch();
-    expect(
-      codeOf(await run((files) => files.rename(join(root, "missing"), join(root, "other")))),
-    ).toBe("ENOENT");
-  });
+  it.effect("rename fails a missing source with ENOENT", () =>
+    Effect.gen(function* () {
+      const root = yield* scratch;
+      expect(
+        codeOf(yield* run((files) => files.rename(join(root, "missing"), join(root, "other")))),
+      ).toBe("ENOENT");
+    }),
+  );
 });

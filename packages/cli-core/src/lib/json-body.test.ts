@@ -1,7 +1,8 @@
-import { test, expect, describe, afterEach } from "bun:test";
+import { describe, expect, test } from "vitest";
 import { ERROR_CODE } from "../startup/errors.ts";
 import {
   checkJsonBody,
+  quoteArg,
   type JsonBodyRejection,
   type JsonBodyRequest,
   type JsonBodySource,
@@ -10,17 +11,16 @@ import {
 const DATA: JsonBodySource = { kind: "data" };
 const USERS: JsonBodyRequest = { endpoint: "/users" };
 
-function rejection(raw: string, source: JsonBodySource = DATA, request = USERS): JsonBodyRejection {
-  const rejected = checkJsonBody(raw, source, request);
+function rejection(
+  raw: string,
+  source: JsonBodySource = DATA,
+  request = USERS,
+  platform?: NodeJS.Platform,
+): JsonBodyRejection {
+  const rejected = checkJsonBody(raw, source, request, platform);
   if (!rejected) throw new Error(`expected ${raw} to be rejected`);
   return rejected;
 }
-
-const originalPlatform = process.platform;
-function setPlatform(platform: NodeJS.Platform): void {
-  Object.defineProperty(process, "platform", { value: platform, writable: true });
-}
-afterEach(() => setPlatform(originalPlatform));
 
 describe("checkJsonBody", () => {
   test("accepts a body that parses, whitespace and all", () => {
@@ -46,8 +46,7 @@ describe("checkJsonBody", () => {
   });
 
   test("names the source and echoes what arrived", () => {
-    setPlatform("linux");
-    const error = rejection("{user_id:user_123}");
+    const error = rejection("{user_id:user_123}", DATA, USERS, "linux");
     expect(error.message).toContain("Invalid JSON in --data");
     expect(error.message).toContain("Received: {user_id:user_123}");
   });
@@ -74,8 +73,7 @@ describe("checkJsonBody", () => {
   test.each<NodeJS.Platform>(["darwin", "win32"])(
     "does not blame the shell for Python-style single-quoted JSON on %s",
     (platform) => {
-      setPlatform(platform);
-      const error = rejection("{'first_name': 'Alice'}");
+      const error = rejection("{'first_name': 'Alice'}", DATA, USERS, platform);
       expect(error.code).toBe(ERROR_CODE.INVALID_JSON);
       expect(error.message).not.toContain("shell");
       expect(error.examples).toBeUndefined();
@@ -105,13 +103,23 @@ describe("checkJsonBody", () => {
     expect(error.message).toContain('Received: { first_name: "Alice" }');
   });
 
+  // Callers name no platform: the diagnosis and the quoting follow the shell
+  // the CLI is running under.
+  test("diagnoses for the running platform when none is named", () => {
+    const raw = "{user_id:user_123}";
+    const request = { endpoint: "/users?limit=1", app: "o'brien" };
+    expect(checkJsonBody(raw, DATA, request)).toEqual(
+      checkJsonBody(raw, DATA, request, process.platform),
+    );
+    expect(quoteArg("o'brien")).toBe(quoteArg("o'brien", process.platform));
+  });
+
   // --- shell quoting, POSIX ---
 
   describe("on a POSIX shell", () => {
     test("diagnoses stripped quotes as a missing pair of single quotes", () => {
-      setPlatform("darwin");
       // What bash leaves of an unquoted -d {"user_id":"user_123"}.
-      const error = rejection("{user_id:user_123}");
+      const error = rejection("{user_id:user_123}", DATA, USERS, "darwin");
       expect(error.code).toBe(ERROR_CODE.INVALID_JSON_SHELL_QUOTING);
       expect(error.message).toContain("Every double quote is missing");
       expect(error.message).toContain("wrap the body in single quotes");
@@ -120,8 +128,7 @@ describe("checkJsonBody", () => {
     });
 
     test("suggests the quoted form first, then --file", () => {
-      setPlatform("linux");
-      const error = rejection("[{id:1}]");
+      const error = rejection("[{id:1}]", DATA, USERS, "linux");
       expect(error.examples?.map((e) => e.command)).toEqual([
         `clerk api /users -d '{"key":"value"}'`,
         "clerk api /users --file body.json",
@@ -129,13 +136,13 @@ describe("checkJsonBody", () => {
     });
 
     test("still diagnoses a stripped body whose value has an apostrophe", () => {
-      setPlatform("darwin");
-      expect(rejection("{name:O'Brien}").code).toBe(ERROR_CODE.INVALID_JSON_SHELL_QUOTING);
+      expect(rejection("{name:O'Brien}", DATA, USERS, "darwin").code).toBe(
+        ERROR_CODE.INVALID_JSON_SHELL_QUOTING,
+      );
     });
 
     test("does not read literal single quotes as cmd.exe", () => {
-      setPlatform("darwin");
-      const error = rejection('\'{"user_id":"user_123"}\'');
+      const error = rejection('\'{"user_id":"user_123"}\'', DATA, USERS, "darwin");
       expect(error.code).toBe(ERROR_CODE.INVALID_JSON);
       expect(error.message).not.toContain("cmd.exe");
     });
@@ -145,9 +152,8 @@ describe("checkJsonBody", () => {
 
   describe("on Windows", () => {
     test("diagnoses stripped quotes as PowerShell or cmd.exe argument passing", () => {
-      setPlatform("win32");
       // What PowerShell before 7.3 leaves of -d '{"user_id":"user_123"}'.
-      const error = rejection("{user_id:user_123}");
+      const error = rejection("{user_id:user_123}", DATA, USERS, "win32");
       expect(error.code).toBe(ERROR_CODE.INVALID_JSON_SHELL_QUOTING);
       expect(error.message).toContain("Every double quote is missing");
       expect(error.message).toContain("PowerShell before 7.3");
@@ -157,8 +163,7 @@ describe("checkJsonBody", () => {
     });
 
     test("diagnoses a body still wrapped in literal single quotes as cmd.exe", () => {
-      setPlatform("win32");
-      const error = rejection("'{user_id:user_123}'");
+      const error = rejection("'{user_id:user_123}'", DATA, USERS, "win32");
       expect(error.code).toBe(ERROR_CODE.INVALID_JSON_SHELL_QUOTING);
       expect(error.message).toContain("literal single quotes");
       expect(error.message).toContain("cmd.exe");
@@ -166,8 +171,7 @@ describe("checkJsonBody", () => {
     });
 
     test("states the remedy in the message, not only in the suggested command", () => {
-      setPlatform("win32");
-      const error = rejection("{first_name:Alice}");
+      const error = rejection("{first_name:Alice}", DATA, USERS, "win32");
       expect(error.message).toContain(
         "To fix it, move the body into a file and pass it with --file",
       );
@@ -178,32 +182,36 @@ describe("checkJsonBody", () => {
 
   describe("suggested command", () => {
     test("carries an explicit method", () => {
-      setPlatform("win32");
-      const error = rejection("{first_name:x}", DATA, {
-        endpoint: "/users/user_1",
-        method: "patch",
-      });
+      const error = rejection(
+        "{first_name:x}",
+        DATA,
+        { endpoint: "/users/user_1", method: "patch" },
+        "win32",
+      );
       expect(error.examples?.[0]?.command).toBe(
         "clerk api /users/user_1 -X PATCH --file body.json",
       );
     });
 
     test("carries --fapi, --app, and --instance so it hits the same API", () => {
-      setPlatform("win32");
-      const error = rejection("{a:b}", DATA, {
-        endpoint: "/environment",
-        fapi: true,
-        app: "app_1",
-        instance: "dev",
-      });
+      const error = rejection(
+        "{a:b}",
+        DATA,
+        { endpoint: "/environment", fapi: true, app: "app_1", instance: "dev" },
+        "win32",
+      );
       expect(error.examples?.[0]?.command).toBe(
         "clerk api --fapi /environment --app app_1 --instance dev --file body.json",
       );
     });
 
     test("carries --platform", () => {
-      setPlatform("win32");
-      const error = rejection("{a:b}", DATA, { endpoint: "/applications", platform: true });
+      const error = rejection(
+        "{a:b}",
+        DATA,
+        { endpoint: "/applications", platform: true },
+        "win32",
+      );
       expect(error.examples?.[0]?.command).toBe(
         "clerk api --platform /applications --file body.json",
       );
@@ -212,8 +220,7 @@ describe("checkJsonBody", () => {
     // Unquoted, `&` backgrounds the command and `?` is a glob that zsh refuses
     // to leave unmatched, so the suggestion would not hit the same endpoint.
     test("quotes an endpoint with a query string for a POSIX shell", () => {
-      setPlatform("darwin");
-      const error = rejection("{a:b}", DATA, { endpoint: "/users?limit=1&offset=20" });
+      const error = rejection("{a:b}", DATA, { endpoint: "/users?limit=1&offset=20" }, "darwin");
       expect(error.examples?.map((e) => e.command)).toEqual([
         `clerk api '/users?limit=1&offset=20' -d '{"key":"value"}'`,
         "clerk api '/users?limit=1&offset=20' --file body.json",
@@ -221,8 +228,7 @@ describe("checkJsonBody", () => {
     });
 
     test("quotes an endpoint with a query string for a Windows shell", () => {
-      setPlatform("win32");
-      const error = rejection("{a:b}", DATA, { endpoint: "/users?limit=1&offset=20" });
+      const error = rejection("{a:b}", DATA, { endpoint: "/users?limit=1&offset=20" }, "win32");
       expect(error.examples?.[0]?.command).toBe(
         'clerk api "/users?limit=1&offset=20" --file body.json',
       );
@@ -232,11 +238,12 @@ describe("checkJsonBody", () => {
       ["linux", `clerk api /users --app 'o'\\''brien' --file body.json`],
       ["win32", 'clerk api /users --app "o""brien" --file body.json'],
     ])("escapes a quote inside a quoted argument on %s", (platform, command) => {
-      setPlatform(platform);
-      const error = rejection("{a:b}", DATA, {
-        endpoint: "/users",
-        app: platform === "win32" ? 'o"brien' : "o'brien",
-      });
+      const error = rejection(
+        "{a:b}",
+        DATA,
+        { endpoint: "/users", app: platform === "win32" ? 'o"brien' : "o'brien" },
+        platform,
+      );
       expect(error.examples?.at(-1)?.command).toBe(command);
     });
   });

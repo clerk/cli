@@ -3,7 +3,7 @@
  * Use the Backend API to manage users.
  */
 
-import { test, expect, describe } from "bun:test";
+import { describe, expect, test } from "vitest";
 import {
   useIntegrationTestHarness,
   http,

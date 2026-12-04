@@ -3,7 +3,7 @@
  * AI agents execute deterministic flows without interactive prompts.
  */
 
-import { test, expect } from "bun:test";
+import { expect, test } from "vitest";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
