@@ -9,6 +9,7 @@ import {
   repeatedFlag,
   stringFlag,
   switchFlag,
+  idFlag,
 } from "../../lib/command.ts";
 
 const USER_LIST_ORDER_BY_FIELDS = [
@@ -41,8 +42,8 @@ const USERS_CREATE_EXAMPLES = [
 /** Which app and instance every `users` command targets; shared with each subcommand. */
 const targeting = {
   secretKey: stringFlag("secret-key", "Backend API secret key to use"),
-  app: stringFlag("app", "Application ID to target (works from any directory)"),
-  instance: stringFlag("instance", "Instance to target (dev, prod, or a full instance ID)"),
+  app: idFlag("app", "Application ID to target (works from any directory)"),
+  instance: idFlag("instance", "Instance to target (dev, prod, or a full instance ID)"),
 };
 
 const usersBase = Command.make(

@@ -19,6 +19,7 @@
   "dependencies": {
     "@bacons/xcode": "1.0.0-alpha.33",
     "@clerk/cli-extras": "workspace:*",
+    "@distilled.cloud/clerk": "1.0.0-rc.21",
     "@effect/platform-bun": "4.1.7",
     "@napi-rs/keyring": "^2.1.1",
     "@xmldom/xmldom": "0.8.15",

@@ -16,8 +16,9 @@
  * runs in one process (or one test file) cannot see each other's counters.
  */
 
+import * as Clerk from "@distilled.cloud/clerk";
 import { Deferred, Effect, Schema } from "effect";
-import { Bapi } from "../../lib/bapi.ts";
+import { Bapi, type BapiOperation } from "../../lib/bapi.ts";
 import { parseApiBody } from "../../startup/errors.ts";
 import {
   BapiRequestError,
@@ -322,23 +323,32 @@ const attachIdentifier = Effect.fn("migrate.attachIdentifier")(function* (
   reserved: Turn | undefined,
 ) {
   const bapi = yield* Bapi;
-  const path = kind === "email" ? "/v1/email_addresses" : "/v1/phone_numbers";
-  const body =
+  const attach =
     kind === "email"
-      ? { user_id: clerkUserId, email_address: value, primary: false, verified }
-      : { user_id: clerkUserId, phone_number: value, primary: false, verified };
+      ? Clerk.createEmailAddress({
+          user_id: clerkUserId,
+          email_address: value,
+          primary: false,
+          verified,
+        })
+      : Clerk.createPhoneNumber({
+          user_id: clerkUserId,
+          phone_number: value,
+          primary: false,
+          verified,
+        });
 
   // The first request takes the reserved turn; a retry, or the lookup after
   // it, queues afresh.
   let turn: Turn | undefined = reserved;
   // The quota does not stop an attach: the user exists already. A Ctrl-C
   // interrupts it, and the attach stays pending on the user's line.
-  const send = (method: "GET" | "POST", requestPath: string, requestBody?: unknown) =>
+  const send = (operation: BapiOperation) =>
     retryOn429(
       Effect.suspend(() => {
         const options = { first: true, turn };
         turn = undefined;
-        return ctx.schedule(bapi.request(method, requestPath, ctx.secretKey, requestBody), options);
+        return ctx.schedule(bapi.run(operation, ctx.secretKey), options);
       }),
       { onRetry: ({ delaySeconds }) => ctx.schedule.pause(delaySeconds * 1000) },
     );
@@ -350,7 +360,7 @@ const attachIdentifier = Effect.fn("migrate.attachIdentifier")(function* (
       // Taken may mean taken by this user: an earlier attach with no answer, or
       // one a stopped run never wrote down, landed. Its retry is no refusal.
       if (error instanceof BapiRequestError && refusal.code === "form_identifier_exists") {
-        const held = yield* send("GET", `/v1/users/${encodeURIComponent(clerkUserId)}`).pipe(
+        const held = yield* send(Clerk.getUser({ user_id: clerkUserId })).pipe(
           Effect.map((user) => ({ user })),
           // No answer to say it attached: a re-run tries again.
           Effect.orElseSucceed(() => undefined),
@@ -383,7 +393,7 @@ const attachIdentifier = Effect.fn("migrate.attachIdentifier")(function* (
       } satisfies AttachResult;
     });
 
-  return yield* send("POST", path, body).pipe(
+  return yield* send(attach).pipe(
     Effect.as<AttachResult>({}),
     Effect.catch((error) => refusedFor(error)),
   );

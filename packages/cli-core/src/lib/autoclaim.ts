@@ -115,6 +115,7 @@ export function claimFailureKind(error: PlapiFailure, apiKeySet: boolean): Claim
       return "sign_in";
     case "InvalidKeyFormatError":
     case "PlapiUnexpectedResponseError":
+    case "UsageError":
       return "cli";
     case "PlapiRequestError":
       return refusalKind(error.status, apiKeySet);

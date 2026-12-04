@@ -9,6 +9,7 @@
  * as the writes do.
  */
 
+import * as Clerk from "@distilled.cloud/clerk";
 import { Effect } from "effect";
 import { Bapi } from "../../../lib/bapi.ts";
 import { MigrateError } from "../../../lib/errors.ts";
@@ -64,19 +65,20 @@ export const lookupUsers = Effect.fn("migrate.lookupUsers")(function* (options: 
   progress.total += batches.length;
 
   const lookupBatch = Effect.fn("migrate.lookupBatch")(function* (values: string[]) {
-    const params = new URLSearchParams();
-    params.set("limit", String(LOOKUP_BATCH));
     // BAPI reads a leading `-` on an `external_id` as "exclude" and strips a
     // leading `+`, so an explicit `+` keeps a source ID like `-abc` literal.
-    for (const value of values) {
-      params.append(options.filter, options.filter === "external_id" ? `+${value}` : value);
-    }
+    const filter = {
+      [options.filter]: values.map((value) =>
+        options.filter === "external_id" ? `+${value}` : value,
+      ),
+    };
 
     const found: LookedUpUser[] = [];
+    let after: string | undefined;
     for (;;) {
-      const path = `/v1/users?${params.toString()}`;
+      const request = Clerk.getUserList({ ...filter, limit: LOOKUP_BATCH, starting_after: after });
       // A 429 pauses every lookup still queued, as on import.
-      const body = yield* retryOn429(options.schedule(bapi.get(path, options.secretKey)), {
+      const body = yield* retryOn429(options.schedule(bapi.run(request, options.secretKey)), {
         onRetry: ({ delaySeconds }) => options.schedule.pause(delaySeconds * 1000),
       });
       const page = Array.isArray(body) ? (body as LookedUpUser[]) : [];
@@ -85,12 +87,12 @@ export const lookupUsers = Effect.fn("migrate.lookupUsers")(function* (options: 
       if (page.length < LOOKUP_BATCH || typeof last !== "string") break;
       // A cursor that does not move would page forever, and stopping there
       // would pass a short lookup off as complete.
-      if (params.get("starting_after") === last) {
+      if (after === last) {
         return yield* new MigrateError({
           message: "Clerk returned the same page of users twice, so the lookup can't finish",
         });
       }
-      params.set("starting_after", last);
+      after = last;
     }
     progress.done++;
     if (options.update) {

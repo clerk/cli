@@ -2,17 +2,25 @@
  * Platform API (PLAPI) client, and the PLAPI response types the CLI reads.
  */
 
+import { platformFromApiKey } from "@distilled.cloud/clerk/Credentials";
+import * as Platform from "@distilled.cloud/clerk/unstable/platform";
 import {
   Context,
   Effect,
   Layer,
   Option,
+  Redacted,
   Schema,
   SchemaIssue,
   SchemaParser,
   type Types,
 } from "effect";
-import { HttpClientError, HttpClientRequest, type HttpMethod } from "effect/http";
+import {
+  HttpClientError,
+  HttpClientRequest,
+  type HttpClientResponse,
+  type HttpMethod,
+} from "effect/http";
 import {
   AuthRequiredError,
   CredentialStoreError,
@@ -20,6 +28,7 @@ import {
   PlapiRequestError,
   PlapiResponseError,
   PlapiUnexpectedResponseError,
+  type UsageError,
   TokenExchangeError,
 } from "./errors.ts";
 import {
@@ -30,6 +39,7 @@ import {
   type PassthroughResponse,
 } from "./fetch.ts";
 import { Credentials } from "./credentials.ts";
+import { runOperation } from "./distilled.ts";
 import { Environment } from "./environment.ts";
 import { Log } from "./log.ts";
 
@@ -450,7 +460,12 @@ export type PlapiFailure =
   | PlapiRequestError
   | PlapiResponseError
   | PlapiUnexpectedResponseError
-  | HttpClientError.HttpClientError;
+  | HttpClientError.HttpClientError
+  // An application, instance, or resource ID that can't go in a path.
+  | UsageError;
+
+/** A `@distilled.cloud/clerk` Platform API operation. */
+export type PlapiOperation = Effect.Effect<unknown, unknown, Platform.ClerkPlatformOpContext>;
 
 /**
  * Authenticated access to the Platform API.
@@ -486,34 +501,20 @@ export class Plapi extends Context.Service<Plapi>()("clerk-cli/lib/Plapi", {
     });
 
     // Debug logging lives in ClerkHttpClient; don't add it here.
-    const request = Effect.fn("Plapi.request")(function* <A>(
-      method: "GET" | "POST" | "PATCH" | "PUT",
+    // For the one call the SDK has no operation for; the rest use `call`.
+    const post = Effect.fn("Plapi.post")(function* <A>(
       path: string,
       schema: Schema.Decoder<A>,
-      options: {
-        readonly query?: Record<string, string | ReadonlyArray<string>>;
-        readonly body?: unknown;
-        readonly headers?: Record<string, string>;
-      } = {},
+      body: unknown,
     ) {
-      const target = new URL(path, environment.plapiBaseUrl);
-      for (const [key, value] of Object.entries(options.query ?? {})) {
-        // An array repeats the parameter once per value.
-        for (const item of typeof value === "string" ? [value] : value) {
-          target.searchParams.append(key, item);
-        }
-      }
-      // A string URL keeps the query on `request.url`, so the debug line
-      // shows it.
-      const url = target.toString();
+      const url = new URL(path, environment.plapiBaseUrl).toString();
       const token = yield* authToken;
-      const base = HttpClientRequest.make(method)(url).pipe(
-        HttpClientRequest.bearerToken(token),
-        HttpClientRequest.acceptJson,
-        HttpClientRequest.setHeaders(options.headers ?? {}),
-      );
       const response = yield* client.execute(
-        options.body === undefined ? base : HttpClientRequest.bodyJsonUnsafe(base, options.body),
+        HttpClientRequest.post(url).pipe(
+          HttpClientRequest.bearerToken(token),
+          HttpClientRequest.acceptJson,
+          HttpClientRequest.bodyJsonUnsafe(body),
+        ),
       );
       if (!isOkStatus(response)) {
         return yield* new PlapiRequestError({
@@ -522,15 +523,51 @@ export class Plapi extends Context.Service<Plapi>()("clerk-cli/lib/Plapi", {
           url,
         });
       }
-      return yield* Schema.decodeUnknownEffect(schema)(yield* response.json).pipe(
-        Effect.mapError(
-          (error) =>
-            new PlapiResponseError({
-              url,
-              detail: SchemaIssue.makeFormatterDefault()(error.issue),
-            }),
+      return yield* decodeBody(response, schema, url);
+    });
+
+    // An empty body reads as `null`, and one that isn't JSON fails with the
+    // client's decode error.
+    const decodeBody = <A>(
+      response: HttpClientResponse.HttpClientResponse,
+      schema: Schema.Decoder<A>,
+      url: string,
+    ) =>
+      Effect.flatMap(response.json, (value) =>
+        Schema.decodeUnknownEffect(schema)(value).pipe(
+          Effect.mapError(
+            (error) =>
+              new PlapiResponseError({
+                url,
+                detail: SchemaIssue.makeFormatterDefault()(error.issue),
+              }),
+          ),
         ),
       );
+
+    // An empty list sends no `keys` parameter.
+    const configKeys = (keys?: ReadonlyArray<string>) => {
+      const split = splitConfigKeys(keys);
+      return split.length ? split : undefined;
+    };
+
+    // Typed calls run the SDK's Platform operations (see lib/distilled.ts) and
+    // decode the response with the CLI's own schema.
+    const call = Effect.fn("Plapi.call")(function* <A>(
+      operation: PlapiOperation,
+      schema: Schema.Decoder<A>,
+    ) {
+      const token = yield* authToken;
+      const { response, url } = yield* runOperation(operation, {
+        client,
+        credentials: platformFromApiKey({
+          apiKey: Redacted.make(token),
+          // The API's root, whatever path the configured URL carries.
+          apiBaseUrl: new URL("/v1", environment.plapiBaseUrl).toString(),
+        }),
+        onFailure: ({ status, body, url }) => new PlapiRequestError({ status, body, url }),
+      });
+      return yield* decodeBody(response, schema, url);
     });
 
     const passthrough = Effect.fn("Plapi.passthrough")(function* (
@@ -560,13 +597,14 @@ export class Plapi extends Context.Service<Plapi>()("clerk-cli/lib/Plapi", {
       } satisfies PassthroughResponse;
     });
 
-    const listApplications = request("GET", "/v1/platform/applications", ApplicationList).pipe(
+    const listApplications = call(Platform.listApplications({}), ApplicationList).pipe(
       Effect.withSpan("Plapi.listApplications"),
     );
 
     const createApplication = Effect.fn("Plapi.createApplication")(function* (name: string) {
-      return yield* request("POST", "/v1/platform/applications", CreatedApplicationValue, {
-        body: { name, from_source: CLI_FROM_SOURCE },
+      return yield* post("/v1/platform/applications", CreatedApplicationValue, {
+        name,
+        from_source: CLI_FROM_SOURCE,
       });
     });
 
@@ -574,36 +612,37 @@ export class Plapi extends Context.Service<Plapi>()("clerk-cli/lib/Plapi", {
       applicationId: string,
       options?: { readonly includeSecretKeys?: boolean },
     ) {
-      return yield* request("GET", `/v1/platform/applications/${applicationId}`, ApplicationValue, {
-        query: { include_secret_keys: String(options?.includeSecretKeys ?? true) },
-      });
+      return yield* call(
+        Platform.getApplication({
+          applicationID: applicationId,
+          include_secret_keys: options?.includeSecretKeys ?? true,
+        }),
+        ApplicationValue,
+      );
     });
 
     const claimApplication = Effect.fn("Plapi.claimApplication")(function* (
       token: string,
       name: string,
     ) {
-      return yield* request(
-        "POST",
-        "/v1/platform/accountless_applications/claim",
+      return yield* call(
+        Platform.claimAccountlessApplication({ token, name }),
         ClaimedApplicationValue,
-        { body: { token, name } },
       );
     });
-
-    const instanceConfigPath = (applicationId: string, instanceId: string) =>
-      `/v1/platform/applications/${applicationId}/instances/${instanceId}/config`;
 
     const fetchInstanceConfig = Effect.fn("Plapi.fetchInstanceConfig")(function* (
       applicationId: string,
       instanceId: string,
       keys?: ReadonlyArray<string>,
     ) {
-      return yield* request(
-        "GET",
-        instanceConfigPath(applicationId, instanceId),
+      return yield* call(
+        Platform.getConfig({
+          applicationID: applicationId,
+          envOrInsID: instanceId,
+          keys: configKeys(keys),
+        }),
         InstanceConfigValue,
-        { query: { keys: splitConfigKeys(keys) } },
       );
     });
 
@@ -612,11 +651,13 @@ export class Plapi extends Context.Service<Plapi>()("clerk-cli/lib/Plapi", {
       instanceId: string,
       keys?: ReadonlyArray<string>,
     ) {
-      return yield* request(
-        "GET",
-        `${instanceConfigPath(applicationId, instanceId)}/schema`,
+      return yield* call(
+        Platform.getConfigSchema({
+          applicationID: applicationId,
+          envOrInsID: instanceId,
+          keys: configKeys(keys),
+        }),
         InstanceConfigSchemaValue,
-        { query: { keys: splitConfigKeys(keys) } },
       );
     });
 
@@ -624,23 +665,17 @@ export class Plapi extends Context.Service<Plapi>()("clerk-cli/lib/Plapi", {
       applicationId: string,
       params: CreateProductionInstanceParams,
     ) {
-      return yield* request(
-        "POST",
-        `/v1/platform/applications/${applicationId}/instances`,
+      return yield* call(
+        Platform.createInstance({ applicationID: applicationId, ...params }),
         ProductionInstanceValue,
-        { body: params },
       );
     });
-
-    const domainPath = (applicationId: string, domainIdOrName: string) =>
-      `/v1/platform/applications/${applicationId}/domains/${domainIdOrName}`;
 
     const listApplicationDomains = Effect.fn("Plapi.listApplicationDomains")(function* (
       applicationId: string,
     ) {
-      return yield* request(
-        "GET",
-        `/v1/platform/applications/${applicationId}/domains`,
+      return yield* call(
+        Platform.listApplicationDomains({ applicationID: applicationId }),
         ApplicationDomainList,
       );
     });
@@ -649,33 +684,33 @@ export class Plapi extends Context.Service<Plapi>()("clerk-cli/lib/Plapi", {
       applicationId: string,
       domainIdOrName: string,
     ) {
-      return yield* request(
-        "GET",
-        `${domainPath(applicationId, domainIdOrName)}/status`,
+      return yield* call(
+        Platform.getApplicationDomainStatus({
+          applicationID: applicationId,
+          domainIDOrName: domainIdOrName,
+        }),
         DomainStatusValue,
       );
     });
 
     const triggerApplicationDomainDNSCheck = Effect.fn("Plapi.triggerApplicationDomainDNSCheck")(
       function* (applicationId: string, domainIdOrName: string) {
-        return yield* request(
-          "POST",
-          `${domainPath(applicationId, domainIdOrName)}/dns_check`,
+        return yield* call(
+          Platform.triggerDNSCheck({
+            applicationID: applicationId,
+            domainIDOrName: domainIdOrName,
+          }),
           TriggerDNSCheckValue,
         );
       },
     );
 
-    const nativePath = (applicationId: string, instanceId: string, path: string) =>
-      `/v1/platform/applications/${encodeURIComponent(applicationId)}/instances/${encodeURIComponent(instanceId)}/${path}`;
-
     const getNativeSettings = Effect.fn("Plapi.getNativeSettings")(function* (
       applicationId: string,
       instanceId: string,
     ) {
-      const value = yield* request(
-        "GET",
-        nativePath(applicationId, instanceId, "native_settings"),
+      const value = yield* call(
+        Platform.getNativeSettings({ applicationID: applicationId, envOrInsID: instanceId }),
         Schema.Unknown,
       );
       return yield* decodeResource(NativeSettingsValue, "Native API settings", value);
@@ -685,9 +720,8 @@ export class Plapi extends Context.Service<Plapi>()("clerk-cli/lib/Plapi", {
       applicationId: string,
       instanceId: string,
     ) {
-      const value = yield* request(
-        "GET",
-        nativePath(applicationId, instanceId, "native_applications/ios"),
+      const value = yield* call(
+        Platform.listIOSApplications({ applicationID: applicationId, envOrInsID: instanceId }),
         Schema.Unknown,
       );
       const apps = yield* decodeResource(Schema.Array(Schema.Unknown), "iOS registrations", value);
@@ -700,11 +734,13 @@ export class Plapi extends Context.Service<Plapi>()("clerk-cli/lib/Plapi", {
       applicationId: string,
       instanceId: string,
     ) {
-      const value = yield* request(
-        "PATCH",
-        nativePath(applicationId, instanceId, "native_settings"),
+      const value = yield* call(
+        Platform.updateNativeSettings({
+          applicationID: applicationId,
+          envOrInsID: instanceId,
+          api_enabled: true,
+        }),
         Schema.Unknown,
-        { body: { api_enabled: true } },
       );
       return yield* decodeResource(NativeSettingsValue, "Native API settings", value);
     });
@@ -715,11 +751,14 @@ export class Plapi extends Context.Service<Plapi>()("clerk-cli/lib/Plapi", {
       params: { readonly app_id_prefix: string; readonly bundle_id: string },
       idempotencyKey: string,
     ) {
-      const value = yield* request(
-        "POST",
-        nativePath(applicationId, instanceId, "native_applications/ios"),
+      const value = yield* call(
+        Platform.createIOSApplication({
+          applicationID: applicationId,
+          envOrInsID: instanceId,
+          ...params,
+          idempotencyKey,
+        }),
         Schema.Unknown,
-        { body: params, headers: { "Idempotency-Key": idempotencyKey } },
       );
       return yield* decodeResource(IOSApplicationValue, "iOS registration", value);
     });
@@ -728,9 +767,8 @@ export class Plapi extends Context.Service<Plapi>()("clerk-cli/lib/Plapi", {
       applicationId: string,
       instanceId: string,
     ) {
-      const value = yield* request(
-        "GET",
-        nativePath(applicationId, instanceId, "native_applications/android"),
+      const value = yield* call(
+        Platform.listAndroidApplications({ applicationID: applicationId, envOrInsID: instanceId }),
         Schema.Unknown,
       );
       const apps = yield* decodeResource(
@@ -753,23 +791,26 @@ export class Plapi extends Context.Service<Plapi>()("clerk-cli/lib/Plapi", {
       },
       idempotencyKey: string,
     ) {
-      const value = yield* request(
-        "POST",
-        nativePath(applicationId, instanceId, "native_applications/android"),
+      const value = yield* call(
+        Platform.createAndroidApplication({
+          applicationID: applicationId,
+          envOrInsID: instanceId,
+          ...params,
+          fingerprints: [...params.fingerprints],
+          idempotencyKey,
+        }),
         Schema.Unknown,
-        { body: params, headers: { "Idempotency-Key": idempotencyKey } },
       );
       return yield* decodeResource(AndroidApplicationValue, "Android registration", value);
     });
 
-    const oauthPath = (applicationId: string, instanceId: string, path: string) =>
-      `/v1/platform/applications/${applicationId}/instances/${instanceId}/${path}`;
-
     const fetchOAuthApplicationSettings = Effect.fn("Plapi.fetchOAuthApplicationSettings")(
       function* (applicationId: string, instanceId: string) {
-        return yield* request(
-          "GET",
-          oauthPath(applicationId, instanceId, "oauth_application_settings"),
+        return yield* call(
+          Platform.getOAuthApplicationSettings({
+            applicationID: applicationId,
+            envOrInsID: instanceId,
+          }),
           OAuthApplicationSettingsValue,
         );
       },
@@ -781,11 +822,13 @@ export class Plapi extends Context.Service<Plapi>()("clerk-cli/lib/Plapi", {
         instanceId: string,
         patch: Partial<OAuthApplicationSettings>,
       ) {
-        return yield* request(
-          "PATCH",
-          oauthPath(applicationId, instanceId, "oauth_application_settings"),
+        return yield* call(
+          Platform.updateOAuthApplicationSettings({
+            applicationID: applicationId,
+            envOrInsID: instanceId,
+            ...patch,
+          }),
           OAuthApplicationSettingsValue,
-          { body: patch },
         );
       },
     );
@@ -796,16 +839,14 @@ export class Plapi extends Context.Service<Plapi>()("clerk-cli/lib/Plapi", {
     ) {
       const resources: OAuthResource[] = [];
       for (;;) {
-        const page = yield* request(
-          "GET",
-          oauthPath(applicationId, instanceId, "oauth_resources"),
+        const page = yield* call(
+          Platform.listOAuthResources({
+            applicationID: applicationId,
+            envOrInsID: instanceId,
+            limit: OAUTH_RESOURCES_PAGE_SIZE,
+            offset: resources.length,
+          }),
           OAuthResourcePage,
-          {
-            query: {
-              limit: String(OAUTH_RESOURCES_PAGE_SIZE),
-              offset: String(resources.length),
-            },
-          },
         );
         resources.push(...page.data);
         if (!page.data.length || resources.length >= page.total_count) return resources;
@@ -817,11 +858,13 @@ export class Plapi extends Context.Service<Plapi>()("clerk-cli/lib/Plapi", {
       instanceId: string,
       params: { readonly uri: string; readonly name: string; readonly mcp_server: boolean },
     ) {
-      return yield* request(
-        "POST",
-        oauthPath(applicationId, instanceId, "oauth_resources"),
+      return yield* call(
+        Platform.createOAuthResource({
+          applicationID: applicationId,
+          envOrInsID: instanceId,
+          ...params,
+        }),
         OAuthResourceValue,
-        { body: params },
       );
     });
 
@@ -831,11 +874,14 @@ export class Plapi extends Context.Service<Plapi>()("clerk-cli/lib/Plapi", {
       resourceId: string,
       params: { readonly mcp_server: boolean },
     ) {
-      return yield* request(
-        "PATCH",
-        oauthPath(applicationId, instanceId, `oauth_resources/${resourceId}`),
+      return yield* call(
+        Platform.updateOAuthResource({
+          applicationID: applicationId,
+          envOrInsID: instanceId,
+          oauthResourceID: resourceId,
+          ...params,
+        }),
         OAuthResourceValue,
-        { body: params },
       );
     });
 
@@ -846,14 +892,17 @@ export class Plapi extends Context.Service<Plapi>()("clerk-cli/lib/Plapi", {
       config: Record<string, unknown>,
       options: InstanceConfigWriteOptions = {},
     ) =>
-      request(method, instanceConfigPath(applicationId, instanceId), InstanceConfigValue, {
-        query: {
-          ...(options.destructive ? { destructive: "true" } : {}),
-          ...(options.dryRun ? { dry_run: "true" } : {}),
-        },
-        body: config,
-        headers: options.ifMatch ? { "If-Match": options.ifMatch } : {},
-      });
+      call(
+        (method === "PATCH" ? Platform.patchConfig : Platform.putConfig)({
+          applicationID: applicationId,
+          envOrInsID: instanceId,
+          destructive: options.destructive || undefined,
+          dry_run: options.dryRun || undefined,
+          ifMatch: options.ifMatch || undefined,
+          body: config,
+        }),
+        InstanceConfigValue,
+      );
 
     const patchInstanceConfig = Effect.fn("Plapi.patchInstanceConfig")(function* (
       applicationId: string,

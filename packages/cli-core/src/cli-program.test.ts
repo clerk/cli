@@ -115,6 +115,14 @@ describe("custom-parsed flag values", () => {
     },
     { line: "logs --from nope", message: /error: Invalid --from value "nope"\. / },
     { line: "logs --to nope", message: /error: Invalid --to value "nope"\. / },
+    // An ID goes into the request path, where "." and ".." would address
+    // another resource.
+    { line: "users list --app ..", message: 'Invalid --app value "..". Must be an ID.' },
+    { line: "config pull --instance .", message: 'Invalid --instance value ".". Must be an ID.' },
+    {
+      line: "impersonate revoke ..",
+      message: 'Invalid <actorTokenId> value "..". Must be an ID.',
+    },
   ])("$line", async ({ line, message }) => {
     const argv = line.split(" ");
     const result = await clerk.raw("--mode", "human", ...argv);
@@ -126,6 +134,12 @@ describe("custom-parsed flag values", () => {
     expect(result.stderr).toContain(`error: ${message}\nRun \`clerk `);
     expect(result.stderr).not.toContain("Expected:");
   });
+});
+
+test("impersonate revoke names its argument when the actor token ID is empty", async () => {
+  const result = await clerk.raw("--mode", "human", "impersonate", "revoke", "");
+  expect(result.exitCode).toBe(EXIT_CODE.USAGE);
+  expect(result.stderr).toContain('error: Invalid <actorTokenId> value "". Must be an ID.');
 });
 
 describe("a failed API request under --verbose", () => {

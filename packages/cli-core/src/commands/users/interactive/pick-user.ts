@@ -2,6 +2,7 @@
  * Finding users over BAPI and picking one by typing to search.
  */
 
+import * as Clerk from "@distilled.cloud/clerk";
 import { Effect } from "effect";
 import { Bapi } from "../../../lib/bapi.ts";
 import { Prompts, type SearchItem } from "../../../lib/prompts.ts";
@@ -26,15 +27,13 @@ export const searchUsers = Effect.fn("users.searchUsers")(function* (
   filter: UserSearchFilter,
   limit: number,
 ) {
-  const params = new URLSearchParams();
-  if ("email" in filter) {
-    params.set("email_address", filter.email);
-  } else if (filter.query) {
-    params.set("query", filter.query);
-  }
-  params.set("limit", String(limit));
-
-  const body = yield* (yield* Bapi).get(`/users?${params}`, secretKey);
+  const search =
+    "email" in filter
+      ? { email_address: [filter.email] }
+      : filter.query
+        ? { query: filter.query }
+        : {};
+  const body = yield* (yield* Bapi).run(Clerk.getUserList({ ...search, limit }), secretKey);
   return Array.isArray(body) ? (body as BapiUserSummary[]) : [];
 });
 

@@ -7,6 +7,7 @@
  * are decided once, the same way, everywhere.
  */
 
+import * as Clerk from "@distilled.cloud/clerk";
 import { join } from "node:path";
 import { Clock, Effect, FileSystem, Option, Schema } from "effect";
 import { type AppContextOptions, resolveAppContext } from "./app-context.ts";
@@ -206,7 +207,7 @@ export const hasKeyPairMismatch = Effect.fn("keyless.hasKeyPairMismatch")(functi
   const fapiHost = decoded.value.fapiHost;
 
   const bapi = yield* Bapi;
-  const body = yield* bapi.get("/v1/domains", keyless.secretKey);
+  const body = yield* bapi.run(Clerk.listDomains({}), keyless.secretKey);
   // Read unchecked: a null body or domain throws here, as a defect.
   const domains = (body as { data?: unknown }).data;
   if (!Array.isArray(domains)) return false;
@@ -233,7 +234,7 @@ export const hasKeyPairMismatch = Effect.fn("keyless.hasKeyPairMismatch")(functi
  */
 export const isClaimedKeylessTarget = Effect.fn("keyless.isClaimedKeylessTarget")(
   function* (target: KeylessTarget) {
-    const body = yield* (yield* Bapi).get("/v1/instance", target.secretKey);
+    const body = yield* (yield* Bapi).run(Clerk.getInstance({}), target.secretKey);
     const workspaceId =
       typeof body === "object" && body !== null && "workspace_id" in body
         ? body.workspace_id

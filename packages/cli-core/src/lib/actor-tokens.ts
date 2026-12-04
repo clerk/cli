@@ -8,6 +8,7 @@
  * instead of hand-built object literals.
  */
 
+import * as Clerk from "@distilled.cloud/clerk";
 import { Effect } from "effect";
 import { Bapi } from "./bapi.ts";
 import { BapiRequestError } from "./errors.ts";
@@ -45,11 +46,14 @@ export const createActorToken = Effect.fn("ActorTokens.create")(function* (
   secretKey: string,
   request: CreateActorTokenRequest,
 ) {
-  const body = yield* (yield* Bapi).request("POST", "/actor_tokens", secretKey, {
-    user_id: request.userId,
-    actor: { sub: request.actor.sub, iss: request.actor.iss },
-    expires_in_seconds: request.expiresInSeconds,
-  });
+  const body = yield* (yield* Bapi).run(
+    Clerk.createActorToken({
+      user_id: request.userId,
+      actor: { sub: request.actor.sub, iss: request.actor.iss },
+      expires_in_seconds: request.expiresInSeconds,
+    }),
+    secretKey,
+  );
   return body as ActorToken;
 });
 
@@ -69,9 +73,8 @@ export const revokeActorToken = Effect.fn("ActorTokens.revoke")(function* (
   secretKey: string,
   actorTokenId: string,
 ) {
-  const body = yield* (yield* Bapi).request(
-    "POST",
-    `/actor_tokens/${actorTokenId}/revoke`,
+  const body = yield* (yield* Bapi).run(
+    Clerk.revokeActorToken({ actor_token_id: actorTokenId }),
     secretKey,
   );
   return body as RevokedActorToken;

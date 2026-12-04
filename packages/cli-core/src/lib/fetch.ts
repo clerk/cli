@@ -17,8 +17,9 @@ import { UserAgent } from "./user-agent.ts";
 /**
  * Whether `response` has a 2xx status, like `Response.ok`.
  */
-export const isOkStatus = (response: HttpClientResponse.HttpClientResponse): boolean =>
-  response.status >= 200 && response.status < 300;
+export const isOkStatus = (
+  response: Pick<HttpClientResponse.HttpClientResponse, "status">,
+): boolean => response.status >= 200 && response.status < 300;
 
 /**
  * A response a passthrough request (`clerk api`) hands back whole: `body` is

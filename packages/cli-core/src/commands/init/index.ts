@@ -8,6 +8,7 @@ import {
   repeatedFlag,
   stringFlag,
   switchFlag,
+  idFlag,
 } from "../../lib/command.ts";
 import { FRAMEWORK_NAMES } from "../../startup/framework.ts";
 import { KEYLESS_TEMPLATES } from "../../startup/keyless.ts";
@@ -28,7 +29,7 @@ const config = {
   ),
   pm: choiceFlag("pm", PACKAGE_MANAGERS, "Package manager to use (skips prompt/auto-detection)"),
   name: stringFlag("name", "Project name for --starter (skips prompt)"),
-  app: stringFlag("app", "Application ID to link (skips interactive picker)"),
+  app: idFlag("app", "Application ID to link (skips interactive picker)"),
   starter: switchFlag("starter", "Create a new project from a starter template"),
   accountless: switchFlag(
     "accountless",

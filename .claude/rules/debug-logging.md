@@ -59,6 +59,8 @@ const get = Effect.fn("Plapi.get")(function* (url: string) {
 });
 ```
 
+The typed Platform and Backend API calls run `@distilled.cloud/clerk` operations through `runOperation` in `src/lib/distilled.ts`, which hands the SDK the same tagged client (`plapi` or `bapi`), so they log the same two lines. `runOperation` turns the SDK's retries off, keeps the response as the API sent it, and undoes what the SDK adds on its own (trace headers, its own redirect following); `Plapi` and `Bapi.run`/`runText` supply credentials from the CLI's own sources. Add a call by passing the SDK operation to them rather than building the path yourself.
+
 **Never use a bare `HttpClient` or `fetch()` in library code**, and don't log the request again in the caller. Tests are exempt. If a client has many call sites with the same auth + error pattern, give it a service with a local `send` wrapper (as `Plapi`, `Bapi`, and `Fapi` do) rather than repeating the pattern.
 
 The one exception is `loggedFetch` in `src/startup/fetch.ts`, which logs the same two lines for the code that must not load Effect: the telemetry send and the post-command update check (see [command-registration.md](./command-registration.md)). Don't add other callers.

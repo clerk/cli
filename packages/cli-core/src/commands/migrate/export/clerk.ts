@@ -14,6 +14,7 @@
  * gap is visible before the import, not after.
  */
 
+import * as Clerk from "@distilled.cloud/clerk";
 import { Effect, Option } from "effect";
 import { Bapi } from "../../../lib/bapi.ts";
 import { optionalEnv } from "../../../lib/environment.ts";
@@ -201,10 +202,13 @@ export const fetchAllClerkUsers = Effect.fn("migrate.export.clerk.fetchAllUsers"
     let after: string | undefined;
 
     for (;;) {
-      const params = new URLSearchParams({ limit: String(PAGE_SIZE), order_by: "+created_at" });
-      if (after) params.set("starting_after", after);
       const cursor = after;
-      const body = yield* retryOn429(bapi.get(`/v1/users?${params}`, options.secretKey)).pipe(
+      const request = Clerk.getUserList({
+        limit: PAGE_SIZE,
+        order_by: "+created_at",
+        starting_after: cursor,
+      });
+      const body = yield* retryOn429(bapi.run(request, options.secretKey)).pipe(
         Effect.catchIf(
           (error) => Boolean(cursor) && error instanceof BapiRequestError && error.status === 422,
           () =>

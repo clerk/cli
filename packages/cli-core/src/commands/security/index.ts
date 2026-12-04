@@ -4,8 +4,8 @@ import {
   optional,
   repeatedFlag,
   restArguments,
-  stringFlag,
   switchFlag,
+  idFlag,
 } from "../../lib/command.ts";
 import { findCheck } from "./catalog.ts";
 import type { AuditOptions } from "./types.ts";
@@ -14,9 +14,8 @@ const decisionValues = (id: string): string[] =>
   findCheck(id)!.decision!.options.map((o) => o.value);
 const PASSWORDLESS_STRATEGIES = decisionValues("passwordless-auth");
 
-const app = () => stringFlag("app", "Application ID to target (works from any directory)");
-const instance = () =>
-  stringFlag("instance", "Instance to target (dev, prod, or a full instance ID)");
+const app = () => idFlag("app", "Application ID to target (works from any directory)");
+const instance = () => idFlag("instance", "Instance to target (dev, prod, or a full instance ID)");
 
 /** `audit`'s flags and handler, which bare `clerk security` runs too. */
 const auditConfig = {

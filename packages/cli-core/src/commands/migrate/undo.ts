@@ -16,6 +16,7 @@
  * running `undo` again continues the same undo run.
  */
 
+import * as Clerk from "@distilled.cloud/clerk";
 import { Cause, Effect, Option } from "effect";
 import { bold, dim, green, red } from "../../startup/color.ts";
 import { Bapi } from "../../lib/bapi.ts";
@@ -256,7 +257,7 @@ const deleteUsers = Effect.fn("migrate.deleteUsers")(function* (options: {
   const deleteOne = Effect.fn("migrate.deleteOne")(function* (user: SourceUser) {
     const retries: string[] = [];
     const sent = yield* Effect.result(
-      retryOn429(schedule(bapi.request("DELETE", `/v1/users/${user.clerkId}`, secretKey)), {
+      retryOn429(schedule(bapi.run(Clerk.deleteUser({ user_id: user.clerkId }), secretKey)), {
         // A 429 pauses every delete still queued, as on import.
         onRetry: ({ message, delaySeconds }) =>
           Effect.andThen(

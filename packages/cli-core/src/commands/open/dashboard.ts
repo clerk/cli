@@ -1,3 +1,4 @@
+import * as Clerk from "@distilled.cloud/clerk";
 import { Effect, Option } from "effect";
 import { Bapi } from "../../lib/bapi.ts";
 import { Browser } from "../../lib/browser.ts";
@@ -63,7 +64,7 @@ const describeKeylessInstance = Effect.fn("open.describeKeylessInstance")(
   function* (cwd: string) {
     const keyless = yield* resolveKeylessTarget({ cwd });
     if (Option.isNone(keyless)) return NO_INSTANCE_INFO;
-    const body = yield* (yield* Bapi).get("/v1/instance", keyless.value.secretKey);
+    const body = yield* (yield* Bapi).run(Clerk.getInstance({}), keyless.value.secretKey);
     // Read unchecked: a null body throws here, and reads as no details.
     const instance = body as { id?: string; environment_type?: string };
     return { instanceId: instance.id ?? null, environmentType: instance.environment_type ?? null };

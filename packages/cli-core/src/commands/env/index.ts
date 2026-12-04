@@ -1,5 +1,5 @@
 import { Command } from "effect/cli";
-import { action, stringFlag, switchFlag } from "../../lib/command.ts";
+import { action, idFlag, stringFlag, switchFlag } from "../../lib/command.ts";
 
 const ENV_PULL_EXAMPLES = [
   { command: "clerk env pull", description: "Pull dev keys to .env.local" },
@@ -15,8 +15,8 @@ const ENV_PULL_EXAMPLES = [
 const pull = Command.make(
   "pull",
   {
-    app: stringFlag("app", "Application ID to target (works from any directory)"),
-    instance: stringFlag("instance", "Instance to target (dev, prod, or a full instance ID)"),
+    app: idFlag("app", "Application ID to target (works from any directory)"),
+    instance: idFlag("instance", "Instance to target (dev, prod, or a full instance ID)"),
     file: stringFlag("file", "Target env file (default: auto-detect)"),
     print: switchFlag("print", "Print KEY=value lines to stdout instead of writing an env file"),
   },

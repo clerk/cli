@@ -3,16 +3,18 @@ import {
   action,
   actionWith,
   integerFlag,
+  idArgument,
   optionalArgument,
   stringFlag,
   switchFlag,
+  idFlag,
 } from "../../lib/command.ts";
 
 /** Which app and instance `impersonate` and `impersonate revoke` target; shared with `revoke`. */
 const targeting = {
   secretKey: stringFlag("secret-key", "Backend API secret key to use"),
-  app: stringFlag("app", "Application ID to target (works from any directory)"),
-  instance: stringFlag("instance", "Instance to target (dev, prod, or a full instance ID)"),
+  app: idFlag("app", "Application ID to target (works from any directory)"),
+  instance: idFlag("instance", "Instance to target (dev, prod, or a full instance ID)"),
 };
 
 const impersonateBase = Command.make(
@@ -42,9 +44,7 @@ const impersonateBase = Command.make(
 const revoke = Command.make(
   "revoke",
   {
-    actorTokenId: Argument.String("actorTokenId").pipe(
-      Argument.withDescription("Actor token ID to revoke"),
-    ),
+    actorTokenId: idArgument("actorTokenId", "Actor token ID to revoke"),
     user: stringFlag(
       "user",
       "Impersonated user's ID (user_...) — required to end the session once the token was accepted",

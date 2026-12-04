@@ -8,6 +8,7 @@
  * the `Fapi` service rather than a bespoke fetch.
  */
 
+import * as Clerk from "@distilled.cloud/clerk";
 import { Effect } from "effect";
 import { Bapi } from "../../../lib/bapi.ts";
 import { failureMessage } from "../../../lib/errors.ts";
@@ -110,7 +111,7 @@ export function providerLabel(provider: string): string {
  * matters for tidiness.
  */
 const fetchFapiHost = Effect.fn("migrate.fetchFapiHost")(function* (secretKey: string) {
-  const body = yield* (yield* Bapi).get("/v1/domains", secretKey);
+  const body = yield* (yield* Bapi).run(Clerk.listDomains({}), secretKey);
   const domains = (body as { data?: unknown })?.data;
   if (!Array.isArray(domains)) return null;
 
@@ -182,7 +183,7 @@ export const fetchUserCount = Effect.fn("migrate.fetchUserCount")(function* (sec
   const log = yield* Log;
   // A 429 is retried, as the settings read is: a missing count checks a dev
   // instance's quota as if it were empty.
-  return yield* retryOn429((yield* Bapi).get("/v1/users/count", secretKey)).pipe(
+  return yield* retryOn429((yield* Bapi).run(Clerk.getUsersCount({}), secretKey)).pipe(
     Effect.map((body) => {
       const total = (body as { total_count?: unknown })?.total_count;
       return typeof total === "number" ? total : null;

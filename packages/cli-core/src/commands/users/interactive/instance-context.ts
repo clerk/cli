@@ -3,6 +3,7 @@
  * against, picking them when nothing names one.
  */
 
+import * as Clerk from "@distilled.cloud/clerk";
 import { Effect, Option } from "effect";
 import { resolveAppContext, resolveFetchedApplicationInstance } from "../../../lib/app-context.ts";
 import { AppPicker } from "../../../lib/app-picker.ts";
@@ -58,7 +59,7 @@ const fetchCurrentBapiInstance = Effect.fn("users.fetchCurrentBapiInstance")(fun
 ) {
   // The raw text, so a body that isn't JSON is told from one that is a JSON
   // string. A JSON body of any other shape is read unchecked: null throws.
-  const { rawBody } = yield* (yield* Bapi).passthrough("GET", "/v1/instance", secretKey);
+  const rawBody = yield* (yield* Bapi).runText(Clerk.getInstance({}), secretKey);
   let body: unknown;
   try {
     body = JSON.parse(rawBody);
