@@ -9,6 +9,7 @@ import {
   detectFramework,
   detectPublishableKeyName,
   detectSecretKeyName,
+  readDeps,
 } from "../../lib/framework.ts";
 import { parseEnvFile } from "../../lib/dotenv.ts";
 import type { KeylessTarget } from "../../lib/keyless-target.ts";
@@ -393,17 +394,24 @@ export async function checkInstances(ctx: DoctorContext): Promise<CheckResult> {
   }
 }
 
+const ENV_FILES = [".env.local", ".env"] as const;
+
+async function readEnvEntries(path: string): Promise<Record<string, string> | null> {
+  const file = Bun.file(path);
+  if (!(await file.exists())) return null;
+  const entries: Record<string, string> = {};
+  for (const line of parseEnvFile(await file.text())) {
+    if (line.type === "entry") entries[line.key] = line.value;
+  }
+  return entries;
+}
+
 async function findEnvFile(
   cwd: string,
 ): Promise<{ name: string; entries: Record<string, string> } | null> {
-  for (const candidate of [".env.local", ".env"]) {
-    const file = Bun.file(join(cwd, candidate));
-    if (!(await file.exists())) continue;
-    const entries: Record<string, string> = {};
-    for (const line of parseEnvFile(await file.text())) {
-      if (line.type === "entry") entries[line.key] = line.value;
-    }
-    return { name: candidate, entries };
+  for (const candidate of ENV_FILES) {
+    const entries = await readEnvEntries(join(cwd, candidate));
+    if (entries) return { name: candidate, entries };
   }
   return null;
 }
@@ -488,42 +496,58 @@ function pinnedJwtKeyNames(entries: Record<string, string | undefined>): string[
   return Object.keys(entries).filter((key) => key.endsWith("CLERK_JWT_KEY") && !!entries[key]);
 }
 
-/** Node-style lookup of `node_modules/<name>/package.json` from `startDir` upward. */
-async function findInstalledVersion(startDir: string, name: string): Promise<string | null> {
+/** Node-style lookup of `node_modules/<name>` from `startDir` upward. */
+async function findPackageDir(startDir: string, name: string): Promise<string | null> {
   let dir = startDir;
   while (true) {
-    const file = Bun.file(join(dir, "node_modules", name, "package.json"));
-    if (await file.exists()) {
-      const pkg = (await file.json().catch(() => null)) as { version?: unknown } | null;
-      return typeof pkg?.version === "string" ? pkg.version : null;
-    }
+    const pkgDir = join(dir, "node_modules", name);
+    if (await Bun.file(join(pkgDir, "package.json")).exists()) return pkgDir;
     const parent = dirname(dir);
     if (parent === dir) return null;
     dir = parent;
   }
 }
 
+async function readPackageVersion(pkgDir: string): Promise<string | null> {
+  const pkg = (await Bun.file(join(pkgDir, "package.json"))
+    .json()
+    .catch(() => null)) as { version?: unknown } | null;
+  return typeof pkg?.version === "string" ? pkg.version : null;
+}
+
 /**
  * The `@clerk/backend` the project's Clerk SDK loads. Resolving from the SDK's
  * real path first finds a copy nested under it (npm) or beside it in the
- * store (pnpm), which a top-level lookup alone misses.
+ * store (pnpm), which a lookup from the cwd alone misses.
  */
-async function resolveBackendVersion(cwd: string): Promise<string | null> {
+async function findBackendDir(cwd: string): Promise<string | null> {
   const sdk = (await detectFramework(cwd))?.sdk;
   if (sdk && sdk !== BACKEND_PACKAGE) {
-    const sdkDir = await realpath(join(cwd, "node_modules", sdk)).catch(() => null);
-    const nested = sdkDir ? await findInstalledVersion(sdkDir, BACKEND_PACKAGE) : null;
+    const sdkDir = await findPackageDir(cwd, sdk);
+    const realSdkDir = sdkDir ? await realpath(sdkDir).catch(() => null) : null;
+    const nested = realSdkDir ? await findPackageDir(realSdkDir, BACKEND_PACKAGE) : null;
     if (nested) return nested;
   }
-  return findInstalledVersion(cwd, BACKEND_PACKAGE);
+  return findPackageDir(cwd, BACKEND_PACKAGE);
+}
+
+/** Whether the project's package.json lists any `@clerk/*` JavaScript SDK. */
+async function hasClerkJsDependency(cwd: string): Promise<boolean> {
+  const deps = await readDeps(cwd);
+  return !!deps && Object.keys(deps).some((dep) => dep.startsWith("@clerk/"));
 }
 
 export async function checkJwtKey(): Promise<CheckResult> {
   const check = defineCheck(CHECK_NAME.jwtKey);
   const cwd = process.cwd();
-  const found = await findEnvFile(cwd);
+  // Unlike the env-file check, read every env file: a key pinned in `.env`
+  // still applies when `.env.local` exists.
+  const fileEntries = await Promise.all(ENV_FILES.map(async (f) => readEnvEntries(join(cwd, f))));
   const names = [
-    ...new Set([...pinnedJwtKeyNames(found?.entries ?? {}), ...pinnedJwtKeyNames(process.env)]),
+    ...new Set([
+      ...fileEntries.flatMap((entries) => pinnedJwtKeyNames(entries ?? {})),
+      ...pinnedJwtKeyNames(process.env),
+    ]),
   ].sort();
 
   if (names.length === 0) {
@@ -532,7 +556,11 @@ export async function checkJwtKey(): Promise<CheckResult> {
 
   const keyLabel = names.join(", ");
   const removeKey = `remove ${keyLabel} so tokens are verified through the JWKS with your secret key`;
-  const version = await resolveBackendVersion(cwd);
+  const backendDir = await findBackendDir(cwd);
+  if (!backendDir && !(await hasClerkJsDependency(cwd))) {
+    return check.pass("Skipped (no Clerk JavaScript SDK found)");
+  }
+  const version = backendDir ? await readPackageVersion(backendDir) : null;
   const parsed = version ? semver.parse(version) : null;
 
   if (!parsed) {
