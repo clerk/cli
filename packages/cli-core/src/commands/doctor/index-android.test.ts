@@ -20,6 +20,7 @@ mock.module("./checks.ts", () => ({
   checkLinkedAppExists: pass("linkedAppExists"),
   checkInstances: pass("instances"),
   checkEnvVars: pass("envVars"),
+  checkJwtKey: pass("jwtKey"),
   checkConfigFile: pass("configFile"),
   checkShellCompletion: pass("shellCompletion"),
 }));
@@ -62,6 +63,7 @@ describe("doctor for Android projects", () => {
     const result = await names({ androidModule: "app", androidPackage: "com.example.app" });
     expect(result).toContain("SDK dependency");
     expect(result).not.toContain(CHECK_NAME.envVars);
+    expect(result).not.toContain(CHECK_NAME.jwtKey);
     expect(result).not.toContain("SDK project linkage");
     expect(androidOptions).toMatchObject({
       androidModule: "app",
@@ -79,6 +81,7 @@ describe("doctor for Android projects", () => {
   test("other projects keep the usual checks", async () => {
     const result = await names({});
     expect(result).toContain(CHECK_NAME.envVars);
+    expect(result).toContain(CHECK_NAME.jwtKey);
     expect(result).not.toContain("SDK dependency");
   });
 });
