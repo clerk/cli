@@ -1,5 +1,5 @@
 import { test, expect, describe, beforeEach, afterEach, mock } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ApiError, AuthError, CliError, ERROR_CODE, PlapiError } from "../../lib/errors.ts";
@@ -51,6 +51,7 @@ const {
   checkLinkedAppExists,
   checkInstances,
   checkEnvVars,
+  checkJwtKey,
   checkConfigFile,
   checkShellCompletion,
 } = await import("./checks.ts");
@@ -1123,5 +1124,131 @@ describe("checkShellCompletion", () => {
     process.env.HOME = tempDir;
     const result = await checkShellCompletion();
     expect(result.remedy).toContain("mkdir -p ~/.config/fish/completions");
+  });
+});
+
+describe("checkJwtKey", () => {
+  const PEM = "-----BEGIN PUBLIC KEY-----\\nMIIBIjAN-secret-ish\\n-----END PUBLIC KEY-----";
+
+  async function writeBackend(dir: string, version: string) {
+    await Bun.write(
+      join(dir, "node_modules", "@clerk", "backend", "package.json"),
+      JSON.stringify({ name: "@clerk/backend", version }),
+    );
+  }
+
+  test("passes as skipped when no pinned key is configured", async () => {
+    await Bun.write(join(tempDir, ".env.local"), "CLERK_SECRET_KEY=sk_test_x\n");
+    const result = await checkJwtKey();
+    expectCheck(result, { name: "Pinned JWT key", status: "pass", message: "Skipped" });
+  });
+
+  test("treats an empty value as not pinned", async () => {
+    await Bun.write(join(tempDir, ".env.local"), "CLERK_JWT_KEY=\n");
+    const result = await checkJwtKey();
+    expectCheck(result, { name: "Pinned JWT key", status: "pass", message: "Skipped" });
+  });
+
+  const VERSION_CASES: Array<[string, CheckStatus]> = [
+    ["3.36.0", "pass"],
+    ["3.40.2", "pass"],
+    ["3.35.9", "warn"],
+    ["3.36.0-canary.v20261201", "warn"],
+    ["3.36.1-canary.v20261201", "pass"],
+    ["2.35.0", "pass"],
+    ["2.34.9", "warn"],
+    ["1.34.0", "warn"],
+    ["0.38.0", "warn"],
+    ["4.0.0", "pass"],
+  ];
+
+  test.each(VERSION_CASES)("@clerk/backend %s -> %s", async (version, status) => {
+    await Bun.write(join(tempDir, ".env"), `CLERK_JWT_KEY="${PEM}"\n`);
+    await writeBackend(tempDir, version);
+    const result = await checkJwtKey();
+    expectCheck(result, { name: "Pinned JWT key", status, message: version, fix: false });
+  });
+
+  test("an outdated 2.x points at the Core 2 release and the JWKS fallback", async () => {
+    await Bun.write(join(tempDir, ".env"), `CLERK_JWT_KEY="${PEM}"\n`);
+    await writeBackend(tempDir, "2.20.0");
+    const result = await checkJwtKey();
+    expectCheck(result, {
+      name: "Pinned JWT key",
+      status: "warn",
+      message: "3072-bit",
+      remedy: "2.35.0+",
+      detail: "newer instances use 3072-bit keys",
+    });
+    expect(result.remedy).toContain("remove CLERK_JWT_KEY");
+  });
+
+  test("1.x is told to move to a newer major, since 1.x has no fixed release", async () => {
+    await Bun.write(join(tempDir, ".env"), `CLERK_JWT_KEY="${PEM}"\n`);
+    await writeBackend(tempDir, "1.34.0");
+    const result = await checkJwtKey();
+    expect(result.remedy).toContain("Clerk SDK built on `@clerk/backend` 3.36.0+");
+  });
+
+  test("detects a framework-prefixed key from process.env", async () => {
+    process.env.NEXT_PUBLIC_CLERK_JWT_KEY = PEM;
+    await writeBackend(tempDir, "3.10.0");
+    const result = await checkJwtKey();
+    expectCheck(result, {
+      name: "Pinned JWT key",
+      status: "warn",
+      message: "NEXT_PUBLIC_CLERK_JWT_KEY",
+    });
+  });
+
+  test("never prints the key value", async () => {
+    await Bun.write(join(tempDir, ".env.local"), `CLERK_JWT_KEY="${PEM}"\n`);
+    process.env.NUXT_PUBLIC_CLERK_JWT_KEY = PEM;
+    await writeBackend(tempDir, "3.0.0");
+    const result = await checkJwtKey();
+    const output = JSON.stringify(result);
+    expect(output).not.toContain("BEGIN PUBLIC KEY");
+    expect(output).not.toContain("secret-ish");
+    expect(result.message).toContain("CLERK_JWT_KEY, NUXT_PUBLIC_CLERK_JWT_KEY");
+  });
+
+  test("warns when @clerk/backend is not installed", async () => {
+    await Bun.write(join(tempDir, ".env"), `CLERK_JWT_KEY="${PEM}"\n`);
+    const result = await checkJwtKey();
+    expectCheck(result, {
+      name: "Pinned JWT key",
+      status: "warn",
+      message: "could not be determined",
+      remedy: "3.36.0+",
+    });
+  });
+
+  test("finds @clerk/backend hoisted in a parent directory", async () => {
+    const app = join(tempDir, "apps", "web");
+    await mkdir(app, { recursive: true });
+    await Bun.write(join(app, ".env"), `CLERK_JWT_KEY="${PEM}"\n`);
+    await writeBackend(tempDir, "3.36.0");
+    process.cwd = () => app;
+    const result = await checkJwtKey();
+    expectCheck(result, { name: "Pinned JWT key", status: "pass", message: "3.36.0" });
+  });
+
+  test("prefers the copy beside the framework SDK in a pnpm store", async () => {
+    await Bun.write(
+      join(tempDir, "package.json"),
+      JSON.stringify({ dependencies: { next: "15.0.0", "@clerk/nextjs": "6.0.0" } }),
+    );
+    await Bun.write(join(tempDir, ".env.local"), `CLERK_JWT_KEY="${PEM}"\n`);
+    const store = join(tempDir, "node_modules", ".pnpm", "@clerk+nextjs@6.0.0", "node_modules");
+    await Bun.write(join(store, "@clerk", "nextjs", "package.json"), "{}");
+    await writeBackend(join(tempDir, "node_modules", ".pnpm", "@clerk+nextjs@6.0.0"), "3.20.0");
+    // A newer top-level copy that the SDK doesn't load must not mask the old one.
+    await writeBackend(tempDir, "3.40.0");
+    await symlink(
+      join(store, "@clerk", "nextjs"),
+      join(tempDir, "node_modules", "@clerk", "nextjs"),
+    );
+    const result = await checkJwtKey();
+    expectCheck(result, { name: "Pinned JWT key", status: "warn", message: "3.20.0" });
   });
 });

@@ -13,6 +13,7 @@ import {
   checkLinkedAppExists,
   checkInstances,
   checkEnvVars,
+  checkJwtKey,
   checkConfigFile,
   checkShellCompletion,
   checkCliVersion,
@@ -48,6 +49,7 @@ const CHECKS = {
   linkedAppExists: checkLinkedAppExists,
   instances: checkInstances,
   envVars: checkEnvVars,
+  jwtKey: checkJwtKey,
   configFile: checkConfigFile,
   shellCompletion: checkShellCompletion,
   mcp: checkMcp,
@@ -62,7 +64,7 @@ function getChecks(native: boolean): { name: string; run: CheckFn }[] {
     (Object.keys(CHECKS) as CheckKey[])
       .filter((key) => key !== "hostExecution" || isAgent())
       // Native apps configure Clerk in Swift or Kotlin, not an env file.
-      .filter((key) => key !== "envVars" || !native)
+      .filter((key) => !native || (key !== "envVars" && key !== "jwtKey"))
       .map((key) => ({ name: CHECK_NAME[key], run: CHECKS[key] }))
   );
 }

@@ -19,6 +19,7 @@ mock.module("./checks.ts", () => ({
   checkLinkedAppExists: pass("linkedAppExists"),
   checkInstances: pass("instances"),
   checkEnvVars: pass("envVars"),
+  checkJwtKey: pass("jwtKey"),
   checkConfigFile: pass("configFile"),
   checkShellCompletion: pass("shellCompletion"),
 }));

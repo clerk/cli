@@ -26,6 +26,7 @@ export const CHECK_NAME = {
   linkedAppExists: "Application reachable",
   instances: "Instance IDs",
   envVars: "Environment variables",
+  jwtKey: "Pinned JWT key",
   configFile: "CLI configuration",
   shellCompletion: "Shell completion",
   mcp: "MCP server",

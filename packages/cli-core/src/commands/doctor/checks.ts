@@ -1,9 +1,15 @@
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
+import semver from "semver";
 import { getConfigFile } from "../../lib/config.ts";
 import { fetchUserInfo } from "../../lib/token-exchange.ts";
 import { CliError, ERROR_CODE, errorMessage, isAuthError, PlapiError } from "../../lib/errors.ts";
-import { detectPublishableKeyName, detectSecretKeyName } from "../../lib/framework.ts";
+import {
+  detectFramework,
+  detectPublishableKeyName,
+  detectSecretKeyName,
+} from "../../lib/framework.ts";
 import { parseEnvFile } from "../../lib/dotenv.ts";
 import type { KeylessTarget } from "../../lib/keyless-target.ts";
 import { CURRENT_VERSION, IS_DEV_BUILD } from "../../lib/version.ts";
@@ -458,6 +464,105 @@ async function identifyEnvironment(
     app.instances.find((i) => i.publishable_key === publishableKeyValue) ??
     app.instances.find((i) => i.secret_key === secretKeyValue);
   return match?.environment_type ?? null;
+}
+
+// ── Pinned JWT key check ─────────────────────────────────────────────────────
+
+const BACKEND_PACKAGE = "@clerk/backend";
+
+/**
+ * The first `@clerk/backend` release on each major whose `jwtKey` path accepts
+ * every signing key size. Signing key size differs per instance, and newer
+ * instances use 3072-bit keys, which earlier releases fail with
+ * `token-invalid-signature` when verifying against a pinned key. 1.x has no
+ * such release; majors after the last listed one include the change.
+ */
+const JWT_KEY_MIN_BACKEND: Record<number, string> = { 2: "2.35.0", 3: "3.36.0" };
+const JWT_KEY_LATEST_LISTED_MAJOR = 3;
+
+const JWT_KEY_DETAIL =
+  "Signing key size differs per instance; newer instances use 3072-bit keys. With a pinned JWT key, `@clerk/backend` before 3.36.0 (Core 3) or 2.35.0 (Core 2) rejects tokens signed with those keys (`token-invalid-signature`).";
+
+/** Names of the non-empty `*CLERK_JWT_KEY` variables. Values are never read out. */
+function pinnedJwtKeyNames(entries: Record<string, string | undefined>): string[] {
+  return Object.keys(entries).filter((key) => key.endsWith("CLERK_JWT_KEY") && !!entries[key]);
+}
+
+/** Node-style lookup of `node_modules/<name>/package.json` from `startDir` upward. */
+async function findInstalledVersion(startDir: string, name: string): Promise<string | null> {
+  let dir = startDir;
+  while (true) {
+    const file = Bun.file(join(dir, "node_modules", name, "package.json"));
+    if (await file.exists()) {
+      const pkg = (await file.json().catch(() => null)) as { version?: unknown } | null;
+      return typeof pkg?.version === "string" ? pkg.version : null;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+/**
+ * The `@clerk/backend` the project's Clerk SDK loads. Resolving from the SDK's
+ * real path first finds a copy nested under it (npm) or beside it in the
+ * store (pnpm), which a top-level lookup alone misses.
+ */
+async function resolveBackendVersion(cwd: string): Promise<string | null> {
+  const sdk = (await detectFramework(cwd))?.sdk;
+  if (sdk && sdk !== BACKEND_PACKAGE) {
+    const sdkDir = await realpath(join(cwd, "node_modules", sdk)).catch(() => null);
+    const nested = sdkDir ? await findInstalledVersion(sdkDir, BACKEND_PACKAGE) : null;
+    if (nested) return nested;
+  }
+  return findInstalledVersion(cwd, BACKEND_PACKAGE);
+}
+
+export async function checkJwtKey(): Promise<CheckResult> {
+  const check = defineCheck(CHECK_NAME.jwtKey);
+  const cwd = process.cwd();
+  const found = await findEnvFile(cwd);
+  const names = [
+    ...new Set([...pinnedJwtKeyNames(found?.entries ?? {}), ...pinnedJwtKeyNames(process.env)]),
+  ].sort();
+
+  if (names.length === 0) {
+    return check.pass("Skipped (no pinned JWT key configured)");
+  }
+
+  const keyLabel = names.join(", ");
+  const removeKey = `remove ${keyLabel} so tokens are verified through the JWKS with your secret key`;
+  const version = await resolveBackendVersion(cwd);
+  const parsed = version ? semver.parse(version) : null;
+
+  if (!parsed) {
+    return check.warn(
+      `${keyLabel} is set, but the installed \`@clerk/backend\` version could not be determined`,
+      {
+        detail: JWT_KEY_DETAIL,
+        remedy: `Make sure \`@clerk/backend\` is 3.36.0+ (Core 3) or 2.35.0+ (Core 2), or ${removeKey}.`,
+      },
+    );
+  }
+
+  const min = JWT_KEY_MIN_BACKEND[parsed.major];
+  const supported =
+    parsed.major > JWT_KEY_LATEST_LISTED_MAJOR || (min !== undefined && semver.gte(parsed, min));
+
+  if (supported) {
+    return check.pass(
+      `\`@clerk/backend\` ${version} verifies ${keyLabel} for every signing key size`,
+    );
+  }
+
+  const upgrade =
+    min === undefined
+      ? "Upgrade to a Clerk SDK built on `@clerk/backend` 3.36.0+ (Core 3) or 2.35.0+ (Core 2)"
+      : `Upgrade \`@clerk/backend\` (or your Clerk framework SDK) to ${min}+`;
+  return check.warn(
+    `\`@clerk/backend\` ${version} can't verify tokens from 3072-bit signing keys with ${keyLabel}`,
+    { detail: JWT_KEY_DETAIL, remedy: `${upgrade}, or ${removeKey}.` },
+  );
 }
 
 export async function checkConfigFile(ctx: DoctorContext): Promise<CheckResult> {
