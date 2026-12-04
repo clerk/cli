@@ -1,5 +1,15 @@
 # clerk
 
+## 4.6.0
+
+### Minor Changes
+
+- Add a `clerk doctor` check that warns when a pinned JWT key (`CLERK_JWT_KEY`) is configured and the installed `@clerk/backend` is older than 3.36.0 (Core 3) or 2.35.0 (Core 2), which can't verify tokens from instances that use 3072-bit signing keys. ([#669](https://github.com/clerk/cli/pull/669)) by [@nikosdouvlis](https://github.com/nikosdouvlis)
+
+### Patch Changes
+
+- The `clerk migrate export authjs` warnings about unverified OAuth emails now name `--reserve-unverified` as a way to let social sign-ins link. ([#667](https://github.com/clerk/cli/pull/667)) by [@royanger](https://github.com/royanger)
+
 ## 4.5.0
 
 ### Minor Changes
