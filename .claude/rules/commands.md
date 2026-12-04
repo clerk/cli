@@ -20,15 +20,15 @@ When creating or modifying a command, evaluate whether it needs an agent mode. C
 
 ## Shell completion
 
-When adding or modifying a command, ensure tab-completion stays correct. See `.claude/rules/completion.md` for the full guide. Short version: use `.choices()` on arguments and options so completions are automatic; only touch `__complete.ts` when `.choices()` is not suitable.
+Completion is generated from the command tree, so it follows your definition. See `.claude/rules/completion.md`. Short version: use `Flag.Literals` / `Argument.Literals` for fixed values so they complete and are validated.
 
 ## Shipping a command behind `CLERK_EXPERIMENTAL`
 
-A command can merge to `main`, and reach `@canary` and releases, before it's ready, behind a name in `CLERK_EXPERIMENTAL`. `src/lib/experimental.ts` holds the gate: `isExperimentEnabled(name)` and `requireExperiment(name)`. `clerk migrate` and `clerk logs` shipped this way, one slice per PR.
+A command can merge to `main`, and reach `@canary` and releases, before it's ready, behind a name in `CLERK_EXPERIMENTAL`. `src/startup/experimental.ts` holds the gate: `isExperimentEnabled(name)` and `requireExperiment(name)`. `clerk migrate` and `clerk logs` shipped this way, one slice per PR.
 
 To gate a command:
 
-1. In its `register<Name>`, check `isExperimentEnabled(name, env)` before building the tree. When it's off, register a hidden stub instead, and return: `program.command(name, { hidden: true })` with `.helpOption(false)`, `.allowUnknownOption()`, `.allowExcessArguments()`, `.argument("[args...]")`, and an action that calls `requireExperiment(name, env)`. Override the stub's `helpInformation` to call `requireExperiment` too, so `clerk help <name>` refuses. The stub has no subcommands, so it stays out of `clerk --help` and completion, and every invocation exits 2 with `experiment_disabled`, naming the variable to set.
+1. In its `index.ts`, export an unlisted stub in place of the full command when `isExperimentEnabled(name, env)` is off: `Command.make(name, { args: restArguments("args", "") }, action(name, () => requireExperiment(name, env))).pipe(Command.unlisted)`. The stub stays out of `clerk --help` and completion, and an invocation with only positionals exits 2 with `experiment_disabled`, naming the variable to set. `effect/cli` answers `clerk <name> --help` with the stub's own (empty) help, and a flag the stub doesn't declare is a plain usage error.
 2. Set `CLERK_EXPERIMENTAL=<name>` in the command's tests and E2E runs.
 3. Say so in its README and every changeset: the command is experimental and needs `CLERK_EXPERIMENTAL=<name>`.
 
@@ -36,4 +36,4 @@ To ship it, remove the stub and the tests' `CLERK_EXPERIMENTAL` setup, add the c
 
 ## Root README
 
-`README.md` at the project root contains the CLI help output. When commands are added, removed, or their options change, update the help output in `README.md` to stay in sync. You can regenerate it by running `bun run src/cli.ts --help`.
+`README.md` at the project root contains the CLI help output. When commands are added, removed, or their options change, update the help output in `README.md` to stay in sync. You can regenerate it by running `bun run src/cli.ts --help` (from `packages/cli-core`); `src/readme.test.ts` fails when the two differ.

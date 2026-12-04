@@ -18,7 +18,7 @@ const announce = Effect.gen(function* () {
 });
 ```
 
-Only the code that runs without Effect (the startup path in `cli-program.ts`, telemetry, the update notice, the clack renderers) imports `log` itself:
+Only the code that runs without Effect (the startup path in `cli-program.ts` and the handler hooks in `lib/command.ts`, telemetry, the update notice, the frame and spinner renderers) imports `log` itself:
 
 ```ts
 import { log } from "<relative-path>/startup/log.ts";
@@ -41,6 +41,8 @@ Adjust the relative paths based on the file's location under `packages/cli-core/
 | `log.blank()`   | stderr     | Blank line                                       |
 
 `log.data()` writes to **stdout** — this is what gets piped (e.g., `clerk apps list | jq`). Everything else writes to **stderr** as UI for humans. Never mix these.
+
+One exception: prompt frames are written straight to stdout by `lib/terminal.ts`'s `display`, where interactive prompts have always drawn.
 
 ## Debug logging
 
@@ -88,6 +90,6 @@ it.effect("outputs result", () =>
 );
 ```
 
-Call `captured.clear()` to drop setup noise before the part you assert on. Clack UI output (spinner, intro, outro) goes through `captureUi` instead.
+Call `captured.clear()` to drop setup noise before the part you assert on. Frame UI output (spinner, intro, outro) goes through `captureUi` instead.
 
 Just suppressing log noise without assertions? Yield `captureLog` without keeping the result.

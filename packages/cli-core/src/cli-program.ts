@@ -1,170 +1,175 @@
-import { Command, type CommandUnknownOpts, type Option } from "@commander-js/extra-typings";
-import { expandInputJson } from "./startup/input-json.ts";
-import { setLogLevel } from "./startup/log.ts";
-import { interruptedExitCode } from "./startup/signals.ts";
-import { setMode, type Mode } from "./startup/mode.ts";
-import { registerInit } from "./commands/init/index.ts";
-import { registerAuth } from "./commands/auth/index.ts";
-import { registerLink } from "./commands/link/index.ts";
-import { registerUnlink } from "./commands/unlink/index.ts";
-import { registerWhoami } from "./commands/whoami/index.ts";
-import { registerOpen } from "./commands/open/index.ts";
-import { registerApps } from "./commands/apps/index.ts";
-import { registerUsers } from "./commands/users/index.ts";
-import { registerLogs } from "./commands/logs/index.ts";
-import { registerImpersonate } from "./commands/impersonate/index.ts";
-import { registerEnv } from "./commands/env/index.ts";
-import { registerConfig } from "./commands/config/index.ts";
-import { registerTelemetry } from "./commands/telemetry/index.ts";
-import { registerFeedback } from "./commands/feedback/index.ts";
-import { registerToggles } from "./commands/toggles/index.ts";
-import { registerApi } from "./commands/api/index.ts";
-import { registerDoctor } from "./commands/doctor/index.ts";
-import { registerSecurity } from "./commands/security/index.ts";
-import { registerMcp } from "./commands/mcp/index.ts";
-import { registerAgents } from "./commands/agents/index.ts";
-import { registerSwitchEnv } from "./commands/switch-env/index.ts";
-import { registerCompletion } from "./commands/completion/index.ts";
-import { registerUpdate } from "./commands/update/index.ts";
-import { registerDeploy } from "./commands/deploy/index.ts";
-import { registerWebhooks } from "./commands/webhooks/index.ts";
-import { registerMigrate } from "./commands/migrate/index.ts";
-import { getEnvironment } from "./startup/config.ts";
 import {
-  setCurrentEnv,
-  isValidEnv,
-  getCurrentEnvName,
-  getAvailableEnvs,
-  getPlapiBaseUrl,
-} from "./startup/environment.ts";
-import { EXIT_CODE, throwUsageError } from "./startup/errors.ts";
+  Cause,
+  Context,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  Path,
+  Queue,
+  Stdio,
+  Terminal,
+} from "effect";
+import { CliConfig, CliError as EffectCliError, CliOutput, Command, GlobalFlag } from "effect/cli";
+import type { FlagDoc, HelpDoc } from "effect/cli/HelpDoc";
+import { ChildProcessSpawner } from "effect/process";
+import { extras } from "@clerk/cli-extras";
+import { agentsCommand } from "./commands/agents/index.ts";
+import { apiCommand } from "./commands/api/index.ts";
+import { appsCommand } from "./commands/apps/index.ts";
+import { authCommand, loginCommand, logoutCommand } from "./commands/auth/index.ts";
+import { completionCommand } from "./commands/completion/index.ts";
+import { configCommand } from "./commands/config/index.ts";
+import { deployCommand } from "./commands/deploy/index.ts";
+import { doctorCommand } from "./commands/doctor/index.ts";
+import { envCommand } from "./commands/env/index.ts";
+import { feedbackCommand } from "./commands/feedback/index.ts";
+import { impersonateCommand } from "./commands/impersonate/index.ts";
+import { initCommand } from "./commands/init/index.ts";
+import { linkCommand } from "./commands/link/index.ts";
+import { logsCommand } from "./commands/logs/index.ts";
+import { mcpCommand } from "./commands/mcp/index.ts";
+import { migrateCommand } from "./commands/migrate/index.ts";
+import { openCommand } from "./commands/open/index.ts";
+import { securityCommand } from "./commands/security/index.ts";
+import { switchEnvCommand } from "./commands/switch-env/index.ts";
+import { telemetryCommand } from "./commands/telemetry/index.ts";
+import { disableCommand, enableCommand } from "./commands/toggles/index.ts";
+import { unlinkCommand } from "./commands/unlink/index.ts";
+import { updateCommand } from "./commands/update/index.ts";
+import { usersCommand } from "./commands/users/index.ts";
+import { webhooksCommand } from "./commands/webhooks/index.ts";
+import { whoamiCommand } from "./commands/whoami/index.ts";
+import {
+  action,
+  ActionFailure,
+  GLOBAL_FLAGS,
+  HelpText,
+  invocationVerbose,
+  setInvocation,
+} from "./lib/command.ts";
+import { bold, colorDisabled } from "./startup/color.ts";
+import { CliError, ERROR_CODE, EXIT_CODE } from "./startup/errors.ts";
 import { failureExitCode, failureOfThrown } from "./startup/failure.ts";
-import { clerkHelpConfig, formatExamplesBlock, type Example } from "./startup/help.ts";
-import { isAgent } from "./startup/mode.ts";
+import { formatExamplesBlock, type Example } from "./startup/help.ts";
+import { expandInputJson } from "./startup/input-json.ts";
 import { log } from "./startup/log.ts";
-import { maybeNotifyUpdate } from "./startup/update-check.ts";
-import { CURRENT_VERSION } from "./startup/version.ts";
-import { registerExtras } from "@clerk/cli-extras";
+import { isAgent, setMode } from "./startup/mode.ts";
+import { interruptedExitCode } from "./startup/signals.ts";
 import {
   finalizeAndSendTelemetry,
-  startCommandTelemetry,
   telemetryResultForError,
   telemetryResultForSoftExit,
 } from "./startup/telemetry.ts";
+import { CURRENT_VERSION } from "./startup/version.ts";
+
+/** The command groups, in the order help lists them. */
+const COMMANDS = [
+  initCommand,
+  authCommand,
+  loginCommand,
+  logoutCommand,
+  linkCommand,
+  unlinkCommand,
+  whoamiCommand,
+  openCommand,
+  appsCommand,
+  usersCommand,
+  logsCommand,
+  impersonateCommand,
+  envCommand,
+  configCommand,
+  telemetryCommand,
+  feedbackCommand,
+  enableCommand,
+  disableCommand,
+  apiCommand,
+  doctorCommand,
+  securityCommand,
+  mcpCommand,
+  agentsCommand,
+  switchEnvCommand,
+  completionCommand,
+  updateCommand,
+  deployCommand,
+  webhooksCommand,
+  migrateCommand,
+  ...extras.map((extra) =>
+    Command.make(extra.name, {}, action(extra.name, extra.action)).pipe(
+      Command.withDescription(extra.description),
+    ),
+  ),
+] as const;
+
+/** The root `clerk` command: every command group and the global flags. */
+export const rootCommand = Command.make("clerk").pipe(
+  Command.withDescription("Clerk CLI"),
+  Command.withSubcommands(COMMANDS),
+  Command.withGlobalFlags(GLOBAL_FLAGS),
+);
+
+export type Program = typeof rootCommand;
 
 /**
- * The root `clerk` program with its global options applied, so registrants
- * can rely on the typed global option contract instead of a generic Command.
+ * Every switch takes an attached value only (`booleanFlag`), which effect/cli's
+ * help spells `--x [=boolean]`; list it as the plain switch it reads as.
  */
-export type Program = Command<[], { inputJson?: string; mode?: string; verbose?: boolean }>;
+const asSwitch = (flags: ReadonlyArray<FlagDoc> | undefined) =>
+  flags?.map((flag) => (flag.type === "[=boolean]" ? { ...flag, type: "boolean" } : flag));
 
-type CommandRegistrant = (program: Program) => void;
-
-const registrants: CommandRegistrant[] = [
-  registerInit,
-  registerAuth,
-  registerLink,
-  registerUnlink,
-  registerWhoami,
-  registerOpen,
-  registerApps,
-  registerUsers,
-  registerLogs,
-  registerImpersonate,
-  registerEnv,
-  registerConfig,
-  registerTelemetry,
-  registerFeedback,
-  registerToggles,
-  registerApi,
-  registerDoctor,
-  registerSecurity,
-  registerMcp,
-  registerAgents,
-  registerSwitchEnv,
-  registerCompletion,
-  registerUpdate,
-  registerDeploy,
-  registerWebhooks,
-  registerMigrate,
-  registerExtras,
-];
-
-export function createProgram(): Program {
-  const program = new Command()
-    .name("clerk")
-    .description("Clerk CLI")
-    .configureHelp(clerkHelpConfig())
-    .configureOutput({
-      writeOut: (msg) => log.data(msg.replace(/\n$/, "")),
-      writeErr: (msg) => log.ui(msg),
-    })
-    .version(CURRENT_VERSION, "-v, --version", "Output the version number")
-    .helpOption("-h, --help", "Display help for command")
-    .addHelpCommand("help [command]", "Display help for command")
-    .option(
-      "--input-json <json>",
-      "Pass command options as a JSON string, @file.json, or - for stdin",
-    )
-    .option(
-      "--mode <mode>",
-      "Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY.",
-    )
-    .option("--verbose", "Show detailed output (enables debug messages)") as Program;
-
-  program.hook("preAction", async (_thisCommand, actionCommand) => {
-    // First so hook-time failures (e.g. invalid --mode) still produce an event.
-    startCommandTelemetry(actionCommand);
-    // Reset log level at the start of each command invocation so a previous
-    // --verbose doesn't leak into subsequent runs.
-    setLogLevel("info");
-    const opts = program.opts();
-    if (opts.verbose) {
-      setLogLevel("debug");
-    }
-    if (opts.mode) {
-      if (opts.mode !== "human" && opts.mode !== "agent") {
-        throwUsageError(`Invalid mode "${opts.mode}". Must be "human" or "agent".`);
-      }
-      setMode(opts.mode as Mode);
-    }
-
-    // Initialize the active environment from persisted config
-    const envName = await getEnvironment();
-    if (envName && isValidEnv(envName)) {
-      setCurrentEnv(envName); // logs env + platformApiUrl
-    } else {
-      if (envName) {
-        log.warn(
-          `Saved environment "${envName}" is not available in this binary. Falling back to production.`,
-        );
-        log.warn(`Available environments: ${getAvailableEnvs().join(", ")}`);
-      }
-      log.debug(`env: active environment is "production" (platformApiUrl=${getPlapiBaseUrl()})`);
-    }
-
-    // Print environment banner to stderr when not on production,
-    // so it doesn't pollute stdout for piped commands.
-    const activeEnv = getCurrentEnvName();
-    if (activeEnv !== "production") {
-      process.stderr.write(`[${activeEnv.toUpperCase()}]\n`);
-    }
-  });
-
-  // Show update notification after each command, except for commands that
-  // already perform their own version check (doctor, update).
-  program.hook("postAction", async (_thisCommand, actionCommand) => {
-    const cmdName = actionCommand.name();
-    if (cmdName === "doctor" || cmdName === "update") return;
-    await maybeNotifyUpdate(CURRENT_VERSION);
-  });
-
-  for (const register of registrants) {
-    register(program);
-  }
-
-  return program;
+/**
+ * Renders a help screen with `effect/cli`'s formatter, then the command's
+ * `HelpText` annotation when it has one.
+ */
+export function formatHelp(
+  doc: HelpDoc,
+  colors = !colorDisabled() && process.stdout.isTTY === true,
+): string {
+  const switches: HelpDoc = {
+    ...doc,
+    flags: asSwitch(doc.flags)!,
+    inheritedFlags: asSwitch(doc.inheritedFlags),
+    globalFlags: asSwitch(doc.globalFlags),
+  };
+  const lines = CliOutput.defaultFormatter({ colors }).formatHelpDoc(switches).split("\n");
+  // effect/cli's formatter leaves no blank line between a lone SUBCOMMANDS
+  // table and the EXAMPLES heading that follows it.
+  const examples = lines.indexOf(colors ? bold("EXAMPLES") : "EXAMPLES");
+  if (examples > 0 && lines[examples - 1] !== "") lines.splice(examples, 0, "");
+  const rendered = lines.join("\n");
+  const extra = Context.getOrUndefined(doc.annotations, HelpText);
+  return extra ? `${rendered}\n\n${extra}` : rendered;
 }
+
+/**
+ * The services `effect/cli` asks for. Parsing reads no files and spawns
+ * nothing (each command runs its program on its own layer), so none of them
+ * does anything.
+ */
+const ParserPlatform = Layer.mergeAll(
+  FileSystem.layerNoop({}),
+  Path.layer,
+  Stdio.layerTest({}),
+  Layer.succeed(
+    Terminal.Terminal,
+    Terminal.make({
+      columns: Effect.succeed(80),
+      rows: Effect.succeed(24),
+      size: Effect.gen(function* () {
+        const queue = yield* Queue.sliding<Terminal.Size, Cause.Done>(1);
+        Queue.offerUnsafe(queue, { columns: 80, rows: 24 });
+        return queue;
+      }),
+      readInput: Effect.die("effect/cli: no terminal input"),
+      readLine: Effect.die("effect/cli: no terminal input"),
+      display: () => Effect.void,
+    }),
+  ),
+  Layer.succeed(
+    ChildProcessSpawner.ChildProcessSpawner,
+    ChildProcessSpawner.make(() => Effect.die("effect/cli: no process spawning")),
+  ),
+);
 
 export function formatApiBody(body: string, verbose: boolean): string {
   if (verbose) {
@@ -233,84 +238,92 @@ function formatSingleError(err: {
   return msg;
 }
 
-type ParseFrom = "user" | "node";
+/** How the parse ended, when it ended without running a command. */
+type Presented =
+  | { readonly _tag: "Help"; readonly helpDoc: HelpDoc }
+  | { readonly _tag: "Version" };
 
-/**
- * Resolve argv + `from` together so `--input-json` preprocessing always runs,
- * whether the caller passed explicit args (tests) or let it default to
- * `process.argv` (cli.ts entry point).
- */
-async function resolveArgv(
-  program: Program,
-  args: string[] | undefined,
-  from: ParseFrom | undefined,
-): Promise<{ argv: string[]; from: ParseFrom }> {
-  const raw = args ?? process.argv;
-  const effectiveFrom = from ?? (args === undefined ? "node" : "user");
-  const argv = await expandInputJson([...raw]);
-  return {
-    argv: attachOptionValues(program, argv, effectiveFrom === "node" ? 2 : 0),
-    from: effectiveFrom,
-  };
-}
-
-/**
- * Rewrite `--opt value` as `--opt=value` for each option on the command path
- * that requires a value. The root parses its own flags anywhere in argv, so a
- * value that starts like one (`--issue "-v is ignored"`) would print the
- * version instead of reaching its option. A value that is one of those flags
- * as typed (`--file --verbose`, `--file --mode=agent`) ends the rewrite, so
- * the rest of argv parses as Commander reads it; a word with a space in it
- * (`--command "--mode=agent env pull"`) is a value.
- */
-function attachOptionValues(program: Program, argv: string[], start: number): string[] {
-  const out = argv.slice(0, start);
-  const options: Option[] = [...program.options];
-  const isRootFlag = (word: string) =>
-    !/\s/.test(word) &&
-    program.options.some(
-      (o) =>
-        word === o.long ||
-        word === o.short ||
-        (!o.isBoolean() && o.long !== undefined && word.startsWith(`${o.long}=`)),
-    );
-  let node: CommandUnknownOpts = program;
-  for (let i = start; i < argv.length; i++) {
-    const word = argv[i]!;
-    const option = options.find((o) => o.long === word);
-    const takesValue = option?.required && !option.variadic && i + 1 < argv.length;
-    if (word === "--" || (takesValue && isRootFlag(argv[i + 1]!))) {
-      out.push(...argv.slice(i));
-      break;
-    }
-    if (takesValue) {
-      out.push(`${word}=${argv[++i]}`);
-      continue;
-    }
-    const child = node.commands.find((c) => c.name() === word || c.aliases().includes(word));
-    if (child) {
-      node = child;
-      options.push(...child.options);
-    }
-    out.push(word);
+/** The value `--mode` was given on the line, so a usage error picks its format. */
+function modeOnLine(argv: readonly string[]): "human" | "agent" | undefined {
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]!;
+    if (token === "--") break;
+    const value =
+      token === "--mode" ? argv[i + 1] : token.startsWith("--mode=") ? token.slice(7) : undefined;
+    if (value === "human" || value === "agent") return value;
   }
-  return out;
+  return undefined;
 }
 
 /**
- * Parse and run a program, handling all typed errors with user-facing messages.
- * Used by `cli.ts` for real execution and by integration tests, which pass an
+ * Parse and run a command line, handling all typed errors with user-facing
+ * messages. Used by `cli.ts` for real execution (`args` defaults to
+ * `process.argv` after the binary) and by integration tests, which pass an
  * `exit` that reports the code instead of ending the test process.
  */
 export async function runProgram(
-  program: ReturnType<typeof createProgram>,
-  args?: string[],
-  options?: { from: ParseFrom; exit?: (code: number) => never },
+  args?: readonly string[],
+  options?: { exit?: (code: number) => never },
 ): Promise<void> {
   const exit = options?.exit ?? ((code: number) => process.exit(code));
+  setInvocation([], rootCommand);
   try {
-    const { argv, from } = await resolveArgv(program, args, options?.from);
-    await program.parseAsync(argv, { from });
+    const argv = await expandInputJson([...(args ?? process.argv.slice(2))]);
+    setInvocation(argv, rootCommand);
+
+    let presented: Presented | undefined;
+    let implicitHelp: HelpDoc | undefined;
+    const presenter: CliOutput.Presenter = {
+      present: (event) =>
+        Effect.sync(() => {
+          if (event._tag === "Version") presented = { _tag: "Version" };
+          else if (event._tag === "Help" && event.reason === "Requested")
+            presented = { _tag: "Help", helpDoc: event.helpDoc };
+          else if (event._tag === "Help") implicitHelp = event.helpDoc;
+        }),
+    };
+    const result = await Effect.runPromiseExit(
+      Command.runWith(rootCommand, { version: CURRENT_VERSION, renderErrors: false })(argv).pipe(
+        Effect.provide(CliConfig.layer({ builtIns: [GlobalFlag.Help, GlobalFlag.Version] })),
+        Effect.provide(CliOutput.layerPresenter(presenter)),
+        Effect.provide(ParserPlatform),
+      ),
+    );
+
+    if (Exit.isFailure(result)) {
+      const error = Cause.squash(result.cause);
+      if (error instanceof ActionFailure) throw error.error;
+      if (
+        EffectCliError.isCliError(error) &&
+        error._tag === "ShowHelp" &&
+        error.errors.length === 0
+      ) {
+        // A group named without a subcommand: its help, as a usage hint.
+        if (implicitHelp) log.ui(`${formatHelp(implicitHelp, false)}\n`);
+        throw new BareGroup();
+      }
+      if (EffectCliError.isCliError(error)) {
+        // No command ran to apply `--mode`, and it picks the error's format.
+        const mode = modeOnLine(argv);
+        if (mode) setMode(mode);
+        const path = error._tag === "ShowHelp" ? error.commandPath : ["clerk"];
+        const messages = (error._tag === "ShowHelp" ? error.errors : [error]).map(parseMessage);
+        throw new CliError(usageMessage(path, messages.join("\n")), {
+          code: ERROR_CODE.USAGE_ERROR,
+          exitCode: EXIT_CODE.USAGE,
+        });
+      }
+      throw error;
+    }
+    if (presented?._tag === "Version") {
+      log.data(CURRENT_VERSION);
+      return;
+    }
+    if (presented?._tag === "Help") {
+      log.data(formatHelp(presented.helpDoc));
+      return;
+    }
+
     // Ctrl-C aborts in-flight work, so a command can finish or fail *because* it
     // was interrupted. The SIGINT handler already owns rendering, telemetry, and
     // the exit for that case; racing it here would report the wrong outcome.
@@ -322,6 +335,8 @@ export async function runProgram(
     const softExitCode = Number(process.exitCode ?? EXIT_CODE.SUCCESS);
     await finalizeAndSendTelemetry(telemetryResultForSoftExit(softExitCode));
   } catch (error) {
+    // Nothing ran, so there is no event to send.
+    if (error instanceof BareGroup) return exit(EXIT_CODE.GENERAL);
     if (interruptedExitCode() !== null) return;
     // Started before rendering so the message is printed before we block on the
     // send — a slow telemetry endpoint never delays the error output — then
@@ -329,10 +344,30 @@ export async function runProgram(
     // `reportError` is synchronous, so the send makes no progress until the
     // await; the ordering is the point, not overlap.
     const pendingTelemetry = finalizeAndSendTelemetry(telemetryResultForError(error));
-    const exitCode = reportError(error, program.opts().verbose ?? false);
+    const exitCode = reportError(error, invocationVerbose());
     await pendingTelemetry;
     exit(exitCode);
   }
+}
+
+/**
+ * A parse error's text. The CLI's own value parsers already name the flag and
+ * the value, so their message stands alone rather than inside `effect/cli`'s
+ * "Invalid value for flag … Expected:" frame.
+ */
+function parseMessage(error: EffectCliError.CliError): string {
+  return error._tag === "InvalidValue" &&
+    error.expected.startsWith(`Invalid --${error.option} value `)
+    ? error.expected
+    : error.message;
+}
+
+/** A group named without a subcommand: its help is printed, then exit 1. */
+class BareGroup {}
+
+/** A parse error, with where to read the command's usage. */
+function usageMessage(path: readonly string[], message: string): string {
+  return `${message}\nRun \`${path.join(" ")} --help\` for usage.`;
 }
 
 /**

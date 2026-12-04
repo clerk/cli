@@ -470,7 +470,7 @@ export const securityFixProgram = Effect.fn("security.fix")(function* (
 });
 
 /**
- * Commander action for `clerk security fix`.
+ * The action for `clerk security fix`.
  */
 export async function securityFix(ids: string[] = [], options: FixOptions = {}): Promise<void> {
   await runCliEffect(securityFixProgram(ids, options), MainLayer);

@@ -12,9 +12,9 @@ export type DeployPlanStep = {
 export const DEPLOY_COMMAND_SUMMARY = "Deploy a Clerk application to production";
 
 /**
- * Long description for `clerk deploy --help`. The wizard is registered as a
- * hidden default subcommand, so without this prose the help lists only
- * `status` and reads as if the CLI can only watch a deploy, not perform one.
+ * Long description for `clerk deploy --help`. The wizard is the bare group's
+ * own handler, so without this prose the help lists only `status` and reads
+ * as if the CLI can only watch a deploy, not perform one.
  */
 export const DEPLOY_COMMAND_DESCRIPTION = `${DEPLOY_COMMAND_SUMMARY}.
 

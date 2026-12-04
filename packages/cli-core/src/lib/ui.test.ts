@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Fiber, Layer } from "effect";
-import { captureLog, captureUi, forceMode } from "../test/lib/effect.ts";
+import { captureLogAndUi, captureLogOnly, forceMode } from "../test/lib/effect.ts";
 import { frameClose } from "../test/lib/stubs.ts";
 import { isInsideGutter } from "../startup/log.ts";
 import { Mode } from "./mode.ts";
@@ -34,13 +34,10 @@ describe("Output", () => {
   describe("printJson", () => {
     it.effect("prints pretty JSON to stdout when --json is set", () =>
       Effect.gen(function* () {
-        const captured = yield* captureLog;
-        yield* captureUi;
+        const captured = yield* captureLogOnly;
         const exit = yield* runExit(
           "human",
-          Effect.gen(function* () {
-            return yield* (yield* Output).printJson([{ a: 1 }], { json: true });
-          }),
+          Output.use((output) => output.printJson([{ a: 1 }], { json: true })),
         );
 
         expect(exit).toEqual(Exit.succeed(true));
@@ -50,13 +47,10 @@ describe("Output", () => {
 
     it.effect("prints JSON in agent mode without --json", () =>
       Effect.gen(function* () {
-        const captured = yield* captureLog;
-        yield* captureUi;
+        const captured = yield* captureLogOnly;
         const exit = yield* runExit(
           "agent",
-          Effect.gen(function* () {
-            return yield* (yield* Output).printJson([], { json: undefined });
-          }),
+          Output.use((output) => output.printJson([], { json: undefined })),
         );
 
         expect(exit).toEqual(Exit.succeed(true));
@@ -66,13 +60,10 @@ describe("Output", () => {
 
     it.effect("prints nothing for a human without --json", () =>
       Effect.gen(function* () {
-        const captured = yield* captureLog;
-        yield* captureUi;
+        const captured = yield* captureLogOnly;
         const exit = yield* runExit(
           "human",
-          Effect.gen(function* () {
-            return yield* (yield* Output).printJson([], { json: undefined });
-          }),
+          Output.use((output) => output.printJson([], { json: undefined })),
         );
 
         expect(exit).toEqual(Exit.succeed(false));
@@ -84,8 +75,7 @@ describe("Output", () => {
   describe("message and warn", () => {
     it.effect("render through the terminal UI", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit(
           "human",
           Effect.gen(function* () {
@@ -105,8 +95,7 @@ describe("Output", () => {
   describe("blank and info", () => {
     it.effect("write a blank line and an info line to stderr", () =>
       Effect.gen(function* () {
-        const captured = yield* captureLog;
-        yield* captureUi;
+        const captured = yield* captureLogOnly;
         yield* runExit(
           "human",
           Effect.gen(function* () {
@@ -122,8 +111,7 @@ describe("Output", () => {
 
     it.effect("keep the gutter prefix inside a frame", () =>
       Effect.gen(function* () {
-        const captured = yield* captureLog;
-        yield* captureUi;
+        const captured = yield* captureLogOnly;
         yield* runExit(
           "human",
           Effect.gen(function* () {
@@ -138,14 +126,11 @@ describe("Output", () => {
   });
 
   describe("nextStepsOutro", () => {
-    const steps = Effect.gen(function* () {
-      yield* (yield* Output).nextStepsOutro(["Run `clerk env pull`"]);
-    });
+    const steps = Output.use((output) => output.nextStepsOutro(["Run `clerk env pull`"]));
 
     it.effect("draws a Next steps block without an intro", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit("human", steps);
 
         expect(ui.out).toContain("Next steps");
@@ -156,8 +141,7 @@ describe("Output", () => {
 
     it.effect("draws nothing in agent mode", () =>
       Effect.gen(function* () {
-        const captured = yield* captureLog;
-        const ui = yield* captureUi;
+        const { captured, uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit("agent", steps);
 
         expect(ui.out).toBe("");
@@ -169,8 +153,7 @@ describe("Output", () => {
   describe("nextStepsHeader", () => {
     it.effect("draws a Next steps header over the body inside the open frame", () =>
       Effect.gen(function* () {
-        const captured = yield* captureLog;
-        const ui = yield* captureUi;
+        const { captured, uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit(
           "human",
           Effect.gen(function* () {
@@ -192,13 +175,10 @@ describe("Output", () => {
 
     it.effect("draws nothing in agent mode", () =>
       Effect.gen(function* () {
-        const captured = yield* captureLog;
-        yield* captureUi;
+        const captured = yield* captureLogOnly;
         yield* runExit(
           "agent",
-          Effect.gen(function* () {
-            yield* (yield* Output).nextStepsHeader("  1. Run `clerk env pull`");
-          }),
+          Output.use((output) => output.nextStepsHeader("  1. Run `clerk env pull`")),
         );
 
         expect(captured.err).toBe("");
@@ -211,13 +191,10 @@ describe("Output", () => {
       "writes the document to stdout unchanged (%s mode)",
       ([mode]) =>
         Effect.gen(function* () {
-          const captured = yield* captureLog;
-          yield* captureUi;
+          const captured = yield* captureLogOnly;
           yield* runExit(
             mode,
-            Effect.gen(function* () {
-              yield* (yield* Output).printDocument("line one\n  line two\n");
-            }),
+            Output.use((output) => output.printDocument("line one\n  line two\n")),
           );
 
           // The capture stores each write without the newline `log.data` adds.
@@ -230,13 +207,10 @@ describe("Output", () => {
   describe("nextSteps", () => {
     it.effect("lists the steps on stderr for a human", () =>
       Effect.gen(function* () {
-        const captured = yield* captureLog;
-        yield* captureUi;
+        const captured = yield* captureLogOnly;
         yield* runExit(
           "human",
-          Effect.gen(function* () {
-            yield* (yield* Output).nextSteps(["Run `clerk doctor`"]);
-          }),
+          Output.use((output) => output.nextSteps(["Run `clerk doctor`"])),
         );
 
         expect(captured.err).toContain("Run");
@@ -247,13 +221,10 @@ describe("Output", () => {
 
     it.effect("prints nothing in agent mode", () =>
       Effect.gen(function* () {
-        const captured = yield* captureLog;
-        yield* captureUi;
+        const captured = yield* captureLogOnly;
         yield* runExit(
           "agent",
-          Effect.gen(function* () {
-            yield* (yield* Output).nextSteps(["Run `clerk doctor`"]);
-          }),
+          Output.use((output) => output.nextSteps(["Run `clerk doctor`"])),
         );
 
         expect(captured.err).toBe("");
@@ -263,14 +234,11 @@ describe("Output", () => {
 
   describe("withGutter", () => {
     const gutter = <A, E>(effect: Effect.Effect<A, E>) =>
-      Effect.gen(function* () {
-        return yield* (yield* Output).withGutter("Listing applications", effect);
-      });
+      Output.use((output) => output.withGutter("Listing applications", effect));
 
     it.effect("closes with Done on success", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit("human", gutter(Effect.succeed(1)));
 
         expect(ui.out).toContain("Listing applications");
@@ -280,19 +248,14 @@ describe("Output", () => {
 
     it.effect("closes with next steps built from the result on success", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         const exit = yield* runExit(
           "human",
-          Effect.gen(function* () {
-            return yield* (yield* Output).withGutter(
-              "Creating application",
-              Effect.succeed("app_1"),
-              {
-                nextSteps: (id) => [`Run \`clerk link --app ${id}\``],
-              },
-            );
-          }),
+          Output.use((output) =>
+            output.withGutter("Creating application", Effect.succeed("app_1"), {
+              nextSteps: (id) => [`Run \`clerk link --app ${id}\``],
+            }),
+          ),
         );
 
         expect(exit).toEqual(Exit.succeed("app_1"));
@@ -304,19 +267,14 @@ describe("Output", () => {
 
     it.effect("closes with a message built from the result on success", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit(
           "human",
-          Effect.gen(function* () {
-            return yield* (yield* Output).withGutter(
-              "Checking for updates",
-              Effect.succeed("2.0.0"),
-              {
-                outro: (version) => `Successfully updated to ${version}`,
-              },
-            );
-          }),
+          Output.use((output) =>
+            output.withGutter("Checking for updates", Effect.succeed("2.0.0"), {
+              outro: (version) => `Successfully updated to ${version}`,
+            }),
+          ),
         );
 
         expect(ui.out).toContain("Successfully updated to 2.0.0");
@@ -329,15 +287,14 @@ describe("Output", () => {
       ["paused on interruption", Effect.interrupt, "Paused"],
     ])("with next steps, still closes as %s", ([_label, effect, expected]) =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit(
           "human",
-          Effect.gen(function* () {
-            return yield* (yield* Output).withGutter("Creating application", effect, {
+          Output.use((output) =>
+            output.withGutter("Creating application", effect, {
               nextSteps: () => ["Run `clerk env pull`"],
-            });
-          }),
+            }),
+          ),
         );
 
         expect(ui.out).toContain(expected);
@@ -347,8 +304,7 @@ describe("Output", () => {
 
     it.effect("closes with Failed on failure and keeps the error", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         const exit = yield* runExit("human", gutter(Effect.fail("boom")));
 
         expect(exit).toEqual(Exit.fail("boom"));
@@ -358,8 +314,7 @@ describe("Output", () => {
 
     it.effect("closes as paused when interrupted", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         const exit = yield* runExit("human", gutter(Effect.interrupt));
 
         expect(Exit.isFailure(exit)).toBe(true);
@@ -370,8 +325,7 @@ describe("Output", () => {
 
     it.effect("closes as paused when the user aborts a prompt, and keeps the error", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         const exit = yield* runExit("human", gutter(Effect.fail(new UserAbortError())));
 
         expect(exit).toEqual(Exit.fail(new UserAbortError()));
@@ -385,15 +339,14 @@ describe("Output", () => {
       ["aborted", Effect.fail(new UserAbortError())],
     ])("closes as paused with the given instruction when %s", ([_label, effect]) =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit(
           "human",
-          Effect.gen(function* () {
-            return yield* (yield* Output).withGutter("clerk deploy", effect, {
+          Output.use((output) =>
+            output.withGutter("clerk deploy", effect, {
               paused: "Run `clerk deploy` again to continue.",
-            });
-          }),
+            }),
+          ),
         );
 
         expect(ui.out).toContain("Paused");
@@ -404,15 +357,14 @@ describe("Output", () => {
 
     it.effect("closes a failure with the word built from its error", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         const exit = yield* runExit(
           "human",
-          Effect.gen(function* () {
-            return yield* (yield* Output).withGutter("clerk deploy", Effect.fail("paused"), {
+          Output.use((output) =>
+            output.withGutter("clerk deploy", Effect.fail("paused"), {
               failed: (error) => (error === "paused" ? "Paused" : undefined),
-            });
-          }),
+            }),
+          ),
         );
 
         expect(exit).toEqual(Exit.fail("paused"));
@@ -423,15 +375,14 @@ describe("Output", () => {
 
     it.effect("closes a failure the word builder declines with Failed", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit(
           "human",
-          Effect.gen(function* () {
-            return yield* (yield* Output).withGutter("clerk deploy", Effect.fail("boom"), {
+          Output.use((output) =>
+            output.withGutter("clerk deploy", Effect.fail("boom"), {
               failed: () => undefined,
-            });
-          }),
+            }),
+          ),
         );
 
         expect(ui.out).toContain("Failed");
@@ -444,13 +395,10 @@ describe("Output", () => {
       ["aborts", Effect.fail(new UserAbortError())],
     ])("with leaveOpen, leaves the frame open when the effect %s", ([_label, effect]) =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit(
           "human",
-          Effect.gen(function* () {
-            return yield* (yield* Output).withGutter("Signing in", effect, { leaveOpen: true });
-          }),
+          Output.use((output) => output.withGutter("Signing in", effect, { leaveOpen: true })),
         );
 
         expect(ui.out).toContain("Signing in");
@@ -462,15 +410,14 @@ describe("Output", () => {
 
     it.effect("with leaveOpen, still closes on success", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit(
           "human",
-          Effect.gen(function* () {
-            return yield* (yield* Output).withGutter("Signing in", Effect.succeed(1), {
+          Output.use((output) =>
+            output.withGutter("Signing in", Effect.succeed(1), {
               leaveOpen: true,
-            });
-          }),
+            }),
+          ),
         );
 
         expect(frameClose(ui.out)).toBe("Done");
@@ -480,8 +427,7 @@ describe("Output", () => {
 
     it.effect("draws nothing in agent mode", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit("agent", gutter(Effect.succeed(1)));
 
         expect(ui.out).toBe("");
@@ -490,15 +436,14 @@ describe("Output", () => {
 
     it.effect("draws nothing for a human with --json", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         const exit = yield* runExit(
           "human",
-          Effect.gen(function* () {
-            return yield* (yield* Output).withGutter("Listing applications", Effect.succeed(1), {
+          Output.use((output) =>
+            output.withGutter("Listing applications", Effect.succeed(1), {
               json: true,
-            });
-          }),
+            }),
+          ),
         );
 
         expect(exit).toEqual(Exit.succeed(1));
@@ -508,8 +453,7 @@ describe("Output", () => {
 
     it.effect("runs inside an enclosing frame without opening another", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         const exit = yield* runExit(
           "human",
           Effect.gen(function* () {
@@ -533,8 +477,7 @@ describe("Output", () => {
 
     it.effect("with nested, draws its own frame inside an enclosing one", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit(
           "human",
           Effect.gen(function* () {
@@ -576,8 +519,7 @@ describe("Output", () => {
       ],
     ])("closes the enclosing frame as needed when %s", ([, body, closes]) =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit(
           "human",
           Output.use((output) => output.withGutter("Outer frame", body)),
@@ -593,8 +535,7 @@ describe("Output", () => {
   describe("intro and outro", () => {
     it.effect("open a frame that gutter-prefixes lines until it is closed", () =>
       Effect.gen(function* () {
-        const captured = yield* captureLog;
-        const ui = yield* captureUi;
+        const { captured, uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit(
           "human",
           Effect.gen(function* () {
@@ -614,8 +555,7 @@ describe("Output", () => {
 
     it.effect("draw nothing in agent mode", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit(
           "agent",
           Effect.gen(function* () {
@@ -632,14 +572,11 @@ describe("Output", () => {
 
   describe("withSpinner", () => {
     const spin = <A, E>(effect: Effect.Effect<A, E>) =>
-      Effect.gen(function* () {
-        return yield* (yield* Output).withSpinner("Fetching applications...", effect);
-      });
+      Output.use((output) => output.withSpinner("Fetching applications...", effect));
 
     it.effect("stops with the message minus its ellipsis on success", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         const exit = yield* runExit("human", spin(Effect.succeed(42)));
 
         expect(exit).toEqual(Exit.succeed(42));
@@ -650,8 +587,7 @@ describe("Output", () => {
 
     it.effect("shows Failed when the effect fails", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         const exit = yield* runExit("human", spin(Effect.fail("boom")));
 
         expect(exit).toEqual(Exit.fail("boom"));
@@ -659,32 +595,28 @@ describe("Output", () => {
       }),
     );
 
-    it.effect(
-      "stops as Canceled, not Failed, when interrupted, as clack's SIGINT handler does",
-      () =>
-        Effect.gen(function* () {
-          yield* captureLog;
-          const ui = yield* captureUi;
-          const exit = yield* runExit(
-            "human",
-            Effect.gen(function* () {
-              const fiber = yield* Effect.forkChild(spin(Effect.never));
-              yield* Effect.yieldNow;
-              yield* Fiber.interrupt(fiber);
-            }),
-          );
+    it.effect("stops as Canceled, not Failed, when interrupted", () =>
+      Effect.gen(function* () {
+        const { uiCapture: ui } = yield* captureLogAndUi;
+        const exit = yield* runExit(
+          "human",
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(spin(Effect.never));
+            yield* Effect.yieldNow;
+            yield* Fiber.interrupt(fiber);
+          }),
+        );
 
-          expect(Exit.isSuccess(exit)).toBe(true);
-          expect(ui.out).toMatch(/■\S*\s+Canceled\n/);
-          expect(ui.out).not.toContain("◇");
-          expect(ui.out).not.toContain("Failed");
-        }),
+        expect(Exit.isSuccess(exit)).toBe(true);
+        expect(ui.out).toMatch(/■\S*\s+Canceled\n/);
+        expect(ui.out).not.toContain("◇");
+        expect(ui.out).not.toContain("Failed");
+      }),
     );
 
     it.effect("stops with the message, not Failed or Canceled, when the user aborts", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         const abort = new UserAbortError();
         const exit = yield* runExit("human", spin(Effect.fail(abort)));
 
@@ -697,15 +629,14 @@ describe("Output", () => {
 
     it.effect("stops with doneMessage on success when given", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit(
           "human",
-          Effect.gen(function* () {
-            return yield* (yield* Output).withSpinner("Installing clerk@2.0.0...", Effect.void, {
+          Output.use((output) =>
+            output.withSpinner("Installing clerk@2.0.0...", Effect.void, {
               doneMessage: "Updated npm: /usr/local/bin/clerk",
-            });
-          }),
+            }),
+          ),
         );
 
         expect(ui.out).toContain("Updated npm: /usr/local/bin/clerk");
@@ -714,8 +645,7 @@ describe("Output", () => {
 
     it.effect("stops as Canceled, not with doneMessage, when interrupted", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit(
           "human",
           Effect.gen(function* () {
@@ -737,8 +667,7 @@ describe("Output", () => {
 
     it.effect("draws nothing in agent mode", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit("agent", spin(Effect.succeed(1)));
 
         expect(ui.out).toBe("");
@@ -747,8 +676,7 @@ describe("Output", () => {
 
     it.effect("draws on the UI stream for a human with --json, leaving stdout pure JSON", () =>
       Effect.gen(function* () {
-        const captured = yield* captureLog;
-        const ui = yield* captureUi;
+        const { captured, uiCapture: ui } = yield* captureLogAndUi;
         const exit = yield* runExit(
           "human",
           Effect.gen(function* () {
@@ -766,19 +694,18 @@ describe("Output", () => {
 
     describe("transient", () => {
       const transient = <A, E>(effect: Effect.Effect<A, E>) =>
-        Effect.gen(function* () {
-          return yield* (yield* Output).withSpinner("Inspecting your project...", effect, {
+        Output.use((output) =>
+          output.withSpinner("Inspecting your project...", effect, {
             transient: true,
-          });
-        });
+          }),
+        );
 
       it.live.each([
         ["a finished step is cleared", Effect.void, false],
         ["an aborted step keeps its message", Effect.fail(new UserAbortError()), true],
       ] as const)("once drawn, %s", ([, end, kept]) =>
         Effect.gen(function* () {
-          yield* captureLog;
-          const ui = yield* captureUi;
+          const { uiCapture: ui } = yield* captureLogAndUi;
           yield* runExit("human", transient(Effect.andThen(Effect.sleep("400 millis"), end)));
 
           expect(ui.out.includes("◇  Inspecting your project\n")).toBe(kept);
@@ -787,8 +714,7 @@ describe("Output", () => {
 
       it.effect("draws nothing for an effect that finishes quickly", () =>
         Effect.gen(function* () {
-          yield* captureLog;
-          const ui = yield* captureUi;
+          const { uiCapture: ui } = yield* captureLogAndUi;
           const exit = yield* runExit("human", transient(Effect.succeed(1)));
 
           expect(exit).toEqual(Exit.succeed(1));
@@ -798,8 +724,7 @@ describe("Output", () => {
 
       it.live("draws the message once the effect runs long, and keeps no done line", () =>
         Effect.gen(function* () {
-          yield* captureLog;
-          const ui = yield* captureUi;
+          const { uiCapture: ui } = yield* captureLogAndUi;
           yield* runExit("human", transient(Effect.sleep("400 millis")));
 
           expect(ui.out).toContain("Inspecting your project");
@@ -809,8 +734,7 @@ describe("Output", () => {
 
       it.live("shows Failed when a long-running effect fails", () =>
         Effect.gen(function* () {
-          yield* captureLog;
-          const ui = yield* captureUi;
+          const { uiCapture: ui } = yield* captureLogAndUi;
           const exit = yield* runExit(
             "human",
             transient(Effect.andThen(Effect.sleep("400 millis"), Effect.fail("boom"))),
@@ -823,8 +747,7 @@ describe("Output", () => {
 
       it.live("keeps the message, not Failed, when a long-running effect is aborted", () =>
         Effect.gen(function* () {
-          yield* captureLog;
-          const ui = yield* captureUi;
+          const { uiCapture: ui } = yield* captureLogAndUi;
           const abort = new UserAbortError();
           const exit = yield* runExit(
             "human",
@@ -839,8 +762,7 @@ describe("Output", () => {
 
       it.live("stops as Canceled, not Failed, when a long-running effect is interrupted", () =>
         Effect.gen(function* () {
-          yield* captureLog;
-          const ui = yield* captureUi;
+          const { uiCapture: ui } = yield* captureLogAndUi;
           yield* runExit(
             "human",
             Effect.gen(function* () {
@@ -857,8 +779,7 @@ describe("Output", () => {
 
       it.effect("draws nothing when interrupted before the spinner shows", () =>
         Effect.gen(function* () {
-          yield* captureLog;
-          const ui = yield* captureUi;
+          const { uiCapture: ui } = yield* captureLogAndUi;
           yield* runExit(
             "human",
             Effect.gen(function* () {
@@ -877,8 +798,7 @@ describe("Output", () => {
   describe("spinner", () => {
     it.live("stays on screen across effects until it is stopped", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit(
           "human",
           Effect.gen(function* () {
@@ -899,8 +819,7 @@ describe("Output", () => {
 
     it.live("cancel stops a transient spinner with its message, not Failed", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit(
           "human",
           Effect.gen(function* () {
@@ -919,8 +838,7 @@ describe("Output", () => {
 
     it.effect("fail shows Failed", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit(
           "human",
           Effect.gen(function* () {
@@ -935,8 +853,7 @@ describe("Output", () => {
 
     it.effect("draws nothing in agent mode", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         yield* runExit(
           "agent",
           Effect.gen(function* () {
@@ -961,19 +878,18 @@ describe("Output", () => {
     };
 
     const countTo = (n: number) =>
-      Effect.gen(function* () {
-        return yield* (yield* Output).withProgress(display, (update) =>
+      Output.use((output) =>
+        output.withProgress(display, (update) =>
           Effect.gen(function* () {
             for (let done = 1; done <= n; done++) yield* update(done);
             return n;
           }),
-        );
-      });
+        ),
+      );
 
     it.effect("draws nothing in agent mode", () =>
       Effect.gen(function* () {
-        const captured = yield* captureLog;
-        yield* captureUi;
+        const captured = yield* captureLogOnly;
         const exit = yield* runExit("agent", countTo(10));
 
         expect(exit).toEqual(Exit.succeed(10));
@@ -983,8 +899,7 @@ describe("Output", () => {
 
     it.effect("without a terminal, prints the last line at each milestone", () =>
       Effect.gen(function* () {
-        const captured = yield* captureLog;
-        yield* captureUi;
+        const captured = yield* captureLogOnly;
         yield* runExit("human", countTo(10), { isTTY: false });
 
         // The first draw, each milestone, and the final draw.
@@ -999,8 +914,7 @@ describe("Output", () => {
 
     it.effect("at a terminal, redraws every line in place", () =>
       Effect.gen(function* () {
-        const captured = yield* captureLog;
-        yield* captureUi;
+        const captured = yield* captureLogOnly;
         yield* runExit("human", countTo(10), { isTTY: true });
 
         // The first draw, then the final one; the updates between come inside
@@ -1018,15 +932,11 @@ describe("Output", () => {
   describe("withUpdatingSpinner", () => {
     const spin = <A, E>(
       use: (update: (message: string) => Effect.Effect<void>) => Effect.Effect<A, E>,
-    ) =>
-      Effect.gen(function* () {
-        return yield* (yield* Output).withUpdatingSpinner("Verifying DNS records...", use);
-      });
+    ) => Output.use((output) => output.withUpdatingSpinner("Verifying DNS records...", use));
 
     it.live("shows each updated message and stops with the original one", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         const exit = yield* runExit(
           "human",
           spin((update) =>
@@ -1047,8 +957,7 @@ describe("Output", () => {
 
     it.effect("shows Failed when the effect fails", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         const exit = yield* runExit(
           "human",
           spin(() => Effect.fail("boom")),
@@ -1061,8 +970,7 @@ describe("Output", () => {
 
     it.effect("draws nothing in agent mode, and updates are no-ops", () =>
       Effect.gen(function* () {
-        yield* captureLog;
-        const ui = yield* captureUi;
+        const { uiCapture: ui } = yield* captureLogAndUi;
         const exit = yield* runExit(
           "agent",
           spin((update) => Effect.as(update("retrying in 3s"), 1)),

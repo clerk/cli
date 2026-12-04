@@ -1,60 +1,65 @@
-import type { Program } from "../../cli-program.ts";
+import { Command, Flag } from "effect/cli";
+import { action, booleanFlag } from "../../lib/command.ts";
 import { printBanner } from "../../startup/banner.ts";
-import type { LoginOptions } from "./login.ts";
 
-async function loginAction(opts: LoginOptions): Promise<void> {
-  printBanner();
-  // Loaded on demand so other commands don't pay Effect's startup cost.
-  const { login } = await import("./login.ts");
-  // Only these commands check the folder's keys after a claim; `clerk init`,
-  // `clerk migrate` and `clerk doctor` sign in without the check.
-  await login({ ...opts, checkClaimKeys: true });
-}
+const LOGIN_DESCRIPTION = "Log in to your Clerk account";
+const LOGOUT_DESCRIPTION = "Log out of your Clerk account";
 
-async function logoutAction(): Promise<void> {
-  // Loaded on demand so other commands don't pay Effect's startup cost.
-  const { logout } = await import("./logout.ts");
-  await logout();
-}
+const loginConfig = {
+  yes: booleanFlag("yes").pipe(
+    Flag.withAlias("y"),
+    Flag.withDefault(false),
+    Flag.withDescription("Proceed with OAuth without prompting when already logged in"),
+  ),
+};
 
-export function registerAuth(program: Program): void {
-  const auth = program
-    .command("auth")
-    .description("Manage authentication")
-    .setExamples([
-      { command: "clerk auth login", description: "Log in via browser (OAuth)" },
-      { command: "clerk auth logout", description: "Remove stored credentials" },
-    ]);
+const loginAction = (path: string) =>
+  action(path, async (options: { yes: boolean }) => {
+    printBanner();
+    const { login } = await import("./login.ts");
+    // Only these commands check the folder's keys after a claim; `clerk init`,
+    // `clerk migrate` and `clerk doctor` sign in without the check.
+    await login({ ...options, checkClaimKeys: true });
+  });
 
-  auth
-    .command("login")
-    .aliases(["signup", "signin", "sign-in"])
-    .description("Log in to your Clerk account")
-    .option("-y, --yes", "Proceed with OAuth without prompting when already logged in")
-    .setExamples([
-      { command: "clerk auth login", description: "Log in via browser (OAuth)" },
-      {
-        command: "clerk auth login -y",
-        description: "Re-authenticate via OAuth without confirmation when already signed in",
-      },
-    ])
-    .action(loginAction);
+const logoutAction = (path: string) =>
+  action(path, async () => (await import("./logout.ts")).logout());
 
-  auth
-    .command("logout")
-    .aliases(["signout", "sign-out"])
-    .description("Log out of your Clerk account")
-    .setExamples([{ command: "clerk auth logout", description: "Remove stored credentials" }])
-    .action(logoutAction);
+const login = Command.make("login", loginConfig, loginAction("auth login")).pipe(
+  Command.withAlias("signin"),
+  Command.withDescription(LOGIN_DESCRIPTION),
+  Command.withExamples([
+    { command: "clerk auth login", description: "Log in via browser (OAuth)" },
+    {
+      command: "clerk auth login -y",
+      description: "Re-authenticate via OAuth without confirmation when already signed in",
+    },
+  ]),
+);
 
-  program
-    .command("login", { hidden: true })
-    .description("Log in to your Clerk account")
-    .option("-y, --yes", "Proceed with OAuth without prompting when already logged in")
-    .action(loginAction);
+const logout = Command.make("logout", {}, logoutAction("auth logout")).pipe(
+  Command.withAlias("signout"),
+  Command.withDescription(LOGOUT_DESCRIPTION),
+  Command.withExamples([
+    { command: "clerk auth logout", description: "Remove stored credentials" },
+  ]),
+);
 
-  program
-    .command("logout", { hidden: true })
-    .description("Log out of your Clerk account")
-    .action(logoutAction);
-}
+export const authCommand = Command.make("auth").pipe(
+  Command.withDescription("Manage authentication"),
+  Command.withExamples([
+    { command: "clerk auth login", description: "Log in via browser (OAuth)" },
+    { command: "clerk auth logout", description: "Remove stored credentials" },
+  ]),
+  Command.withSubcommands([login, logout]),
+);
+
+export const loginCommand = Command.make("login", loginConfig, loginAction("login")).pipe(
+  Command.withDescription(LOGIN_DESCRIPTION),
+  Command.unlisted,
+);
+
+export const logoutCommand = Command.make("logout", {}, logoutAction("logout")).pipe(
+  Command.withDescription(LOGOUT_DESCRIPTION),
+  Command.unlisted,
+);

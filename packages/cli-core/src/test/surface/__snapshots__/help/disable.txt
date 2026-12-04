@@ -1,0 +1,26 @@
+DESCRIPTION
+  Disable Clerk features on the linked instance
+
+USAGE
+  clerk disable <subcommand> [flags]
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+SUBCOMMANDS
+  orgs, organizations Disable organizations on the linked instance
+  billing             Disable billing for organizations and/or users (does not disable organizations themselves)
+
+EXAMPLES
+  # Disable organizations
+  clerk disable orgs
+
+  # Disable billing for organizations only (leaves organizations enabled)
+  clerk disable billing --for orgs
+
+  # Disable billing for organizations and users
+  clerk disable billing

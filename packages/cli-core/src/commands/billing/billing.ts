@@ -31,8 +31,7 @@ const TARGET_ALIASES: Record<string, Target> = {
   users: "users",
 };
 
-// Accepts variadic (`--for orgs users`), CSV (`--for orgs,users`), or repeated
-// (`--for orgs --for users`) — mirrors `--keys` on `clerk config pull`.
+// Accepts CSV (`--for orgs,users`) or repeated (`--for orgs --for users`) — mirrors `--keys` on `clerk config pull`.
 const parseForTargets = Effect.fn("billing.parseForTargets")(function* (
   values: string[] | undefined,
 ) {
@@ -199,14 +198,14 @@ export const billingDisableProgram = Effect.fn("billing.disable")(function* (
 });
 
 /**
- * Commander action for `clerk enable billing`.
+ * The action for `clerk enable billing`.
  */
 export async function billingEnable(options: BillingOptions): Promise<void> {
   await runCliEffect(billingEnableProgram(options), MainLayer);
 }
 
 /**
- * Commander action for `clerk disable billing`.
+ * The action for `clerk disable billing`.
  */
 export async function billingDisable(options: BillingOptions): Promise<void> {
   await runCliEffect(billingDisableProgram(options), MainLayer);

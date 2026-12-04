@@ -261,7 +261,7 @@ export const webhooksVerifyProgram = Effect.fn("webhooks.verify")(function* (
 });
 
 /**
- * Commander action for `clerk webhooks verify`.
+ * The action for `clerk webhooks verify`.
  */
 export async function webhooksVerify(options: WebhooksVerifyOptions = {}): Promise<void> {
   await runCliEffect(webhooksVerifyProgram(options), MainLayer);

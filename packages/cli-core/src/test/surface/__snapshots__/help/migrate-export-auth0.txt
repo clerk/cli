@@ -1,0 +1,30 @@
+DESCRIPTION
+  Export users from an Auth0 tenant
+
+USAGE
+  clerk migrate export auth0 [flags]
+
+FLAGS
+  --domain string           Auth0 tenant domain, e.g. my-tenant.us.auth0.com, not a custom domain
+  --client-id string        Machine-to-machine application client ID
+  --client-secret string    Machine-to-machine application client secret
+  --output, -o string       Write the export here instead of the run folder
+  --yes, -y                 Do not prompt: fail on a rejected credential
+
+INHERITED FLAGS
+  --runs-dir string    Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)
+  --json               Print the result as JSON; never prompts
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Export with the secret entered at a masked prompt, or from AUTH0_CLIENT_SECRET
+  clerk migrate export auth0 --domain my-tenant.us.auth0.com --client-id …
+
+  # Read AUTH0_DOMAIN, AUTH0_CLIENT_ID, and AUTH0_CLIENT_SECRET, or prompt
+  clerk migrate export auth0

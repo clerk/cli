@@ -5,7 +5,7 @@
  * adding a platform is one file plus one entry — the same shape the source
  * registry uses.
  *
- * Metadata only, and free of Effect: the `migrate` registrant and telemetry
+ * Metadata only, and free of Effect: the `migrate` spec and telemetry
  * read it at startup. Each platform's export program is looked up by key in
  * `picker.ts`, behind the dynamic import an action makes.
  */

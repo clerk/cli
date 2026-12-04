@@ -1,0 +1,39 @@
+DESCRIPTION
+  List users
+
+USAGE
+  clerk users list [flags]
+
+FLAGS
+  --json                    Output as JSON
+  --limit integer           Maximum users to return (1-250, default 100)
+  --offset integer          Users to skip before returning results (0+)
+  --query string            Search across common user fields
+  --email-address string    Filter by email address (repeat or comma-separate)
+  --phone-number string     Filter by phone number (repeat or comma-separate)
+  --username string         Filter by username (repeat or comma-separate)
+  --user-id string          Filter by user ID (repeat or comma-separate)
+  --external-id string      Filter by external ID (repeat or comma-separate)
+  --order-by choice         Order by a supported field, optionally prefixed with + or - (choices: created_at, +created_at, -created_at, email_address, +email_address, -email_address, first_name, +first_name, -first_name, last_name, +last_name, -last_name, phone_number, +phone_number, -phone_number, username, +username, -username, last_sign_in_at, +last_sign_in_at, -last_sign_in_at)
+
+INHERITED FLAGS
+  --secret-key string    Backend API secret key to use
+  --app string           Application ID to target (works from any directory)
+  --instance string      Instance to target (dev, prod, or a full instance ID)
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # List users with the default ordering
+  clerk users list
+
+  # Search across common user fields with pagination
+  clerk users list --query alice --limit 20
+
+  # Filter by common identifiers and sort by recent sign-in
+  clerk users list --email-address alice@example.com --external-id crm_123 --order-by -last_sign_in_at

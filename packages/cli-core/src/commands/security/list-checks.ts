@@ -22,7 +22,7 @@ export const securityChecksProgram = Effect.fn("security.checks")(function* (
 });
 
 /**
- * Commander action for `clerk security checks`.
+ * The action for `clerk security checks`.
  */
 export async function securityChecks(options: { json?: boolean } = {}): Promise<void> {
   await runCliEffect(securityChecksProgram(options), MainLayer);

@@ -1,0 +1,34 @@
+DESCRIPTION
+  Replace entire instance configuration (PUT)
+
+USAGE
+  clerk config put [flags]
+
+FLAGS
+  --app string         Application ID to target (works from any directory)
+  --instance string    Instance to target (dev, prod, or a full instance ID)
+  --file string        Read config JSON from a file
+  --json string        Pass config JSON inline
+  --dry-run            Show what would be sent without making the API call
+  --yes                Skip confirmation prompts
+  --destructive        Allow destructive changes that delete resources (e.g. session templates, custom OAuth providers) rather than just resetting config to defaults
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Replace entire config from file
+  clerk config put --file config.json
+
+  # Preview the replacement
+  clerk config put --file config.json --dry-run
+
+  # Replace production config
+  clerk config put --instance prod --file config.json
+
+  # Skip confirmation prompt
+  clerk config put --file config.json --yes

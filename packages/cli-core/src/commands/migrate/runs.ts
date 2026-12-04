@@ -487,7 +487,7 @@ export const runsProgram = Effect.fn("migrate.runs")(function* (
 });
 
 /**
- * Commander action for `clerk migrate runs [run-id]`.
+ * The action for `clerk migrate runs [run-id]`.
  */
 export async function runs(id: string | undefined, options: RunsOptions = {}): Promise<void> {
   await runCliEffect(runsProgram(id, options), MainLayer);

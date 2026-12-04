@@ -6,6 +6,11 @@ paths:
   - "packages/cli-core/src/startup/fetch.ts"
   - "packages/cli-core/src/lib/auth-callback-server.ts"
   - "packages/cli-core/src/commands/webhooks/**"
+  - "packages/cli-core/src/lib/prompt-render.ts"
+  - "packages/cli-core/src/lib/terminal.ts"
+  - "packages/cli-core/src/lib/prompts.ts"
+  - "packages/cli-core/src/startup/frame.ts"
+  - "packages/cli-core/src/startup/spinner.ts"
 alwaysApply: false
 ---
 
@@ -47,37 +52,25 @@ supervisor can deliver several together. Register with
 `registerSignalHandlers`, never one signal at a time: children are spawned in
 their own process group, so a signal nobody handles leaves them running.
 
-## Reach: clack owns Ctrl-C while it is on screen
+## Reach: a prompt owns Ctrl-C while it is on screen
 
-`@clack/core` puts stdin in raw mode for both prompts and spinners, so Ctrl-C
-arrives as a `\x03` byte and **the OS delivers no SIGINT at all**:
+A prompt (`lib/prompt-render.ts`, reading keys through the `Terminal` in
+`lib/terminal.ts`) puts its input in raw mode, so Ctrl-C arrives as a key and
+**the OS delivers no SIGINT at all**. The prompt fails with the tagged
+`UserAbortError` → exit 0, as Esc and Ctrl-D do. This is the intended
+behavior — cancelling a prompt is a safe exit.
 
-- **Prompts** return clack's cancel symbol, which the wrappers in
-  `startup/prompts.ts` turn into `UserAbortError` → exit 0. This is the intended
-  behavior — cancelling a prompt is a safe exit.
-- **Spinners** call `block()`, which calls `process.exit(0)` outright
-  (`@clack/core/dist/index.mjs`, the `isActionKey(..., "cancel")` branch).
+Spinners (`startup/frame.ts`) leave stdin alone, so Ctrl-C under a spinner is a
+real SIGINT and the rules below apply: it interrupts the spinner's fiber,
+`Output.withSpinner`'s release stops it as `■ Canceled`, and the run exits 130. A `UserAbortError` stops it with the step's message instead
+(`◇ <message>`). That holds for a transient spinner too, once it has drawn;
+only a transient spinner whose step finishes is cleared.
 
-So while a spinner is on screen — which is most of an interactive command's
-runtime, since `Output.withSpinner` wraps nearly every API call — Ctrl-C exits 0 and
-none of the machinery below runs. Verified under a PTY: interrupting a
-spinner-wrapped request gives `WEXITSTATUS=0`, no signal death, no telemetry.
-
-The rules below therefore govern every interrupt that is _not_ absorbed by
-clack: non-TTY and CI runs, and the stretches where no spinner is on screen —
-notably `clerk init` while a project generator or package install is running,
-and `clerk webhooks listen` once the relay is connected and its startup
-spinner has stopped.
-
-When stdin is not a terminal but a spinner is drawn (`CLERK_MODE=human`, or
-`echo | clerk …` from a terminal), Ctrl-C is a real SIGINT: it interrupts the
-spinner's fiber, and `Output.withSpinner`'s release stops it as `■ Canceled`,
-the line clack's own SIGINT handler draws. A `UserAbortError` stops it with the
-step's message instead (`◇ <message>`). That holds for a transient spinner too,
-once it has drawn; only a transient spinner whose step finishes is cleared.
-
-This split is deliberate: patching `block()` to re-raise the signal was
-considered and rejected in favour of not patching a dependency.
+That split is deliberate. Spinners used to be clack's, which held stdin in raw
+mode and called `process.exit(0)` on Ctrl-C, so interrupting a
+spinner-wrapped request — most of an interactive command's runtime — exited 0
+with no telemetry, and `clerk migrate import … && rm -rf <export>` carried on
+after an interrupted import.
 
 ## Adding a human wait
 

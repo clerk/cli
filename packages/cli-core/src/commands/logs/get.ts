@@ -266,7 +266,7 @@ export const logsGetProgram = Effect.fn("logs.get")(
 );
 
 /**
- * Commander action for `clerk logs get <id>`.
+ * The action for `clerk logs get <id>`.
  */
 export async function get(id: string | undefined, options: LogsGetOptions = {}): Promise<void> {
   await runCliEffect(logsGetProgram(id, options), MainLayer);

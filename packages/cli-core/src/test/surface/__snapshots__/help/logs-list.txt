@@ -1,0 +1,87 @@
+DESCRIPTION
+  List logs, newest first, or follow new ones with --follow
+
+USAGE
+  clerk logs list [flags]
+
+FLAGS
+  --json                     Output as JSON (one log per line with --follow)
+  --follow                   Keep running and print new logs as they arrive, oldest first, for live debugging (a log more than 10s older than the newest one printed may be missed). To export or sync logs, use log drains: https://clerk.com/docs/guides/dashboard/logs/application-logs#export-logs
+  --interval duration        How often --follow polls for new logs (at least 1s, default 2s)
+  --limit integer            Maximum logs to return (1-500, default 50; with --follow, the backfill). With --grouped it counts items, each a flow with its events or a log outside one, up to 100
+  --cursor string            Continue from the cursor a previous run printed
+  --grouped                  One row per sign-in or sign-up flow, with its events below. Filters keep flows with a matching event; the time range picks flows by when they started
+  --group-type choice        With --grouped, only flows of this type; repeatable (choices: sign_in, sign_up)
+  --status choice            With --grouped, only flows that ended this way; repeatable (choices: completed, failed)
+  --since duration           Only logs from the last duration (30m, 2h, 7d, 1h30m)
+  --from timestamp           Only logs at or after a time (ISO 8601, YYYY-MM-DD or Unix ms)
+  --to timestamp             Only logs at or before a time (ISO 8601, YYYY-MM-DD or Unix ms)
+  --type string              Only logs of a type; a trailing * matches a prefix (sign_in.*)
+  --user string              Only logs where the user is the actor or subject
+  --identifier string        Only logs for an email, phone number, username or web3 wallet (exact)
+  --actor string             Only logs with this actor
+  --subject string           Only logs with this subject
+  --session string           Only logs from requests made with this session
+  --client string            Only logs of a client
+  --ip string                Only logs from an IP address
+  --trace string             Only logs of a trace
+  --impersonator string      Only logs made while this user impersonated someone
+  --payload-filter string    Only logs whose payload field equals a value (repeatable; needs --type)
+  --fields string            Payload fields to include, comma-separated (needs --type)
+  --match choice             Match all filters (default) or any of them (choices: all, any)
+  --end-user-only            Deprecated: has no effect
+
+INHERITED FLAGS
+  --secret-key string    Backend API secret key to use
+  --app string           Application ID to target (works from any directory)
+  --instance string      Instance to target (dev, prod, or a full instance ID)
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # List the 50 newest logs
+  clerk logs list
+
+  # Logs from the last hour
+  clerk logs list --since 1h
+
+  # Logs from November 1, UTC
+  clerk logs list --from 2026-11-01 --to 2026-11-02
+
+  # Sign-in logs
+  clerk logs list --type 'sign_in.*'
+
+  # Logs about one user
+  clerk logs list --user user_123
+
+  # The last hour's logs of a type with a matching payload field, as JSON
+  clerk logs list --type user.created --payload-filter user_id=user_123 --since 1h --json
+
+  # Failed SMS to one phone number
+  clerk logs list --type sms.failed --payload-filter phone_number=+15555550100
+
+  # New users with their email address and username
+  clerk logs list --type user.created --fields email_address,username
+
+  # Sign-in and sign-up flows, one row each, with their events
+  clerk logs list --grouped
+
+  # Failed sign-ins with their events, as JSON
+  clerk logs list --grouped --group-type sign_in --status failed --json
+
+  # Print new logs as they arrive
+  clerk logs list --follow
+
+  # Stream sign-in logs as NDJSON, one per line
+  clerk logs list --follow --type 'sign_in.*' --json
+
+  # The next page, from a previous cursor.next
+  clerk logs list --cursor <cursor> --json
+
+  # Production logs of another application as JSON
+  clerk logs list --app app_123 --instance prod --json

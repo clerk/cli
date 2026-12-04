@@ -1,0 +1,27 @@
+DESCRIPTION
+  Check an MCP server's Clerk setup: the resource is registered, the audience claim and client registration are on, and its protected resource metadata is reachable. Sends no MCP request
+
+USAGE
+  clerk agents mcp check [flags] [<url>]
+
+ARGUMENTS
+  url string    Registered MCP server URL to check; optional when the instance has exactly one (optional)
+
+FLAGS
+  --app string         Application ID to target (works from any directory)
+  --instance string    Instance to target (dev, prod, or a full instance ID)
+  --json               Output the result as JSON
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Check an MCP server on the linked development instance
+  clerk agents mcp check https://mcp.example.com/mcp
+
+  # Check production's only MCP server and emit JSON
+  clerk agents mcp check --instance prod --json

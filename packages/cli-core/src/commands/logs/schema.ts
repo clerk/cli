@@ -320,7 +320,7 @@ export const logsSchemaProgram = Effect.fn("logs.schema")(
 );
 
 /**
- * Commander action for `clerk logs schema [event-type]`.
+ * The action for `clerk logs schema [event-type]`.
  */
 export async function schema(
   eventType: string | undefined,

@@ -124,6 +124,50 @@ describe.skipIf(process.platform === "win32")("a signal with a child process run
   );
 });
 
+/**
+ * Leave the process by `path` while a spinner is drawing on a terminal, and
+ * return what it wrote there.
+ */
+async function leaveMidSpinner(path: string): Promise<string> {
+  const source = `
+    const { registerSignalHandlers } = await import(${JSON.stringify(SIGNALS_MODULE)});
+    const { createIndicator } = await import(${JSON.stringify(`${import.meta.dirname}/frame.ts`)});
+    process.stderr.isTTY = true;
+    registerSignalHandlers();
+    createIndicator((chunk) => process.stderr.write(chunk)).start("Working");
+    setTimeout(() => { ${path}; }, 150);
+    setTimeout(() => process.exit(99), 10_000); // guard against a hang
+  `;
+  const { CLERK_CLI_NO_SIGNAL_RERAISE: _suppressed, ...cleanEnv } = process.env;
+  const proc = Bun.spawn(["bun", "-e", source], {
+    stdout: "ignore",
+    stderr: "pipe",
+    env: { ...cleanEnv, CLERK_TELEMETRY_DISABLED: "1" },
+  });
+  const stderr = await new Response(proc.stderr).text();
+  await proc.exited;
+  return stderr;
+}
+
+describe.skipIf(process.platform === "win32")("the cursor a spinner hid", () => {
+  test.each([
+    'process.kill(process.pid, "SIGINT")',
+    'process.kill(process.pid, "SIGTERM")',
+    'process.kill(process.pid, "SIGHUP")',
+    "process.exit(1)",
+    'throw new Error("boom")',
+  ])(
+    "is shown again after %s",
+    async (path) => {
+      const stderr = await leaveMidSpinner(path);
+
+      expect(stderr).toContain("\x1b[?25l");
+      expect(stderr.lastIndexOf("\x1b[?25h")).toBeGreaterThan(stderr.lastIndexOf("\x1b[?25l"));
+    },
+    15_000,
+  );
+});
+
 describe("Ctrl-C as the shell sees it", () => {
   test("an interrupted operation dies from SIGINT rather than exiting 130", async () => {
     const { signalCode } = await runInterrupted("work");

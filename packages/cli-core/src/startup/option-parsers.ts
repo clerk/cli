@@ -1,10 +1,5 @@
 import { throwUsageError } from "./errors.ts";
 
-/** Commander option reducer: accumulate repeated `--flag value` occurrences into an array. */
-export function collectOptionValues(value: string, previous: string[] = []): string[] {
-  return [...previous, value];
-}
-
 /** Parse and range-validate an integer option value, throwing a usage error on bad input. */
 export function parseIntegerOption(
   value: string,

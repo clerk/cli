@@ -1,0 +1,87 @@
+DESCRIPTION
+  Initialize Clerk in your project
+
+USAGE
+  clerk init [flags]
+
+FLAGS
+  --framework choice                    Framework to set up (skips auto-detection) (choices: next, astro, nuxt, tanstack-start, react-router, vue, expo, react, javascript, express, fastify, ios, android, macos)
+  --pm choice                           Package manager to use (skips prompt/auto-detection) (choices: bun, pnpm, yarn, npm)
+  --name string                         Project name for --starter (skips prompt)
+  --app string                          Application ID to link (skips interactive picker)
+  --starter                             Create a new project from a starter template
+  --accountless                         Force accountless development keys, even when logged in (only for supported frameworks)
+  --login                               Force the authenticated flow: log in and link a real application instead of accountless keys
+  --template choice                     Pre-configure the accountless application from a Clerk application template. Implies --accountless (choices: b2b-saas, b2c-saas, native, waitlist)
+  --fresh                               Replace an existing unclaimed accountless application with a new one, instead of keeping it. Only applies when the strategy resolves to accountless — errors otherwise
+  --dry-run                             Inspect the project and print the setup plan without changing anything (iOS, macOS, and Android)
+  --json                                Print the setup result as JSON (iOS, macOS, and Android)
+  --xcode-project string                Xcode project or workspace to set up
+  --xcode-target string                 Xcode app target to set up, by name or ID
+  --xcode-configuration string          Xcode build configuration to inspect
+  --apple-sdk choice                    Clerk SDK products: core (ClerkKit) or ui (ClerkKit + ClerkKitUI) (choices: core, ui)
+  --bundle-id string                    Bundle ID for a new iOS or macOS app with --starter, or to register when Xcode's is ambiguous
+  --app-id-prefix string                10-character Apple App ID Prefix to register, or to confirm an existing registration's legacy prefix
+  --team-id string                      Apple Developer Team ID for a new iOS or macOS app with --starter (skips the team prompt)
+  --sign-in-with-apple                  Enable native Sign in with Apple
+  --prebuilt-auth-ui                    Add Clerk's prebuilt sign-in screen to an unchanged SwiftUI (ClerkKitUI) or Compose (clerk-android-ui) starter
+  --android-module string               Android application module to set up, relative to the project root
+  --android-package string              Installed applicationId to register, including any variant suffix
+  --android-fingerprint string          SHA-256 signing certificate fingerprints to register, besides the debug keystore's
+  --android-sdk choice                  Clerk SDK artifact: core (clerk-android-api) or ui (clerk-android-ui) (choices: core, ui)
+  --sign-in-with-google                 Enable native Sign in with Google for an Android app (Clerk Google connection with a Web client)
+  --google-client-id string             Google Web client ID for --sign-in-with-google
+  --google-client-secret-file string    File holding the Google Web client secret or the Google Cloud OAuth client JSON download; - reads standard input
+  --relink                              Let --app replace this folder's link to a different application
+  --yes, -y                             Skip confirmation prompts
+  --skills                              Skip the optional agent skills install prompt (--no-skills)
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Auto-detect framework and set up Clerk
+  clerk init
+
+  # Set up for Next.js (skips detection)
+  clerk init --framework next
+
+  # Link to a specific Clerk application
+  clerk init --app app_123
+
+  # Create a new project with Clerk
+  clerk init --starter
+
+  # Bootstrap with Bun
+  clerk init --starter --framework next --pm bun
+
+  # Bootstrap with temporary dev keys, even when logged in
+  clerk init --starter --framework next --accountless
+
+  # Create a SwiftUI iOS app in Xcode and set up Clerk
+  clerk init --starter --framework ios
+
+  # Log in and link a real application instead of accountless keys
+  clerk init --login
+
+  # Set up an accountless app pre-configured for B2B SaaS, even when logged in
+  clerk init --template b2b-saas
+
+  # Replace an existing unclaimed accountless app with a new one
+  clerk init --accountless --fresh
+
+  # Inspect an Xcode or Android project and print its setup plan as JSON
+  clerk init --dry-run --json
+
+  # Set up an Android app with Clerk's UI and register a release certificate
+  clerk init --android-sdk ui --android-fingerprint <sha256>
+
+  # Skip all confirmation prompts
+  clerk init -y
+
+  # Skip the agent skills install prompt
+  clerk init --no-skills

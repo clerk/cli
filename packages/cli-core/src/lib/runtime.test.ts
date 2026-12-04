@@ -18,7 +18,7 @@ class Greeting extends Context.Service<Greeting, { readonly text: string }>()(
 
 const GreetingLayer = Layer.succeed(Greeting, Greeting.of({ text: "hi" }));
 
-// `runCliEffect` is the promise boundary Commander actions call, so these
+// `runCliEffect` is the promise boundary command actions call, so these
 // tests drive it as a promise.
 describe("runCliEffect", () => {
   it("resolves with the program's value using the provided layer", async () => {

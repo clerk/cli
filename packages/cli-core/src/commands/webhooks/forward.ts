@@ -1,5 +1,5 @@
 import { Clock, Effect } from "effect";
-import { HttpBody, HttpClientRequest } from "effect/http";
+import { HttpBody, HttpClientRequest, type HttpMethod } from "effect/http";
 import { failureMessage, UsageError } from "../../lib/errors.ts";
 import { ClerkHttpClient } from "../../lib/fetch.ts";
 
@@ -113,9 +113,7 @@ export const forwardDelivery = Effect.fn("webhooks.forward")(function* (args: {
   const startedAt = yield* Clock.currentTimeMillis;
   const latency = Effect.map(Clock.currentTimeMillis, (now) => Math.round(now - startedAt));
 
-  const request = HttpClientRequest.make(
-    args.method as HttpClientRequest.HttpClientRequest["method"],
-  )(args.forwardTo).pipe(
+  const request = HttpClientRequest.make(args.method as HttpMethod.HttpMethod)(args.forwardTo).pipe(
     HttpClientRequest.setHeaders(args.headers),
     // A raw body keeps the delivery's own content type and invents none
     // when it has none.

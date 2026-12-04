@@ -1,0 +1,30 @@
+DESCRIPTION
+  Export users from a Clerk instance
+
+USAGE
+  clerk migrate export clerk [flags]
+
+FLAGS
+  --output, -o string    Write the export here instead of the run folder
+  --yes, -y              Do not prompt: fail on a rejected credential
+  --secret-key string    Backend API secret key to use
+  --app string           Application ID to target (works from any directory)
+  --instance string      Instance to target (dev, prod, or a full instance ID)
+
+INHERITED FLAGS
+  --runs-dir string    Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)
+  --json               Print the result as JSON; never prompts
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Prompts for the instance to export from
+  clerk migrate export clerk
+
+  # Name the source instance outright, skipping the picker
+  clerk migrate export clerk --secret-key sk_live_… --output prod-users.json

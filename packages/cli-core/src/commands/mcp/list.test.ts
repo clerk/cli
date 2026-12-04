@@ -119,8 +119,8 @@ describe("mcp list", () => {
       yield* captureLog;
       yield* runList(cursorConfig({ clerk: { url: DEFAULT_MCP_URL } }), "human");
 
-      // Table, count, and the outro next-steps all render on the clack prompt
-      // rail; with captureUi installed, intro/outro write to that stream too.
+      // Table, count, and the outro next-steps all render on the frame's
+      // gutter; with captureUi installed, intro/outro write to that stream too.
       expect(uiCapture.out).toContain("cursor");
       expect(uiCapture.out).toContain(DEFAULT_MCP_URL);
       expect(uiCapture.out).toContain("1 entry");

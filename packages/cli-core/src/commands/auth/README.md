@@ -4,7 +4,7 @@ Manage authentication with Clerk.
 
 ## Commands
 
-### `clerk auth login` (aliases: `signup`, `signin`, `sign-in`)
+### `clerk auth login` (alias: `signin`)
 
 Authenticates the user via an OAuth 2.0 PKCE flow. After a successful login (or when an existing session is detected in agent mode), the command attempts to automatically claim any accountless application previously created by `clerk init`.
 
@@ -46,7 +46,7 @@ OAuth requests are made against the Clerk OAuth system instance (default `https:
 | Revoke         | `POST` | `/oauth/token/revoke`                         | Revokes the superseded refresh token on re-authentication (RFC 7009)              |
 | Autoclaim      | `POST` | `/v1/platform/accountless_applications/claim` | Claims an accountless application by token; returns the full `Application` object |
 
-### `clerk auth logout` (aliases: `signout`, `sign-out`)
+### `clerk auth logout` (alias: `signout`)
 
 Revokes the **current environment's** OAuth grant server-side, removes the stored authentication token, and clears auth info from local config.
 

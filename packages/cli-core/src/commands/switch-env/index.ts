@@ -1,18 +1,24 @@
-import type { Program } from "../../cli-program.ts";
+import { Argument, Command } from "effect/cli";
+import { action, optionalArgument } from "../../lib/command.ts";
 
-export function registerSwitchEnv(program: Program): void {
-  program
-    .command("switch-env", { hidden: true })
-    .description("Switch the active Clerk CLI environment")
-    .argument("[environment]", "Environment to switch to (e.g. production, staging)")
-    .setExamples([
-      { command: "clerk switch-env", description: "Show current environment" },
-      { command: "clerk switch-env staging", description: "Switch to staging" },
-      { command: "clerk switch-env production", description: "Switch back to production" },
-    ])
-    .action(async (environment: string | undefined) => {
-      // Loaded on demand so other commands don't pay Effect's startup cost.
-      const { switchEnv } = await import("./switch-env.ts");
-      await switchEnv(environment);
-    });
-}
+export const switchEnvCommand = Command.make(
+  "switch-env",
+  {
+    environment: optionalArgument(
+      Argument.String("environment").pipe(
+        Argument.withDescription("Environment to switch to (e.g. production, staging)"),
+      ),
+    ),
+  },
+  action("switch-env", async ({ environment }) =>
+    (await import("./switch-env.ts")).switchEnv(environment),
+  ),
+).pipe(
+  Command.withDescription("Switch the active Clerk CLI environment"),
+  Command.withExamples([
+    { command: "clerk switch-env", description: "Show current environment" },
+    { command: "clerk switch-env staging", description: "Switch to staging" },
+    { command: "clerk switch-env production", description: "Switch back to production" },
+  ]),
+  Command.unlisted,
+);

@@ -75,7 +75,7 @@ export const usersMenuProgram = Effect.fn("users.menu")(function* (
 });
 
 /**
- * Commander action for `clerk users`.
+ * The action for `clerk users`.
  */
 export async function usersMenu(targeting: UsersActionTargeting = {}): Promise<void> {
   await runCliEffect(usersMenuProgram(targeting), MainLayer);

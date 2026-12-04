@@ -1,0 +1,28 @@
+DESCRIPTION
+  List the sources an import can read, or show one in full
+
+USAGE
+  clerk migrate sources [flags] [<source>]
+
+ARGUMENTS
+  source string    A built-in source, or the path to a source you wrote (optional)
+
+FLAGS
+  --json    Output as JSON
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # What each source brings across
+  clerk migrate sources
+
+  # Where each field lands, how to export, and caveats
+  clerk migrate sources betterauth
+
+  # Check a source you wrote
+  clerk migrate sources ./my-source.ts

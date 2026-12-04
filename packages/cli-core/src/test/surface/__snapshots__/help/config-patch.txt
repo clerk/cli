@@ -1,0 +1,34 @@
+DESCRIPTION
+  Partially update instance configuration (PATCH)
+
+USAGE
+  clerk config patch [flags]
+
+FLAGS
+  --app string         Application ID to target (works from any directory)
+  --instance string    Instance to target (dev, prod, or a full instance ID)
+  --file string        Read config JSON from a file
+  --json string        Pass config JSON inline
+  --dry-run            Show what would be sent without making the API call
+  --yes                Skip confirmation prompts
+  --destructive        Allow destructive changes that delete resources (e.g. session templates, custom OAuth providers) rather than just resetting config to defaults
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Apply partial update from file
+  clerk config patch --file config.json
+
+  # Inline JSON patch
+  clerk config patch --json '{"key":"value"}'
+
+  # Preview without applying
+  clerk config patch --file config.json --dry-run
+
+  # Patch production config
+  clerk config patch --instance prod --file config.json

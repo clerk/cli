@@ -1,0 +1,1219 @@
+###-begin-clerk-completions-###
+#
+# Static completion script for PowerShell
+#
+# Installation:
+#   clerk completion powershell > clerk-completion.ps1
+#   then add this line to your $PROFILE (use the full path to the file):
+#   . <PATH>\clerk-completion.ps1
+#
+
+$global:_clerk_Completions = [hashtable]::new([System.StringComparer]::Ordinal)
+$global:_clerk_Completions[''] = @{
+  subcommands = @(
+    @{ name = 'init'; description = 'Initialize Clerk in your project' }
+    @{ name = 'auth'; description = 'Manage authentication' }
+    @{ name = 'link'; description = 'Link this project to a Clerk application' }
+    @{ name = 'unlink'; description = 'Unlink this project from its Clerk application' }
+    @{ name = 'whoami'; description = 'Show the current logged-in user and linked application' }
+    @{ name = 'open'; description = 'Open Clerk resources in your browser' }
+    @{ name = 'apps'; description = 'Manage your Clerk applications' }
+    @{ name = 'users'; description = 'Manage Clerk users' }
+    @{ name = 'logs'; description = 'Read your instance''s Application Logs' }
+    @{ name = 'impersonate'; description = 'Impersonate a Clerk user' }
+    @{ name = 'imp'; description = 'Impersonate a Clerk user' }
+    @{ name = 'env'; description = 'Manage environment variables' }
+    @{ name = 'config'; description = 'Manage instance configuration' }
+    @{ name = 'telemetry'; description = 'Control CLI usage telemetry (status, disable, enable)' }
+    @{ name = 'feedback'; description = 'Report a wrong result, a confusing error, a missing capability or a needed improvement to Clerk' }
+    @{ name = 'enable'; description = 'Enable Clerk features on the linked instance' }
+    @{ name = 'disable'; description = 'Disable Clerk features on the linked instance' }
+    @{ name = 'api'; description = 'Call any Clerk API endpoint (200+; `clerk api ls` to browse)' }
+    @{ name = 'doctor'; description = 'Check your project''s Clerk integration health' }
+    @{ name = 'security'; description = 'Audit an instance against Clerk''s security recommendations' }
+    @{ name = 'mcp'; description = 'Manage the Clerk remote MCP server connection for AI editors and CLIs' }
+    @{ name = 'agents'; description = 'Set up Clerk auth for agent tooling you build, such as MCP servers' }
+    @{ name = 'completion'; description = 'Generate shell autocompletion script' }
+    @{ name = 'update'; description = 'Update the Clerk CLI to the latest version' }
+    @{ name = 'deploy'; description = 'Deploy a Clerk application to production' }
+    @{ name = 'webhooks'; description = 'Stream webhook events to a local handler and verify their signatures' }
+    @{ name = 'migrate'; description = 'Migrate users into Clerk from another auth platform or another Clerk instance' }
+    @{ name = 'bird'; description = 'Play Clerk Bird, a Flappy Bird game in your terminal' }
+  )
+  flags = @()
+  arguments = @()
+}
+$global:_clerk_Completions['init'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'framework'; forms = @('--framework'); takesValue = $true; values = @('next', 'astro', 'nuxt', 'tanstack-start', 'react-router', 'vue', 'expo', 'react', 'javascript', 'express', 'fastify', 'ios', 'android', 'macos'); pathType = $null; description = 'Framework to set up (skips auto-detection)' }
+    @{ name = 'pm'; forms = @('--pm'); takesValue = $true; values = @('bun', 'pnpm', 'yarn', 'npm'); pathType = $null; description = 'Package manager to use (skips prompt/auto-detection)' }
+    @{ name = 'name'; forms = @('--name'); takesValue = $true; values = @(); pathType = $null; description = 'Project name for --starter (skips prompt)' }
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to link (skips interactive picker)' }
+    @{ name = 'starter'; forms = @('--starter'); takesValue = $false; negation = '--no-starter'; optionalValue = $true; values = @(); pathType = $null; description = 'Create a new project from a starter template' }
+    @{ name = 'accountless'; forms = @('--accountless'); takesValue = $false; negation = '--no-accountless'; optionalValue = $true; values = @(); pathType = $null; description = 'Force accountless development keys, even when logged in (only for supported frameworks)' }
+    @{ name = 'login'; forms = @('--login'); takesValue = $false; negation = '--no-login'; optionalValue = $true; values = @(); pathType = $null; description = 'Force the authenticated flow: log in and link a real application instead of accountless keys' }
+    @{ name = 'template'; forms = @('--template'); takesValue = $true; values = @('b2b-saas', 'b2c-saas', 'native', 'waitlist'); pathType = $null; description = 'Pre-configure the accountless application from a Clerk application template. Implies --accountless' }
+    @{ name = 'fresh'; forms = @('--fresh'); takesValue = $false; negation = '--no-fresh'; optionalValue = $true; values = @(); pathType = $null; description = ('Replace an existing unclaimed accountless application with a new one, instead of keeping it. Only applies when the strategy resolves to accountless ' + [char]0x2014 + ' errors otherwise') }
+    @{ name = 'dry-run'; forms = @('--dry-run'); takesValue = $false; negation = '--no-dry-run'; optionalValue = $true; values = @(); pathType = $null; description = 'Inspect the project and print the setup plan without changing anything (iOS, macOS, and Android)' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Print the setup result as JSON (iOS, macOS, and Android)' }
+    @{ name = 'xcode-project'; forms = @('--xcode-project'); takesValue = $true; values = @(); pathType = $null; description = 'Xcode project or workspace to set up' }
+    @{ name = 'xcode-target'; forms = @('--xcode-target'); takesValue = $true; values = @(); pathType = $null; description = 'Xcode app target to set up, by name or ID' }
+    @{ name = 'xcode-configuration'; forms = @('--xcode-configuration'); takesValue = $true; values = @(); pathType = $null; description = 'Xcode build configuration to inspect' }
+    @{ name = 'apple-sdk'; forms = @('--apple-sdk'); takesValue = $true; values = @('core', 'ui'); pathType = $null; description = 'Clerk SDK products: core (ClerkKit) or ui (ClerkKit + ClerkKitUI)' }
+    @{ name = 'bundle-id'; forms = @('--bundle-id'); takesValue = $true; values = @(); pathType = $null; description = 'Bundle ID for a new iOS or macOS app with --starter, or to register when Xcode''s is ambiguous' }
+    @{ name = 'app-id-prefix'; forms = @('--app-id-prefix'); takesValue = $true; values = @(); pathType = $null; description = '10-character Apple App ID Prefix to register, or to confirm an existing registration''s legacy prefix' }
+    @{ name = 'team-id'; forms = @('--team-id'); takesValue = $true; values = @(); pathType = $null; description = 'Apple Developer Team ID for a new iOS or macOS app with --starter (skips the team prompt)' }
+    @{ name = 'sign-in-with-apple'; forms = @('--sign-in-with-apple'); takesValue = $false; negation = '--no-sign-in-with-apple'; optionalValue = $true; values = @(); pathType = $null; description = 'Enable native Sign in with Apple' }
+    @{ name = 'prebuilt-auth-ui'; forms = @('--prebuilt-auth-ui'); takesValue = $false; negation = '--no-prebuilt-auth-ui'; optionalValue = $true; values = @(); pathType = $null; description = 'Add Clerk''s prebuilt sign-in screen to an unchanged SwiftUI (ClerkKitUI) or Compose (clerk-android-ui) starter' }
+    @{ name = 'android-module'; forms = @('--android-module'); takesValue = $true; values = @(); pathType = $null; description = 'Android application module to set up, relative to the project root' }
+    @{ name = 'android-package'; forms = @('--android-package'); takesValue = $true; values = @(); pathType = $null; description = 'Installed applicationId to register, including any variant suffix' }
+    @{ name = 'android-fingerprint'; forms = @('--android-fingerprint'); takesValue = $true; repeatable = $true; values = @(); pathType = $null; description = 'SHA-256 signing certificate fingerprints to register, besides the debug keystore''s' }
+    @{ name = 'android-sdk'; forms = @('--android-sdk'); takesValue = $true; values = @('core', 'ui'); pathType = $null; description = 'Clerk SDK artifact: core (clerk-android-api) or ui (clerk-android-ui)' }
+    @{ name = 'sign-in-with-google'; forms = @('--sign-in-with-google'); takesValue = $false; negation = '--no-sign-in-with-google'; optionalValue = $true; values = @(); pathType = $null; description = 'Enable native Sign in with Google for an Android app (Clerk Google connection with a Web client)' }
+    @{ name = 'google-client-id'; forms = @('--google-client-id'); takesValue = $true; values = @(); pathType = $null; description = 'Google Web client ID for --sign-in-with-google' }
+    @{ name = 'google-client-secret-file'; forms = @('--google-client-secret-file'); takesValue = $true; values = @(); pathType = $null; description = 'File holding the Google Web client secret or the Google Cloud OAuth client JSON download; - reads standard input' }
+    @{ name = 'relink'; forms = @('--relink'); takesValue = $false; negation = '--no-relink'; optionalValue = $true; values = @(); pathType = $null; description = 'Let --app replace this folder''s link to a different application' }
+    @{ name = 'yes'; forms = @('--yes', '-y'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip confirmation prompts' }
+    @{ name = 'skills'; forms = @('--skills'); takesValue = $false; negation = '--no-skills'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip the optional agent skills install prompt (--no-skills)' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['auth'] = @{
+  subcommands = @(
+    @{ name = 'login'; description = 'Log in to your Clerk account' }
+    @{ name = 'signin'; description = 'Log in to your Clerk account' }
+    @{ name = 'logout'; description = 'Log out of your Clerk account' }
+    @{ name = 'signout'; description = 'Log out of your Clerk account' }
+  )
+  flags = @()
+  arguments = @()
+}
+$global:_clerk_Completions['auth login'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'yes'; forms = @('--yes', '-y'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Proceed with OAuth without prompting when already logged in' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['auth signin'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'yes'; forms = @('--yes', '-y'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Proceed with OAuth without prompting when already logged in' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['auth logout'] = @{
+  subcommands = @()
+  flags = @()
+  arguments = @()
+}
+$global:_clerk_Completions['auth signout'] = @{
+  subcommands = @()
+  flags = @()
+  arguments = @()
+}
+$global:_clerk_Completions['link'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to link (skips interactive picker)' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['unlink'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'yes'; forms = @('--yes'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip confirmation prompt' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['whoami'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output JSON' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['open'] = @{
+  subcommands = @(
+    @{ name = 'dashboard'; description = 'Open the linked app''s dashboard in your browser' }
+  )
+  flags = @(
+    @{ name = 'print'; forms = @('--print'); takesValue = $false; negation = '--no-print'; optionalValue = $true; values = @(); pathType = $null; description = 'Print the URL without opening the browser' }
+  )
+  arguments = @(
+    @{ name = 'subpath'; variadic = $false; values = @(); pathType = $null; description = 'Optional dashboard subpath (e.g. users, api-keys, settings)' }
+  )
+}
+$global:_clerk_Completions['open dashboard'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'print'; forms = @('--print'); takesValue = $false; negation = '--no-print'; optionalValue = $true; values = @(); pathType = $null; description = 'Print the URL without opening the browser' }
+  )
+  arguments = @(
+    @{ name = 'subpath'; variadic = $false; values = @(); pathType = $null; description = 'Optional dashboard subpath (e.g. users, api-keys, settings)' }
+  )
+}
+$global:_clerk_Completions['apps'] = @{
+  subcommands = @(
+    @{ name = 'list'; description = 'List your Clerk applications' }
+    @{ name = 'create'; description = 'Create a new Clerk application' }
+  )
+  flags = @()
+  arguments = @()
+}
+$global:_clerk_Completions['apps list'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output as JSON' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['apps create'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output as JSON' }
+  )
+  arguments = @(
+    @{ name = 'name'; variadic = $false; values = @(); pathType = $null; description = 'Application name' }
+  )
+}
+$global:_clerk_Completions['users'] = @{
+  subcommands = @(
+    @{ name = 'list'; description = 'List users' }
+    @{ name = 'create'; description = 'Create a user' }
+    @{ name = 'open'; description = 'Open a user''s dashboard page in your browser' }
+  )
+  flags = @(
+    @{ name = 'secret-key'; forms = @('--secret-key'); takesValue = $true; values = @(); pathType = $null; description = 'Backend API secret key to use' }
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['users list'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output as JSON' }
+    @{ name = 'limit'; forms = @('--limit'); takesValue = $true; values = @(); pathType = $null; description = 'Maximum users to return (1-250, default 100)' }
+    @{ name = 'offset'; forms = @('--offset'); takesValue = $true; values = @(); pathType = $null; description = 'Users to skip before returning results (0+)' }
+    @{ name = 'query'; forms = @('--query'); takesValue = $true; values = @(); pathType = $null; description = 'Search across common user fields' }
+    @{ name = 'email-address'; forms = @('--email-address'); takesValue = $true; repeatable = $true; values = @(); pathType = $null; description = 'Filter by email address (repeat or comma-separate)' }
+    @{ name = 'phone-number'; forms = @('--phone-number'); takesValue = $true; repeatable = $true; values = @(); pathType = $null; description = 'Filter by phone number (repeat or comma-separate)' }
+    @{ name = 'username'; forms = @('--username'); takesValue = $true; repeatable = $true; values = @(); pathType = $null; description = 'Filter by username (repeat or comma-separate)' }
+    @{ name = 'user-id'; forms = @('--user-id'); takesValue = $true; repeatable = $true; values = @(); pathType = $null; description = 'Filter by user ID (repeat or comma-separate)' }
+    @{ name = 'external-id'; forms = @('--external-id'); takesValue = $true; repeatable = $true; values = @(); pathType = $null; description = 'Filter by external ID (repeat or comma-separate)' }
+    @{ name = 'order-by'; forms = @('--order-by'); takesValue = $true; values = @('created_at', '+created_at', '-created_at', 'email_address', '+email_address', '-email_address', 'first_name', '+first_name', '-first_name', 'last_name', '+last_name', '-last_name', 'phone_number', '+phone_number', '-phone_number', 'username', '+username', '-username', 'last_sign_in_at', '+last_sign_in_at', '-last_sign_in_at'); pathType = $null; description = 'Order by a supported field, optionally prefixed with + or -' }
+    @{ name = 'secret-key'; forms = @('--secret-key'); takesValue = $true; values = @(); pathType = $null; description = 'Backend API secret key to use' }
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['users create'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output as JSON' }
+    @{ name = 'email'; forms = @('--email'); takesValue = $true; values = @(); pathType = $null; description = 'Email address' }
+    @{ name = 'phone'; forms = @('--phone'); takesValue = $true; values = @(); pathType = $null; description = 'Phone number' }
+    @{ name = 'username'; forms = @('--username'); takesValue = $true; values = @(); pathType = $null; description = 'Username' }
+    @{ name = 'password'; forms = @('--password'); takesValue = $true; values = @(); pathType = $null; description = 'Password' }
+    @{ name = 'first-name'; forms = @('--first-name'); takesValue = $true; values = @(); pathType = $null; description = 'First name' }
+    @{ name = 'last-name'; forms = @('--last-name'); takesValue = $true; values = @(); pathType = $null; description = 'Last name' }
+    @{ name = 'external-id'; forms = @('--external-id'); takesValue = $true; values = @(); pathType = $null; description = 'External ID' }
+    @{ name = 'data'; forms = @('--data', '-d'); takesValue = $true; values = @(); pathType = $null; description = 'Inline BAPI request body' }
+    @{ name = 'file'; forms = @('--file'); takesValue = $true; values = @(); pathType = $null; description = 'Read BAPI request body from a file' }
+    @{ name = 'dry-run'; forms = @('--dry-run'); takesValue = $false; negation = '--no-dry-run'; optionalValue = $true; values = @(); pathType = $null; description = 'Show the request without executing it' }
+    @{ name = 'yes'; forms = @('--yes'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip confirmation prompt' }
+    @{ name = 'secret-key'; forms = @('--secret-key'); takesValue = $true; values = @(); pathType = $null; description = 'Backend API secret key to use' }
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['users open'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'print'; forms = @('--print'); takesValue = $false; negation = '--no-print'; optionalValue = $true; values = @(); pathType = $null; description = 'Print the URL without opening the browser' }
+    @{ name = 'secret-key'; forms = @('--secret-key'); takesValue = $true; values = @(); pathType = $null; description = 'Backend API secret key to use' }
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+  )
+  arguments = @(
+    @{ name = 'user-id'; variadic = $false; values = @(); pathType = $null; description = 'User ID to open. Omit to pick interactively.' }
+  )
+}
+$global:_clerk_Completions['logs'] = @{
+  subcommands = @(
+    @{ name = 'list'; description = 'List logs, newest first, or follow new ones with --follow' }
+    @{ name = 'get'; description = 'Show the logs of a log group (a sign-in or sign-up), oldest first' }
+    @{ name = 'schema'; description = 'List every log event type, or show the payload fields of one' }
+  )
+  flags = @(
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output as JSON (one log per line with --follow)' }
+    @{ name = 'follow'; forms = @('--follow'); takesValue = $false; negation = '--no-follow'; optionalValue = $true; values = @(); pathType = $null; description = 'Keep running and print new logs as they arrive, oldest first, for live debugging (a log more than 10s older than the newest one printed may be missed). To export or sync logs, use log drains: https://clerk.com/docs/guides/dashboard/logs/application-logs#export-logs' }
+    @{ name = 'interval'; forms = @('--interval'); takesValue = $true; values = @(); pathType = $null; description = 'How often --follow polls for new logs (at least 1s, default 2s)' }
+    @{ name = 'limit'; forms = @('--limit'); takesValue = $true; values = @(); pathType = $null; description = 'Maximum logs to return (1-500, default 50; with --follow, the backfill). With --grouped it counts items, each a flow with its events or a log outside one, up to 100' }
+    @{ name = 'cursor'; forms = @('--cursor'); takesValue = $true; values = @(); pathType = $null; description = 'Continue from the cursor a previous run printed' }
+    @{ name = 'grouped'; forms = @('--grouped'); takesValue = $false; negation = '--no-grouped'; optionalValue = $true; values = @(); pathType = $null; description = 'One row per sign-in or sign-up flow, with its events below. Filters keep flows with a matching event; the time range picks flows by when they started' }
+    @{ name = 'group-type'; forms = @('--group-type'); takesValue = $true; repeatable = $true; values = @('sign_in', 'sign_up'); pathType = $null; description = 'With --grouped, only flows of this type; repeatable' }
+    @{ name = 'status'; forms = @('--status'); takesValue = $true; repeatable = $true; values = @('completed', 'failed'); pathType = $null; description = 'With --grouped, only flows that ended this way; repeatable' }
+    @{ name = 'since'; forms = @('--since'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs from the last duration (30m, 2h, 7d, 1h30m)' }
+    @{ name = 'from'; forms = @('--from'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs at or after a time (ISO 8601, YYYY-MM-DD or Unix ms)' }
+    @{ name = 'to'; forms = @('--to'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs at or before a time (ISO 8601, YYYY-MM-DD or Unix ms)' }
+    @{ name = 'type'; forms = @('--type'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs of a type; a trailing * matches a prefix (sign_in.*)' }
+    @{ name = 'user'; forms = @('--user'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs where the user is the actor or subject' }
+    @{ name = 'identifier'; forms = @('--identifier'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs for an email, phone number, username or web3 wallet (exact)' }
+    @{ name = 'actor'; forms = @('--actor'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs with this actor' }
+    @{ name = 'subject'; forms = @('--subject'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs with this subject' }
+    @{ name = 'session'; forms = @('--session'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs from requests made with this session' }
+    @{ name = 'client'; forms = @('--client'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs of a client' }
+    @{ name = 'ip'; forms = @('--ip'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs from an IP address' }
+    @{ name = 'trace'; forms = @('--trace'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs of a trace' }
+    @{ name = 'impersonator'; forms = @('--impersonator'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs made while this user impersonated someone' }
+    @{ name = 'payload-filter'; forms = @('--payload-filter'); takesValue = $true; repeatable = $true; values = @(); pathType = $null; description = 'Only logs whose payload field equals a value (repeatable; needs --type)' }
+    @{ name = 'fields'; forms = @('--fields'); takesValue = $true; values = @(); pathType = $null; description = 'Payload fields to include, comma-separated (needs --type)' }
+    @{ name = 'match'; forms = @('--match'); takesValue = $true; values = @('all', 'any'); pathType = $null; description = 'Match all filters (default) or any of them' }
+    @{ name = 'end-user-only'; forms = @('--end-user-only'); takesValue = $false; negation = '--no-end-user-only'; optionalValue = $true; values = @(); pathType = $null; description = 'Deprecated: has no effect' }
+    @{ name = 'secret-key'; forms = @('--secret-key'); takesValue = $true; values = @(); pathType = $null; description = 'Backend API secret key to use' }
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['logs list'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output as JSON (one log per line with --follow)' }
+    @{ name = 'follow'; forms = @('--follow'); takesValue = $false; negation = '--no-follow'; optionalValue = $true; values = @(); pathType = $null; description = 'Keep running and print new logs as they arrive, oldest first, for live debugging (a log more than 10s older than the newest one printed may be missed). To export or sync logs, use log drains: https://clerk.com/docs/guides/dashboard/logs/application-logs#export-logs' }
+    @{ name = 'interval'; forms = @('--interval'); takesValue = $true; values = @(); pathType = $null; description = 'How often --follow polls for new logs (at least 1s, default 2s)' }
+    @{ name = 'limit'; forms = @('--limit'); takesValue = $true; values = @(); pathType = $null; description = 'Maximum logs to return (1-500, default 50; with --follow, the backfill). With --grouped it counts items, each a flow with its events or a log outside one, up to 100' }
+    @{ name = 'cursor'; forms = @('--cursor'); takesValue = $true; values = @(); pathType = $null; description = 'Continue from the cursor a previous run printed' }
+    @{ name = 'grouped'; forms = @('--grouped'); takesValue = $false; negation = '--no-grouped'; optionalValue = $true; values = @(); pathType = $null; description = 'One row per sign-in or sign-up flow, with its events below. Filters keep flows with a matching event; the time range picks flows by when they started' }
+    @{ name = 'group-type'; forms = @('--group-type'); takesValue = $true; repeatable = $true; values = @('sign_in', 'sign_up'); pathType = $null; description = 'With --grouped, only flows of this type; repeatable' }
+    @{ name = 'status'; forms = @('--status'); takesValue = $true; repeatable = $true; values = @('completed', 'failed'); pathType = $null; description = 'With --grouped, only flows that ended this way; repeatable' }
+    @{ name = 'since'; forms = @('--since'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs from the last duration (30m, 2h, 7d, 1h30m)' }
+    @{ name = 'from'; forms = @('--from'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs at or after a time (ISO 8601, YYYY-MM-DD or Unix ms)' }
+    @{ name = 'to'; forms = @('--to'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs at or before a time (ISO 8601, YYYY-MM-DD or Unix ms)' }
+    @{ name = 'type'; forms = @('--type'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs of a type; a trailing * matches a prefix (sign_in.*)' }
+    @{ name = 'user'; forms = @('--user'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs where the user is the actor or subject' }
+    @{ name = 'identifier'; forms = @('--identifier'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs for an email, phone number, username or web3 wallet (exact)' }
+    @{ name = 'actor'; forms = @('--actor'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs with this actor' }
+    @{ name = 'subject'; forms = @('--subject'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs with this subject' }
+    @{ name = 'session'; forms = @('--session'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs from requests made with this session' }
+    @{ name = 'client'; forms = @('--client'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs of a client' }
+    @{ name = 'ip'; forms = @('--ip'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs from an IP address' }
+    @{ name = 'trace'; forms = @('--trace'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs of a trace' }
+    @{ name = 'impersonator'; forms = @('--impersonator'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs made while this user impersonated someone' }
+    @{ name = 'payload-filter'; forms = @('--payload-filter'); takesValue = $true; repeatable = $true; values = @(); pathType = $null; description = 'Only logs whose payload field equals a value (repeatable; needs --type)' }
+    @{ name = 'fields'; forms = @('--fields'); takesValue = $true; values = @(); pathType = $null; description = 'Payload fields to include, comma-separated (needs --type)' }
+    @{ name = 'match'; forms = @('--match'); takesValue = $true; values = @('all', 'any'); pathType = $null; description = 'Match all filters (default) or any of them' }
+    @{ name = 'end-user-only'; forms = @('--end-user-only'); takesValue = $false; negation = '--no-end-user-only'; optionalValue = $true; values = @(); pathType = $null; description = 'Deprecated: has no effect' }
+    @{ name = 'secret-key'; forms = @('--secret-key'); takesValue = $true; values = @(); pathType = $null; description = 'Backend API secret key to use' }
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['logs get'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output as JSON' }
+    @{ name = 'limit'; forms = @('--limit'); takesValue = $true; values = @(); pathType = $null; description = 'Maximum logs to return (1-500, default 50)' }
+    @{ name = 'cursor'; forms = @('--cursor'); takesValue = $true; values = @(); pathType = $null; description = 'Continue from a previous run''s cursor.next, or a group''s events_cursor' }
+    @{ name = 'type'; forms = @('--type'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs of a type; a trailing * matches a prefix (sign_in.*)' }
+    @{ name = 'user'; forms = @('--user'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs where the user is the actor or subject' }
+    @{ name = 'identifier'; forms = @('--identifier'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs for an email, phone number, username or web3 wallet (exact)' }
+    @{ name = 'actor'; forms = @('--actor'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs with this actor' }
+    @{ name = 'subject'; forms = @('--subject'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs with this subject' }
+    @{ name = 'session'; forms = @('--session'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs from requests made with this session' }
+    @{ name = 'client'; forms = @('--client'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs of a client' }
+    @{ name = 'ip'; forms = @('--ip'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs from an IP address' }
+    @{ name = 'trace'; forms = @('--trace'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs of a trace' }
+    @{ name = 'impersonator'; forms = @('--impersonator'); takesValue = $true; values = @(); pathType = $null; description = 'Only logs made while this user impersonated someone' }
+    @{ name = 'payload-filter'; forms = @('--payload-filter'); takesValue = $true; repeatable = $true; values = @(); pathType = $null; description = 'Only logs whose payload field equals a value (repeatable; needs --type)' }
+    @{ name = 'fields'; forms = @('--fields'); takesValue = $true; values = @(); pathType = $null; description = 'Payload fields to include, comma-separated (needs --type)' }
+    @{ name = 'match'; forms = @('--match'); takesValue = $true; values = @('all', 'any'); pathType = $null; description = 'Match all filters (default) or any of them' }
+    @{ name = 'end-user-only'; forms = @('--end-user-only'); takesValue = $false; negation = '--no-end-user-only'; optionalValue = $true; values = @(); pathType = $null; description = 'Deprecated: has no effect' }
+    @{ name = 'secret-key'; forms = @('--secret-key'); takesValue = $true; values = @(); pathType = $null; description = 'Backend API secret key to use' }
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+  )
+  arguments = @(
+    @{ name = 'id'; variadic = $false; values = @(); pathType = $null; description = 'A log group ID: a sign-in ID (sia_...) or a sign-up ID (sua_...)' }
+  )
+}
+$global:_clerk_Completions['logs schema'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output as JSON' }
+    @{ name = 'secret-key'; forms = @('--secret-key'); takesValue = $true; values = @(); pathType = $null; description = 'Backend API secret key to use' }
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+  )
+  arguments = @(
+    @{ name = 'event-type'; variadic = $false; values = @(); pathType = $null; description = 'An event type (sign_in.completed), a wildcard (sign_in.*) or a family (sign_in); omit to list every type' }
+  )
+}
+$global:_clerk_Completions['impersonate'] = @{
+  subcommands = @(
+    @{ name = 'revoke'; description = 'Revoke an actor token, or its impersonation session if already accepted' }
+  )
+  flags = @(
+    @{ name = 'actor'; forms = @('--actor'); takesValue = $true; values = @(); pathType = $null; description = 'Extra context appended to the actor stamp: cli:<email>+<context>' }
+    @{ name = 'expires-in'; forms = @('--expires-in'); takesValue = $true; values = @(); pathType = $null; description = 'Actor token lifetime in seconds (default 3600)' }
+    @{ name = 'open'; forms = @('--open'); takesValue = $false; negation = '--no-open'; optionalValue = $true; values = @(); pathType = $null; description = 'Open the sign-in URL in your browser immediately, skipping the prompt' }
+    @{ name = 'print'; forms = @('--print'); takesValue = $false; negation = '--no-print'; optionalValue = $true; values = @(); pathType = $null; description = ('Print the sign-in URL only ' + [char]0x2014 + ' no prompt, no browser') }
+    @{ name = 'yes'; forms = @('--yes'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip the impersonation confirmation prompt' }
+    @{ name = 'secret-key'; forms = @('--secret-key'); takesValue = $true; values = @(); pathType = $null; description = 'Backend API secret key to use' }
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+  )
+  arguments = @(
+    @{ name = 'user'; variadic = $false; values = @(); pathType = $null; description = 'User ID (user_...), exact email, or search term to impersonate. Omit to pick interactively.' }
+  )
+}
+$global:_clerk_Completions['impersonate revoke'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'user'; forms = @('--user'); takesValue = $true; values = @(); pathType = $null; description = ('Impersonated user''s ID (user_...) ' + [char]0x2014 + ' required to end the session once the token was accepted') }
+    @{ name = 'secret-key'; forms = @('--secret-key'); takesValue = $true; values = @(); pathType = $null; description = 'Backend API secret key to use' }
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+  )
+  arguments = @(
+    @{ name = 'actorTokenId'; variadic = $false; values = @(); pathType = $null; description = 'Actor token ID to revoke' }
+  )
+}
+$global:_clerk_Completions['imp'] = @{
+  subcommands = @(
+    @{ name = 'revoke'; description = 'Revoke an actor token, or its impersonation session if already accepted' }
+  )
+  flags = @(
+    @{ name = 'actor'; forms = @('--actor'); takesValue = $true; values = @(); pathType = $null; description = 'Extra context appended to the actor stamp: cli:<email>+<context>' }
+    @{ name = 'expires-in'; forms = @('--expires-in'); takesValue = $true; values = @(); pathType = $null; description = 'Actor token lifetime in seconds (default 3600)' }
+    @{ name = 'open'; forms = @('--open'); takesValue = $false; negation = '--no-open'; optionalValue = $true; values = @(); pathType = $null; description = 'Open the sign-in URL in your browser immediately, skipping the prompt' }
+    @{ name = 'print'; forms = @('--print'); takesValue = $false; negation = '--no-print'; optionalValue = $true; values = @(); pathType = $null; description = ('Print the sign-in URL only ' + [char]0x2014 + ' no prompt, no browser') }
+    @{ name = 'yes'; forms = @('--yes'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip the impersonation confirmation prompt' }
+    @{ name = 'secret-key'; forms = @('--secret-key'); takesValue = $true; values = @(); pathType = $null; description = 'Backend API secret key to use' }
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+  )
+  arguments = @(
+    @{ name = 'user'; variadic = $false; values = @(); pathType = $null; description = 'User ID (user_...), exact email, or search term to impersonate. Omit to pick interactively.' }
+  )
+}
+$global:_clerk_Completions['imp revoke'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'user'; forms = @('--user'); takesValue = $true; values = @(); pathType = $null; description = ('Impersonated user''s ID (user_...) ' + [char]0x2014 + ' required to end the session once the token was accepted') }
+    @{ name = 'secret-key'; forms = @('--secret-key'); takesValue = $true; values = @(); pathType = $null; description = 'Backend API secret key to use' }
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+  )
+  arguments = @(
+    @{ name = 'actorTokenId'; variadic = $false; values = @(); pathType = $null; description = 'Actor token ID to revoke' }
+  )
+}
+$global:_clerk_Completions['env'] = @{
+  subcommands = @(
+    @{ name = 'pull'; description = 'Pull environment variables from Clerk into your local env file' }
+  )
+  flags = @()
+  arguments = @()
+}
+$global:_clerk_Completions['env pull'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+    @{ name = 'file'; forms = @('--file'); takesValue = $true; values = @(); pathType = $null; description = 'Target env file (default: auto-detect)' }
+    @{ name = 'print'; forms = @('--print'); takesValue = $false; negation = '--no-print'; optionalValue = $true; values = @(); pathType = $null; description = 'Print KEY=value lines to stdout instead of writing an env file' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['config'] = @{
+  subcommands = @(
+    @{ name = 'pull'; description = 'Pull instance configuration from Clerk' }
+    @{ name = 'schema'; description = 'Pull instance config schema from Clerk' }
+    @{ name = 'patch'; description = 'Partially update instance configuration (PATCH)' }
+    @{ name = 'put'; description = 'Replace entire instance configuration (PUT)' }
+  )
+  flags = @()
+  arguments = @()
+}
+$global:_clerk_Completions['config pull'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+    @{ name = 'output'; forms = @('--output'); takesValue = $true; values = @(); pathType = $null; description = 'Write config to a file instead of stdout' }
+    @{ name = 'keys'; forms = @('--keys'); takesValue = $true; repeatable = $true; values = @(); pathType = $null; description = 'Top-level config keys to retrieve, comma-separated or repeated (e.g. auth_email,session)' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['config schema'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+    @{ name = 'output'; forms = @('--output'); takesValue = $true; values = @(); pathType = $null; description = 'Write schema to a file instead of stdout' }
+    @{ name = 'keys'; forms = @('--keys'); takesValue = $true; repeatable = $true; values = @(); pathType = $null; description = 'Top-level schema sections to retrieve, comma-separated or repeated (e.g. auth_email,session)' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['config patch'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+    @{ name = 'file'; forms = @('--file'); takesValue = $true; values = @(); pathType = $null; description = 'Read config JSON from a file' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $true; values = @(); pathType = $null; description = 'Pass config JSON inline' }
+    @{ name = 'dry-run'; forms = @('--dry-run'); takesValue = $false; negation = '--no-dry-run'; optionalValue = $true; values = @(); pathType = $null; description = 'Show what would be sent without making the API call' }
+    @{ name = 'yes'; forms = @('--yes'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip confirmation prompts' }
+    @{ name = 'destructive'; forms = @('--destructive'); takesValue = $false; negation = '--no-destructive'; optionalValue = $true; values = @(); pathType = $null; description = 'Allow destructive changes that delete resources (e.g. session templates, custom OAuth providers) rather than just resetting config to defaults' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['config put'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+    @{ name = 'file'; forms = @('--file'); takesValue = $true; values = @(); pathType = $null; description = 'Read config JSON from a file' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $true; values = @(); pathType = $null; description = 'Pass config JSON inline' }
+    @{ name = 'dry-run'; forms = @('--dry-run'); takesValue = $false; negation = '--no-dry-run'; optionalValue = $true; values = @(); pathType = $null; description = 'Show what would be sent without making the API call' }
+    @{ name = 'yes'; forms = @('--yes'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip confirmation prompts' }
+    @{ name = 'destructive'; forms = @('--destructive'); takesValue = $false; negation = '--no-destructive'; optionalValue = $true; values = @(); pathType = $null; description = 'Allow destructive changes that delete resources (e.g. session templates, custom OAuth providers) rather than just resetting config to defaults' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['telemetry'] = @{
+  subcommands = @(
+    @{ name = 'status'; description = 'Show whether telemetry is enabled and why' }
+    @{ name = 'disable'; description = 'Disable telemetry for this machine (persisted)' }
+    @{ name = 'enable'; description = 'Re-enable telemetry for this machine' }
+  )
+  flags = @()
+  arguments = @()
+}
+$global:_clerk_Completions['telemetry status'] = @{
+  subcommands = @()
+  flags = @()
+  arguments = @()
+}
+$global:_clerk_Completions['telemetry disable'] = @{
+  subcommands = @()
+  flags = @()
+  arguments = @()
+}
+$global:_clerk_Completions['telemetry enable'] = @{
+  subcommands = @()
+  flags = @()
+  arguments = @()
+}
+$global:_clerk_Completions['feedback'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'goal'; forms = @('--goal'); takesValue = $true; values = @(); pathType = $null; description = 'What you were trying to do (required)' }
+    @{ name = 'attempted'; forms = @('--attempted'); takesValue = $true; values = @(); pathType = $null; description = 'What you ran and what you expected (required)' }
+    @{ name = 'issue'; forms = @('--issue'); takesValue = $true; values = @(); pathType = $null; description = 'What went wrong or was confusing (required)' }
+    @{ name = 'outcome'; forms = @('--outcome'); takesValue = $true; values = @('blocked', 'worked_around', 'succeeded_with_friction'); pathType = $null; description = 'How it ended: blocked, worked_around, succeeded_with_friction (required)' }
+    @{ name = 'command'; forms = @('--command'); takesValue = $true; values = @(); pathType = $null; description = 'The CLI command involved, as typed after `clerk` (e.g. "users list"); arguments and flags after it are dropped' }
+    @{ name = 'error-text'; forms = @('--error-text'); takesValue = $true; values = @(); pathType = $null; description = 'The exact error you saw' }
+    @{ name = 'error-code'; forms = @('--error-code'); takesValue = $true; values = @(); pathType = $null; description = 'The code from the error output (e.g. not_linked); case does not matter, and it is sent in lowercase' }
+    @{ name = 'suggestion'; forms = @('--suggestion'); takesValue = $true; values = @(); pathType = $null; description = 'What would have helped' }
+    @{ name = 'dry-run'; forms = @('--dry-run'); takesValue = $false; negation = '--no-dry-run'; optionalValue = $true; values = @(); pathType = $null; description = 'Show the report that would be sent and whether a real run would send it now, without sending it' }
+    @{ name = 'yes'; forms = @('--yes'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip the confirmation prompt' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['enable'] = @{
+  subcommands = @(
+    @{ name = 'orgs'; description = 'Enable organizations on the linked instance' }
+    @{ name = 'organizations'; description = 'Enable organizations on the linked instance' }
+    @{ name = 'billing'; description = 'Enable billing for organizations and/or users' }
+  )
+  flags = @()
+  arguments = @()
+}
+$global:_clerk_Completions['enable orgs'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or instance ID)' }
+    @{ name = 'force-selection'; forms = @('--force-selection'); takesValue = $false; negation = '--no-force-selection'; optionalValue = $true; values = @(); pathType = $null; description = 'Force organization selection on login' }
+    @{ name = 'auto-create'; forms = @('--auto-create'); takesValue = $false; negation = '--no-auto-create'; optionalValue = $true; values = @(); pathType = $null; description = 'Auto-create an organization for new users' }
+    @{ name = 'max-members'; forms = @('--max-members'); takesValue = $true; values = @(); pathType = $null; description = 'Maximum members per organization' }
+    @{ name = 'domains'; forms = @('--domains'); takesValue = $false; negation = '--no-domains'; optionalValue = $true; values = @(); pathType = $null; description = 'Enable verified domains' }
+    @{ name = 'yes'; forms = @('--yes'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip confirmation prompts' }
+    @{ name = 'dry-run'; forms = @('--dry-run'); takesValue = $false; negation = '--no-dry-run'; optionalValue = $true; values = @(); pathType = $null; description = 'Show the patch that would be sent without applying it' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['enable organizations'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or instance ID)' }
+    @{ name = 'force-selection'; forms = @('--force-selection'); takesValue = $false; negation = '--no-force-selection'; optionalValue = $true; values = @(); pathType = $null; description = 'Force organization selection on login' }
+    @{ name = 'auto-create'; forms = @('--auto-create'); takesValue = $false; negation = '--no-auto-create'; optionalValue = $true; values = @(); pathType = $null; description = 'Auto-create an organization for new users' }
+    @{ name = 'max-members'; forms = @('--max-members'); takesValue = $true; values = @(); pathType = $null; description = 'Maximum members per organization' }
+    @{ name = 'domains'; forms = @('--domains'); takesValue = $false; negation = '--no-domains'; optionalValue = $true; values = @(); pathType = $null; description = 'Enable verified domains' }
+    @{ name = 'yes'; forms = @('--yes'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip confirmation prompts' }
+    @{ name = 'dry-run'; forms = @('--dry-run'); takesValue = $false; negation = '--no-dry-run'; optionalValue = $true; values = @(); pathType = $null; description = 'Show the patch that would be sent without applying it' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['enable billing'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'for'; forms = @('--for'); takesValue = $true; repeatable = $true; values = @(); pathType = $null; description = 'Billing targets (orgs and/or users), comma-separated or repeated (e.g. orgs,users). Defaults to both when omitted.' }
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or instance ID)' }
+    @{ name = 'yes'; forms = @('--yes'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip confirmation prompts' }
+    @{ name = 'dry-run'; forms = @('--dry-run'); takesValue = $false; negation = '--no-dry-run'; optionalValue = $true; values = @(); pathType = $null; description = 'Show the patch that would be sent without applying it' }
+    @{ name = 'skills'; forms = @('--skills'); takesValue = $false; negation = '--no-skills'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip the optional `clerk-billing` agent skill install' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['disable'] = @{
+  subcommands = @(
+    @{ name = 'orgs'; description = 'Disable organizations on the linked instance' }
+    @{ name = 'organizations'; description = 'Disable organizations on the linked instance' }
+    @{ name = 'billing'; description = 'Disable billing for organizations and/or users (does not disable organizations themselves)' }
+  )
+  flags = @()
+  arguments = @()
+}
+$global:_clerk_Completions['disable orgs'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or instance ID)' }
+    @{ name = 'yes'; forms = @('--yes'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip confirmation prompts' }
+    @{ name = 'dry-run'; forms = @('--dry-run'); takesValue = $false; negation = '--no-dry-run'; optionalValue = $true; values = @(); pathType = $null; description = 'Show the patch that would be sent without applying it' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['disable organizations'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or instance ID)' }
+    @{ name = 'yes'; forms = @('--yes'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip confirmation prompts' }
+    @{ name = 'dry-run'; forms = @('--dry-run'); takesValue = $false; negation = '--no-dry-run'; optionalValue = $true; values = @(); pathType = $null; description = 'Show the patch that would be sent without applying it' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['disable billing'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'for'; forms = @('--for'); takesValue = $true; repeatable = $true; values = @(); pathType = $null; description = 'Billing targets (orgs and/or users), comma-separated or repeated (e.g. orgs,users). Defaults to both when omitted.' }
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or instance ID)' }
+    @{ name = 'yes'; forms = @('--yes'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip confirmation prompts' }
+    @{ name = 'dry-run'; forms = @('--dry-run'); takesValue = $false; negation = '--no-dry-run'; optionalValue = $true; values = @(); pathType = $null; description = 'Show the patch that would be sent without applying it' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['api'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'method'; forms = @('--method', '-X'); takesValue = $true; values = @(); pathType = $null; description = 'HTTP method (default: GET, or POST if body provided)' }
+    @{ name = 'data'; forms = @('--data', '-d'); takesValue = $true; values = @(); pathType = $null; description = 'JSON request body' }
+    @{ name = 'file'; forms = @('--file'); takesValue = $true; values = @(); pathType = $null; description = 'Read request body from a file' }
+    @{ name = 'include'; forms = @('--include'); takesValue = $false; negation = '--no-include'; optionalValue = $true; values = @(); pathType = $null; description = 'Show response headers' }
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target when resolving keys' }
+    @{ name = 'secret-key'; forms = @('--secret-key'); takesValue = $true; values = @(); pathType = $null; description = 'Override the secret key' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or instance ID)' }
+    @{ name = 'platform'; forms = @('--platform'); takesValue = $false; negation = '--no-platform'; optionalValue = $true; values = @(); pathType = $null; description = 'Use the Platform API (applications and instances) instead of the Backend API; has its own endpoint list' }
+    @{ name = 'fapi'; forms = @('--fapi'); takesValue = $false; negation = '--no-fapi'; optionalValue = $true; values = @(); pathType = $null; description = 'Use the instance''s public Frontend API (unauthenticated endpoints only; host derived from the publishable key)' }
+    @{ name = 'dry-run'; forms = @('--dry-run'); takesValue = $false; negation = '--no-dry-run'; optionalValue = $true; values = @(); pathType = $null; description = 'Show the request without executing it' }
+    @{ name = 'yes'; forms = @('--yes'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip confirmation for mutating requests' }
+  )
+  arguments = @(
+    @{ name = 'endpoint'; variadic = $false; values = @(); pathType = $null; description = 'API endpoint path, ''ls'' to list endpoints, or omit for interactive mode' }
+    @{ name = 'filter'; variadic = $false; values = @(); pathType = $null; description = 'Filter keyword, or an endpoint path to also show its request body fields (used with ''ls'')' }
+  )
+}
+$global:_clerk_Completions['doctor'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'verbose'; forms = @('--verbose'); takesValue = $false; negation = '--no-verbose'; optionalValue = $true; values = @(); pathType = $null; description = 'Show detailed output for each check' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output results as JSON' }
+    @{ name = 'spotlight'; forms = @('--spotlight'); takesValue = $false; negation = '--no-spotlight'; optionalValue = $true; values = @(); pathType = $null; description = 'Only show warnings and failures' }
+    @{ name = 'fix'; forms = @('--fix'); takesValue = $false; negation = '--no-fix'; optionalValue = $true; values = @(); pathType = $null; description = 'Attempt to auto-fix issues' }
+    @{ name = 'xcode-project'; forms = @('--xcode-project'); takesValue = $true; values = @(); pathType = $null; description = 'Xcode project or workspace to check' }
+    @{ name = 'xcode-target'; forms = @('--xcode-target'); takesValue = $true; values = @(); pathType = $null; description = 'Xcode app target to check, by name or ID' }
+    @{ name = 'xcode-configuration'; forms = @('--xcode-configuration'); takesValue = $true; values = @(); pathType = $null; description = 'Xcode build configuration to check' }
+    @{ name = 'app-id-prefix'; forms = @('--app-id-prefix'); takesValue = $true; values = @(); pathType = $null; description = 'Apple App ID Prefix to check the native registration against, such as a legacy prefix' }
+    @{ name = 'android-module'; forms = @('--android-module'); takesValue = $true; values = @(); pathType = $null; description = 'Android application module to check, relative to the project' }
+    @{ name = 'android-package'; forms = @('--android-package'); takesValue = $true; values = @(); pathType = $null; description = 'Installed applicationId to check, including any variant suffix' }
+    @{ name = 'android-fingerprint'; forms = @('--android-fingerprint'); takesValue = $true; repeatable = $true; values = @(); pathType = $null; description = 'SHA-256 signing certificate fingerprints to check against the registration' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['security'] = @{
+  subcommands = @(
+    @{ name = 'audit'; description = 'Evaluate the instance and report unmet recommendations' }
+    @{ name = 'fix'; description = 'Apply the config patch for one or more recommendations' }
+    @{ name = 'checks'; description = 'List the recommendations the audit checks, without contacting Clerk' }
+  )
+  flags = @(
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output the report as JSON' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['security audit'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output the report as JSON' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['security fix'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'all'; forms = @('--all'); takesValue = $false; negation = '--no-all'; optionalValue = $true; values = @(); pathType = $null; description = 'Fix every unmet critical and recommended check that has an inline patch, plus what those fixes unlock' }
+    @{ name = 'good-to-have'; forms = @('--good-to-have'); takesValue = $false; negation = '--no-good-to-have'; optionalValue = $true; values = @(); pathType = $null; description = 'With --all, also apply the good-to-have tier' }
+    @{ name = 'factors'; forms = @('--factors'); takesValue = $true; repeatable = $true; values = @(); pathType = $null; description = 'Second factors for `mfa`: authenticator, backup-code, sms (comma-separated; asked interactively when omitted)' }
+    @{ name = 'strategy'; forms = @('--strategy'); takesValue = $true; values = @('email-code', 'email-link', 'phone-code', 'passkey'); pathType = $null; description = 'Sign-in method for `passwordless-auth` (asked interactively when omitted)' }
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+    @{ name = 'dry-run'; forms = @('--dry-run'); takesValue = $false; negation = '--no-dry-run'; optionalValue = $true; values = @(); pathType = $null; description = 'Validate server-side and preview the diff without applying it' }
+    @{ name = 'yes'; forms = @('--yes'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip the confirmation prompt (required in agent mode)' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output the result summary as JSON' }
+  )
+  arguments = @(
+    @{ name = 'ids'; variadic = $true; values = @(); pathType = $null; description = 'Recommendation ids to fix (shown in the audit); omit to pick interactively' }
+  )
+}
+$global:_clerk_Completions['security checks'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output the catalog as JSON' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['mcp'] = @{
+  subcommands = @(
+    @{ name = 'install'; description = 'Register the Clerk remote MCP server in supported clients' }
+    @{ name = 'list'; description = 'List Clerk MCP entries registered across detected clients' }
+    @{ name = 'uninstall'; description = 'Remove the Clerk MCP entry from supported clients' }
+  )
+  flags = @()
+  arguments = @()
+}
+$global:_clerk_Completions['mcp install'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'client'; forms = @('--client'); takesValue = $true; repeatable = $true; values = @(); pathType = $null; description = 'MCP client to target (repeatable; claude, cursor, vscode, windsurf, gemini, codex, opencode, openclaw, warp, hermes, fx, copilot). Default: all detected.' }
+    @{ name = 'name'; forms = @('--name'); takesValue = $true; values = @(); pathType = $null; description = 'Entry name in the client config (default: "clerk")' }
+    @{ name = 'all'; forms = @('--all'); takesValue = $false; negation = '--no-all'; optionalValue = $true; values = @(); pathType = $null; description = 'Install into every detected client without prompting' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output as JSON' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['mcp list'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output as JSON' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['mcp uninstall'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'client'; forms = @('--client'); takesValue = $true; repeatable = $true; values = @(); pathType = $null; description = 'MCP client to target (repeatable; claude, cursor, vscode, windsurf, gemini, codex, opencode, openclaw, warp, hermes, fx, copilot). Default in human mode: pick from installed; in agent mode: all clients.' }
+    @{ name = 'all'; forms = @('--all'); takesValue = $false; negation = '--no-all'; optionalValue = $true; values = @(); pathType = $null; description = 'Remove from every client without prompting' }
+    @{ name = 'name'; forms = @('--name'); takesValue = $true; values = @(); pathType = $null; description = 'Entry name to remove (default: "clerk")' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output as JSON' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['agents'] = @{
+  subcommands = @(
+    @{ name = 'mcp'; description = 'Use Clerk as the OAuth authorization server of your own MCP server' }
+  )
+  flags = @()
+  arguments = @()
+}
+$global:_clerk_Completions['agents mcp'] = @{
+  subcommands = @(
+    @{ name = 'configure'; description = 'Register an MCP server URL as an OAuth resource so Clerk issues tokens for it; the first server on an instance also turns on the audience claim and client ID metadata documents' }
+    @{ name = 'check'; description = 'Check an MCP server''s Clerk setup: the resource is registered, the audience claim and client registration are on, and its protected resource metadata is reachable. Sends no MCP request' }
+  )
+  flags = @()
+  arguments = @()
+}
+$global:_clerk_Completions['agents mcp configure'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output the result as JSON' }
+    @{ name = 'dry-run'; forms = @('--dry-run'); takesValue = $false; negation = '--no-dry-run'; optionalValue = $true; values = @(); pathType = $null; description = 'Show what would change without writing anything' }
+    @{ name = 'yes'; forms = @('--yes'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip confirmation prompts' }
+  )
+  arguments = @(
+    @{ name = 'url'; variadic = $false; values = @(); pathType = $null; description = 'Public https URL of the MCP server, e.g. https://mcp.example.com/mcp' }
+  )
+}
+$global:_clerk_Completions['agents mcp check'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output the result as JSON' }
+  )
+  arguments = @(
+    @{ name = 'url'; variadic = $false; values = @(); pathType = $null; description = 'Registered MCP server URL to check; optional when the instance has exactly one' }
+  )
+}
+$global:_clerk_Completions['completion'] = @{
+  subcommands = @()
+  flags = @()
+  arguments = @(
+    @{ name = 'shell'; variadic = $false; values = @('bash', 'zsh', 'fish', 'powershell'); pathType = $null; description = 'Shell type (bash, zsh, fish, powershell)' }
+  )
+}
+$global:_clerk_Completions['update'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'channel'; forms = @('--channel'); takesValue = $true; values = @(); pathType = $null; description = 'Release channel to update to (e.g. latest, canary)' }
+    @{ name = 'yes'; forms = @('--yes', '-y'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip confirmation prompt' }
+    @{ name = 'all'; forms = @('--all'); takesValue = $false; negation = '--no-all'; optionalValue = $true; values = @(); pathType = $null; description = 'Update every clerk install found on PATH, not just the first' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['deploy'] = @{
+  subcommands = @(
+    @{ name = 'status'; description = 'Show production deploy status (read-only)' }
+  )
+  flags = @(
+    @{ name = 'domain'; forms = @('--domain'); takesValue = $true; values = @(); pathType = $null; description = 'Production domain you own (skips the prompt; in agent mode, creates the production instance)' }
+    @{ name = 'yes'; forms = @('--yes'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Skip the confirmations before the production instance is created' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['deploy status'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'wait'; forms = @('--wait'); takesValue = $false; negation = '--no-wait'; optionalValue = $true; values = @(); pathType = $null; description = 'Wait for DNS, SSL, and email DNS verification with retries' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['webhooks'] = @{
+  subcommands = @(
+    @{ name = 'token'; description = 'Generate a relay token (c_ + 10 base62 chars) for `listen --token`' }
+    @{ name = 'listen'; description = 'Stream webhook events to your terminal and forward them to a local handler' }
+    @{ name = 'verify'; description = 'Verify a webhook signature locally (offline, no auth required)' }
+  )
+  flags = @()
+  arguments = @()
+}
+$global:_clerk_Completions['webhooks token'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output as JSON ({ "token": "c_..." })' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['webhooks listen'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'forward-to'; forms = @('--forward-to'); takesValue = $true; values = @(); pathType = $null; description = 'Local URL to POST deliveries to (required)' }
+    @{ name = 'token'; forms = @('--token'); takesValue = $true; values = @(); pathType = $null; description = 'Pin the relay token so the inbox URL stays fixed across machines. Format: c_ + 10 base62 chars (generate with `clerk webhooks token`)' }
+    @{ name = 'header'; forms = @('--header', '-H'); takesValue = $true; repeatable = $true; values = @(); pathType = $null; description = 'Extra header for the forwarded request (key:value); repeat for multiple headers (svix-* can''t be overridden)' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output as NDJSON (agent/pipe mode)' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['webhooks verify'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'secret'; forms = @('--secret'); takesValue = $true; values = @(); pathType = $null; description = 'Signing secret (whsec_...), always required' }
+    @{ name = 'delivery'; forms = @('--delivery'); takesValue = $true; values = @(); pathType = $null; description = 'One `listen` event NDJSON line as @file or - for stdin (alternative to the four explicit flags)' }
+    @{ name = 'payload'; forms = @('--payload'); takesValue = $true; values = @(); pathType = $null; description = 'Raw request body as @file or - for stdin' }
+    @{ name = 'id'; forms = @('--id'); takesValue = $true; values = @(); pathType = $null; description = 'The svix-id header value' }
+    @{ name = 'timestamp'; forms = @('--timestamp'); takesValue = $true; values = @(); pathType = $null; description = 'The svix-timestamp header value (Unix epoch seconds)' }
+    @{ name = 'signature'; forms = @('--signature'); takesValue = $true; values = @(); pathType = $null; description = 'The raw svix-signature header value (may hold multiple entries)' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output as JSON' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['migrate'] = @{
+  subcommands = @(
+    @{ name = 'import'; description = 'Import users from an exported JSON or CSV file' }
+    @{ name = 'export'; description = 'Export users from an auth platform, ready for `clerk migrate import`' }
+    @{ name = 'undo'; description = 'Delete the users an import run created' }
+    @{ name = 'runs'; description = 'List migration runs, or show one' }
+    @{ name = 'sources'; description = 'List the sources an import can read, or show one in full' }
+  )
+  flags = @()
+  arguments = @()
+}
+$global:_clerk_Completions['migrate import'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'source'; forms = @('--source'); takesValue = $true; values = @(); pathType = $null; description = 'Where the file came from: a built-in source, or a source you wrote (https://clerk.com/docs/guides/development/migrating/custom-source). Not needed for a file from `clerk migrate export`, though a source you wrote replaces its own' }
+    @{ name = 'dry-run'; forms = @('--dry-run'); takesValue = $false; negation = '--no-dry-run'; optionalValue = $true; values = @(); pathType = $null; description = 'Check the file against the instance, report, and write nothing' }
+    @{ name = 'allow-partial'; forms = @('--allow-partial'); takesValue = $false; negation = '--no-allow-partial'; optionalValue = $true; values = @(); pathType = $null; description = 'Import the users that pass the checks, and skip the rest' }
+    @{ name = 'new-run'; forms = @('--new-run'); takesValue = $false; negation = '--no-new-run'; optionalValue = $true; values = @(); pathType = $null; description = 'Start a new run instead of continuing an earlier one of this file' }
+    @{ name = 'require-password'; forms = @('--require-password'); takesValue = $false; negation = '--no-require-password'; optionalValue = $true; values = @(); pathType = $null; description = 'Import only users that have a password' }
+    @{ name = 'skip-legal-checks'; forms = @('--skip-legal-checks'); takesValue = $false; negation = '--no-skip-legal-checks'; optionalValue = $true; values = @(); pathType = $null; description = 'Import users with no legal acceptance on record into an instance that requires it' }
+    @{ name = 'reserve-unverified'; forms = @('--reserve-unverified'); takesValue = $false; negation = '--no-reserve-unverified'; optionalValue = $true; values = @(); pathType = $null; description = 'Create emails and phones the auth platform never verified as reserved (usable for sign-in, locked to the user) instead of unverified' }
+    @{ name = 'firebase-signer-key'; forms = @('--firebase-signer-key'); takesValue = $true; values = @(); pathType = $null; description = 'Firebase base64 signer key (overrides the export file), or CLERK_FIREBASE_SIGNER_KEY (does not)' }
+    @{ name = 'firebase-salt-separator'; forms = @('--firebase-salt-separator'); takesValue = $true; values = @(); pathType = $null; description = 'Firebase base64 salt separator, or CLERK_FIREBASE_SALT_SEPARATOR' }
+    @{ name = 'firebase-rounds'; forms = @('--firebase-rounds'); takesValue = $true; values = @(); pathType = $null; description = 'Firebase scrypt rounds, or CLERK_FIREBASE_ROUNDS' }
+    @{ name = 'firebase-mem-cost'; forms = @('--firebase-mem-cost'); takesValue = $true; values = @(); pathType = $null; description = 'Firebase scrypt memory cost, or CLERK_FIREBASE_MEM_COST' }
+    @{ name = 'yes'; forms = @('--yes', '-y'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Import without prompting' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output as JSON; never prompts, so pair it with --yes to import' }
+    @{ name = 'secret-key'; forms = @('--secret-key'); takesValue = $true; values = @(); pathType = $null; description = 'Backend API secret key to use' }
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+    @{ name = 'runs-dir'; forms = @('--runs-dir'); takesValue = $true; values = @(); pathType = $null; description = 'Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)' }
+  )
+  arguments = @(
+    @{ name = 'file|export-run-id'; variadic = $false; values = @(); pathType = $null; description = 'The export file, or the ID of the export run that wrote it' }
+  )
+}
+$global:_clerk_Completions['migrate export'] = @{
+  subcommands = @(
+    @{ name = 'clerk'; description = 'Export users from a Clerk instance' }
+    @{ name = 'auth0'; description = 'Export users from an Auth0 tenant' }
+    @{ name = 'firebase'; description = 'Export users from a Firebase project' }
+    @{ name = 'workos'; description = 'Export users from a WorkOS tenant' }
+    @{ name = 'supabase'; description = 'Export users from a Supabase Postgres database' }
+    @{ name = 'authjs'; description = 'Export users from an Auth.js database' }
+    @{ name = 'betterauth'; description = 'Export users from a Better Auth database' }
+  )
+  flags = @(
+    @{ name = 'runs-dir'; forms = @('--runs-dir'); takesValue = $true; values = @(); pathType = $null; description = 'Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Print the result as JSON; never prompts' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['migrate export clerk'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'output'; forms = @('--output', '-o'); takesValue = $true; values = @(); pathType = $null; description = 'Write the export here instead of the run folder' }
+    @{ name = 'yes'; forms = @('--yes', '-y'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Do not prompt: fail on a rejected credential' }
+    @{ name = 'secret-key'; forms = @('--secret-key'); takesValue = $true; values = @(); pathType = $null; description = 'Backend API secret key to use' }
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+    @{ name = 'runs-dir'; forms = @('--runs-dir'); takesValue = $true; values = @(); pathType = $null; description = 'Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Print the result as JSON; never prompts' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['migrate export auth0'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'domain'; forms = @('--domain'); takesValue = $true; values = @(); pathType = $null; description = 'Auth0 tenant domain, e.g. my-tenant.us.auth0.com, not a custom domain' }
+    @{ name = 'client-id'; forms = @('--client-id'); takesValue = $true; values = @(); pathType = $null; description = 'Machine-to-machine application client ID' }
+    @{ name = 'client-secret'; forms = @('--client-secret'); takesValue = $true; values = @(); pathType = $null; description = 'Machine-to-machine application client secret' }
+    @{ name = 'output'; forms = @('--output', '-o'); takesValue = $true; values = @(); pathType = $null; description = 'Write the export here instead of the run folder' }
+    @{ name = 'yes'; forms = @('--yes', '-y'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Do not prompt: fail on a rejected credential' }
+    @{ name = 'runs-dir'; forms = @('--runs-dir'); takesValue = $true; values = @(); pathType = $null; description = 'Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Print the result as JSON; never prompts' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['migrate export firebase'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'service-account'; forms = @('--service-account'); takesValue = $true; values = @(); pathType = $null; description = 'Path to the service account key file, not its JSON, which shows in `ps`' }
+    @{ name = 'output'; forms = @('--output', '-o'); takesValue = $true; values = @(); pathType = $null; description = 'Write the export here instead of the run folder' }
+    @{ name = 'yes'; forms = @('--yes', '-y'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Do not prompt: fail on a rejected credential' }
+    @{ name = 'runs-dir'; forms = @('--runs-dir'); takesValue = $true; values = @(); pathType = $null; description = 'Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Print the result as JSON; never prompts' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['migrate export workos'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'api-key'; forms = @('--api-key'); takesValue = $true; values = @(); pathType = $null; description = 'WorkOS secret API key, the one starting `sk_`' }
+    @{ name = 'with-identities'; forms = @('--with-identities'); takesValue = $false; negation = '--no-with-identities'; optionalValue = $true; values = @(); pathType = $null; description = ('Also record each user''s OAuth providers ' + [char]0x2014 + ' one extra request per user (--no-with-identities skips it without being asked)') }
+    @{ name = 'output'; forms = @('--output', '-o'); takesValue = $true; values = @(); pathType = $null; description = 'Write the export here instead of the run folder' }
+    @{ name = 'yes'; forms = @('--yes', '-y'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Do not prompt: fail on a rejected credential, and skip the OAuth provider fan-out unless --with-identities' }
+    @{ name = 'runs-dir'; forms = @('--runs-dir'); takesValue = $true; values = @(); pathType = $null; description = 'Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Print the result as JSON; never prompts' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['migrate export supabase'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'db-url'; forms = @('--db-url'); takesValue = $true; values = @(); pathType = $null; description = 'Postgres connection string' }
+    @{ name = 'output'; forms = @('--output', '-o'); takesValue = $true; values = @(); pathType = $null; description = 'Write the export here instead of the run folder' }
+    @{ name = 'yes'; forms = @('--yes', '-y'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Do not prompt: fail on a rejected credential' }
+    @{ name = 'runs-dir'; forms = @('--runs-dir'); takesValue = $true; values = @(); pathType = $null; description = 'Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Print the result as JSON; never prompts' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['migrate export authjs'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'db-url'; forms = @('--db-url'); takesValue = $true; values = @(); pathType = $null; description = 'Postgres, MySQL, libsql/Turso, or SQLite connection string' }
+    @{ name = 'output'; forms = @('--output', '-o'); takesValue = $true; values = @(); pathType = $null; description = 'Write the export here instead of the run folder' }
+    @{ name = 'yes'; forms = @('--yes', '-y'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Do not prompt: fail on a rejected credential' }
+    @{ name = 'trust-oauth-emails'; forms = @('--trust-oauth-emails'); takesValue = $false; negation = '--no-trust-oauth-emails'; optionalValue = $true; values = @(); pathType = $null; description = 'Mark the email of a user who signs in with OAuth verified; Auth.js leaves it unverified' }
+    @{ name = 'runs-dir'; forms = @('--runs-dir'); takesValue = $true; values = @(); pathType = $null; description = 'Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Print the result as JSON; never prompts' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['migrate export betterauth'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'db-url'; forms = @('--db-url'); takesValue = $true; values = @(); pathType = $null; description = 'Postgres, MySQL, libsql/Turso, or SQLite connection string' }
+    @{ name = 'output'; forms = @('--output', '-o'); takesValue = $true; values = @(); pathType = $null; description = 'Write the export here instead of the run folder' }
+    @{ name = 'yes'; forms = @('--yes', '-y'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Do not prompt: fail on a rejected credential' }
+    @{ name = 'runs-dir'; forms = @('--runs-dir'); takesValue = $true; values = @(); pathType = $null; description = 'Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Print the result as JSON; never prompts' }
+  )
+  arguments = @()
+}
+$global:_clerk_Completions['migrate undo'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'dry-run'; forms = @('--dry-run'); takesValue = $false; negation = '--no-dry-run'; optionalValue = $true; values = @(); pathType = $null; description = 'Show what would be deleted, and delete nothing' }
+    @{ name = 'yes'; forms = @('--yes', '-y'); takesValue = $false; negation = '--no-yes'; optionalValue = $true; values = @(); pathType = $null; description = 'Delete without prompting' }
+    @{ name = 'include-signed-in'; forms = @('--include-signed-in'); takesValue = $false; negation = '--no-include-signed-in'; optionalValue = $true; values = @(); pathType = $null; description = 'With --yes, also delete users who signed in since the import' }
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output as JSON; never prompts, so pair it with --yes to delete' }
+    @{ name = 'secret-key'; forms = @('--secret-key'); takesValue = $true; values = @(); pathType = $null; description = 'Backend API secret key to use' }
+    @{ name = 'app'; forms = @('--app'); takesValue = $true; values = @(); pathType = $null; description = 'Application ID to target (works from any directory)' }
+    @{ name = 'instance'; forms = @('--instance'); takesValue = $true; values = @(); pathType = $null; description = 'Instance to target (dev, prod, or a full instance ID)' }
+    @{ name = 'runs-dir'; forms = @('--runs-dir'); takesValue = $true; values = @(); pathType = $null; description = 'Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)' }
+  )
+  arguments = @(
+    @{ name = 'run-id'; variadic = $false; values = @(); pathType = $null; description = 'The import run to undo (see `clerk migrate runs`)' }
+  )
+}
+$global:_clerk_Completions['migrate runs'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output as JSON' }
+    @{ name = 'runs-dir'; forms = @('--runs-dir'); takesValue = $true; values = @(); pathType = $null; description = 'Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)' }
+  )
+  arguments = @(
+    @{ name = 'run-id'; variadic = $false; values = @(); pathType = $null; description = 'A run to show in full' }
+  )
+}
+$global:_clerk_Completions['migrate sources'] = @{
+  subcommands = @()
+  flags = @(
+    @{ name = 'json'; forms = @('--json'); takesValue = $false; negation = '--no-json'; optionalValue = $true; values = @(); pathType = $null; description = 'Output as JSON' }
+  )
+  arguments = @(
+    @{ name = 'source'; variadic = $false; values = @(); pathType = $null; description = 'A built-in source, or the path to a source you wrote' }
+  )
+}
+$global:_clerk_Completions['bird'] = @{
+  subcommands = @()
+  flags = @()
+  arguments = @()
+}
+
+Register-ArgumentCompleter -Native -CommandName 'clerk' -ScriptBlock {
+  param($wordToComplete, $commandAst, $cursorPosition)
+
+  $spec = $global:_clerk_Completions
+  $results = [System.Collections.Generic.List[System.Management.Automation.CompletionResult]]::new()
+  $booleanLiterals = @('true', 'yes', 'on', '1', 'y', 'false', 'no', 'off', '0', 'n')
+
+  $index = {
+    param($context)
+    $lookup = [hashtable]::new([System.StringComparer]::Ordinal)
+    foreach ($flag in $context.flags) {
+      foreach ($form in $flag.forms) { $lookup[$form] = $flag }
+    }
+    $lookup
+  }
+
+  $add = {
+    param([string]$value, [string]$type, $tooltip, [string]$typed, [string]$textPrefix)
+    if (-not $value.StartsWith($typed, [System.StringComparison]::OrdinalIgnoreCase)) { return }
+    $text = $value
+    if ($value -notmatch '^[\w./:%+=\\-]+$') { $text = "'" + ($value -replace "['\u2018-\u201b]", '$0$0') + "'" }
+    $text = $textPrefix + $text
+    $label = $value
+    if (-not $label) { $label = $text }
+    if (-not $tooltip) { $tooltip = $label }
+    $results.Add([System.Management.Automation.CompletionResult]::new($text, $label, $type, $tooltip))
+  }
+
+  $addValues = {
+    param($entry, [string]$typed, [string]$textPrefix)
+    foreach ($value in $entry.values) {
+      if ($textPrefix -eq '' -and (& $optionLike $value)) { continue }
+      & $add $value 'ParameterValue' $entry.description $typed $textPrefix
+    }
+    if ($entry.pathType) {
+      foreach ($file in [System.Management.Automation.CompletionCompleters]::CompleteFilename($typed)) {
+        if ($entry.pathType -eq 'directory' -and $file.ResultType -ne 'ProviderContainer') { continue }
+        $results.Add([System.Management.Automation.CompletionResult]::new($textPrefix + $file.CompletionText, $file.ListItemText, $file.ResultType, $file.ToolTip))
+      }
+    }
+  }
+
+  $addFlags = {
+    param([string]$typed)
+    foreach ($flag in $context.flags) {
+      if (-not $flag.repeatable -and $used.ContainsKey($flag.name)) { continue }
+      foreach ($form in $flag.forms) {
+        & $add $form 'ParameterName' $flag.description $typed ''
+      }
+      if ($flag.negation) {
+        $tooltip = $null
+        if ($flag.description) { $tooltip = 'Disable ' + $flag.name }
+        & $add $flag.negation 'ParameterName' $tooltip $typed ''
+      }
+    }
+  }
+
+  # As in the CLI lexer, nothing after '--' is an option, and negative numbers
+  # and a lone '-' are values.
+  $optionLike = {
+    param([string]$word)
+    -not $endOfOptions -and $word -match '^-.' -and $word -notmatch '^-(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$'
+  }
+
+  # A typed value that has no candidates completes to itself, so the engine
+  # does not fall back to listing files.
+  $keepTyped = {
+    if ($results.Count -eq 0 -and $current) {
+      $results.Add([System.Management.Automation.CompletionResult]::new($current, $current, 'ParameterValue', $current))
+    }
+  }
+
+  $path = ''
+  $context = $spec[$path]
+  $lookup = & $index $context
+  $used = [hashtable]::new([System.StringComparer]::Ordinal)
+  $pending = $null
+  $endOfOptions = $false
+  $position = 0
+
+  # The engine strips the quotes from a quoted word.
+  $typed = [string]$wordToComplete
+  if ($typed -match '^([''"])(.*?)\1?$') { $typed = $Matches[2] }
+  $current = $null
+
+  $elements = $commandAst.CommandElements
+  for ($i = 1; $i -lt $elements.Count; $i++) {
+    $element = $elements[$i]
+    $word = $element.Extent.Text
+    if ($element -is [System.Management.Automation.Language.StringConstantExpressionAst]) { $word = $element.Value }
+    if ($element.Extent.EndOffset -ge $cursorPosition) {
+      if ($element -is [System.Management.Automation.Language.ConstantExpressionAst] -and $element.Extent.StartOffset -le $cursorPosition) {
+        $current = $element.Extent.Text
+        if ($element.Extent.EndOffset -eq $cursorPosition) { $typed = $word }
+      }
+      break
+    }
+
+    # A flag takes the next word as its value unless it is an option or '--';
+    # a boolean flag only takes a boolean literal.
+    $isOption = & $optionLike $word
+    if ($null -ne $pending) {
+      $flag = $pending
+      $pending = $null
+      if ($flag.takesValue) {
+        if (-not $isOption) { continue }
+      } elseif ($booleanLiterals -ccontains $word) { continue }
+    }
+    if ($endOfOptions) { $position++; continue }
+    if ($word -ceq '--') { $endOfOptions = $true; continue }
+
+    if ($isOption) {
+      $hasValue = $word.Contains('=')
+      if ($hasValue) {
+        $forms = @($word.Substring(0, $word.IndexOf('=')))
+      } elseif ($word.StartsWith('--')) {
+        $forms = @($word)
+      } else {
+        $forms = @(foreach ($char in $word.Substring(1).ToCharArray()) { '-' + $char })
+      }
+      foreach ($form in $forms) {
+        $pending = $null
+        $flag = $lookup[$form]
+        # As in the CLI parser, a negation wins over an alias but not over a
+        # canonical name.
+        if ($null -eq $flag -or $form -cne ('--' + $flag.name)) {
+          $negated = $null
+          foreach ($candidate in $context.flags) {
+            if ($candidate.negation -ceq $form) { $negated = $candidate }
+          }
+          if ($null -ne $negated) {
+            $used[$negated.name] = $true
+            continue
+          }
+        }
+        if ($null -eq $flag) { continue }
+        $used[$flag.name] = $true
+        # A flag with an optional value only takes a value attached with '='.
+        if (-not $hasValue -and -not $flag.optionalValue) { $pending = $flag }
+      }
+      continue
+    }
+
+    if ($position -eq 0 -and $context.subcommands.name -ccontains $word) {
+      if ($path) { $path = $path + ' ' + $word } else { $path = $word }
+      $context = $spec[$path]
+      $lookup = & $index $context
+      $used = [hashtable]::new([System.StringComparer]::Ordinal)
+      continue
+    }
+    $position++
+  }
+
+  $typedIsOption = & $optionLike $typed
+  if ($null -ne $pending -and $pending.takesValue -and -not $typedIsOption) {
+    & $addValues $pending $typed ''
+    & $keepTyped
+    return $results
+  }
+
+  if ($typedIsOption) {
+    if ($typed -match '^(-[^=]+)=(.*)$') {
+      $form = $Matches[1]
+      $flag = $lookup[$form]
+      if ($null -ne $flag -and $flag.takesValue) {
+        & $addValues $flag $Matches[2] ($form + '=')
+        & $keepTyped
+      }
+    } else {
+      & $addFlags $typed
+    }
+    return $results
+  }
+
+  if (-not $endOfOptions -and $position -eq 0) {
+    foreach ($sub in $context.subcommands) {
+      & $add $sub.name 'Command' $sub.description $typed ''
+    }
+  }
+
+  $arguments = $context.arguments
+  if ($position -lt $arguments.Count) {
+    & $addValues $arguments[$position] $typed ''
+  } elseif ($arguments.Count -gt 0 -and $arguments[-1].variadic) {
+    & $addValues $arguments[-1] $typed ''
+  }
+
+  if (-not $endOfOptions) {
+    & $addFlags $typed
+  }
+  return $results
+}
+
+###-end-clerk-completions-###

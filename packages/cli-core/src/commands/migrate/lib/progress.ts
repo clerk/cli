@@ -2,11 +2,10 @@
  * The progress display for the import and undo loops: a bar on one line, the
  * counts on the next.
  *
- * Used instead of a spinner on purpose. A clack spinner puts stdin in raw mode
- * and calls `process.exit(0)` on Ctrl-C, so an interrupted import looked like
- * a finished one and `clerk migrate import … && rm -rf <export>` carried on.
- * This leaves stdin alone: Ctrl-C reaches the CLI's handler, in-flight
- * requests abort, and the process exits 130 (`.claude/rules/interrupts.md`).
+ * It leaves stdin alone, as the spinner does: Ctrl-C reaches the CLI's
+ * handler, in-flight requests abort, and the process exits 130, so an
+ * interrupted import never looks like a finished one to
+ * `clerk migrate import … && rm -rf <export>` (`.claude/rules/interrupts.md`).
  */
 
 import type { Effect } from "effect";
@@ -83,7 +82,7 @@ export function progressDisplay(options: {
   total: number;
   verb: string;
 }): ProgressDisplay<ProgressCounts> {
-  // The gutter in the gray clack draws it in.
+  // The gutter in the gray the frame draws it in.
   const gutter = (line: string) => `${dim("│")}${line.slice(1)}`;
   return {
     initial: { done: 0, ok: 0, failed: 0 },

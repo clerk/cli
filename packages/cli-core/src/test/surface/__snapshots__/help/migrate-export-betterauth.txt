@@ -1,0 +1,28 @@
+DESCRIPTION
+  Export users from a Better Auth database
+
+USAGE
+  clerk migrate export betterauth [flags]
+
+FLAGS
+  --db-url string        Postgres, MySQL, libsql/Turso, or SQLite connection string
+  --output, -o string    Write the export here instead of the run folder
+  --yes, -y              Do not prompt: fail on a rejected credential
+
+INHERITED FLAGS
+  --runs-dir string    Where migration runs are kept (default: .clerk/migrate in the project, or CLERK_MIGRATE_DIR)
+  --json               Print the result as JSON; never prompts
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Export from an explicit database
+  clerk migrate export betterauth --db-url "./db.sqlite"
+
+  # Read BETTERAUTH_DB_URL, or prompt
+  clerk migrate export betterauth

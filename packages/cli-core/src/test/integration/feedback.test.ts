@@ -6,12 +6,11 @@
 
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { join } from "node:path";
-import { markTelemetryNoticeShown } from "../../startup/config.ts";
 import { clerk, http, mockPrompts, useIntegrationTestHarness } from "./lib/harness.ts";
+import { pastNotice, readyToSend, TELEMETRY_URL } from "./lib/telemetry.ts";
 
 const h = useIntegrationTestHarness();
 
-const TELEMETRY_URL = "https://test-telemetry.clerk.com/v1/event";
 const ISSUES_URL = "https://github.com/clerk/cli/issues";
 
 const COMPLETE = [
@@ -45,11 +44,10 @@ function parseJsonError(stderr: string): { code: string; message: string; exampl
   return JSON.parse(stderr).error;
 }
 
-/** Telemetry on, past the notice, endpoint mocked: the shape every send test wants. */
-async function readyToSend() {
-  await markTelemetryNoticeShown();
-  vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
-  http.mock({ "test-telemetry.clerk.com": {} });
+/** `clerk feedback --help` on one line: the help is word-wrapped at 80 columns. */
+async function feedbackHelp() {
+  const result = await clerk.raw("feedback", "--help");
+  return result.stdout.replace(/\s+/g, " ");
 }
 
 describe("agent mode through the real program", () => {
@@ -67,7 +65,7 @@ describe("agent mode through the real program", () => {
     expect(error.examples?.length).toBeGreaterThan(0);
   });
 
-  test("an invalid --outcome is exit 2 with the JSON envelope, not Commander's plain text", async () => {
+  test("an invalid --outcome is exit 2 with the JSON envelope, not the parser's plain text", async () => {
     const result = await clerk.raw("--mode", "agent", "feedback", ...COMPLETE, "--outcome", "nope");
     expect(result.exitCode).toBe(2);
     expect(parseJsonError(result.stderr).code).toBe("usage_error");
@@ -95,8 +93,9 @@ describe("agent mode through the real program", () => {
 
   test.each([
     [
+      // A value that starts with `-` is attached with `=`; as the next word it would parse as a flag.
       "as flags",
-      (attempted: string, issue: string) => ["--attempted", attempted, "--issue", issue],
+      (attempted: string, issue: string) => [`--attempted=${attempted}`, `--issue=${issue}`],
     ],
     [
       "through --input-json",
@@ -123,8 +122,7 @@ describe("agent mode through the real program", () => {
   test.each(["--verbose", "--mode=agent", "-v"])(
     "the root's own %s right after --issue is not sent as the issue",
     async (flag) => {
-      await markTelemetryNoticeShown();
-      vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+      await pastNotice();
       http.mock(); // any fetch would record and throw
       await clerk.raw(
         "--mode",
@@ -144,8 +142,7 @@ describe("agent mode through the real program", () => {
   );
 
   test("an opted-out run prints sent: false with the issues URL and exits 0", async () => {
-    await markTelemetryNoticeShown();
-    vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+    await pastNotice();
     vi.stubEnv("CLERK_TELEMETRY_DISABLED", "1");
     http.mock(); // any fetch would record and throw
     const result = await clerk("--mode", "agent", "feedback", ...COMPLETE);
@@ -157,7 +154,7 @@ describe("agent mode through the real program", () => {
     expect(http.requests).toHaveLength(0);
   });
 
-  test("--command lands as the usage-event spelling: leading clerk dropped, default child, trailing arguments dropped", async () => {
+  test("--command lands as the usage-event spelling: leading clerk dropped, trailing arguments dropped", async () => {
     await readyToSend();
     await clerk("--mode", "agent", "feedback", ...COMPLETE, "--command", "clerk users list");
     await clerk("--mode", "agent", "feedback", ...COMPLETE, "--command", "apps list");
@@ -258,8 +255,7 @@ describe("human mode", () => {
   });
 
   test("an opted-out run is told before any prompt", async () => {
-    await markTelemetryNoticeShown();
-    vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+    await pastNotice();
     vi.stubEnv("DO_NOT_TRACK", "1");
     http.mock();
     // No prompts queued: an unexpected prompt fails the test.
@@ -292,9 +288,9 @@ describe("human mode", () => {
   });
 
   test("an invalid --outcome is exit 2 with plain text", async () => {
-    const result = await clerk.raw("feedback", ...COMPLETE, "--outcome", "nope");
+    const result = await clerk.raw("feedback", ...COMPLETE.slice(0, -2), "--outcome", "nope");
     expect(result.exitCode).toBe(2);
-    expect(result.stderr).toContain('Invalid --outcome "nope"');
+    expect(result.stderr).toContain('Invalid value for flag --outcome: "nope"');
     expect(result.stderr).not.toContain('"code"');
   });
 });
@@ -330,12 +326,9 @@ describe("first run", () => {
 
 describe("help", () => {
   test("`clerk feedback --help` names the three triggers and the rules", async () => {
-    // Under the harness Commander's help signal is an error `runProgram`
-    // catches (production exits 0 inside Commander), so only stdout is checked.
-    const result = await clerk.raw("feedback", "--help");
-    // The help is word-wrapped at 80 columns; compare on one line.
-    const help = result.stdout.replace(/\s+/g, " ");
-    expect(help).toContain("Usage: clerk feedback [options]");
+    // Only stdout is checked: help is printed before any command runs.
+    const help = await feedbackHelp();
+    expect(help).toContain("USAGE clerk feedback [flags]");
     expect(help).toContain("exited 0 but did something other than what you expected");
     expect(help).toContain("confusing or wrong");
     expect(help).toContain("capability you needed is missing");
@@ -364,12 +357,10 @@ describe("help", () => {
     ["environment name"],
     ["workspace and app ids when a project is linked"],
   ])("`clerk feedback --help` names the attached field: %s", async (phrase) => {
-    const result = await clerk.raw("feedback", "--help");
-    expect(result.stdout.replace(/\s+/g, " ")).toContain(phrase);
+    expect(await feedbackHelp()).toContain(phrase);
   });
 
   test("`clerk feedback --help` states the per-field input ceiling", async () => {
-    const result = await clerk.raw("feedback", "--help");
-    expect(result.stdout.replace(/\s+/g, " ")).toContain("1,000,000 characters");
+    expect(await feedbackHelp()).toContain("1,000,000 characters");
   });
 });

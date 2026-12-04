@@ -11,9 +11,5 @@
     "lint": "oxlint --report-unused-disable-directives-severity=error src/",
     "format": "oxfmt --write src/",
     "format:check": "oxfmt --check src/"
-  },
-  "dependencies": {
-    "@commander-js/extra-typings": "^15.0.0",
-    "commander": "^15.0.0"
   }
 }

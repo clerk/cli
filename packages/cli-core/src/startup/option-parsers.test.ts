@@ -1,28 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { collectOptionValues, parseIntegerOption } from "./option-parsers.ts";
-
-describe("collectOptionValues", () => {
-  test("returns the first value in an array when no previous array is supplied", () => {
-    expect(collectOptionValues("foo")).toEqual(["foo"]);
-  });
-
-  test("appends a new value to the existing array", () => {
-    expect(collectOptionValues("bar", ["foo"])).toEqual(["foo", "bar"]);
-  });
-
-  test("accumulates multiple values through successive calls", () => {
-    const first = collectOptionValues("a");
-    const second = collectOptionValues("b", first);
-    const third = collectOptionValues("c", second);
-    expect(third).toEqual(["a", "b", "c"]);
-  });
-
-  test("does not mutate the previous array", () => {
-    const prev = ["x"];
-    collectOptionValues("y", prev);
-    expect(prev).toEqual(["x"]);
-  });
-});
+import { parseIntegerOption } from "./option-parsers.ts";
 
 describe("parseIntegerOption", () => {
   describe("valid inputs", () => {

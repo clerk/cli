@@ -1,0 +1,42 @@
+DESCRIPTION
+  Send Clerk a report about a problem with this CLI, or an improvement that would have helped.
+
+Use it when a command exited 0 but did something other than what you expected, when an error was confusing or wrong, or when a capability you needed is missing.
+
+The report is one event on the CLI's telemetry channel: your goal, what you attempted, what went wrong, how it ended, and optionally the command, the error text, the error code and a suggestion, plus the usual telemetry envelope: a random machine id, CLI version, install method, detected AI agent, terminal, mode, OS, architecture, CI flag, tmux and screen flags, environment name, workspace and app ids when a project is linked.
+
+Every text field is scrubbed before it leaves your machine, on a best-effort basis: keys and tokens by their shape, private key blocks, Authorization headers, credentials in URLs and in curl's -u, values assigned to secret-looking names on one line, email addresses and home-directory paths. It misses values that span lines, structured config files such as YAML and pretty-printed JSON, passwords with spaces, and Markdown formatting around a label, so never include secrets, API keys or personal data about end users. --dry-run prints exactly what would be sent.
+
+A text field longer than 1,000,000 characters is refused rather than cut. A telemetry opt-out (`clerk telemetry disable`, CLERK_TELEMETRY_DISABLED or DO_NOT_TRACK) blocks the send; file at https://github.com/clerk/cli/issues instead.
+
+USAGE
+  clerk feedback [flags]
+
+FLAGS
+  --goal string          What you were trying to do (required)
+  --attempted string     What you ran and what you expected (required)
+  --issue string         What went wrong or was confusing (required)
+  --outcome choice       How it ended: blocked, worked_around, succeeded_with_friction (required) (choices: blocked, worked_around, succeeded_with_friction)
+  --command string       The CLI command involved, as typed after `clerk` (e.g. "users list"); arguments and flags after it are dropped
+  --error-text string    The exact error you saw
+  --error-code string    The code from the error output (e.g. not_linked); case does not matter, and it is sent in lowercase
+  --suggestion string    What would have helped
+  --dry-run              Show the report that would be sent and whether a real run would send it now, without sending it
+  --yes                  Skip the confirmation prompt
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Report a command that did something other than expected
+  clerk feedback --goal "pull keys" --attempted "clerk env pull" --issue "wrote .env only" --outcome worked_around
+
+  # Pass long text from a file (keys: goal, attempted, issue, outcome, ...)
+  clerk feedback --input-json @report.json
+
+  # Show exactly what would be sent, and send no report
+  clerk feedback --dry-run --input-json @report.json

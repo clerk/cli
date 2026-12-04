@@ -17,10 +17,9 @@ import {
   useIntegrationTestHarness,
 } from "./lib/harness.ts";
 import { markTelemetryNoticeShown } from "../../startup/config.ts";
+import { pastNotice, readyToSend, TELEMETRY_URL } from "./lib/telemetry.ts";
 
 const h = useIntegrationTestHarness();
-
-const TELEMETRY_URL = "https://test-telemetry.clerk.com/v1/event";
 
 // Isolate from ambient env, which vitest restores after each test: a pre-set
 // CLERK_TELEMETRY_URL/CLERK_TELEMETRY_DISABLED/DO_NOT_TRACK in the shell can't
@@ -38,13 +37,6 @@ function telemetryEvents() {
 
 // The run that first shows the disclosure notice deliberately sends nothing,
 // so tests that expect an event pre-mark it as shown (`markTelemetryNoticeShown`).
-
-/** Telemetry on, past the notice, endpoint mocked: the shape every send test wants. */
-async function readyToSend(): Promise<void> {
-  await markTelemetryNoticeShown();
-  vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
-  http.mock({ "test-telemetry.clerk.com": {} });
-}
 
 /** The one event the run sent, failing the test when it sent any other number of bodies. */
 function onlyEvent(): Record<string, any> {
@@ -111,9 +103,9 @@ test("records failures with error code and reuses the machine uuid", async () =>
   const firstUuid = telemetryEvents()[0]!.events[0]!.payload.machine_uuid;
 
   // `apps list` fails because its PLAPI route is not mocked (the mock fetch
-  // throws) — a real error path through runProgram's catch, unlike Commander
-  // usage errors (invalid .choices() values), which exit inside Commander in
-  // production and never produce telemetry.
+  // throws) — a real error path through runProgram's catch, unlike parse
+  // errors (a value outside the choices), which run nothing and never produce
+  // telemetry.
   http.mock({ "test-telemetry.clerk.com": {} });
   const result = await clerk.raw("apps", "list");
   expect(result.exitCode).toBe(1);
@@ -135,8 +127,7 @@ it.live("an unfinished `deploy status` is recorded as incomplete, not an error",
   Effect.gen(function* () {
     yield* preserveExitCode;
     yield* Effect.promise(async () => {
-      await markTelemetryNoticeShown();
-      vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+      await pastNotice();
       await linkDevOnlyApp();
       // Development-only: no production instance, so the report is `not_started`
       // and no domain or config call follows.
@@ -172,8 +163,7 @@ it.live("a caught uncoded 404 from `clerk api` is recorded as api_not_found", ()
   Effect.gen(function* () {
     yield* preserveExitCode;
     yield* Effect.promise(async () => {
-      await markTelemetryNoticeShown();
-      vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+      await pastNotice();
       http.stub(async (url) => {
         if (url.startsWith(TELEMETRY_URL)) return new Response("{}");
         return new Response("404 page not found", { status: 404 });
@@ -194,12 +184,11 @@ it.live("a caught uncoded 404 from `clerk api` is recorded as api_not_found", ()
 );
 
 // Drives the real program rather than the unit tests' capture helper, so it
-// pins two things only `runProgram` can: the command name Commander gives the
+// pins two things only `runProgram` can: the command name the parser gives the
 // hidden default subcommand — the warehouse contract keys on `deploy run` —
 // and that the stage set inside the command reaches the event it sends.
 test("`clerk deploy` under an agent with no production instance records stage not_started", async () => {
-  await markTelemetryNoticeShown();
-  vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+  await pastNotice();
   await linkDevOnlyApp();
   http.mock({
     [`/applications/${MOCK_APP_DEV_ONLY.application_id}`]: MOCK_APP_DEV_ONLY,
@@ -234,29 +223,21 @@ it.live("maps a soft failure (process.exitCode set without throwing) to outcome 
   }),
 );
 
-test("an invalid --mode value still produces an error event", async () => {
-  await readyToSend();
-
+test("an invalid --mode value is a parse error, which sends no event", async () => {
+  // `--mode` is parsed with the rest of the line, so a bad value stops the run
+  // before any command starts, like every other usage error.
   const result = await clerk.raw("--mode", "banana", "webhooks", "token", "--json");
   expect(result.exitCode).toBe(2);
-
-  const event = onlyEvent();
-  expect(event.payload.command).toBe("webhooks token");
-  expect(event.payload.outcome).toBe("error");
-  expect(event.payload.exit_code).toBe(2);
-  // Option values must never reach any event field — fails if the command
-  // path or flags ever start carrying argv values into a sent event.
-  expect(JSON.stringify(event)).not.toContain("banana");
+  expect(telemetryEvents()).toHaveLength(0);
 });
 
-// payload.command comes from the resolved Command objects' registered names,
+// payload.command comes from the resolved command specs' names,
 // never from argv — a typo or pasted secret either becomes an argument (never
-// serialized) or dies inside Commander before any hook runs (no event).
+// serialized) or fails to parse before any hook runs (no event).
 test.each([[["users", "sk_test_secret123"]], [["sk_live_pasted"]]])(
   "mistyped input %o never reaches an event",
   async (argv) => {
-    await markTelemetryNoticeShown();
-    vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+    await pastNotice();
     http.mock(); // any fetch would record and throw
 
     const result = await clerk.raw(...argv);
@@ -283,8 +264,7 @@ test("no telemetry traffic without CLERK_TELEMETRY_URL (dev build guard)", async
 
 describe("error rendering is not blocked by the telemetry send", () => {
   test("the error is on stderr before the telemetry POST fires", async () => {
-    await markTelemetryNoticeShown();
-    vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+    await pastNotice();
 
     let stderrWhenTelemetryFired: string | null = null;
     http.stub(async (url) => {
@@ -333,8 +313,7 @@ test("agent-mode first run also gets the notice and sends nothing", async () => 
 });
 
 test("`clerk telemetry disable` itself sends nothing, and the opt-out persists", async () => {
-  await markTelemetryNoticeShown();
-  vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL);
+  await pastNotice();
   http.mock(); // any fetch would record and throw — none may happen
 
   await clerk("telemetry", "disable");
@@ -356,8 +335,7 @@ test("`clerk telemetry enable` turns events back on", async () => {
 });
 
 test("`clerk telemetry status` reports the state and the winning reason", async () => {
-  await markTelemetryNoticeShown();
-  vi.stubEnv("CLERK_TELEMETRY_URL", TELEMETRY_URL); // lifts the dev-build guard
+  await pastNotice(); // lifts the dev-build guard
   http.mock({ "test-telemetry.clerk.com": {} });
 
   const enabled = await clerk("telemetry", "status");

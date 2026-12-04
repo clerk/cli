@@ -225,7 +225,7 @@ export const openDashboardProgram = Effect.fn("open.dashboard")(function* (
 });
 
 /**
- * Commander action for `clerk open [subpath]`.
+ * The action for `clerk open [subpath]`.
  */
 export async function openDashboard(
   subpath: string | undefined,

@@ -79,8 +79,8 @@ const assertRelayToken = (token: string) =>
         `Invalid --token "${token}". A relay token is \`c_\` followed by 10 base62 chars (e.g. c_AbCd123456).`,
       );
 
-// Validated manually (not Commander's .requiredOption) so a missing/invalid
-// value is OUR usage error — JSON in agent mode, not Commander's plain text.
+// Validated manually (not by the parser) so a missing/invalid value is OUR
+// usage error, with its own message.
 const assertForwardTo = (forwardTo: string | undefined): Effect.Effect<string, UsageError> => {
   if (!forwardTo) {
     return Effect.fail(
@@ -353,7 +353,7 @@ export const webhooksListenProgram = Effect.fn("webhooks.listen")(function* (
 export const LISTEN_EXIT_HOLD_MS = SHUTDOWN_DRAIN_MS;
 
 /**
- * Commander action for `clerk webhooks listen`.
+ * The action for `clerk webhooks listen`.
  */
 export async function webhooksListen(options: WebhooksListenOptions = {}): Promise<void> {
   await runCliEffect(webhooksListenProgram(options), MainLayer, {

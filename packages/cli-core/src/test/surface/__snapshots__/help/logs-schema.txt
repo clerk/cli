@@ -1,0 +1,42 @@
+DESCRIPTION
+  List every log event type, or show the payload fields of one
+
+USAGE
+  clerk logs schema [flags] [<event-type>]
+
+ARGUMENTS
+  event-type string    An event type (sign_in.completed), a wildcard (sign_in.*) or a family (sign_in); omit to list every type (optional)
+
+FLAGS
+  --json    Output as JSON
+
+INHERITED FLAGS
+  --secret-key string    Backend API secret key to use
+  --app string           Application ID to target (works from any directory)
+  --instance string      Instance to target (dev, prod, or a full instance ID)
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+EXAMPLES
+  # Every event type, by group
+  clerk logs schema
+
+  # Every event type with its payload fields, as JSON
+  clerk logs schema --json
+
+  # Fields of one event type
+  clerk logs schema sign_in.completed
+
+  # Fields every sign_in event type shares
+  clerk logs schema 'sign_in.*'
+
+  # The schema as JSON
+  clerk logs schema user.created --json
+
+  # Then filter logs of that type on one of its fields
+  clerk logs list --type user.created --payload-filter user_id=user_123

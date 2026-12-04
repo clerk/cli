@@ -456,7 +456,7 @@ export const authLoginProgram = Effect.fn("auth.login")(function* (options: Logi
 });
 
 /**
- * Commander action for `clerk auth login`, and the entry point `init`, `link`,
+ * The action for `clerk auth login`, and the entry point `init`, `link`,
  * and `doctor` call mid-flow. Inside an open frame, login draws none of its
  * own.
  */

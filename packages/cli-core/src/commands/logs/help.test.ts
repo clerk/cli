@@ -6,32 +6,26 @@
  * the help's.
  */
 
+import { Completions } from "effect/cli";
 import { describe, expect, test } from "vitest";
-import type { Command } from "commander";
-import { createProgram } from "../../cli-program.ts";
-import { plain } from "./test-helpers.ts";
+import { logsCommand } from "./index.ts";
 
 const README = await Bun.file(new URL("./README.md", import.meta.url)).text();
 
-/** The `logs` command, or one of its subcommands, rendered at 80 columns. */
-function logsCommand(...path: string[]): Command {
-  const program = createProgram() as Command;
-  let command = program.commands.find((candidate) => candidate.name() === "logs")!;
+/** The `logs` command, or one of its subcommands. */
+function logsAt(...path: string[]) {
+  let command = logsCommand as
+    | typeof logsCommand
+    | (typeof logsCommand.subcommands)[number]["commands"][number];
   for (const name of path) {
-    command = command.commands.find((candidate) => candidate.name() === name)!;
+    command = command.subcommands.flatMap((group) => group.commands).find((c) => c.name === name)!;
   }
-  command.configureOutput({ getOutHelpWidth: () => 80 });
   return command;
 }
 
-function helpOf(...path: string[]): string {
-  return plain(logsCommand(...path).helpInformation());
-}
-
-/** The commands of a help screen's Examples section, without the `$ `. */
-function helpExamples(help: string): string[] {
-  const section = help.split("Examples:\n")[1] ?? "";
-  return [...section.matchAll(/^ {2}\$ (.+?)(?: {2,}.*)?$/gm)].map((match) => match[1]!.trim());
+/** The commands of a command's examples. */
+function helpExamples(...path: string[]): string[] {
+  return logsAt(...path).examples.map((example) => example.command);
 }
 
 /** Every `clerk logs …` line of the README's fenced `sh` blocks, minus comments. */
@@ -51,41 +45,38 @@ function readmeDiscoveryFlow(markdown: string): string[] {
   return readmeCommands(section);
 }
 
-/** Walks as deep as the tree allows; the first flag or positional stops it. */
-function resolve(tokens: string[]): { command: Command; rest: string[] } {
-  let command = createProgram() as Command;
+const TREE = Completions.fromCommand(logsCommand);
+
+/** Walks as deep as the tree allows below `clerk logs`; the first flag or positional stops it. */
+function resolve(tokens: string[]): { command: Completions.CommandDescriptor; rest: string[] } {
+  let command = TREE;
   let index = 0;
   for (; index < tokens.length; index++) {
-    const child = command.commands.find((candidate) => candidate.name() === tokens[index]);
+    const child = command.subcommands.find((c) => c.name === tokens[index]);
     if (!child) break;
     command = child;
   }
   return { command, rest: tokens.slice(index) };
 }
 
-/** The flags a command accepts, including those of its default subcommand. */
-function flagsOf(command: Command): string[] {
-  const own = command.options.flatMap(
-    (option) => [option.short, option.long].filter(Boolean) as string[],
-  );
-  const defaultChild = command.commands.find(
-    // Commander records the default subcommand on the parent, not the child.
-    (child) => child.name() === (command as any)._defaultCommandName,
-  );
-  return defaultChild ? [...own, ...flagsOf(defaultChild)] : own;
+/** The flags a command accepts: its own, the group's shared ones, and their negations. */
+function flagsOf(command: Completions.CommandDescriptor): string[] {
+  return command.flags.flatMap((flag) => [
+    `--${flag.name}`,
+    ...flag.aliases.map((alias) => `-${alias}`),
+    ...(flag.type._tag === "Boolean" ? [`--no-${flag.name}`] : []),
+  ]);
 }
 
-/** The words of an example after `clerk`. */
+/** The words of an example after `clerk logs`. */
 function words(example: string): string[] {
-  return example.split(/\s+/).slice(1);
+  return example.split(/\s+/).slice(2);
 }
 
 describe("clerk logs --help", () => {
   test("teaches the output shapes and the discovery flow", () => {
-    expect(helpOf()).toBe(
+    expect(logsAt().description).toBe(
       [
-        "Usage: clerk logs [options] [command]",
-        "",
         "Read your instance's Application Logs.",
         "",
         "`list` is the default subcommand, so `clerk logs` alone lists the newest logs",
@@ -101,51 +92,24 @@ describe("clerk logs --help", () => {
         "is NDJSON instead, one log per line. schema prints the API's schema objects",
         "as-is. Logs go back as far as your plan's log retention;",
         "`cursor.retention_limit_reached` says a list reached it.",
-        "",
-        "Options:",
-        "  --app <id>          Application ID to target (works from any directory)",
-        "  -h, --help          Display help for command",
-        "  --instance <id>     Instance to target (dev, prod, or a full instance ID)",
-        "  --secret-key <key>  Backend API secret key to use",
-        "",
-        "Commands:",
-        "  get     [options] [id]          Show the logs of a log group (a sign-in or",
-        "                                  sign-up), oldest first",
-        "  help    [command]               Display help for command",
-        "  list    [options]               List logs, newest first, or follow new ones",
-        "                                  with --follow",
-        "  schema  [options] [event-type]  List every log event type, or show the payload",
-        "                                  fields of one",
-        "",
-        "Examples:",
-        "  $ clerk logs schema --json                                                            Every event type and its payload fields",
-        "  $ clerk logs schema user.created --json                                               The payload fields of one event type",
-        "  $ clerk logs --type user.created --payload-filter user_id=user_123 --since 1h --json  The last hour's logs of that type with a matching field",
-        "  $ clerk logs --grouped --status failed --since 1h --json                              Failed sign-in and sign-up flows, one item each",
-        "  $ clerk logs get sia_123 --json                                                       The logs of one sign-in (sua_... for a sign-up)",
-        "  $ clerk logs --follow --json                                                          Stream new logs as NDJSON, one per line",
-        "  $ clerk logs --cursor <cursor> --json                                                 The next page, from a previous cursor.next",
-        "",
       ].join("\n"),
     );
   });
 
   test("keeps the one-line summary for the root help table", () => {
-    expect(logsCommand().summary()).toBe("Read your instance's Application Logs");
+    expect(logsAt().shortDescription).toBe("Read your instance's Application Logs");
   });
 
   test.each([["list"], ["get"], ["schema"]])(
     "clerk logs %s --help shows --json examples",
     (name) => {
-      expect(helpExamples(helpOf(name)).some((example) => example.endsWith("--json"))).toBe(true);
+      expect(helpExamples(name).some((example) => example.endsWith("--json"))).toBe(true);
     },
   );
 });
 
-const HELP_EXAMPLES: [string, string][] = [[], ["list"], ["get"], ["schema"]].flatMap((path) =>
-  helpExamples(helpOf(...path)).map(
-    (example) => [`clerk logs ${path.join(" ")}`.trim(), example] as [string, string],
-  ),
+const HELP_EXAMPLES: string[] = [[], ["list"], ["get"], ["schema"]].flatMap((path) =>
+  helpExamples(...path),
 );
 
 const README_EXAMPLES = readmeCommands(README);
@@ -157,20 +121,20 @@ describe("clerk logs examples", () => {
     expect(README_EXAMPLES.length).toBeGreaterThan(25);
   });
 
-  test.each([...HELP_EXAMPLES.map(([, example]) => example), ...README_EXAMPLES])(
+  test.each([...HELP_EXAMPLES, ...README_EXAMPLES])(
     "`%s` uses only flags the command accepts",
     (example) => {
+      expect(example.startsWith("clerk logs")).toBe(true);
       const { command, rest } = resolve(words(example));
-      expect(command.name()).not.toBe("clerk");
       const flags = rest.filter((token) => token.startsWith("--")).map((t) => t.split("=")[0]!);
       expect(flags.filter((flag) => !flagsOf(command).includes(flag))).toEqual([]);
       const firstFlag = rest.findIndex((token) => token.startsWith("-"));
       const positionals = firstFlag === -1 ? rest : rest.slice(0, firstFlag);
-      expect(positionals.length).toBeLessThanOrEqual(command.registeredArguments.length);
+      expect(positionals.length).toBeLessThanOrEqual(command.arguments.length);
     },
   );
 
   test("the README's discovery flow is the one clerk logs --help shows", () => {
-    expect(readmeDiscoveryFlow(README)).toEqual(helpExamples(helpOf()));
+    expect(readmeDiscoveryFlow(README)).toEqual(helpExamples());
   });
 });

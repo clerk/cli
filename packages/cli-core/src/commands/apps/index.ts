@@ -1,34 +1,35 @@
-import type { Program } from "../../cli-program.ts";
+import { Argument, Command } from "effect/cli";
+import { action, switchFlag } from "../../lib/command.ts";
 
-export function registerApps(program: Program): void {
-  const apps = program.command("apps").description("Manage your Clerk applications");
+const json = switchFlag("json", "Output as JSON");
 
-  apps
-    .command("list")
-    .description("List your Clerk applications")
-    .option("--json", "Output as JSON")
-    .setExamples([
-      { command: "clerk apps list", description: "List all applications" },
-      { command: "clerk apps list --json", description: "Output as JSON" },
-    ])
-    .action(async (options) => {
-      // Loaded on demand so other commands don't pay Effect's startup cost.
-      const { list } = await import("./list.ts");
-      await list(options);
-    });
+const list = Command.make(
+  "list",
+  { json },
+  action("apps list", async (input) => (await import("./list.ts")).list(input)),
+).pipe(
+  Command.withDescription("List your Clerk applications"),
+  Command.withExamples([
+    { command: "clerk apps list", description: "List all applications" },
+    { command: "clerk apps list --json", description: "Output as JSON" },
+  ]),
+);
 
-  apps
-    .command("create")
-    .description("Create a new Clerk application")
-    .argument("<name>", "Application name")
-    .option("--json", "Output as JSON")
-    .setExamples([
-      { command: 'clerk apps create "My App"', description: "Create a new application" },
-      { command: 'clerk apps create "My App" --json', description: "Output as JSON" },
-    ])
-    .action(async (name: string, options) => {
-      // Loaded on demand so other commands don't pay Effect's startup cost.
-      const { create } = await import("./create.ts");
-      await create(name, options);
-    });
-}
+const create = Command.make(
+  "create",
+  { name: Argument.String("name").pipe(Argument.withDescription("Application name")), json },
+  action("apps create", async ({ name, ...options }) =>
+    (await import("./create.ts")).create(name, options),
+  ),
+).pipe(
+  Command.withDescription("Create a new Clerk application"),
+  Command.withExamples([
+    { command: 'clerk apps create "My App"', description: "Create a new application" },
+    { command: 'clerk apps create "My App" --json', description: "Output as JSON" },
+  ]),
+);
+
+export const appsCommand = Command.make("apps").pipe(
+  Command.withDescription("Manage your Clerk applications"),
+  Command.withSubcommands([list, create]),
+);

@@ -1,0 +1,83 @@
+DESCRIPTION
+  Read your instance's Application Logs.
+
+`list` is the default subcommand, so `clerk logs` alone lists the newest logs
+and takes every `list` flag. Start with `clerk logs schema` to find the event
+types and the payload fields `--type`, `--payload-filter` and `--fields` take.
+
+With --json (implied in agent mode), list and get print `{ data, cursor }`:
+`data` holds the logs as the Backend API returns them, and `cursor.next` is what
+to pass to --cursor for the next page (null when there are none). With
+--grouped, `data` holds `log_group` items next to the logs outside a group, and
+a group with `has_more_events` continues with
+`clerk logs get <group_id> --cursor <events_cursor>`. With --follow the output
+is NDJSON instead, one log per line. schema prints the API's schema objects
+as-is. Logs go back as far as your plan's log retention;
+`cursor.retention_limit_reached` says a list reached it.
+
+USAGE
+  clerk logs <subcommand> [flags]
+
+FLAGS
+  --json                     Output as JSON (one log per line with --follow)
+  --follow                   Keep running and print new logs as they arrive, oldest first, for live debugging (a log more than 10s older than the newest one printed may be missed). To export or sync logs, use log drains: https://clerk.com/docs/guides/dashboard/logs/application-logs#export-logs
+  --interval duration        How often --follow polls for new logs (at least 1s, default 2s)
+  --limit integer            Maximum logs to return (1-500, default 50; with --follow, the backfill). With --grouped it counts items, each a flow with its events or a log outside one, up to 100
+  --cursor string            Continue from the cursor a previous run printed
+  --grouped                  One row per sign-in or sign-up flow, with its events below. Filters keep flows with a matching event; the time range picks flows by when they started
+  --group-type choice        With --grouped, only flows of this type; repeatable (choices: sign_in, sign_up)
+  --status choice            With --grouped, only flows that ended this way; repeatable (choices: completed, failed)
+  --since duration           Only logs from the last duration (30m, 2h, 7d, 1h30m)
+  --from timestamp           Only logs at or after a time (ISO 8601, YYYY-MM-DD or Unix ms)
+  --to timestamp             Only logs at or before a time (ISO 8601, YYYY-MM-DD or Unix ms)
+  --type string              Only logs of a type; a trailing * matches a prefix (sign_in.*)
+  --user string              Only logs where the user is the actor or subject
+  --identifier string        Only logs for an email, phone number, username or web3 wallet (exact)
+  --actor string             Only logs with this actor
+  --subject string           Only logs with this subject
+  --session string           Only logs from requests made with this session
+  --client string            Only logs of a client
+  --ip string                Only logs from an IP address
+  --trace string             Only logs of a trace
+  --impersonator string      Only logs made while this user impersonated someone
+  --payload-filter string    Only logs whose payload field equals a value (repeatable; needs --type)
+  --fields string            Payload fields to include, comma-separated (needs --type)
+  --match choice             Match all filters (default) or any of them (choices: all, any)
+  --end-user-only            Deprecated: has no effect
+  --secret-key string        Backend API secret key to use
+  --app string               Application ID to target (works from any directory)
+  --instance string          Instance to target (dev, prod, or a full instance ID)
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
+
+SUBCOMMANDS
+  list      List logs, newest first, or follow new ones with --follow
+  get       Show the logs of a log group (a sign-in or sign-up), oldest first
+  schema    List every log event type, or show the payload fields of one
+
+EXAMPLES
+  # Every event type and its payload fields
+  clerk logs schema --json
+
+  # The payload fields of one event type
+  clerk logs schema user.created --json
+
+  # The last hour's logs of that type with a matching field
+  clerk logs --type user.created --payload-filter user_id=user_123 --since 1h --json
+
+  # Failed sign-in and sign-up flows, one item each
+  clerk logs --grouped --status failed --since 1h --json
+
+  # The logs of one sign-in (sua_... for a sign-up)
+  clerk logs get sia_123 --json
+
+  # Stream new logs as NDJSON, one per line
+  clerk logs --follow --json
+
+  # The next page, from a previous cursor.next
+  clerk logs --cursor <cursor> --json

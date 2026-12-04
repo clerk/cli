@@ -308,9 +308,9 @@ options, suggested, features? }`. Pass the values with `--<flag>` to `fix`;
 Findings are ordered critical, recommended, good-to-have, and within a severity
 unmet, blocked, met.
 
-Check ids are validated by the command rather than by Commander's `.choices()`
-so an unknown id produces a structured usage error listing the valid ids;
-tab completion for the ids is registered separately in `completion/__complete.ts`.
+Check ids are validated by the command rather than declared as `Argument.Literals`
+so an unknown id produces a structured usage error listing the valid ids. The
+static completion scripts therefore don't complete them.
 
 ## Exit Codes
 

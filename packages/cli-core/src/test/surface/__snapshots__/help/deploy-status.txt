@@ -1,0 +1,15 @@
+DESCRIPTION
+  Show production deploy status (read-only)
+
+USAGE
+  clerk deploy status [flags]
+
+FLAGS
+  --wait    Wait for DNS, SSL, and email DNS verification with retries
+
+GLOBAL FLAGS
+  --help, -h             Show help information
+  --version, -v          Show version information
+  --input-json string    Pass command options as a JSON string, @file.json, or - for stdin
+  --mode choice          Force interaction mode (human or agent). Also settable via the CLERK_MODE environment variable. Defaults to agent when run by a known AI agent or without a TTY. (choices: human, agent)
+  --verbose              Show detailed output (enables debug messages)
