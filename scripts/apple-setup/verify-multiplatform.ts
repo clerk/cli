@@ -500,6 +500,82 @@ async function verifyFixtures() {
     await rm(root, { recursive: true, force: true });
   }
 
+  // A Personal Team with --xcode-configuration Debug: Release's Mac build still signs the shared
+  // file, so setup leaves it and its routes alone instead of giving it the domain.
+  const scoped = await realpath(await mkdtemp(join(tmpdir(), "clerk-multiplatform-xcode-")));
+  try {
+    await createIOSFixture(scoped, {
+      platform: "multiplatform",
+      clerkSDK: false,
+      includeKey: false,
+    });
+    const inspection = await inspectSelectedProject({
+      root: scoped,
+      products: "ui",
+      minimumVersion: "1.0.0",
+      configuration: "Debug",
+    });
+    const releaseMac = inspection.uncheckedMacContexts?.[0];
+    if (releaseMac?.selection.configuration !== "Release")
+      throw new Error("Release's macOS build was not read.");
+    const plan = await planAllCapabilities(
+      inspection,
+      inspection.document.source,
+      HOST,
+      false,
+      (selection) => selection.sdk !== "macosx",
+    );
+    if (
+      plan.status !== "manual" ||
+      plan.actions.length ||
+      plan.projectSource !== inspection.document.source ||
+      !plan.reason?.includes("The macOS build in Release, which this run doesn't set up")
+    )
+      throw new Error(`Unexpected plan for a Debug-only run: ${plan.status} ${plan.reason}`);
+    console.log(
+      JSON.stringify({
+        entitlements: "shared file, --xcode-configuration Debug",
+        team: "personal",
+        releaseMacOSSignsWith: releaseMac.settings.CODE_SIGN_ENTITLEMENTS,
+        plan: "manual, no file or project changes",
+      }),
+    );
+  } finally {
+    await rm(scoped, { recursive: true, force: true });
+  }
+
+  // SDKROOT = iphoneos with macOS and visionOS listed: Xcode resolves iOS by default and
+  // macOS when asked, so both are inspected and visionOS is named.
+  const ios = await realpath(await mkdtemp(join(tmpdir(), "clerk-multiplatform-xcode-")));
+  try {
+    await createIOSFixture(ios, { platform: "multiplatform", clerkSDK: false, includeKey: false });
+    const path = join(ios, "MyApp.xcodeproj/project.pbxproj");
+    const graph = parse(await readFile(path, "utf8"));
+    for (const id of [ids.targetDebug, ids.targetRelease])
+      (graph.objects![id] as any).buildSettings.SDKROOT = "iphoneos";
+    await writeFile(path, build(graph));
+    const inspection = await inspectSelectedProject({
+      root: ios,
+      products: "ui",
+      minimumVersion: "1.0.0",
+    });
+    const contexts = inspection.contexts.map(
+      ({ selection }) => `${selection.configuration}/${selection.sdk}`,
+    );
+    if (
+      contexts.join() !== "Debug/iphoneos,Debug/macosx,Release/iphoneos,Release/macosx" ||
+      inspection.unsupportedPlatforms.join() !== "xros"
+    )
+      throw new Error(
+        `Unexpected inspection: ${contexts.join()} ${inspection.unsupportedPlatforms.join()}`,
+      );
+    console.log(
+      JSON.stringify({ sdkroot: "iphoneos", inspected: contexts, unsupportedPlatforms: ["xros"] }),
+    );
+  } finally {
+    await rm(ios, { recursive: true, force: true });
+  }
+
   // Full setup and both builds on the fixture: both splits, and the template without a file.
   for (const [shared, personal, existingDomain] of [
     [true, true, false],
