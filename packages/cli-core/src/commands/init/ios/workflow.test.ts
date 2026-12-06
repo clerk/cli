@@ -1,5 +1,5 @@
 import { createServer, type AddressInfo } from "node:net";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import {
   chmod,
   copyFile,
@@ -22,7 +22,8 @@ import { applySetup, describePreview, prepareSetup, type SetupOptions } from "./
 import { doctor } from "./doctor.ts";
 import { PlapiError } from "../../../lib/errors.ts";
 import { type NativeAPI, type RemoteInput } from "./remote.ts";
-import { runCommand, XcodeCommandError, type CommandRunner } from "./xcode.ts";
+import * as xcode from "./xcode.ts";
+import { resolvePackages, runCommand, XcodeCommandError, type CommandRunner } from "./xcode.ts";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -54,6 +55,9 @@ function server() {
     changedKey: false,
   };
   const api: NativeAPI = {
+    async listApplications() {
+      return [];
+    },
     async fetchApplication(id, options) {
       expect(options).toEqual({ includeSecretKeys: false });
       return {
@@ -186,6 +190,7 @@ for (const platform of ["ios", "macos"] as const) {
       bundleIdentifier: identity.bundleIdentifier,
       appIdPrefix: identity.appIdPrefix,
       prefixSource: "explicit",
+      warnings: [],
     });
     expect(await readFile(join(f.root, result.backups.at(-1)!), "utf8")).toBe(source);
     expect((await stat(f.path)).mode & 0o777).toBe(0o640);
@@ -261,13 +266,24 @@ test("dirty project changes are visible in the preview and backed up without an 
   for (const backup of backups) expect(backup).toStartWith(".clerk/backups/");
 });
 
+/** Commits a fixture unsigned: a developer's own Git config may require signing, which can fail. */
+const INIT_COMMIT = [
+  "git",
+  "-c",
+  "user.name=t",
+  "-c",
+  "user.email=t@t",
+  "-c",
+  "commit.gpgsign=false",
+  "commit",
+  "--quiet",
+  "-m",
+  "init",
+];
+
 test("clean committed files leave no backups behind, since Git can restore them", async () => {
   const f = await fixture();
-  for (const command of [
-    ["git", "init", "--quiet"],
-    ["git", "add", "-A"],
-    ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "init"],
-  ]) {
+  for (const command of [["git", "init", "--quiet"], ["git", "add", "-A"], INIT_COMMIT]) {
     const git = Bun.spawn(command, { cwd: f.root, stdout: "ignore", stderr: "ignore" });
     expect(await git.exited).toBe(0);
   }
@@ -280,11 +296,7 @@ test("clean committed files leave no backups behind, since Git can restore them"
 test("an ignored file keeps its backup, since Git can't restore it", async () => {
   const f = await fixture();
   await writeFile(join(f.root, ".gitignore"), "MyApp.xcodeproj/project.pbxproj\n");
-  for (const command of [
-    ["git", "init", "--quiet"],
-    ["git", "add", "-A"],
-    ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "init"],
-  ]) {
+  for (const command of [["git", "init", "--quiet"], ["git", "add", "-A"], INIT_COMMIT]) {
     const git = Bun.spawn(command, { cwd: f.root, stdout: "ignore", stderr: "ignore" });
     expect(await git.exited).toBe(0);
   }
@@ -298,7 +310,7 @@ test("a file whose Git status can't be read keeps its backup", async () => {
   for (const command of [
     ["git", "init", "--quiet"],
     ["git", "add", "-A"],
-    ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "-m", "init"],
+    INIT_COMMIT,
     // A config git status rejects but git ls-files ignores: the file is tracked, yet whether it
     // was clean is unknown, so its backup must survive.
     ["git", "config", "status.showUntrackedFiles", "bogus"],
@@ -472,8 +484,8 @@ test("cancelled setup, invalid Xcode output, and failed processes are bounded an
   ).rejects.toThrow();
 });
 
-async function discoveredFixture() {
-  const f = await fixture();
+async function discoveredFixture(platform: "ios" | "macos" = "ios") {
+  const f = await fixture(platform);
   const original = f.dependencies.run;
   f.dependencies.run = async (command, root, signal) => {
     const rows = JSON.parse(await original(command, root, signal));
@@ -503,6 +515,133 @@ test("ordinary Bundle ID and existing Clerk prefix are discovered without questi
     prefixSource: "clerk-registration",
   });
   expect(preview.remote?.actions).toEqual([]);
+});
+
+// A registration made while the app was signed by another team (for example a Personal Team).
+function registeredByEarlierTeam(): IOSApplication {
+  return {
+    object: "ios_application",
+    id: "existing",
+    bundle_id: identity.bundleIdentifier!,
+    app_id_prefix: "OLDTEAM123",
+  };
+}
+
+test("a registration whose prefix differs from the signing team keeps precedence but warns", async () => {
+  const f = await discoveredFixture();
+  f.state.applications = [registeredByEarlierTeam()];
+  f.state.enabled = true;
+  const options = { ...f.options, remote: { applicationId: identity.applicationId } };
+  const preview = await prepareSetup(options, f.dependencies);
+  const described = describePreview(preview).identity;
+  expect(described).toMatchObject({
+    appIdPrefix: "OLDTEAM123",
+    prefixSource: "clerk-registration",
+  });
+  expect(described?.warnings).toEqual([
+    expect.stringContaining(
+      "uses App ID Prefix OLDTEAM123, but the app is signed by team TEAMID1234",
+    ),
+  ]);
+  expect(described?.warnings[0]).toContain(
+    "Look up com.example.FinalIdentity under Identifiers in Apple Developer. If it belongs to another team, select that team in Xcode. Then compare its App ID Prefix with OLDTEAM123: if it differs (usually it's TEAMID1234), edit that registration's App ID Prefix to match",
+  );
+  expect(described?.warnings[0]).toContain(
+    "Only if team TEAMID1234 owns it and its prefix is still OLDTEAM123, a legacy prefix, rerun with --app-id-prefix OLDTEAM123 to confirm it.",
+  );
+  // Nothing is re-registered or changed in Clerk.
+  expect(preview.remote?.context.appIdPrefix).toBe("OLDTEAM123");
+  expect(preview.remote?.actions).toEqual([]);
+
+  const result = await applySetup(preview, f.dependencies);
+  expect(result.status).toBe("manual-steps-required");
+  expect(result.identity?.warnings).toEqual(described?.warnings);
+  expect(result.handoff.remaining).toContainEqual({
+    id: "app-id-prefix-review",
+    detail: described!.warnings[0]!,
+  });
+  expect(f.state.events).toEqual([]);
+
+  const report = await doctor(options, f.dependencies);
+  const check = report.checks.find(({ name }) => name === "App ID Prefix");
+  expect(check?.status).toBe("warn");
+  expect(check?.message).toContain("signed by team TEAMID1234");
+  expect(check?.remedy).toContain("rerun with --app-id-prefix OLDTEAM123");
+  expect(`${check?.message} ${check?.remedy}`).toBe(described!.warnings[0]!);
+  expect(report.identity?.warnings).toEqual(described?.warnings);
+  // Doctor takes the same confirmation.
+  const confirmedReport = await doctor(
+    { ...options, remote: { ...options.remote, appIdPrefix: "OLDTEAM123" } },
+    f.dependencies,
+  );
+  expect(confirmedReport.checks.some(({ name }) => name === "App ID Prefix")).toBe(false);
+
+  // Passing the registered prefix confirms a legacy prefix and silences the warning.
+  const confirmed = await prepareSetup(
+    { ...options, remote: { ...options.remote, appIdPrefix: "OLDTEAM123" } },
+    f.dependencies,
+  );
+  expect(describePreview(confirmed).identity).toMatchObject({
+    prefixSource: "explicit",
+    warnings: [],
+  });
+});
+
+test("a registration that matches the signing team, or no single signing team, doesn't warn", async () => {
+  const f = await discoveredFixture();
+  f.state.applications = [{ ...registeredByEarlierTeam(), app_id_prefix: "TEAMID1234" }];
+  const options = { ...f.options, remote: { applicationId: identity.applicationId } };
+  expect(describePreview(await prepareSetup(options, f.dependencies)).identity).toMatchObject({
+    appIdPrefix: "TEAMID1234",
+    prefixSource: "clerk-registration",
+    warnings: [],
+  });
+
+  f.state.applications = [registeredByEarlierTeam()];
+  const original = f.dependencies.run;
+  f.dependencies.run = async (command, root, signal) => {
+    const output = await original(command, root, signal);
+    return command.includes("Release") ? output.replace("TEAMID1234", "OTHERTEAM1") : output;
+  };
+  expect(describePreview(await prepareSetup(options, f.dependencies)).identity).toMatchObject({
+    appIdPrefix: "OLDTEAM123",
+    prefixSource: "clerk-registration",
+    warnings: [],
+  });
+});
+
+test("on macOS, a registration whose prefix differs from the signing team warns more firmly", async () => {
+  const f = await discoveredFixture("macos");
+  f.state.applications = [registeredByEarlierTeam()];
+  const preview = await prepareSetup(
+    { ...f.options, remote: { applicationId: identity.applicationId } },
+    f.dependencies,
+  );
+  const [warning] = describePreview(preview).identity!.warnings;
+  expect(describePreview(preview).identity?.appIdPrefix).toBe("OLDTEAM123");
+  expect(warning).toContain("Mac App IDs always use the Team ID as their prefix");
+  expect(warning).toContain(
+    "If it belongs to team TEAMID1234, edit that registration's App ID Prefix to TEAMID1234",
+  );
+  expect(warning).toContain("If it belongs to another team, select that team in Xcode.");
+  expect(warning).not.toContain("legacy");
+  expect(warning).toContain("passkeys and password AutoFill");
+  expect(warning).not.toContain("Sign in with Apple");
+
+  // A Mac App ID never has a legacy prefix, so passing the registered prefix doesn't clear it.
+  const explicit = await prepareSetup(
+    { ...f.options, remote: { applicationId: identity.applicationId, appIdPrefix: "OLDTEAM123" } },
+    f.dependencies,
+  );
+  expect(describePreview(explicit).identity).toMatchObject({
+    prefixSource: "explicit",
+    warnings: [warning],
+  });
+  const report = await doctor(
+    { ...f.options, remote: { applicationId: identity.applicationId, appIdPrefix: "OLDTEAM123" } },
+    f.dependencies,
+  );
+  expect(report.checks.find(({ name }) => name === "App ID Prefix")?.status).toBe("warn");
 });
 
 test("invalid registered prefixes produce actionable identity diagnostics without writes", async () => {
@@ -641,6 +780,113 @@ test("setup resolves preexisting dependencies only after inspection fails, then 
   expect(events.at(-1)).toBe("resolve");
   expect(progress.some((message) => message.includes("Swift packages resolved"))).toBe(true);
   expect(result.handoff.completed.some((step) => step.id === "swift-packages")).toBe(true);
+});
+
+const XCODE_RESOLVING_STDERR =
+  "xcodebuild: error: Could not resolve package dependencies:\n  the package manifest at '/Users/me/Library/Developer/Xcode/DerivedData/App-abc/SourcePackages/checkouts/clerk-ios/Package.swift' cannot be accessed (/Users/me/Library/Developer/Xcode/DerivedData/App-abc/SourcePackages/checkouts/clerk-ios/Package.swift doesn't exist in file system)";
+
+test("package resolution waits for an open Xcode that is resolving the same packages", async () => {
+  let attempts = 0;
+  const run: CommandRunner = async () => {
+    if (++attempts < 3)
+      throw new XcodeCommandError("xcodebuild exited with code 74.", XCODE_RESOLVING_STDERR);
+    return "Resolved packages";
+  };
+  const progress: string[] = [];
+  await resolvePackages(
+    "/tmp",
+    "App.xcodeproj",
+    run,
+    undefined,
+    (m) => progress.push(m),
+    [0, 0, 0],
+  );
+  expect(attempts).toBe(3);
+  expect(progress).toContain(
+    "Xcode is resolving this project's packages too; waiting for it to finish...",
+  );
+  expect(progress.at(-1)).toBe("Swift packages resolved.");
+});
+
+test("package resolution says Xcode is still resolving when it never finishes", async () => {
+  let attempts = 0;
+  const run: CommandRunner = async () => {
+    attempts++;
+    throw new XcodeCommandError("xcodebuild exited with code 74.", XCODE_RESOLVING_STDERR);
+  };
+  const error = await resolvePackages(
+    "/tmp",
+    "App.xcodeproj",
+    run,
+    undefined,
+    undefined,
+    [0, 0],
+  ).catch((e: unknown) => e);
+  expect(attempts).toBe(3);
+  expect(String(error)).toContain("Xcode is resolving this project's packages itself");
+  expect(String(error)).toContain("then run clerk init again");
+  expect(String(error)).not.toContain("Check network access");
+});
+
+test("setup's handoff says Xcode is still resolving instead of blaming the network", async () => {
+  const f = await discoveredFixture();
+  const run: CommandRunner = async (command, root, signal) => {
+    if (command.includes("-resolvePackageDependencies"))
+      throw new XcodeCommandError("xcodebuild exited with code 74.", XCODE_RESOLVING_STDERR);
+    return f.dependencies.run(command, root, signal);
+  };
+  const realResolve = xcode.resolvePackages;
+  const resolve = spyOn(xcode, "resolvePackages").mockImplementation(
+    (root, project, runner, signal, progress) =>
+      realResolve(root, project, runner, signal, progress, []),
+  );
+  try {
+    const preview = await prepareSetup(
+      { ...f.options, resolvePackages: true },
+      { ...f.dependencies, run },
+    );
+    const result = await applySetup(preview, { ...f.dependencies, run });
+    expect(result.packages).toBe("incomplete");
+    expect(result.message).toContain("Xcode is resolving this project's packages itself");
+    const step = result.handoff.remaining.find((item) => item.id === "swift-packages");
+    expect(step?.detail).toContain("Xcode is still resolving this project's Swift packages");
+    expect(step?.detail).toContain("then run clerk init again");
+    expect(JSON.stringify(result.handoff)).not.toContain("network");
+  } finally {
+    resolve.mockRestore();
+  }
+});
+
+test("package resolution doesn't retry other failures", async () => {
+  let attempts = 0;
+  const run: CommandRunner = async () => {
+    attempts++;
+    throw new XcodeCommandError(
+      "xcodebuild exited with code 74.",
+      "xcodebuild: error: Could not resolve package dependencies: network unavailable",
+    );
+  };
+  const error = await resolvePackages(
+    "/tmp",
+    "App.xcodeproj",
+    run,
+    undefined,
+    undefined,
+    [0, 0],
+  ).catch((e: unknown) => e);
+  expect(attempts).toBe(1);
+  expect(String(error)).toContain("Check network access");
+});
+
+test("package resolution stops waiting when cancelled", async () => {
+  const controller = new AbortController();
+  const run: CommandRunner = async () => {
+    setTimeout(() => controller.abort(new Error("cancelled")), 0);
+    throw new XcodeCommandError("xcodebuild exited with code 74.", XCODE_RESOLVING_STDERR);
+  };
+  await expect(
+    resolvePackages("/tmp", "App.xcodeproj", run, controller.signal, undefined, [60_000]),
+  ).rejects.toThrow("cancelled");
 });
 
 test("inspection failures unrelated to packages do not trigger package resolution", async () => {

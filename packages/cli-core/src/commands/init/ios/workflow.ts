@@ -58,6 +58,7 @@ import {
   inspectSelectedProject,
   nativePlatform,
   resolvePackages,
+  xcodeWasResolving,
   type CommandRunner,
   type Inspection,
   type InspectOptions,
@@ -456,7 +457,13 @@ export interface ApplyResult {
   handoff: ReturnType<typeof integrationHandoff>;
   capabilities: { status: "manual" | "configured"; scope?: string; reason?: string };
   /** The native identity registered with Clerk and where its App ID Prefix came from. */
-  identity?: { bundleIdentifier: string; appIdPrefix: string; prefixSource: string };
+  identity?: {
+    bundleIdentifier: string;
+    appIdPrefix: string;
+    prefixSource: string;
+    /** Non-empty when the registered App ID Prefix differs from the signing team; says what to do. */
+    warnings: string[];
+  };
 }
 
 export async function applySetup(
@@ -545,11 +552,13 @@ export async function applySetup(
             bundleIdentifier: preview.remote.context.bundleIdentifier,
             appIdPrefix: preview.remote.context.appIdPrefix,
             prefixSource: preview.discovery.prefixSource,
+            warnings: preview.discovery.warnings,
           },
         }
       : {}),
   };
   let sdkCheck = preview.sdkCheck;
+  let xcodeStillResolving = false;
   const finish = () => {
     const completed: { id: string; detail: string }[] = [];
     const remaining: { id: string; detail: string }[] = [];
@@ -597,6 +606,8 @@ export async function applySetup(
           ? "Native Apple sign-in is enabled for the confirmed Bundle ID."
           : "Apple provider activation is incomplete; review Clerk settings and local entitlements.",
       );
+    for (const detail of preview.discovery?.warnings ?? [])
+      remaining.push({ id: "app-id-prefix-review", detail });
     if (preview.appleWarning)
       remaining.push({ id: "apple-provider-review", detail: preview.appleWarning });
     if (preview.personalTeamNote)
@@ -611,7 +622,9 @@ export async function applySetup(
         result.packages === "resolved",
         result.packages === "resolved"
           ? "Xcode resolved Swift package dependencies. Compilation remains unverified."
-          : "Swift package resolution remains incomplete; retry setup after checking Xcode's network and private-package access.",
+          : xcodeStillResolving
+            ? "Xcode is still resolving this project's Swift packages; let it finish, then run clerk init again."
+            : "Swift package resolution remains incomplete; retry setup after checking Xcode's network and private-package access.",
       );
     for (const configuration of preview.inspection.uncheckedConfigurations)
       remaining.push({
@@ -739,6 +752,7 @@ export async function applySetup(
       if (signal?.aborted) throw error;
       // Registration doesn't depend on packages, so carry on and report both.
       result.packages = "incomplete";
+      xcodeStillResolving = xcodeWasResolving(error);
       messages.push(errorMessage(error));
     }
   }

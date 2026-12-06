@@ -92,6 +92,9 @@ function fakeClerk() {
   const applications: IOSApplication[] = [];
   let enabled = false;
   const api: NativeAPI = {
+    async listApplications() {
+      return [];
+    },
     async fetchApplication(applicationId) {
       return {
         application_id: applicationId,

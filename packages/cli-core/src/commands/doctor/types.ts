@@ -26,6 +26,7 @@ export const CHECK_NAME = {
   linkedAppExists: "Application reachable",
   instances: "Instance IDs",
   envVars: "Environment variables",
+  jwtKey: "Pinned JWT key",
   configFile: "CLI configuration",
   shellCompletion: "Shell completion",
   mcp: "MCP server",
@@ -118,6 +119,7 @@ export interface DoctorOptions {
   xcodeProject?: string;
   xcodeTarget?: string;
   xcodeConfiguration?: string;
+  appIdPrefix?: string;
   androidModule?: string;
   androidPackage?: string;
   androidFingerprint?: string[];

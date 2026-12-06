@@ -170,7 +170,11 @@ export function useInitHarness(): InitHarness {
       spyOn(heuristicsModule, "writePlan").mockResolvedValue([]),
       spyOn(heuristicsModule, "checkGitDirty").mockResolvedValue(false),
       spyOn(heuristicsModule, "printOutro").mockReturnValue(undefined),
-      spyOn(skillsModule, "installSkills").mockResolvedValue(undefined),
+      spyOn(skillsModule, "installSkills").mockResolvedValue({
+        outcome: "installed",
+        installed: [],
+        alreadyPresent: [],
+      }),
       spyOn(loginModule, "login").mockResolvedValue(undefined as never),
       spyOn(linkModule, "link").mockResolvedValue(undefined),
       spyOn(pullModule, "pull").mockResolvedValue(undefined),

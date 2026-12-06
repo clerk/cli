@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { SetupErrorFactory } from "./types.ts";
 
 /** Environment variables that select a repository, index, or worktree regardless of `cwd`. */
-const REPOSITORY_GIT_VARIABLES = new Set([
+export const REPOSITORY_GIT_VARIABLES: ReadonlySet<string> = new Set([
   "GIT_DIR",
   "GIT_WORK_TREE",
   "GIT_INDEX_FILE",
