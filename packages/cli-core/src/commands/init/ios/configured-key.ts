@@ -4,7 +4,8 @@ import { CliError, ERROR_CODE, EXIT_CODE } from "../../../lib/errors.ts";
 import { decodePublishableKey } from "../../../lib/fapi.ts";
 import { configuredPublishableKey, scanSwiftSources } from "./publishable-key.ts";
 import type { InstanceEnvironment, NativeAPI } from "./remote.ts";
-import type { Inspection } from "./xcode.ts";
+import { inspectedPlatforms, type Inspection } from "./xcode.ts";
+import { platformLabel, type IOSNativePlatform } from "./types.ts";
 
 /**
  * Before setup changes the project or Clerk, checks that the publishable key the app passes to
@@ -15,15 +16,28 @@ import type { Inspection } from "./xcode.ts";
  * read is reported as unverified, never guessed.
  */
 
-export type ConfiguredKeyCheck =
-  | {
-      status: "verified";
-      configuration: string;
-      /** Which of the linked application's instances the key belongs to. */
-      instance: InstanceEnvironment;
-      source: string;
-    }
-  | { status: "unverified"; configuration: string; reason: string };
+/** One configuration's build, and for a Multiplatform target which platform's. */
+export interface KeyContext {
+  configuration: string;
+  /** Set only for a Multiplatform target, whose iOS and macOS builds can read different keys. */
+  platform?: IOSNativePlatform;
+}
+
+export type ConfiguredKeyCheck = KeyContext &
+  (
+    | {
+        status: "verified";
+        /** Which of the linked application's instances the key belongs to. */
+        instance: InstanceEnvironment;
+        source: string;
+      }
+    | { status: "unverified"; reason: string }
+  );
+
+/** How messages name a check's build: "Debug", or "Debug (macOS)" for a Multiplatform target. */
+export function keyContextLabel({ configuration, platform }: KeyContext): string {
+  return platform ? `${configuration} (${platformLabel(platform)})` : configuration;
+}
 
 export interface KeyOwner {
   appId: string;
@@ -44,8 +58,7 @@ export interface LinkedApplication {
 export type RetryCommand = (appId?: string) => string;
 
 /** A configuration whose key belongs to another application than the link. */
-export interface MismatchedKey {
-  configuration: string;
+export interface MismatchedKey extends KeyContext {
   source: string;
   frontendApiHost: string;
   /** The key that keeps the linked application here, such as "Linked (app_123)'s production publishable key". */
@@ -115,11 +128,17 @@ export async function checkConfiguredKeys(
   let application: plapi.Application | undefined;
   const checks: ConfiguredKeyCheck[] = [];
   const mismatched: MismatchedKey[] = [];
+  const multiplatform = inspectedPlatforms(inspection).length > 1;
   for (const context of inspection.contexts) {
-    const configuration = context.selection.configuration;
+    const where: KeyContext = {
+      configuration: context.selection.configuration,
+      ...(multiplatform && {
+        platform: context.selection.sdk === "macosx" ? ("macos" as const) : ("ios" as const),
+      }),
+    };
     const configured = await configuredPublishableKey(context, scan);
     if (configured.status === "unresolved") {
-      checks.push({ status: "unverified", configuration, reason: configured.reason });
+      checks.push({ status: "unverified", ...where, reason: configured.reason });
       continue;
     }
     let host: string;
@@ -131,7 +150,7 @@ export async function checkConfiguredKeys(
     } catch {
       checks.push({
         status: "unverified",
-        configuration,
+        ...where,
         reason: `the publishable key in ${configured.source} could not be decoded`,
       });
       continue;
@@ -143,7 +162,7 @@ export async function checkConfiguredKeys(
     if (instance) {
       checks.push({
         status: "verified",
-        configuration,
+        ...where,
         instance: instance.environment_type === "production" ? "production" : "development",
         source: configured.source,
       });
@@ -152,7 +171,7 @@ export async function checkConfiguredKeys(
     const owner = await findOwner(host);
     const current = profileLabel(linked);
     mismatched.push({
-      configuration,
+      ...where,
       source: configured.source,
       frontendApiHost: host,
       // Keep the configuration on the environment it already uses: a release build stays on production.
@@ -165,9 +184,10 @@ export async function checkConfiguredKeys(
     });
   }
   if (!mismatched.length) return checks;
-  const matching = checks.find((check) => check.status === "verified")?.configuration;
+  const verified = checks.find((check) => check.status === "verified");
+  const matching = verified && keyContextLabel(verified);
   const unverified = checks.flatMap((check) =>
-    check.status === "unverified" ? [check.configuration] : [],
+    check.status === "unverified" ? [keyContextLabel(check)] : [],
   );
   // Relinking is offered only when it's sure to satisfy every configuration: each one mismatched
   // (none uses the link or went unchecked), with the same key (one Frontend API host) or keys of
@@ -190,8 +210,8 @@ function grouped(keys: MismatchedKey[], by: (key: MismatchedKey) => string) {
   const groups = new Map<string, { key: MismatchedKey; configurations: string[] }>();
   for (const key of keys) {
     const group = groups.get(by(key));
-    if (group) group.configurations.push(key.configuration);
-    else groups.set(by(key), { key, configurations: [key.configuration] });
+    if (group) group.configurations.push(keyContextLabel(key));
+    else groups.set(by(key), { key, configurations: [keyContextLabel(key)] });
   }
   return [...groups.values()].map(({ key, configurations }) => ({
     key,
@@ -269,18 +289,21 @@ export function describeMismatch(
           ? `This app is configured with ${profileLabel(owner)}'s publishable key, but ${linked.scope} is linked to ${current}. Switch the link to ${profileLabel(owner)}, or keep ${current} and change the app's key?`
           : `This app is configured with a publishable key from an application other than ${current}, which ${linked.scope} is linked to. Which application should it use?`
         : unverified.length
-          ? `${keys.map((key) => key.configuration).join(", ")} use${keys.length === 1 ? "s" : ""} a publishable key from an application other than ${current}, which ${linked.scope} is linked to, and ${unverified.join(", ")}'s key couldn't be checked. Which application should the app use?`
+          ? `${keys.map(keyContextLabel).join(", ")} use${keys.length === 1 ? "s" : ""} a publishable key from an application other than ${current}, which ${linked.scope} is linked to, and ${unverified.join(", ")}'s key couldn't be checked. Which application should the app use?`
           : `This app's configurations use publishable keys from different applications, and ${linked.scope} is linked to ${current}. Which application should the app use?`,
       issue: error.message,
       current: { appId: linked.appId, ...(linked.appName && { appName: linked.appName }) },
       ...(owner && { requested: owner.appId }),
       scope: linked.scope,
-      publishableKeys: keys.map(({ configuration, source, frontendApiHost, application }) => ({
-        configuration,
-        source,
-        frontendApiHost,
-        ...(application && { application }),
-      })),
+      publishableKeys: keys.map(
+        ({ configuration, platform, source, frontendApiHost, application }) => ({
+          configuration,
+          ...(platform && { platform }),
+          source,
+          frontendApiHost,
+          ...(application && { application }),
+        }),
+      ),
     },
     next: relink
       ? [

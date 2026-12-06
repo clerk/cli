@@ -950,7 +950,7 @@ test("a Bundle ID read from Xcode still registers when the added package can't r
   expect(f.state.events).toEqual(["register", "enable"]);
 });
 
-test("a Bundle ID changed after the preview is not registered", async () => {
+test("a Bundle ID changed after the preview stops setup before anything is written", async () => {
   const f = await discoveredFixture();
   const preview = await prepareSetup(
     {
@@ -959,6 +959,7 @@ test("a Bundle ID changed after the preview is not registered", async () => {
     },
     f.dependencies,
   );
+  const before = await treeDigest(f.root);
   // As if an xcconfig changed PRODUCT_BUNDLE_IDENTIFIER while the user reviewed the preview.
   const original = f.dependencies.run;
   const run: CommandRunner = async (command, root, signal) => {
@@ -966,9 +967,10 @@ test("a Bundle ID changed after the preview is not registered", async () => {
     rows[0].buildSettings.PRODUCT_BUNDLE_IDENTIFIER = "com.example.Changed";
     return JSON.stringify(rows);
   };
-  const result = await applySetup(preview, { ...f.dependencies, run });
-  expect(result.remote).toBe("incomplete");
-  expect(result.message).toContain("Bundle ID changed after the preview");
+  await expect(applySetup(preview, { ...f.dependencies, run })).rejects.toThrow(
+    "The Bundle ID changed after the preview; rerun clerk init.",
+  );
+  expect(await treeDigest(f.root)).toEqual(before);
   expect(f.state.events).toEqual([]);
 });
 

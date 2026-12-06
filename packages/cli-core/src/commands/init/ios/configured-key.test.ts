@@ -29,10 +29,13 @@ afterEach(async () => {
 });
 
 /** An existing app whose Clerk.configure is passed `argument`, a Swift expression. */
-async function fixture(argument?: string, { starter = false } = {}) {
+async function fixture(
+  argument?: string,
+  { starter = false, multiplatform = false }: { starter?: boolean; multiplatform?: boolean } = {},
+) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "clerk-configured-key-")));
   roots.push(root);
-  const f = await capabilityFixture(root);
+  const f = await capabilityFixture(root, multiplatform ? "multiplatform" : undefined);
   if (starter) await useStarterSources(root);
   f.state.apps.push({
     object: "ios_application",
@@ -69,17 +72,21 @@ struct MyApp: App {
   return f;
 }
 
-/** Debug and Release read the key from Info.plist, set by a build setting that differs per configuration. */
+/**
+ * Debug and Release read the key from Info.plist, set by a build setting that differs per
+ * configuration, or per configuration and SDK (`Debug/macosx`) when a key names one.
+ */
 function keyPerConfiguration(f: Awaited<ReturnType<typeof fixture>>, keys: Record<string, string>) {
   const run = f.dependencies.run;
   f.dependencies.run = async (command, root, signal) => {
     const output = await run(command, root, signal);
     if (!command.includes("-showBuildSettings")) return output;
     const configuration = command[command.indexOf("-configuration") + 1]!;
+    const sdk = command.includes("-sdk") ? command[command.indexOf("-sdk") + 1] : undefined;
     const rows = JSON.parse(output);
     Object.assign(rows[0].buildSettings, {
       INFOPLIST_FILE: "MyApp/Info.plist",
-      CLERK_PUBLISHABLE_KEY: keys[configuration],
+      CLERK_PUBLISHABLE_KEY: keys[`${configuration}/${sdk}`] ?? keys[configuration],
     });
     return JSON.stringify(rows);
   };
@@ -295,6 +302,41 @@ test("Debug on the linked application and Release on another stops without offer
   // Setting up Debug alone could still edit entitlements Release signs with, so it isn't offered.
   expect(status.next).toHaveLength(2);
   expect(status.link.issue).not.toContain("--xcode-configuration");
+  expect(f.state.events).toEqual([]);
+  expect(await treeDigest(f.root)).toEqual(before);
+});
+
+test("a Multiplatform target's mismatched Mac key is named with its platform", async () => {
+  const f = await fixture(PLIST_ARGUMENT, { multiplatform: true });
+  await keyPerConfiguration(f, {
+    Debug: LINKED_DEV,
+    Release: LINKED_DEV,
+    "Debug/macosx": OTHER_DEV,
+    "Release/macosx": OTHER_DEV,
+  });
+  f.dependencies.api.listApplications = async () => [otherApplication];
+  const before = await treeDigest(f.root);
+  const error = await runAppleInit(
+    { root: f.root, agent: true, json: true, link, retryCommand },
+    "app_test",
+    f.dependencies,
+  ).catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(PublishableKeyMismatch);
+  const status = JSON.parse(captured.out);
+  expect(status.link.publishableKeys).toEqual(
+    ["Debug", "Release"].map((configuration) => ({
+      configuration,
+      platform: "macos",
+      source:
+        "the Info.plist entry ClerkPublishableKey, set by the CLERK_PUBLISHABLE_KEY build setting",
+      frontendApiHost: "other-app-42.clerk.accounts.dev",
+      application: { appId: "app_other", appName: "Other" },
+    })),
+  );
+  expect(status.link.issue).toContain(
+    "in Debug (macOS) and Release (macOS) (from the Info.plist entry ClerkPublishableKey, set by the CLERK_PUBLISHABLE_KEY build setting) belongs to Other (app_other).",
+  );
+  expect(status.link.issue).toContain("Debug (iOS) uses Linked (app_test)'s key");
   expect(f.state.events).toEqual([]);
   expect(await treeDigest(f.root)).toEqual(before);
 });

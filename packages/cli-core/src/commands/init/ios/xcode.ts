@@ -139,6 +139,11 @@ export interface Inspection {
   unsupportedPlatforms: string[];
   /** A Multiplatform target's settings without `-sdk`, so ownership checks also see each other target's own platform. */
   platformNeutralSettingsJSON: string[];
+  /**
+   * A Multiplatform target's macOS build in each unchecked configuration, which may sign with an
+   * entitlements file setup changes; undefined when Xcode couldn't report them.
+   */
+  uncheckedMacContexts?: Inspection["contexts"];
 }
 
 const DEVICE_SDKS: Record<string, string> = {
@@ -273,17 +278,16 @@ export async function inspectSelectedProject(
     };
     const { settingsJSON, reported } = await readSettings(selection, options.sdk !== undefined);
     const sdk = reported?.PLATFORM_NAME;
-    if (options.sdk || sdk === "iphoneos" || sdk === "iphonesimulator" || sdk === "macosx") {
-      if (!options.sdk) selection.sdk = sdk as Selection["sdk"];
-      addContext(selection, settingsJSON);
-      continue;
-    }
-    // A Multiplatform target (SDKROOT = auto) resolves to no platform until one is chosen,
-    // so inspect each Apple platform it lists that Clerk sets up.
+    // A Multiplatform target (SDKROOT = auto) resolves to no platform until one is chosen, and
+    // one whose default SDK is iOS can still list macOS or visionOS, which Xcode resolves when
+    // asked. So read the platforms it lists, unless an SDK was requested.
     const listed =
-      sdk === undefined && typeof reported?.SUPPORTED_PLATFORMS === "string"
+      !options.sdk && typeof reported?.SUPPORTED_PLATFORMS === "string"
         ? reported.SUPPORTED_PLATFORMS.split(/\s+/).filter(Boolean)
         : [];
+    for (const name of listed)
+      if (!["iphoneos", "iphonesimulator", "macosx"].includes(name))
+        unsupportedPlatforms.add(DEVICE_SDKS[name] ?? name);
     const platforms = [
       ...(listed.includes("iphoneos")
         ? (["iphoneos"] as const)
@@ -292,11 +296,17 @@ export async function inspectSelectedProject(
           : []),
       ...(listed.includes("macosx") ? (["macosx"] as const) : []),
     ];
+    if (
+      options.sdk ||
+      ((sdk === "iphoneos" || sdk === "iphonesimulator" || sdk === "macosx") &&
+        platforms.length < 2)
+    ) {
+      if (!options.sdk) selection.sdk = sdk as Selection["sdk"];
+      addContext(selection, settingsJSON);
+      continue;
+    }
     if (!platforms.length)
       throw setupError("Select an iOS or macOS build context; this platform needs manual setup.");
-    for (const name of listed)
-      if (!["iphoneos", "iphonesimulator", "macosx"].includes(name))
-        unsupportedPlatforms.add(DEVICE_SDKS[name] ?? name);
     platformNeutralSettingsJSON.push(settingsJSON);
     for (const platform of platforms) {
       const context = { ...selection, sdk: platform };
@@ -330,12 +340,31 @@ export async function inspectSelectedProject(
       break;
     }
   }
+  let uncheckedMacContexts: Inspection["contexts"] | undefined = [];
+  if (inspectedPlatforms({ contexts }).length > 1)
+    for (const configuration of uncheckedConfigurations) {
+      const context: Selection = { ...selection, configuration, sdk: "macosx" };
+      try {
+        const { settingsJSON } = await readSettings(context, true);
+        uncheckedMacContexts.push({
+          selection: context,
+          settingsJSON,
+          settings: selectedSettings(context, settingsJSON),
+        });
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        uncheckedMacContexts = undefined;
+        uncheckedSettingsJSON = undefined;
+        break;
+      }
+    }
   return {
     document,
     settings,
     contexts,
     uncheckedConfigurations,
     uncheckedSettingsJSON,
+    uncheckedMacContexts,
     unsupportedPlatforms: [...unsupportedPlatforms],
     platformNeutralSettingsJSON,
     input: {

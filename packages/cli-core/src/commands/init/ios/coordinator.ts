@@ -25,6 +25,7 @@ import { profileLabel } from "../../../lib/config.ts";
 import {
   PublishableKeyMismatch,
   checkConfiguredKeys,
+  keyContextLabel,
   describeMismatch,
   type ConfiguredKeyCheck,
   type LinkedApplication,
@@ -170,17 +171,20 @@ function printConfiguredKeyNotes(
   const unverified = new Map<string, string[]>();
   for (const check of checks)
     if (check.status === "unverified")
-      unverified.set(check.reason, [...(unverified.get(check.reason) ?? []), check.configuration]);
+      unverified.set(check.reason, [
+        ...(unverified.get(check.reason) ?? []),
+        keyContextLabel(check),
+      ]);
   for (const [reason, configurations] of unverified)
     log.info(
       `  Publishable key not checked against ${current} (${configurations.join(", ")}): ${reason}.`,
     );
   // Release builds usually use production, so only the primary configuration is called out.
-  const first = checks.find((check) => check.configuration === primary);
-  if (first?.status === "verified" && first.instance === "production")
-    log.warn(
-      `${first.configuration} passes Clerk.configure ${current}'s production publishable key (from ${first.source}), so it signs in against production; clerk init sets up the development instance.`,
-    );
+  for (const first of checks.filter((check) => check.configuration === primary))
+    if (first.status === "verified" && first.instance === "production")
+      log.warn(
+        `${keyContextLabel(first)} passes Clerk.configure ${current}'s production publishable key (from ${first.source}), so it signs in against production; clerk init sets up the development instance.`,
+      );
 }
 
 /** The `application-required` status, naming the Xcode project setup configures. */

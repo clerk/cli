@@ -1,11 +1,11 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { build, parse } from "@bacons/xcode/json";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { useCaptureLog } from "../../../test/lib/stubs.ts";
 import { capabilityFixture } from "./capability-test-helpers.ts";
-import { IOS_FIXTURE_IDS as ids } from "./test-helpers.ts";
+import { IOS_FIXTURE_IDS as ids, treeDigest } from "./test-helpers.ts";
 import { planAllCapabilities } from "./capabilities.ts";
 import * as coordinator from "./coordinator.ts";
 import * as files from "./files.ts";
@@ -18,9 +18,13 @@ import type { DoctorContext } from "../../doctor/types.ts";
 
 const captured = useCaptureLog();
 const roots: string[] = [];
-const spies: ReturnType<typeof spyOn>[] = [];
+// Doctor's iOS checks run only where Xcode can set up the project.
+let canSetUpXcode: ReturnType<typeof spyOn>;
+beforeAll(() => {
+  canSetUpXcode = spyOn(coordinator, "canSetUpXcode").mockReturnValue(true);
+});
+afterAll(() => canSetUpXcode.mockRestore());
 afterEach(async () => {
-  spies.splice(0).forEach((spy) => spy.mockRestore());
   process.exitCode = 0;
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
@@ -65,6 +69,16 @@ function targetSettings(source: string, id: string): Record<string, string> {
   return (parse(source).objects as Record<string, any>)[id].buildSettings;
 }
 
+/** The target's values for `keys` in Debug and then Release, so a failure names the configuration. */
+function configurationSettings(source: string, keys: string[]) {
+  return [ids.targetDebug, ids.targetRelease].map((id) => {
+    const settings = targetSettings(source, id);
+    return Object.fromEntries(keys.map((key) => [key, settings[key]]));
+  });
+}
+
+const MAC_ROUTE = "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]";
+
 async function init(f: Awaited<ReturnType<typeof fixture>>) {
   captured.clear();
   await runAppleInit(
@@ -76,7 +90,6 @@ async function init(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 async function doctorChecks(f: Awaited<ReturnType<typeof fixture>>) {
-  spies.push(spyOn(coordinator, "canSetUpXcode").mockReturnValue(true));
   const ctx = {
     getProfile: async () => ({ profile: { appId: "app_test" } }),
   } as unknown as DoctorContext;
@@ -105,6 +118,44 @@ test("inspects each configuration for iOS and macOS, and names the platforms it 
   ).toEqual(["auto", "iphoneos", "macosx", "auto", "iphoneos", "macosx"]);
 });
 
+test("a target whose default SDK is iOS but which also lists macOS is inspected for both", async () => {
+  const f = await fixture();
+  const run: CommandRunner = async (command, cwd, signal) => {
+    const rows = JSON.parse(await f.dependencies.run(command, cwd, signal));
+    // SDKROOT = iphoneos: Xcode resolves iOS by default and macOS only when asked.
+    if (!command.includes("-sdk")) rows[0].buildSettings.PLATFORM_NAME = "iphoneos";
+    return JSON.stringify(rows);
+  };
+  const inspection = await inspectSelectedProject(
+    { root: f.root, products: "ui", minimumVersion: "1.0.0" },
+    run,
+  );
+  expect(
+    inspection.contexts.map(({ selection }) => `${selection.configuration}/${selection.sdk}`),
+  ).toEqual(["Debug/iphoneos", "Debug/macosx", "Release/iphoneos", "Release/macosx"]);
+  expect(inspection.unsupportedPlatforms).toEqual(["xros"]);
+});
+
+test("an iOS target that also lists visionOS names it as a platform Clerk doesn't set up", async () => {
+  const f = await fixture();
+  const run: CommandRunner = async (command, cwd, signal) => {
+    const rows = JSON.parse(await f.dependencies.run(command, cwd, signal));
+    Object.assign(rows[0].buildSettings, {
+      PLATFORM_NAME: "iphoneos",
+      SUPPORTED_PLATFORMS: "iphoneos iphonesimulator xros xrsimulator",
+    });
+    return JSON.stringify(rows);
+  };
+  const inspection = await inspectSelectedProject(
+    { root: f.root, products: "ui", minimumVersion: "1.0.0" },
+    run,
+  );
+  expect(
+    inspection.contexts.map(({ selection }) => `${selection.configuration}/${selection.sdk}`),
+  ).toEqual(["Debug/iphoneos", "Release/iphoneos"]);
+  expect(inspection.unsupportedPlatforms).toEqual(["xros"]);
+});
+
 test("a target listing only platforms Clerk doesn't set up still needs manual setup", async () => {
   const f = await fixture();
   const run: CommandRunner = async (command, cwd, signal) => {
@@ -128,12 +179,15 @@ test("a paid team keeps one shared entitlements file for both platforms", async 
   expect(shared).toContain("com.apple.security.network.client");
   expect(shared).toContain("com.apple.security.files.user-selected.read-only");
   const source = await readFile(f.path, "utf8");
-  for (const id of [ids.targetDebug, ids.targetRelease]) {
-    const settings = targetSettings(source, id);
-    expect(settings.CODE_SIGN_ENTITLEMENTS).toBe("MyApp/MyApp.entitlements");
-    expect(settings["CODE_SIGN_ENTITLEMENTS[sdk=macosx*]"]).toBeUndefined();
-    expect(settings["ENABLE_OUTGOING_NETWORK_CONNECTIONS[sdk=macosx*]"]).toBe("YES");
-  }
+  const sharedSettings = {
+    CODE_SIGN_ENTITLEMENTS: "MyApp/MyApp.entitlements",
+    [MAC_ROUTE]: undefined,
+    "ENABLE_OUTGOING_NETWORK_CONNECTIONS[sdk=macosx*]": "YES",
+  };
+  expect(configurationSettings(source, Object.keys(sharedSettings))).toEqual([
+    sharedSettings,
+    sharedSettings,
+  ]);
   expect(result.changedFiles).toEqual([
     "MyApp/MyApp.entitlements",
     "MyApp.xcodeproj/project.pbxproj",
@@ -160,20 +214,22 @@ test("a Personal Team splits the shared file so the Mac build has no Associated 
   expect(mac).not.toContain("com.apple.developer.associated-domains");
   expect(mac).not.toContain("com.apple.developer.applesignin");
   // The copy keeps everything the shared file had.
-  for (const key of [
+  const kept = [
     "com.apple.security.app-sandbox",
     "com.apple.security.files.user-selected.read-only",
-  ]) {
-    expect(original).toContain(key);
-    expect(mac).toContain(key);
-  }
+  ];
+  expect(kept.filter((key) => !original.includes(key))).toEqual([]);
+  expect(kept.filter((key) => !mac.includes(key))).toEqual([]);
   expect(mac).toContain("com.apple.security.network.client");
   const source = await readFile(f.path, "utf8");
-  for (const id of [ids.targetDebug, ids.targetRelease]) {
-    const settings = targetSettings(source, id);
-    expect(settings.CODE_SIGN_ENTITLEMENTS).toBe("MyApp/MyApp.entitlements");
-    expect(settings["CODE_SIGN_ENTITLEMENTS[sdk=macosx*]"]).toBe("MyApp/MyApp-macOS.entitlements");
-  }
+  const splitSettings = {
+    CODE_SIGN_ENTITLEMENTS: "MyApp/MyApp.entitlements",
+    [MAC_ROUTE]: "MyApp/MyApp-macOS.entitlements",
+  };
+  expect(configurationSettings(source, Object.keys(splitSettings))).toEqual([
+    splitSettings,
+    splitSettings,
+  ]);
   // The JSON handoff says the Mac side lost passkeys and AutoFill, and that iOS keeps them.
   const domains = result.handoff.remaining.filter(
     (item: { id: string }) => item.id === "associated-domains",
@@ -203,6 +259,32 @@ test("a Personal Team splits the shared file so the Mac build has no Associated 
   expect(personal?.message).toContain("those stay off in the macOS app");
   expect(personal?.message).toContain("The iOS app keeps its Associated Domains");
   expect(personal?.message).not.toContain("left out");
+});
+
+test("a Mac build its own paid team signs keeps Associated Domains when a Personal Team signs iOS", async () => {
+  const f = await fixture({ personal: true });
+  const run = f.dependencies.run;
+  f.dependencies.run = async (command, cwd, signal) => {
+    const rows = JSON.parse(await run(command, cwd, signal));
+    if (command.includes("macosx"))
+      for (const row of rows) row.buildSettings.DEVELOPMENT_TEAM = "PAIDTEAM12";
+    return JSON.stringify(rows);
+  };
+  f.dependencies.xcodeTeams = [
+    ...f.dependencies.xcodeTeams,
+    { id: "PAIDTEAM12", name: "Example Inc.", personal: false },
+  ];
+  const result = await init(f);
+  // One shared file, with the domain both builds can sign.
+  expect(await readFile(join(f.root, "MyApp/MyApp.entitlements"), "utf8")).toContain(DOMAIN);
+  await expect(readFile(join(f.root, "MyApp/MyApp-macOS.entitlements"), "utf8")).rejects.toThrow();
+  const remaining: { id: string; detail: string }[] = result.handoff.remaining;
+  expect(remaining.some((item) => item.id === "associated-domains")).toBe(false);
+  expect(remaining.some((item) => item.id.startsWith("capabilities:"))).toBe(false);
+  const personal = (await doctorChecks(f)).find((check) => check.name === "Personal Team");
+  expect(personal?.message).toBe(
+    "This app's iOS build is signed by a Personal Team, which can't use Sign in with Apple. Its macOS build is signed by a paid team.",
+  );
 });
 
 test("the setup preview tells a person at the terminal the Mac side has no passkeys", async () => {
@@ -338,6 +420,61 @@ test("a configuration whose platforms build different Bundle IDs stops setup, ev
   expect(f.state.events).toEqual([]);
 });
 
+test.each([
+  ["read from Xcode", undefined],
+  ["passed with --bundle-id", "com.example.MyApp"],
+])(
+  "a Mac Bundle ID that changes after the preview stops setup before anything is written (%s)",
+  async (_name, bundleIdentifier) => {
+    const f = await fixture();
+    const preview = await prepareSetup(
+      {
+        ...f.options,
+        remote: {
+          applicationId: "app_test",
+          appIdPrefix: "TEAMID1234",
+          ...(bundleIdentifier && { bundleIdentifier }),
+        },
+      },
+      f.dependencies,
+    );
+    const before = await treeDigest(f.root);
+    // As if an xcconfig gave the Mac build its own Bundle ID while the user reviewed the preview.
+    const run: CommandRunner = async (command, cwd, signal) => {
+      const rows = JSON.parse(await f.dependencies.run(command, cwd, signal));
+      if (command.includes("macosx"))
+        rows[0].buildSettings.PRODUCT_BUNDLE_IDENTIFIER = "com.example.MyApp.mac";
+      return JSON.stringify(rows);
+    };
+    await expect(applySetup(preview, { ...f.dependencies, run })).rejects.toThrow(
+      "This target builds com.example.MyApp for iOS and com.example.MyApp.mac for macOS.",
+    );
+    expect(await treeDigest(f.root)).toEqual(before);
+    expect(f.state.events).toEqual([]);
+  },
+);
+
+test("a registration whose prefix differs from the signing team warns, as for a Mac app", async () => {
+  const f = await fixture();
+  f.state.apps.push({
+    object: "ios_application",
+    id: "ios_existing",
+    bundle_id: "com.example.MyApp",
+    app_id_prefix: "OLDTEAM123",
+  });
+  captured.clear();
+  await runAppleInit({ root: f.root, agent: true, json: true }, "app_test", f.dependencies);
+  const result = JSON.parse(captured.out);
+  expect(result.identity).toMatchObject({
+    appIdPrefix: "OLDTEAM123",
+    prefixSource: "clerk-registration",
+  });
+  expect(result.identity.warnings).toHaveLength(1);
+  expect(
+    result.handoff.remaining.filter((item: { id: string }) => item.id === "app-id-prefix-review"),
+  ).toHaveLength(1);
+});
+
 test("doctor checks each configuration on both platforms", async () => {
   const f = await fixture({ appleInClerk: true });
   const checks = await doctorChecks(f);
@@ -438,22 +575,23 @@ test("a Personal Team's shared file that already has Associated Domains is split
   const mac = await readFile(join(f.root, "MyApp/MyApp-macOS.entitlements"), "utf8");
   expect(mac).not.toContain("com.apple.developer.associated-domains");
   expect(mac).not.toContain("applinks:");
-  for (const key of [
-    "com.apple.security.app-sandbox",
-    "com.apple.developer.applesignin",
-    "com.apple.security.files.user-selected.read-only",
-    "com.apple.security.network.client",
-  ])
-    expect(mac).toContain(key);
+  expect(
+    [
+      "com.apple.security.app-sandbox",
+      "com.apple.developer.applesignin",
+      "com.apple.security.files.user-selected.read-only",
+      "com.apple.security.network.client",
+    ].filter((key) => !mac.includes(key)),
+  ).toEqual([]);
   expect(mac).toContain(
     "\t<key>com.apple.security.app-sandbox</key>\n\t<true/>\n\t<key>com.apple.developer.applesignin</key>",
   );
   expect(mac).toContain("\t<key>com.apple.security.files.user-selected.read-only</key>\n\t<true/>");
   const source = await readFile(f.path, "utf8");
-  for (const id of [ids.targetDebug, ids.targetRelease])
-    expect(targetSettings(source, id)["CODE_SIGN_ENTITLEMENTS[sdk=macosx*]"]).toBe(
-      "MyApp/MyApp-macOS.entitlements",
-    );
+  expect(configurationSettings(source, [MAC_ROUTE])).toEqual([
+    { [MAC_ROUTE]: "MyApp/MyApp-macOS.entitlements" },
+    { [MAC_ROUTE]: "MyApp/MyApp-macOS.entitlements" },
+  ]);
   const remaining: { id: string; detail: string }[] = result.handoff.remaining;
   expect(remaining.some((item) => item.detail.includes("Associated Domains (on macOS)"))).toBe(
     false,
@@ -481,6 +619,70 @@ test("a Personal Team's shared file that already has Associated Domains is split
   ]);
   expect(warnings.some((check) => check.message.includes("Associated Domains"))).toBe(false);
   expect(warnings.every((check) => check.message.includes("Sign in with Apple"))).toBe(true);
+});
+
+test("a shared file the Mac build of a configuration this run doesn't set up signs with is left alone", async () => {
+  const f = await fixture({ personal: true });
+  const sharedPath = join(f.root, "MyApp/MyApp.entitlements");
+  const shared = await readFile(sharedPath, "utf8");
+  const before = await readFile(f.path, "utf8");
+  captured.clear();
+  await runAppleInit(
+    {
+      root: f.root,
+      agent: true,
+      json: true,
+      appIdPrefix: "TEAMID1234",
+      xcodeConfiguration: "Debug",
+    },
+    "app_test",
+    f.dependencies,
+  );
+  const result = JSON.parse(captured.out);
+  // Release's Mac build would sign the domain a Personal Team can't sign for a Mac app.
+  expect(await readFile(sharedPath, "utf8")).toBe(shared);
+  await expect(readFile(join(f.root, "MyApp/MyApp-macOS.entitlements"), "utf8")).rejects.toThrow();
+  const source = await readFile(f.path, "utf8");
+  expect(configurationSettings(source, [MAC_ROUTE])).toEqual(
+    configurationSettings(before, [MAC_ROUTE]),
+  );
+  const remaining: { id: string; detail: string }[] = result.handoff.remaining;
+  const capabilities = remaining.filter((item) => item.id.startsWith("capabilities:"));
+  expect(capabilities.map((item) => /MyApp, (\w+, \w+);/.exec(item.id)?.[1])).toEqual([
+    "Debug, iphoneos",
+    "Debug, macosx",
+  ]);
+  for (const item of capabilities)
+    expect(item.detail).toContain(
+      "The macOS build in Release, which this run doesn't set up, also signs with MyApp/MyApp.entitlements",
+    );
+  expect(capabilities[0]!.detail).toContain(
+    "MyApp/MyApp.entitlements can't get the Associated Domain.",
+  );
+});
+
+test("a shared file with Associated Domains whose Mac copy can't be made leaves iOS for review too", async () => {
+  const f = await fixture({ personal: true });
+  const sharedPath = join(f.root, "MyApp/MyApp.entitlements");
+  await writeFile(sharedPath, SHARED_WITH_DOMAIN);
+  await writeFile(join(f.root, "MyApp/MyApp-macOS.entitlements"), "<plist/>");
+  const result = await init(f);
+  expect(await readFile(sharedPath, "utf8")).toBe(SHARED_WITH_DOMAIN);
+  const capabilities = (result.handoff.remaining as { id: string; detail: string }[]).filter(
+    (item) => item.id.startsWith("capabilities:"),
+  );
+  expect(capabilities.map((item) => /MyApp, (\w+, \w+);/.exec(item.id)?.[1])).toEqual([
+    "Debug, iphoneos",
+    "Debug, macosx",
+    "Release, iphoneos",
+    "Release, macosx",
+  ]);
+  for (const item of capabilities.filter((item) => item.id.includes("iphoneos")))
+    expect(item.detail).toContain(
+      "MyApp/MyApp.entitlements has Associated Domains, and the macOS build signs with it too",
+    );
+  for (const item of capabilities.filter((item) => item.id.includes("macosx")))
+    expect(item.detail).toContain("The proposed new entitlement file already exists");
 });
 
 test("a single-platform Mac app's Associated Domains are still reported, not changed", async () => {
@@ -532,8 +734,10 @@ test("a Mac copy setup can't create leaves the shared file without Associated Do
   expect(await readFile(sharedPath, "utf8")).toBe(shared);
   expect(await readFile(join(f.root, "MyApp/MyApp-macOS.entitlements"), "utf8")).toBe("<plist/>");
   const source = await readFile(f.path, "utf8");
-  for (const id of [ids.targetDebug, ids.targetRelease])
-    expect(targetSettings(source, id)["CODE_SIGN_ENTITLEMENTS[sdk=macosx*]"]).toBeUndefined();
+  expect(configurationSettings(source, [MAC_ROUTE])).toEqual([
+    { [MAC_ROUTE]: undefined },
+    { [MAC_ROUTE]: undefined },
+  ]);
   const remaining: { id: string; detail: string }[] = result.handoff.remaining;
   expect(remaining.some((item) => item.detail.includes("left out of the macOS app"))).toBe(false);
   const capabilities = remaining.filter((item) => item.id.startsWith("capabilities:"));
@@ -604,11 +808,11 @@ test("switching a Personal Team to a paid team gives the Mac build its own Assoc
   expect(await readFile(join(f.root, "MyApp.entitlements"), "utf8")).toContain(DOMAIN);
   expect(await readFile(join(f.root, "MyApp-macOS.entitlements"), "utf8")).toContain(DOMAIN);
   const source = await readFile(f.path, "utf8");
-  for (const id of [ids.targetDebug, ids.targetRelease])
-    expect(targetSettings(source, id)).toMatchObject({
-      "CODE_SIGN_ENTITLEMENTS[sdk=iphone*]": "MyApp.entitlements",
-      "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": "MyApp-macOS.entitlements",
-    });
+  const routes = {
+    "CODE_SIGN_ENTITLEMENTS[sdk=iphone*]": "MyApp.entitlements",
+    [MAC_ROUTE]: "MyApp-macOS.entitlements",
+  };
+  expect(configurationSettings(source, Object.keys(routes))).toEqual([routes, routes]);
   expect(
     result.handoff.remaining.some((item: { id: string }) => item.id.startsWith("capabilities:")),
   ).toBe(false);
@@ -631,11 +835,11 @@ test("switching a paid team to a Personal Team splits the file both platforms sh
     "com.apple.developer.associated-domains",
   );
   const source = await readFile(f.path, "utf8");
-  for (const id of [ids.targetDebug, ids.targetRelease])
-    expect(targetSettings(source, id)).toMatchObject({
-      "CODE_SIGN_ENTITLEMENTS[sdk=iphone*]": "MyApp.entitlements",
-      "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": "MyApp-macOS.entitlements",
-    });
+  const routes = {
+    "CODE_SIGN_ENTITLEMENTS[sdk=iphone*]": "MyApp.entitlements",
+    [MAC_ROUTE]: "MyApp-macOS.entitlements",
+  };
+  expect(configurationSettings(source, Object.keys(routes))).toEqual([routes, routes]);
   expect(
     result.handoff.remaining.find((item: { id: string }) => item.id === "associated-domains")
       ?.detail,
@@ -688,10 +892,10 @@ test("a Personal Team gives a Mac build its own copy when iOS writes the domain 
     "com.apple.developer.associated-domains",
   );
   const source = await readFile(f.path, "utf8");
-  for (const id of [ids.targetDebug, ids.targetRelease])
-    expect(targetSettings(source, id)["CODE_SIGN_ENTITLEMENTS[sdk=macosx*]"]).toBe(
-      "MyApp/MyApp-macOS.entitlements",
-    );
+  expect(configurationSettings(source, [MAC_ROUTE])).toEqual([
+    { [MAC_ROUTE]: "MyApp/MyApp-macOS.entitlements" },
+    { [MAC_ROUTE]: "MyApp/MyApp-macOS.entitlements" },
+  ]);
   expect(targetSettings(source, ids.targetRelease)["CODE_SIGN_ENTITLEMENTS[sdk=iphone*]"]).toBe(
     "MyApp/Release.entitlements",
   );
@@ -760,10 +964,10 @@ test("a shared file that already has Associated Domains is split for a Mac build
   );
   const result = await init(f);
   const source = await readFile(f.path, "utf8");
-  for (const id of [ids.targetDebug, ids.targetRelease])
-    expect(targetSettings(source, id)["CODE_SIGN_ENTITLEMENTS[sdk=macosx*]"]).toBe(
-      "MyApp/MyApp-macOS.entitlements",
-    );
+  expect(configurationSettings(source, [MAC_ROUTE])).toEqual([
+    { [MAC_ROUTE]: "MyApp/MyApp-macOS.entitlements" },
+    { [MAC_ROUTE]: "MyApp/MyApp-macOS.entitlements" },
+  ]);
   const remaining: { id: string; detail: string }[] = result.handoff.remaining;
   expect(
     remaining
@@ -786,19 +990,21 @@ test("an edit to the shared file between two configurations' reads stops plannin
   await writeFile(join(f.root, "MyApp/MyApp.entitlements"), SHARED_WITH_DOMAIN);
   const read = files.snapshotFile;
   let reads = 0;
-  spies.push(
-    spyOn(files, "snapshotFile").mockImplementation(async (root, path) => {
-      const snapshot = await read(root, path);
-      if (path !== "MyApp/MyApp.entitlements" || ++reads === 1) return snapshot;
-      return {
-        ...snapshot,
-        source: snapshot.source.replace("</dict>", "\t<key>x</key>\n\t<true/>\n</dict>"),
-      };
-    }),
-  );
-  await expect(
-    prepareSetup({ ...f.options, signInWithApple: false, personalTeam: true }, f.dependencies),
-  ).rejects.toThrow("The project changed while setup read it");
+  const snapshotFile = spyOn(files, "snapshotFile").mockImplementation(async (root, path) => {
+    const snapshot = await read(root, path);
+    if (path !== "MyApp/MyApp.entitlements" || ++reads === 1) return snapshot;
+    return {
+      ...snapshot,
+      source: snapshot.source.replace("</dict>", "\t<key>x</key>\n\t<true/>\n</dict>"),
+    };
+  });
+  try {
+    await expect(
+      prepareSetup({ ...f.options, signInWithApple: false, personalTeam: true }, f.dependencies),
+    ).rejects.toThrow("The project changed while setup read it");
+  } finally {
+    snapshotFile.mockRestore();
+  }
   expect(reads).toBeGreaterThan(1);
 });
 

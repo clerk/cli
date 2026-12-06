@@ -246,6 +246,11 @@ async function entitlementsFolder(
 const OWN_MAC_FILE =
   "Give macOS its own entitlements file without Associated Domains in Xcode, or choose a paid Apple Developer Program team, then run clerk init again.";
 
+/** Why setup leaves a file alone that the macOS build of a configuration it doesn't set up signs with. */
+function unselectedMacNote(file: string, configurations: string[]): string {
+  return `The macOS build in ${configurations.join(" and ")}, which this run doesn't set up, also signs with ${file}, and a Personal Team can't sign Associated Domains for a Mac app. Run clerk init without --xcode-configuration so every configuration's macOS build gets its own copy, or choose a paid Apple Developer Program team.`;
+}
+
 interface CapabilityPlan {
   status: "planned" | "satisfied" | "manual";
   /** The file a Multiplatform target's iOS and macOS builds share, when macOS gets its own copy. */
@@ -269,6 +274,8 @@ async function planCapabilities(
   apple: boolean,
   overlay: Map<string, FileAction>,
   associatedDomain: (selection: Selection) => boolean,
+  /** The unchecked configurations whose macOS build, on a Personal Team, signs with a file. */
+  unselectedMacBuilds: (path: string) => string[],
 ): Promise<CapabilityPlan> {
   const { selection, managedBy, projectFormat } = inspection.input;
   const scope = `${selection.targetName}, ${selection.configuration}, ${selection.sdk}; an existing entitlement file also affects every context that uses that file`;
@@ -401,6 +408,9 @@ async function planCapabilities(
               return iOSDomain && !hasCapabilities(onDisk, iOSDomain);
             }))
         ) {
+          const elsewhere = unselectedMacBuilds(path);
+          if (elsewhere.length)
+            return { ...manual(unselectedMacNote(path, elsewhere)), unsplit: path };
           copiedFrom = snapshot;
           snapshot = undefined;
           path = join(dirname(path), `${basename(path, ".entitlements")}-macOS.entitlements`);
@@ -443,6 +453,13 @@ async function planCapabilities(
           : copiedFrom
             ? withoutAssociatedDomains(copiedFrom.source)
             : (snapshot?.source ?? EMPTY);
+      if (!mac && snapshot && domain && !hasCapabilities(source, domain)) {
+        const elsewhere = unselectedMacBuilds(path);
+        if (elsewhere.length)
+          return manual(
+            `${path} can't get the Associated Domain. ${unselectedMacNote(path, elsewhere)}`,
+          );
+      }
       const content = capabilityXML(source, domain, apple, mac);
       // A file shared with an earlier configuration may already be planned, but it's unchanged on disk.
       pendingOnDisk = snapshot !== undefined && content !== snapshot.source;
@@ -489,6 +506,10 @@ export async function planAllCapabilities(
   const actions = new Map<string, FileAction>();
   const snapshots = new Map<string, FileSnapshot>();
   const plans: CapabilityPlan[] = [];
+  const unselectedMacBuilds = (path: string) =>
+    (inspection.uncheckedMacContexts ?? [])
+      .filter((context) => !domainFor(context.selection) && entitlementsPath(context) === path)
+      .map((context) => context.selection.configuration);
   let source = projectSource;
   for (const context of inspection.contexts) {
     const plan = await planCapabilities(
@@ -506,6 +527,7 @@ export async function planAllCapabilities(
       apple,
       actions,
       domainFor,
+      unselectedMacBuilds,
     );
     source = plan.projectSource;
     for (const action of plan.actions) actions.set(action.path, action);
@@ -518,7 +540,9 @@ export async function planAllCapabilities(
     plans.push(plan);
   }
   // A Multiplatform target's Mac build that can't sign Associated Domains (a Personal Team) and
-  // isn't set up still signs with its file, so iOS can't add the domain there.
+  // isn't set up still signs with its file, so iOS can't add the domain there, and a file that
+  // already has it still needs a Mac file of its own: the iOS builds that share it need review too.
+  const onIOS = (index: number) => inspection.contexts[index]!.selection.sdk !== "macosx";
   for (const [index, context] of inspection.contexts.entries()) {
     const file = entitlementsPath(context);
     if (
@@ -528,19 +552,20 @@ export async function planAllCapabilities(
       !file
     )
       continue;
-    if (
-      !plans.some(
-        (plan, other) =>
-          plan.writes === file && inspection.contexts[other]!.selection.sdk !== "macosx",
+    const iOSWrites = plans.some((plan, other) => plan.writes === file && onIOS(other));
+    if (!iOSWrites && plans[index]!.unsplit !== file) continue;
+    if (iOSWrites) actions.delete(file);
+    for (const [other, plan] of plans.entries())
+      if (
+        onIOS(other) &&
+        plan.status !== "manual" &&
+        (plan.writes === file || entitlementsPath(inspection.contexts[other]!) === file)
       )
-    )
-      continue;
-    actions.delete(file);
-    for (const plan of plans)
-      if (plan.writes === file && plan.status !== "manual")
         Object.assign(plan, {
           status: "manual",
-          reason: `${file} can't get the Associated Domain: the macOS build signs with it too, and a Personal Team can't sign Associated Domains for a Mac app. ${OWN_MAC_FILE}`,
+          reason: iOSWrites
+            ? `${file} can't get the Associated Domain: the macOS build signs with it too, and a Personal Team can't sign Associated Domains for a Mac app. ${OWN_MAC_FILE}`
+            : `${file} has Associated Domains, and the macOS build signs with it too, which a Personal Team can't sign for a Mac app. ${OWN_MAC_FILE}`,
           unsplit: file,
         });
   }

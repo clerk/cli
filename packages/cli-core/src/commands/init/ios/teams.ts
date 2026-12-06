@@ -1,6 +1,7 @@
 import { log } from "../../../lib/log.ts";
 import { TEAM_ID } from "./starter-project.ts";
-import type { Inspection } from "./xcode.ts";
+import { inspectedPlatforms, type Inspection } from "./xcode.ts";
+import type { Selection } from "./plan.ts";
 
 export interface AppleTeam {
   id: string;
@@ -103,4 +104,38 @@ export function signedByPersonalTeam(inspection: Inspection, teams?: AppleTeam[]
   ids.delete(undefined);
   if (!ids.size) return false;
   return (teams ?? readXcodeDefaults().teams).some((team) => team.personal && ids.has(team.id));
+}
+
+/**
+ * Which builds of a target `signedByPersonalTeam` found a Personal Team in that team signs. A
+ * Multiplatform target can sign each platform with its own team (`DEVELOPMENT_TEAM[sdk=macosx*]`),
+ * so its builds are judged one at a time, and one whose team Xcode lists as paid isn't counted.
+ */
+export function personalTeamBuild(
+  inspection: Pick<Inspection, "contexts">,
+  personalTeam: boolean | undefined,
+  teams?: AppleTeam[],
+): (build: { settings: Record<string, string> }) => boolean {
+  if (!personalTeam) return () => false;
+  if (inspectedPlatforms(inspection).length < 2) return () => true;
+  const known = teams ?? readXcodeDefaults().teams;
+  return ({ settings }) =>
+    !known.some((team) => team.id === settings.DEVELOPMENT_TEAM && !team.personal);
+}
+
+/** Whether a build can get Associated Domains: a Personal Team can't provision them for a Mac app. */
+export function associatedDomainFor(
+  inspection: Pick<Inspection, "contexts" | "uncheckedMacContexts">,
+  personalBuild: (build: { settings: Record<string, string> }) => boolean,
+): (selection: Selection) => boolean {
+  const builds = [...inspection.contexts, ...(inspection.uncheckedMacContexts ?? [])];
+  return (selection) =>
+    selection.sdk !== "macosx" ||
+    !personalBuild(
+      builds.find(
+        (build) =>
+          build.selection.configuration === selection.configuration &&
+          build.selection.sdk === "macosx",
+      ) ?? { settings: {} },
+    );
 }

@@ -1,4 +1,4 @@
-import type { AppleTeam } from "./teams.ts";
+import { associatedDomainFor, personalTeamBuild, type AppleTeam } from "./teams.ts";
 import type { ScaffoldPlan } from "../frameworks/types.ts";
 import { unlink } from "node:fs/promises";
 import { join } from "node:path";
@@ -162,11 +162,14 @@ export async function prepareSetup(
       "Native Apple sign-in requires an explicitly selected Clerk application and confirmed native identity.",
     );
   const originalAction = local.actions[0]!;
-  const mac = inspection.contexts.some((context) => context.selection.sdk === "macosx");
   const multiplatform = nativePlatform(inspection) === "multiplatform";
   // A Personal Team can't provision Associated Domains for a Mac app; iOS keeps them for the simulator.
-  const associatedDomain = (selection: Selection) =>
-    !(options.personalTeam && selection.sdk === "macosx");
+  const personalBuild = personalTeamBuild(
+    inspection,
+    options.personalTeam,
+    dependencies.xcodeTeams,
+  );
+  const associatedDomain = associatedDomainFor(inspection, personalBuild);
   let appleEnabled = options.signInWithApple === true;
   let appleWarning: string | undefined;
   if (options.checkAppleConnection && remote && !options.signInWithApple) {
@@ -227,7 +230,7 @@ export async function prepareSetup(
     const files = new Map<string, Set<string>>();
     for (const context of inspection.contexts) {
       const file = context.settings.CODE_SIGN_ENTITLEMENTS?.trim();
-      if (!file) continue;
+      if (!file || !personalBuild(context)) continue;
       const macBuild = context.selection.sdk === "macosx";
       let conflicts: string[];
       try {
@@ -346,9 +349,10 @@ export async function prepareSetup(
     appleRequested: options.signInWithApple === true,
     appleWarning,
     personalTeamNote:
-      options.personalTeam &&
       capabilities &&
-      mac &&
+      inspection.contexts.some(
+        (context) => context.selection.sdk === "macosx" && personalBuild(context),
+      ) &&
       !conflicting.has("Associated Domains") &&
       !capabilities.contexts.some((context) => context.unsplit)
         ? multiplatform
@@ -478,13 +482,16 @@ export async function applySetup(
   const api = dependencies.api ?? nativeAPI;
   if (preview.remote) await revalidateRemote(preview.remote, api);
   // A Bundle ID read from Xcode can come from an xcconfig the snapshots don't cover, so
-  // read it again. Do it before the local edits add the Clerk package: until that
-  // resolves, xcodebuild can't report settings, and registration shouldn't wait on it.
+  // read it again, and stop before any write when it changed. Do it before the local edits add
+  // the Clerk package: until that resolves, xcodebuild can't report settings. A Multiplatform
+  // target is read again even with --bundle-id, since its platforms must still build one ID.
   let bundleIdentifierError: unknown;
-  if (preview.remote && preview.discovery?.bundleSource === "xcode") {
+  const multiplatform = nativePlatform(preview.inspection) === "multiplatform";
+  if (preview.remote && (preview.discovery?.bundleSource === "xcode" || multiplatform)) {
+    let current: Inspection | undefined;
     try {
       const { input, contexts } = preview.inspection;
-      const current = await inspectSelectedProject(
+      current = await inspectSelectedProject(
         {
           root,
           project: input.selection.project,
@@ -494,21 +501,26 @@ export async function applySetup(
               ? input.selection.configuration
               : undefined,
           // A Multiplatform target resolves each platform again on its own.
-          sdk:
-            nativePlatform(preview.inspection) === "multiplatform"
-              ? undefined
-              : input.selection.sdk,
+          sdk: multiplatform ? undefined : input.selection.sdk,
           products: input.products,
           minimumVersion: input.minimumVersion,
           signal,
         },
         dependencies.run,
       );
-      if ((await discoverBundleIdentifier(current)) !== preview.remote.context.bundleIdentifier)
-        throw setupError("The Bundle ID changed after the preview; rerun clerk init.", true);
     } catch (error) {
       if (signal?.aborted) throw error;
+      // Xcode couldn't report settings this time; registration waits for a run where it can.
       bundleIdentifierError = error;
+    }
+    if (current) {
+      const conflict = await platformBundleConflict(current);
+      if (conflict) throw setupError(conflict);
+      if (
+        preview.discovery?.bundleSource === "xcode" &&
+        (await discoverBundleIdentifier(current)) !== preview.remote.context.bundleIdentifier
+      )
+        throw setupError("The Bundle ID changed after the preview; rerun clerk init.", true);
     }
   }
   const snapshots = [

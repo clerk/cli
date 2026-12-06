@@ -14,7 +14,7 @@ import { sdkLinked } from "./sdk.ts";
 import { discoverRemote, describeIdentity, platformBundleConflict } from "./identity.ts";
 import { auditRemote, nativeAPI } from "./remote.ts";
 import { resolvedSDKHealth, type Check } from "./sdk-health.ts";
-import { signedByPersonalTeam } from "./teams.ts";
+import { associatedDomainFor, personalTeamBuild, signedByPersonalTeam } from "./teams.ts";
 import { describePreview, prepareSetup, type SetupOptions, type Dependencies } from "./workflow.ts";
 import { contextLabel, nativePlatform, unsupportedPlatformsLabel } from "./xcode.ts";
 import { platformLabel } from "./types.ts";
@@ -100,6 +100,11 @@ export async function doctor(options: SetupOptions, dependencies: Dependencies =
     );
   // The same rule as setup: a Personal Team gets no Sign in with Apple, and no Associated Domain on macOS.
   const personalTeam = signedByPersonalTeam(inspection, dependencies.xcodeTeams);
+  const personalBuild = personalTeamBuild(inspection, personalTeam, dependencies.xcodeTeams);
+  const personalOn = (mac: boolean) =>
+    inspection.contexts.some(
+      (context) => (context.selection.sdk === "macosx") === mac && personalBuild(context),
+    );
   const mac = inspection.contexts.some((context) => context.selection.sdk === "macosx");
   if (personalTeam)
     checks.push({
@@ -107,7 +112,11 @@ export async function doctor(options: SetupOptions, dependencies: Dependencies =
       status: "warn",
       // Doctor changes nothing, so it says what's unavailable rather than what setup left out.
       message: multiplatform
-        ? "This app is signed by a Personal Team, which can't use Sign in with Apple, or Associated Domains for passkeys and password AutoFill on a Mac, so those stay off in the macOS app. The iOS app keeps its Associated Domains for the iOS Simulator."
+        ? !personalOn(true)
+          ? "This app's iOS build is signed by a Personal Team, which can't use Sign in with Apple. Its macOS build is signed by a paid team."
+          : personalOn(false)
+            ? "This app is signed by a Personal Team, which can't use Sign in with Apple, or Associated Domains for passkeys and password AutoFill on a Mac, so those stay off in the macOS app. The iOS app keeps its Associated Domains for the iOS Simulator."
+            : "This app's macOS build is signed by a Personal Team, which can't use Sign in with Apple, or Associated Domains for passkeys and password AutoFill on a Mac, so those stay off in the macOS app. Its iOS build is signed by a paid team."
         : mac
           ? "This app is signed by a Personal Team, which can't use Sign in with Apple, or Associated Domains for passkeys and password AutoFill on a Mac."
           : "This app is signed by a Personal Team, which can't use Sign in with Apple.",
@@ -117,7 +126,7 @@ export async function doctor(options: SetupOptions, dependencies: Dependencies =
     inspection.document.source,
     discovery?.instance.frontendHost,
     false,
-    (selection) => !(personalTeam && selection.sdk === "macosx"),
+    associatedDomainFor(inspection, personalBuild),
   );
   // Setup never removes entitlements, so one the team can't sign can still be there. A file a
   // Multiplatform target's iOS and macOS builds share is the exception: setup gives macOS a copy.
@@ -135,7 +144,7 @@ export async function doctor(options: SetupOptions, dependencies: Dependencies =
     >();
     for (const context of inspection.contexts) {
       const file = context.settings.CODE_SIGN_ENTITLEMENTS?.trim();
-      if (!file) continue;
+      if (!file || !personalBuild(context)) continue;
       const { configuration, sdk } = context.selection;
       let conflicts: string[];
       try {
