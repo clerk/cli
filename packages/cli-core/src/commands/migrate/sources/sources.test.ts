@@ -341,6 +341,10 @@ describe("workos", () => {
   });
 });
 
+// These hashes follow the layouts in WorkOS's export guide
+// (https://workos.com/docs/migrate/export-from-workos), not a real export:
+// WorkOS won't export a test app. When a real migration shows a new layout,
+// add a made-up hash in that layout here.
 describe("detectWorkOsHash", () => {
   // WorkOS trims base64 padding; Clerk's pbkdf2_sha256 wants it back.
   const b64 = (bytes: Buffer) => bytes.toString("base64").replace(/=+$/, "");

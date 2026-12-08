@@ -465,7 +465,8 @@ export async function readCsv(
       // csv-parser keeps the last of two same-named columns, so one row's
       // email could pair with another column's value.
       .on("headers", (names: string[]) => {
-        const repeated = names.find((name, index) => names.indexOf(name) !== index);
+        // Blank names are spreadsheet padding (`id,email,,`), not data.
+        const repeated = names.find((name, index) => name && names.indexOf(name) !== index);
         if (repeated !== undefined) {
           parser.destroy(new Error(`the header row has the column "${repeated}" twice`));
         }
@@ -508,7 +509,14 @@ async function readUsersFromFile(
 
   // A pre-transform's rows win over the file, CSV or not.
   if (preExtracted) return assertUserRows(preExtracted, file);
-  if (type === "text/csv") return readCsv(filePath, csvHeaders);
+  if (type === "text/csv") {
+    try {
+      return await readCsv(filePath, csvHeaders);
+    } catch (error) {
+      // fs and csv-parser messages name the file or the fault, never a row.
+      throwUsageError(`Couldn't read ${file}: ${(error as Error).message}`);
+    }
+  }
 
   return assertUserRows(readJsonFile(filePath), file);
 }

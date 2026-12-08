@@ -341,6 +341,28 @@ describe("loadUsersFromFile", () => {
     expect(error.message).toContain("broken.json is not valid JSON");
   });
 
+  test("rejects a CSV whose header repeats a column, as a usage error naming the file", async () => {
+    fs.writeFileSync(path.join(workDir, "repeat.csv"), "id,id\nu8,u9\n");
+    const error = (await loadUsersFromFile("repeat.csv", "clerk").catch(
+      (e: unknown) => e,
+    )) as CliError;
+    expect(error).toBeInstanceOf(CliError);
+    expect(error.exitCode).toBe(EXIT_CODE.USAGE);
+    expect(error.message).toContain(
+      'Couldn\'t read repeat.csv: the header row has the column "id" twice',
+    );
+  });
+
+  // Spreadsheets pad rows with empty columns.
+  test("reads a CSV with repeated blank header columns", async () => {
+    fs.writeFileSync(
+      path.join(workDir, "blank.csv"),
+      "id,primary_email_address,,\nu10,a@x.dev,,\n",
+    );
+    const { users } = await loadUsersFromFile("blank.csv", "clerk");
+    expect(users.map((user) => user.userId)).toEqual(["u10"]);
+  });
+
   // `#` starts a value, not a comment: dropping the row would lose the user
   // and record nothing.
   test("keeps a CSV row whose first cell starts with #", async () => {
