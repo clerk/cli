@@ -159,6 +159,14 @@ export function toIsoDate(value: unknown, epochMillis = false): unknown {
  * costs Clerk caps on import (1 GiB of memory, 20 passes, 16 lanes). A zero
  * cost decodes, but argon2 cannot run with it.
  */
+/**
+ * Unpadded base64 that decodes without loss. `Buffer.from` drops a trailing
+ * character it can't use, so a damaged value would decode to other bytes.
+ */
+export function canonicalBase64(value: string | undefined): boolean {
+  return !!value && Buffer.from(value, "base64").toString("base64").replace(/=+$/, "") === value;
+}
+
 export function argon2Variant(hash: string): "argon2id" | "argon2i" | undefined {
   const match =
     /^\$(argon2id|argon2i)\$v=19\$m=(\d+),t=(\d+),p=(\d+)\$([A-Za-z0-9+/]+)\$([A-Za-z0-9+/]+)$/.exec(
@@ -168,13 +176,11 @@ export function argon2Variant(hash: string): "argon2id" | "argon2i" | undefined 
   const [, variant, memory, passes, lanes, salt, key] = match;
   const within = (value: string | undefined, max: number) =>
     Number(value) >= 1 && Number(value) <= max;
-  const canonical = (value: string | undefined) =>
-    !!value && Buffer.from(value, "base64").toString("base64").replace(/=+$/, "") === value;
   return within(memory, 1 << 20) &&
     within(passes, 20) &&
     within(lanes, 16) &&
-    canonical(salt) &&
-    canonical(key)
+    canonicalBase64(salt) &&
+    canonicalBase64(key)
     ? (variant as "argon2id" | "argon2i")
     : undefined;
 }

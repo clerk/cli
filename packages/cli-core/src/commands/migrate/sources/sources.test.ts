@@ -410,6 +410,8 @@ describe("detectWorkOsHash", () => {
       "pbkdf2 sha512 over 420,000 iterations",
       `$pbkdf2$i=500000,d=sha512$${b64(salt)}$${b64(key(64))}`,
     ],
+    // Buffer.from would drop the stray character and import a hash that never verifies.
+    ["pbkdf2 with a damaged salt", `$pbkdf2$i=600000,d=sha256$${b64(salt)}1$${b64(key(32))}`],
     ["pbkdf2 sha512 with an 8-byte key", `$pbkdf2$i=210000,d=sha512$${b64(salt)}$${b64(key(8))}`],
     [
       "pbkdf2 sha256 over 2,000,000 iterations",

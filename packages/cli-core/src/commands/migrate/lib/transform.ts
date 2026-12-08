@@ -441,6 +441,7 @@ export function transformUsers(
 export async function readCsv(
   filePath: string,
   headers?: string[],
+  required: string[] = [],
 ): Promise<Record<string, unknown>[]> {
   return new Promise((resolve, reject) => {
     const users: Record<string, unknown>[] = [];
@@ -467,8 +468,12 @@ export async function readCsv(
       .on("headers", (names: string[]) => {
         // Blank names are spreadsheet padding (`id,email,,`), not data.
         const repeated = names.find((name, index) => name && names.indexOf(name) !== index);
+        // Checked here, not on a row: csv-parser leaves out the cells a short row lacks.
+        const missing = required.find((name) => !names.includes(name));
         if (repeated !== undefined) {
           parser.destroy(new Error(`the header row has the column "${repeated}" twice`));
+        } else if (missing !== undefined) {
+          parser.destroy(new Error(`the header row has no "${missing}" column`));
         }
       })
       .on("data", (row: Record<string, unknown>) => users.push(row))

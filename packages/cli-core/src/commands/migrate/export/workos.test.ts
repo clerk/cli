@@ -711,11 +711,28 @@ describe("exportWorkOs", () => {
     expect(written.users[0]?.password_hash).toBe("$2b$10$hash0");
   });
 
+  test("--password-hashes reads a CSV whose first row is short", async () => {
+    stubWorkOs([[workosUser(0)]]);
+    // csv-parser leaves out the cells a short row lacks.
+    fs.writeFileSync(
+      path.join(workDir, "short.csv"),
+      `email,password_hash\nnobody@x.dev\na0@x.dev,${BCRYPT}\n`,
+    );
+
+    await exportWorkOs({ apiKey: API_KEY, output: "short.json", passwordHashes: "short.csv" });
+
+    const written = JSON.parse(fs.readFileSync(path.join(workDir, "short.json"), "utf-8")) as {
+      users: Record<string, unknown>[];
+    };
+    expect(written.users[0]?.password_hash).toBe(BCRYPT);
+  });
+
   // Each fails as an input error, before any request: a directory passes the
   // existence check, then fails when the stream reads it.
   test.each([
     ["an unreadable path", "dir.csv", undefined, "Couldn't read the password hash file"],
-    ["a CSV without the columns", "cols.csv", "mail,hash\na0@x.dev,x\n", "needs an email and"],
+    ["a CSV without the columns", "cols.csv", "mail,hash\na0@x.dev,x\n", 'no "email" column'],
+    ["a CSV with no users", "empty.csv", "email,password_hash\n", "lists no users"],
     [
       "a repeated column",
       "repeat.csv",

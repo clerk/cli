@@ -111,7 +111,7 @@ async function readWorkOsPasswordHashes(file: string): Promise<Map<string, strin
 
   let rows: Record<string, unknown>[];
   try {
-    rows = await readCsv(resolved);
+    rows = await readCsv(resolved, undefined, ["email", "password_hash"]);
   } catch (error) {
     // fs and csv-parser messages name the file or the fault, never a row.
     throwUsageError(
@@ -119,11 +119,8 @@ async function readWorkOsPasswordHashes(file: string): Promise<Map<string, strin
       DOCS_URL,
     );
   }
-  if (rows[0] && !("email" in rows[0] && "password_hash" in rows[0])) {
-    throwUsageError(
-      `${resolved} needs an email and a password_hash column, as in the CSV WorkOS support sends.`,
-      DOCS_URL,
-    );
+  if (rows.length === 0) {
+    throwUsageError(`${resolved} lists no users.`, DOCS_URL);
   }
 
   const hashes = new Map<string, string>();

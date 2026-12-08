@@ -767,10 +767,11 @@ resets it. The checks count these users, the same as Better Auth's.
   hasher reads yet.
 - `$argon2d$`: Go's argon2 package has no argon2d.
 - `$firebase-scrypt$`: not converted yet.
-- `$pbkdf2$` sha256 whose key isn't 32 bytes, the only length `pbkdf2_sha256`
-  derives.
-- `$pbkdf2$` sha512 over 420,000 iterations, or with a key shorter than 16
-  bytes: `pbkdf2_sha512_hex`'s limits.
+- `$pbkdf2$` sha256 over 2,000,000 iterations, or whose key isn't 32 bytes,
+  the only length `pbkdf2_sha256` derives.
+- `$pbkdf2$` sha512 over 420,000 iterations, with a salt outside 1 to 1,024
+  bytes, or with a key outside 16 to 1,024 bytes: `pbkdf2_sha512_hex`'s limits.
+- `$pbkdf2$` whose salt or key isn't clean unpadded base64.
 - bcrypt outside cost 4 to 15, and any other prefix.
 
 ### `clerk migrate import`

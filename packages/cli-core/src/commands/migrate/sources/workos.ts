@@ -1,5 +1,10 @@
 import type { SourceEntry } from "../types.ts";
-import { applyDetectedHash, detectStandardHasher, routeByVerification } from "./shared.ts";
+import {
+  applyDetectedHash,
+  canonicalBase64,
+  detectStandardHasher,
+  routeByVerification,
+} from "./shared.ts";
 
 /**
  * WorkOS → Clerk transformer.
@@ -47,6 +52,7 @@ export function detectWorkOsHash(hash: string):
   const pbkdf2 = /^\$pbkdf2\$([^$]+)\$([A-Za-z0-9+/]+)\$([A-Za-z0-9+/]+)$/.exec(hash);
   if (!pbkdf2) return undefined;
   const [, rawParams = "", rawSalt = "", rawKey = ""] = pbkdf2;
+  if (!canonicalBase64(rawSalt) || !canonicalBase64(rawKey)) return undefined;
   const params = new URLSearchParams(rawParams.replaceAll(",", "&"));
   const iterations = params.get("i") ?? "";
   if (!/^[1-9]\d*$/.test(iterations)) return undefined;
