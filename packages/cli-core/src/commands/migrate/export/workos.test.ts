@@ -717,6 +717,12 @@ describe("exportWorkOs", () => {
     ["an unreadable path", "dir.csv", undefined, "Couldn't read the password hash file"],
     ["a CSV without the columns", "cols.csv", "mail,hash\na0@x.dev,x\n", "needs an email and"],
     [
+      "a repeated column",
+      "repeat.csv",
+      "email,password_hash,email\na0@x.dev,x,a1@x.dev\n",
+      'the column "email" twice',
+    ],
+    [
       "two hashes for one email",
       "dupes.csv",
       "email,password_hash\na0@x.dev,$2b$10$one\nA0@x.dev,$2b$10$two\n",

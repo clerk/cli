@@ -455,12 +455,21 @@ export async function readCsv(
         done(null, bom ? chunk.subarray(3) : chunk);
       },
     });
+    const parser = csvParser(headers ? { headers } : {});
     fs.createReadStream(filePath)
       // pipe() doesn't forward read errors (a directory, a revoked
       // permission), so the file stream rejects on its own.
       .on("error", reject)
       .pipe(stripBom)
-      .pipe(csvParser(headers ? { headers } : {}))
+      .pipe(parser)
+      // csv-parser keeps the last of two same-named columns, so one row's
+      // email could pair with another column's value.
+      .on("headers", (names: string[]) => {
+        const repeated = names.find((name, index) => names.indexOf(name) !== index);
+        if (repeated !== undefined) {
+          parser.destroy(new Error(`the header row has the column "${repeated}" twice`));
+        }
+      })
       .on("data", (row: Record<string, unknown>) => users.push(row))
       .on("error", reject)
       .on("end", () => resolve(users));
