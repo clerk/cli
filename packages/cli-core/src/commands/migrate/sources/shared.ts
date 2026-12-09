@@ -147,10 +147,13 @@ export function toIsoDate(value: unknown, epochMillis = false): unknown {
 }
 
 /**
- * The hasher for a self-describing bcrypt or argon2 digest, or undefined.
- * Platforms that accept imported hashes (Supabase, Better Auth) can hold
- * either, so the hasher is read per user rather than assumed per source.
+ * Unpadded base64 that decodes without loss. `Buffer.from` drops a trailing
+ * character it can't use, so a damaged value would decode to other bytes.
  */
+export function canonicalBase64(value: string | undefined): boolean {
+  return !!value && Buffer.from(value, "base64").toString("base64").replace(/=+$/, "") === value;
+}
+
 /**
  * The argon2 variant of a digest Clerk can decode, or undefined.
  *
@@ -159,14 +162,6 @@ export function toIsoDate(value: unknown, epochMillis = false): unknown {
  * costs Clerk caps on import (1 GiB of memory, 20 passes, 16 lanes). A zero
  * cost decodes, but argon2 cannot run with it.
  */
-/**
- * Unpadded base64 that decodes without loss. `Buffer.from` drops a trailing
- * character it can't use, so a damaged value would decode to other bytes.
- */
-export function canonicalBase64(value: string | undefined): boolean {
-  return !!value && Buffer.from(value, "base64").toString("base64").replace(/=+$/, "") === value;
-}
-
 export function argon2Variant(hash: string): "argon2id" | "argon2i" | undefined {
   const match =
     /^\$(argon2id|argon2i)\$v=19\$m=(\d+),t=(\d+),p=(\d+)\$([A-Za-z0-9+/]+)\$([A-Za-z0-9+/]+)$/.exec(
@@ -185,6 +180,11 @@ export function argon2Variant(hash: string): "argon2id" | "argon2i" | undefined 
     : undefined;
 }
 
+/**
+ * The hasher for a self-describing bcrypt or argon2 digest, or undefined.
+ * Platforms that accept imported hashes (Supabase, Better Auth) can hold
+ * either, so the hasher is read per user rather than assumed per source.
+ */
 export function detectStandardHasher(hash: string): "bcrypt" | "argon2id" | "argon2i" | undefined {
   // The whole digest, not the prefix: a malformed one is dropped like any
   // other unusable hash, where a prefix match would see the user rejected.
