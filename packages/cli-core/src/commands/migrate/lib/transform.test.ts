@@ -12,6 +12,7 @@ import {
   getFileType,
   loadUsersFromFile,
   normalizeUserData,
+  readCsv,
   transformKeys,
   transformUsers,
   validatePreparedUsers,
@@ -351,6 +352,14 @@ describe("loadUsersFromFile", () => {
     expect(error.message).toContain(
       'Couldn\'t read repeat.csv: the header row has the column "id" twice',
     );
+  });
+
+  // csv-parser emits no "headers" event for headers it's given.
+  test("checks required columns against headers it's given", async () => {
+    fs.writeFileSync(path.join(workDir, "given.csv"), "u1,a@x.dev\n");
+    await expect(
+      readCsv(path.join(workDir, "given.csv"), ["id", "mail"], ["email"]),
+    ).rejects.toThrow('the CSV has no "email" column');
   });
 
   // Spreadsheets pad rows with empty columns.

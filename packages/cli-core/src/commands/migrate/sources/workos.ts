@@ -98,7 +98,7 @@ const workosSource = {
   carries: {
     passwords: {
       level: "partial",
-      note: "Only from the CSV WorkOS support sends, merged in by `export workos --password-hashes`. bcrypt, argon2, and most pbkdf2 hashes carry over. Users with any other format reset their password.",
+      note: "Only from the CSV WorkOS support sends, merged in by `export workos --password-hashes`. bcrypt, argon2id, argon2i, and most pbkdf2 hashes carry over. Users with any other format lose their WorkOS password.",
     },
     mfa: { level: "no", note: "WorkOS returns TOTP secrets at enrollment only." },
     metadata: {

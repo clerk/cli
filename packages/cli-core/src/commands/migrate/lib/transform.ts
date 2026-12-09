@@ -443,6 +443,10 @@ export async function readCsv(
   headers?: string[],
   required: string[] = [],
 ): Promise<Record<string, unknown>[]> {
+  const lacking = (names: string[]) => required.find((name) => !names.includes(name));
+  // csv-parser emits no "headers" event for headers it's given, so check them here.
+  const absent = headers && lacking(headers);
+  if (absent !== undefined) throw new Error(`the CSV has no "${absent}" column`);
   return new Promise((resolve, reject) => {
     const users: Record<string, unknown>[] = [];
     // Excel's "CSV UTF-8" starts with a BOM. Stripped after parsing, it
@@ -469,7 +473,7 @@ export async function readCsv(
         // Blank names are spreadsheet padding (`id,email,,`), not data.
         const repeated = names.find((name, index) => name && names.indexOf(name) !== index);
         // Checked here, not on a row: csv-parser leaves out the cells a short row lacks.
-        const missing = required.find((name) => !names.includes(name));
+        const missing = lacking(names);
         if (repeated !== undefined) {
           parser.destroy(new Error(`the header row has the column "${repeated}" twice`));
         } else if (missing !== undefined) {

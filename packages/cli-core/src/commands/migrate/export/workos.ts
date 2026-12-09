@@ -16,7 +16,7 @@
  * `email,password_hash,first_name,last_name`. That file has no WorkOS ID,
  * verification state, or metadata, so it can't be imported on its own:
  * `--password-hashes` merges it into the API's users by email. Without it,
- * every password user signs in again by reset, and the run says so rather
+ * every password user loses their WorkOS password, and the run says so rather
  * than leaving it to be discovered when nobody can sign in.
  */
 
@@ -84,9 +84,11 @@ export type ExportWorkOsOptions = {
 };
 
 /** Lowercased, so the CSV and the API needn't agree on case. */
+// NFC: the CSV and the API can spell an accented address in different forms.
 const emailKey = (email: unknown) =>
   String(email ?? "")
     .trim()
+    .normalize("NFC")
     .toLowerCase();
 
 /**
@@ -523,7 +525,7 @@ export type WorkOsExportResult = {
   coverage: { label: string; count: number }[];
   /** Distinct CSV emails that matched no WorkOS user. */
   unmatchedHashes: number;
-  /** Matched hashes in a format Clerk can't verify, so those users reset. */
+  /** Matched hashes in a format Clerk can't verify, so those users lose their password. */
   unverifiableHashes: number;
 };
 
@@ -565,7 +567,7 @@ export function buildWorkOsExport(
       if (mapped.first_name) counts.firstName++;
       if (mapped.last_name) counts.lastName++;
       if (mapped.metadata) counts.metadata++;
-      // Only hashes the import keeps: one it drops still means a reset.
+      // Only hashes the import keeps: one it drops still loses the password.
       if (hash && detectWorkOsHash(hash)) counts.password++;
       else if (hash) counts.unverifiable++;
 
@@ -595,6 +597,21 @@ export function buildWorkOsExport(
 }
 
 export async function exportWorkOs(options: ExportWorkOsOptions): Promise<void> {
+  // The export would replace the CSV, and WorkOS may send only one. Compared by
+  // inode, so a symlink or a case-insensitive path to the CSV counts too.
+  if (options.output && options.passwordHashes) {
+    const output = fs.statSync(resolveImportFilePath(options.output), { throwIfNoEntry: false });
+    const csv = fs.statSync(resolveImportFilePath(options.passwordHashes), {
+      throwIfNoEntry: false,
+    });
+    if (output && csv && output.dev === csv.dev && output.ino === csv.ino) {
+      throwUsageError(
+        `--output ${options.output} is the --password-hashes file, so the export would replace it. Pass another --output path.`,
+        DOCS_URL,
+      );
+    }
+  }
+
   // Read first, so a wrong path fails before any request is sent.
   const hashes = options.passwordHashes
     ? await readWorkOsPasswordHashes(options.passwordHashes)

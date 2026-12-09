@@ -196,8 +196,8 @@ export function detectStandardHasher(hash: string): "bcrypt" | "argon2id" | "arg
 
 /**
  * Sets the password and hasher `detect` names for `user.password`. A hash it
- * can't name is dropped and flagged rather than rejected: the user is
- * imported without a password and can still sign in another way, or reset it.
+ * can't name is dropped and flagged rather than rejected: the checks then treat
+ * the user like any other without a password.
  */
 export function applyDetectedHash(
   user: Record<string, unknown>,

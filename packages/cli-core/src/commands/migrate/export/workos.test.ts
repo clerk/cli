@@ -711,6 +711,50 @@ describe("exportWorkOs", () => {
     expect(written.users[0]?.password_hash).toBe("$2b$10$hash0");
   });
 
+  test("--password-hashes refuses an --output that is the CSV itself", async () => {
+    // WorkOS may send only one CSV, and a .json name doesn't stop it reading.
+    const contents = `email,password_hash\na0@x.dev,${BCRYPT}\n`;
+    fs.writeFileSync(path.join(workDir, "hashes.json"), contents);
+    fs.symlinkSync("hashes.json", path.join(workDir, "link.json"));
+    stubWorkOs([[workosUser(0)]]);
+
+    for (const output of ["hashes.json", "./hashes.json", "link.json"]) {
+      const error = await exportWorkOs({
+        apiKey: API_KEY,
+        output,
+        passwordHashes: "hashes.json",
+      }).catch((caught: unknown) => caught);
+      expect((error as CliError).message).toContain("is the --password-hashes file");
+      expect((error as CliError).exitCode).toBe(EXIT_CODE.USAGE);
+    }
+    expect(fs.readFileSync(path.join(workDir, "hashes.json"), "utf-8")).toBe(contents);
+    expect(requests).toHaveLength(0);
+  });
+
+  test("--password-hashes skips blank hashes and trims and normalizes emails", async () => {
+    // a1's email in the CSV is NFD (e + combining acute); WorkOS returns NFC.
+    stubWorkOs([
+      [workosUser(0), workosUser(1, { email: "\u00e91@x.dev" }), workosUser(2), workosUser(3)],
+    ]);
+    fs.writeFileSync(
+      path.join(workDir, "mixed.csv"),
+      `email,password_hash\na0@x.dev,\ne\u03011@x.dev,${BCRYPT}\n  A2@x.dev  ,${BCRYPT}\na3@x.dev,"  "\n`,
+    );
+
+    await exportWorkOs({ apiKey: API_KEY, output: "mixed.json", passwordHashes: "mixed.csv" });
+
+    const written = JSON.parse(fs.readFileSync(path.join(workDir, "mixed.json"), "utf-8")) as {
+      users: Record<string, unknown>[];
+    };
+    expect(written.users.map((user) => user.password_hash)).toEqual([
+      undefined,
+      BCRYPT,
+      BCRYPT,
+      undefined,
+    ]);
+    expect(captured.err).not.toContain("matched no WorkOS user");
+  });
+
   test("--password-hashes reads a CSV whose first row is short", async () => {
     stubWorkOs([[workosUser(0)]]);
     // csv-parser leaves out the cells a short row lacks.

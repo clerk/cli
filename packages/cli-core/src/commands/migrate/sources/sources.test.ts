@@ -312,7 +312,7 @@ describe("workos", () => {
     expect(user?.passwordDropped).toBeUndefined();
   });
 
-  // The user is still imported, and resets their password.
+  // The hash is dropped, not the user.
   test("drops a hash Clerk can't verify, and flags it", () => {
     const user = one("workos", {
       ...base,

@@ -417,7 +417,7 @@ alongside imports.
   and returns `totp.secret` on enroll only. Hashes come only from a support
   request, as a CSV that `--password-hashes` merges in (see
   [WorkOS password hashes](#workos-password-hashes)). Without it, every
-  password user resets.
+  password user loses their WorkOS password.
 - **Auth.js** core stores no passwords. An app that also uses the Credentials
   provider stores them wherever it chose to, which the export does not read,
   even a password column on the user table: migrate those separately, or have
