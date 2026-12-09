@@ -239,6 +239,7 @@ clerk migrate export authjs --db-url "mysql://user:...@127.0.0.1:3306/authjs"
 clerk migrate export betterauth --db-url "./db.sqlite"
 clerk migrate export firebase --service-account ./service-account.json
 clerk migrate export workos --api-key sk_…
+clerk migrate export workos --password-hashes ./workos-password-hashes.csv
 ```
 
 The platform is an optional positional. Omitted, you get a picker built from
@@ -327,6 +328,7 @@ keep `--runs-dir`: the import looks the run ID up there.
 | `--api-key <key>`          | `workos`                           | WorkOS secret API key, the one starting `sk_`                     |
 | `--with-identities`        | `workos`                           | Also record each user's OAuth providers                           |
 | `--no-with-identities`     | `workos`                           | Skip the OAuth provider fan-out without being asked               |
+| `--password-hashes <path>` | `workos`                           | CSV of password hashes from a WorkOS support request              |
 | `--trust-oauth-emails`     | `authjs`                           | Mark the email of a user who signs in with OAuth verified         |
 
 `export clerk` also takes the targeting flags — it reads from a Clerk instance,
@@ -411,9 +413,11 @@ alongside imports.
   `auth0|` plus `alt_id`, or `_id` when there's no `alt_id`. Copy each
   `passwordHash` onto the matching user before importing, or migrate without
   passwords.
-- **WorkOS** returns neither password hashes nor TOTP secrets over the API:
-  hashes go in on import and never come back, and `totp.secret` is returned on
-  enrol only. WorkOS documents no other way to get them out.
+- **WorkOS** returns neither password hashes nor TOTP secrets over the API,
+  and returns `totp.secret` on enroll only. Hashes come only from a support
+  request, as a CSV that `--password-hashes` merges in (see
+  [WorkOS password hashes](#workos-password-hashes)). Without it, every
+  password user loses their WorkOS password.
 - **Auth.js** core stores no passwords. An app that also uses the Credentials
   provider stores them wherever it chose to, which the export does not read,
   even a password column on the user table: migrate those separately, or have
@@ -421,8 +425,8 @@ alongside imports.
 
 Each prints a warning whenever it exports anyone. `clerk`'s and `workos`'s
 coverage also counts users who _have_ a password, so the size of the gap is
-visible up front — `workos` prints that row at zero unconditionally, because
-zero is the only value it can take.
+visible up front — without `--password-hashes`, `workos` prints that row at
+zero and names the flag.
 
 #### Database-backed exports (`supabase`, `authjs`, `betterauth`)
 
@@ -677,7 +681,7 @@ table, not as extra coverage rows:
 ```
 Field coverage
   ✓ 6/6 have an email address
-  ✗ 0/6 have a password (WorkOS returns none)
+  ✗ 0/6 have a password hash (needs --password-hashes)
 
 OAuth providers
   GoogleOAuth        2 users
@@ -705,6 +709,76 @@ Non-interactive runs get progress on stderr every 500 users during the fan-out,
 and every 10 pages during the user fetch. `withSpinner` hands a no-op to
 anything that is not a TTY, so without this an agent exporting a large tenant
 would see nothing at all until the run finished.
+
+#### WorkOS password hashes
+
+The API returns no hashes, but WorkOS support sends them on request, as a CSV
+of `email,password_hash,first_name,last_name`
+([WorkOS's export guide](https://workos.com/docs/migrate/export-from-workos)).
+That file can't be imported on its own: it has no WorkOS `id`, which re-runs
+match on, and no `email_verified`, metadata, or `created_at`.
+`--password-hashes <path>` reads it and copies each `password_hash` onto the
+API user with the same email, ignoring case.
+
+```sh
+clerk migrate export workos --password-hashes ./workos-password-hashes.csv
+```
+
+- Use a fresh CSV from the environment the API key belongs to. It has no user
+  ID or environment column, so the email is the only link.
+- The CLI reads the file before any request, so a bad file fails without
+  calling WorkOS: a wrong path, one with no `email` or `password_hash` column,
+  or one that gives an email two different hashes. Identical repeated rows count once.
+- The CLI parses it as CSV rather than splitting on commas: WorkOS warns that
+  some hashes contain them. It strips a leading BOM, as Excel writes, first.
+- A warning counts emails that match no WorkOS user, and the export leaves
+  those hashes out. That usually means the CSV is from another WorkOS
+  environment. Two WorkOS users sharing an email the CSV has a hash for stop
+  the export.
+- The coverage row becomes `have a password hash`, counting only the matched
+  users whose hash the import keeps. A warning counts the matched users whose
+  format Clerk can't verify yet.
+
+The flag is on the export, not the import, because an import run matches
+on the export file's sha256 (see [Re-running](#re-running)). A CSV passed at
+import time would leave that match unchanged, and a re-run would say
+"Already imported". By default the hashes land in `export.json` inside the
+gitignored run folder, as Better Auth's do; `--output` writes them wherever it
+points. Keep the CSV and the export out of source control: both hold
+credentials, and the export keeps every hash, including formats the import
+later drops, such as a `$firebase-scrypt$` hash that carries its signer key.
+
+The `workos` source then names the hasher per user from the hash prefix:
+
+| WorkOS prefix                                                        | `passwordHasher`                                 |
+| -------------------------------------------------------------------- | ------------------------------------------------ |
+| `$2a$`, `$2b$`, `$2y$` (cost 4 to 15)                                | `bcrypt`                                         |
+| `$argon2id$`, `$argon2i$` (`v=19`, up to 1 GiB, 20 passes, 16 lanes) | `argon2id`, `argon2i`                            |
+| `$pbkdf2$` (`d=sha256`, `sha512`)                                    | `pbkdf2_sha256`, `pbkdf2_sha512_hex`, re-encoded |
+
+Passwords set in WorkOS, at signup or reset, are bcrypt at cost 10, so the
+first row covers most users. bcrypt and argon2 go to Clerk unchanged.
+The source rewrites `$pbkdf2$` into the matching Clerk layout: padded base64
+for `pbkdf2_sha256`, hex for `pbkdf2_sha512_hex`. WorkOS re-hashes sha1 pbkdf2
+into `$bcrypt-pbkdf2-sha1$` at import, so a plain sha1 `$pbkdf2$` never shows
+up in the CSV.
+
+The source drops anything else. The [checks](#checks) treat that user like any
+other without a password, the same as Better Auth's: they import without one
+and reset it, unless password is the instance's only sign-in method, which
+rejects them, or `--require-password` skips them.
+
+- `$bcrypt-pbkdf2-sha1$`, `$bcrypt-pbkdf2-sha256$`, `$bcrypt-ssha$`,
+  `$bcrypt-ssha256$`, and `$scrypt$`: WorkOS's own layouts, which no Clerk
+  hasher reads yet.
+- `$argon2d$`: Go's argon2 package has no argon2d.
+- `$firebase-scrypt$`: not converted yet.
+- `$pbkdf2$` sha256 over 2,000,000 iterations, or whose key isn't 32 bytes,
+  the only length `pbkdf2_sha256` derives.
+- `$pbkdf2$` sha512 over 420,000 iterations, with a salt outside 1 to 1,024
+  bytes, or with a key outside 16 to 1,024 bytes: `pbkdf2_sha512_hex`'s limits.
+- `$pbkdf2$` whose salt or key isn't clean unpadded base64.
+- bcrypt outside cost 4 to 15, argon2 past those limits, and any other prefix.
 
 ### `clerk migrate import`
 
@@ -1249,7 +1323,7 @@ brings across. Adding a platform is one file in `sources/` plus one line in
 | `betterauth` | Better Auth export            | yes       | no      | no       |
 | `firebase`   | `firebase auth:export`        | yes       | no      | no       |
 | `supabase`   | Supabase `auth.users` export  | yes       | no      | partial  |
-| `workos`     | WorkOS User Management API    | no        | no      | yes      |
+| `workos`     | WorkOS User Management API    | partial   | no      | yes      |
 
 There is no column for social sign-ins, because no source copies them and none
 needs to. Every source shows the same note instead: enable the same providers in
@@ -1297,7 +1371,10 @@ export default {
     // full_name is left unmapped: postTransform splits it below.
   },
   carries: {
-    passwords: { level: "yes", note: "bcrypt hashes from the pw_bcrypt column." },
+    passwords: {
+      level: "yes",
+      note: "bcrypt hashes from the pw_bcrypt column.",
+    },
     mfa: { level: "no", note: "Not exported." },
     metadata: { level: "no", note: "Not exported." },
   },

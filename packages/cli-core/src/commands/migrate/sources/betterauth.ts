@@ -1,5 +1,6 @@
 import type { SourceEntry } from "../types.ts";
 import {
+  applyDetectedHash,
   detectStandardHasher,
   isVerified,
   routeByVerification,
@@ -93,19 +94,7 @@ const betterAuthSource = {
     routeByVerification(user, "email", "emailVerified", "boolean");
     routeByVerification(user, "phone", "phoneVerified", "boolean");
     splitName(user);
-
-    if (typeof user.password === "string" && user.password) {
-      const detected = detectBetterAuthHash(user.password);
-      if (detected) {
-        user.password = detected.password;
-        user.passwordHasher = detected.passwordHasher;
-      } else {
-        // Imported without it rather than rejected: the user can still sign
-        // in another way, or reset it.
-        delete user.password;
-        user.passwordDropped = true;
-      }
-    }
+    applyDetectedHash(user, detectBetterAuthHash);
 
     // Only carry `banned` when it is actually true — Better Auth writes false
     // for every user that was never banned, and sending that to Clerk is noise.

@@ -26,6 +26,8 @@ import {
 const captured = useCaptureLog();
 
 const API_KEY = "sk_test";
+// A digest the `workos` source keeps, so the coverage row counts it.
+const BCRYPT = `$2b$10$${"a".repeat(53)}`;
 
 let workDir: string;
 let originalCwd: string;
@@ -523,13 +525,62 @@ describe("buildWorkOsExport", () => {
     expect(lines.map((line) => line.status)).toEqual(["exported", "exported"]);
   });
 
-  // Always shown, always zero: seeing it before the import is the point.
-  test("reports the password row even though it can only ever be zero", () => {
-    const { coverage } = buildWorkOsExport([workosUser(0)]);
+  // Always shown: seeing zero before the import is the point.
+  test("reports the password row at zero, naming the flag, without the CSV", () => {
+    const { coverage, unmatchedHashes } = buildWorkOsExport([workosUser(0)]);
     expect(coverage.at(-1)).toEqual({
-      label: "have a password (WorkOS returns none)",
+      label: "have a password hash (needs --password-hashes)",
       count: 0,
     });
+    expect(unmatchedHashes).toBe(0);
+  });
+
+  test("merges CSV hashes by email, ignoring case, and counts the leftovers", () => {
+    const hashes = new Map([
+      ["a0@x.dev", BCRYPT],
+      ["gone@x.dev", "$2b$10$gone"],
+    ]);
+    const { users, coverage, unmatchedHashes } = buildWorkOsExport(
+      [workosUser(0, { email: "A0@X.dev" }), workosUser(1)],
+      undefined,
+      undefined,
+      hashes,
+    );
+
+    expect(users[0]?.password_hash).toBe(BCRYPT);
+    expect("password_hash" in (users[1] ?? {})).toBe(false);
+    expect(coverage.at(-1)).toEqual({ label: "have a password hash", count: 1 });
+    expect(unmatchedHashes).toBe(1);
+  });
+
+  // 300/300 followed by 300 resets would hide the gap the row is there to show.
+  test("counts only hashes Clerk can verify, and reports the rest", () => {
+    const hashes = new Map([
+      ["a0@x.dev", BCRYPT],
+      ["a1@x.dev", "$bcrypt-ssha$v=1$c2FsdA$aGFzaA"],
+    ]);
+    const { users, coverage, unverifiableHashes } = buildWorkOsExport(
+      [workosUser(0), workosUser(1)],
+      undefined,
+      undefined,
+      hashes,
+    );
+
+    expect(users[1]?.password_hash).toBe("$bcrypt-ssha$v=1$c2FsdA$aGFzaA");
+    expect(coverage.at(-1)).toEqual({ label: "have a password hash", count: 1 });
+    expect(unverifiableHashes).toBe(1);
+  });
+
+  // The CSV has no user ID, so a shared email can't say whose hash it is.
+  test("refuses an email two WorkOS users share when the CSV has its hash", () => {
+    const build = () =>
+      buildWorkOsExport(
+        [workosUser(0, { email: "A0@x.dev" }), workosUser(1, { email: "a0@x.dev" })],
+        undefined,
+        undefined,
+        new Map([["a0@x.dev", "$2b$10$hash0"]]),
+      );
+    expect(build).toThrow("Two WorkOS users have the email a0@x.dev");
   });
 
   // Providers get their own block: a coverage row means "N of M users have
@@ -613,10 +664,180 @@ describe("exportWorkOs", () => {
   });
 
   // Finding this out after the import means nobody can sign in.
-  test("says plainly that no credentials are in the file", async () => {
+  test("says plainly that no credentials are in the file, and how to add them", async () => {
     stubWorkOs([[workosUser(0)]]);
     await exportWorkOs({ apiKey: API_KEY, output: "warned.json" });
     expect(captured.err).toContain("does not return password hashes or TOTP secrets");
+    expect(captured.err).toContain("--password-hashes");
+  });
+
+  // WorkOS warns that some hashes contain commas.
+  test("--password-hashes merges the support CSV into the file", async () => {
+    stubWorkOs([[workosUser(0), workosUser(1)]]);
+    fs.writeFileSync(
+      path.join(workDir, "hashes.csv"),
+      'email,password_hash,first_name,last_name\nA0@x.dev,"$pbkdf2$i=600000,d=sha256$c2FsdA$a2V5",Given0,Family0\nstranger@x.dev,$2b$10$x,S,T\n',
+    );
+
+    await exportWorkOs({ apiKey: API_KEY, output: "hashed.json", passwordHashes: "hashes.csv" });
+
+    const written = (
+      JSON.parse(fs.readFileSync(path.join(workDir, "hashed.json"), "utf-8")) as {
+        users: Record<string, unknown>[];
+      }
+    ).users;
+    expect(written[0]?.password_hash).toBe("$pbkdf2$i=600000,d=sha256$c2FsdA$a2V5");
+    expect("password_hash" in (written[1] ?? {})).toBe(false);
+    // The 3-byte key is short of pbkdf2_sha256's 32, so the import drops it.
+    expect(captured.err).toContain("0/2 have a password hash");
+    expect(captured.err).toContain("Clerk can't verify the hash format of 1 user in hashes.csv");
+    expect(captured.err).toContain("1 email in hashes.csv matched no WorkOS user");
+    expect(captured.err).not.toContain("does not return password hashes");
+  });
+
+  // Excel's "CSV UTF-8" adds a BOM, and Excel quotes every header.
+  test("--password-hashes reads a CSV that starts with a BOM", async () => {
+    stubWorkOs([[workosUser(0)]]);
+    fs.writeFileSync(
+      path.join(workDir, "bom.csv"),
+      '﻿"email","password_hash"\n"a0@x.dev","$2b$10$hash0"\n',
+    );
+
+    await exportWorkOs({ apiKey: API_KEY, output: "bom.json", passwordHashes: "bom.csv" });
+
+    const written = JSON.parse(fs.readFileSync(path.join(workDir, "bom.json"), "utf-8")) as {
+      users: Record<string, unknown>[];
+    };
+    expect(written.users[0]?.password_hash).toBe("$2b$10$hash0");
+  });
+
+  test("--password-hashes refuses an --output that is the CSV itself", async () => {
+    // WorkOS may send only one CSV, and a .json name doesn't stop it reading.
+    const contents = `email,password_hash\na0@x.dev,${BCRYPT}\n`;
+    fs.writeFileSync(path.join(workDir, "hashes.json"), contents);
+    fs.symlinkSync("hashes.json", path.join(workDir, "link.json"));
+    stubWorkOs([[workosUser(0)]]);
+
+    for (const output of ["hashes.json", "./hashes.json", "link.json"]) {
+      const error = await exportWorkOs({
+        apiKey: API_KEY,
+        output,
+        passwordHashes: "hashes.json",
+      }).catch((caught: unknown) => caught);
+      expect((error as CliError).message).toContain("is the --password-hashes file");
+      expect((error as CliError).exitCode).toBe(EXIT_CODE.USAGE);
+    }
+    expect(fs.readFileSync(path.join(workDir, "hashes.json"), "utf-8")).toBe(contents);
+    expect(requests).toHaveLength(0);
+  });
+
+  test("--password-hashes skips blank hashes and trims and normalizes emails", async () => {
+    // a1's email in the CSV is NFD (e + combining acute); WorkOS returns NFC.
+    stubWorkOs([
+      [workosUser(0), workosUser(1, { email: "\u00e91@x.dev" }), workosUser(2), workosUser(3)],
+    ]);
+    fs.writeFileSync(
+      path.join(workDir, "mixed.csv"),
+      `email,password_hash\na0@x.dev,\ne\u03011@x.dev,${BCRYPT}\n  A2@x.dev  ,${BCRYPT}\na3@x.dev,"  "\n`,
+    );
+
+    await exportWorkOs({ apiKey: API_KEY, output: "mixed.json", passwordHashes: "mixed.csv" });
+
+    const written = JSON.parse(fs.readFileSync(path.join(workDir, "mixed.json"), "utf-8")) as {
+      users: Record<string, unknown>[];
+    };
+    expect(written.users.map((user) => user.password_hash)).toEqual([
+      undefined,
+      BCRYPT,
+      BCRYPT,
+      undefined,
+    ]);
+    expect(captured.err).not.toContain("matched no WorkOS user");
+  });
+
+  test("--password-hashes reads a CSV whose first row is short", async () => {
+    stubWorkOs([[workosUser(0)]]);
+    // csv-parser leaves out the cells a short row lacks.
+    fs.writeFileSync(
+      path.join(workDir, "short.csv"),
+      `email,password_hash\nnobody@x.dev\na0@x.dev,${BCRYPT}\n`,
+    );
+
+    await exportWorkOs({ apiKey: API_KEY, output: "short.json", passwordHashes: "short.csv" });
+
+    const written = JSON.parse(fs.readFileSync(path.join(workDir, "short.json"), "utf-8")) as {
+      users: Record<string, unknown>[];
+    };
+    expect(written.users[0]?.password_hash).toBe(BCRYPT);
+  });
+
+  // Each fails as an input error, before any request: a directory passes the
+  // existence check, then fails when the stream reads it.
+  test.each([
+    ["an unreadable path", "dir.csv", undefined, "Couldn't read the password hash file"],
+    ["a CSV without the columns", "cols.csv", "mail,hash\na0@x.dev,x\n", 'no "email" column'],
+    ["a CSV with no users", "empty.csv", "email,password_hash\n", "lists no users"],
+    [
+      "a repeated column",
+      "repeat.csv",
+      "email,password_hash,email\na0@x.dev,x,a1@x.dev\n",
+      'the column "email" twice',
+    ],
+    [
+      "two hashes for one email",
+      "dupes.csv",
+      "email,password_hash\na0@x.dev,$2b$10$one\nA0@x.dev,$2b$10$two\n",
+      "two different password hashes for a0@x.dev",
+    ],
+  ])("--password-hashes rejects %s", async (_, file, contents, message) => {
+    if (contents === undefined) fs.mkdirSync(path.join(workDir, file), { recursive: true });
+    else fs.writeFileSync(path.join(workDir, file), contents);
+    stubWorkOs([[workosUser(0)]]);
+    const error = await exportWorkOs({ apiKey: API_KEY, passwordHashes: file }).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(CliError);
+    expect((error as CliError).message).toContain(message);
+    expect((error as CliError).exitCode).toBe(EXIT_CODE.USAGE);
+    expect(requests).toHaveLength(0);
+  });
+
+  test("--password-hashes stops before starting a run when two users share a hashed email", async () => {
+    const runsDir = path.join(workDir, ".clerk", "migrate");
+    const runsBefore = fs.existsSync(runsDir) ? fs.readdirSync(runsDir).length : 0;
+    stubWorkOs([[workosUser(0, { email: "a0@x.dev" }), workosUser(1, { email: "A0@x.dev" })]]);
+    fs.writeFileSync(path.join(workDir, "shared.csv"), "email,password_hash\na0@x.dev,$2b$10$x\n");
+
+    const error = await exportWorkOs({ apiKey: API_KEY, passwordHashes: "shared.csv" }).catch(
+      (caught: unknown) => caught,
+    );
+
+    expect((error as CliError).exitCode).toBe(EXIT_CODE.USAGE);
+    expect((error as CliError).message).toContain("Two WorkOS users have the email a0@x.dev");
+    const runsAfter = fs.existsSync(runsDir) ? fs.readdirSync(runsDir).length : 0;
+    expect(runsAfter).toBe(runsBefore);
+  });
+
+  test("--password-hashes keeps one hash for a repeated identical row", async () => {
+    stubWorkOs([[workosUser(0)]]);
+    fs.writeFileSync(
+      path.join(workDir, "same.csv"),
+      `email,password_hash\na0@x.dev,${BCRYPT}\nA0@x.dev,${BCRYPT}\n`,
+    );
+    await exportWorkOs({ apiKey: API_KEY, output: "same.json", passwordHashes: "same.csv" });
+    expect(captured.err).toContain("1/1 have a password hash");
+    expect(captured.err).not.toContain("matched no WorkOS user");
+    expect(captured.err).not.toContain("Clerk can't verify the hash format");
+  });
+
+  test("--password-hashes fails on a missing file before calling WorkOS", async () => {
+    stubWorkOs([[workosUser(0)]]);
+    const error = await exportWorkOs({ apiKey: API_KEY, passwordHashes: "nope.csv" }).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(CliError);
+    expect((error as CliError).message).toContain("No password hash file at");
+    expect(requests).toHaveLength(0);
   });
 });
 

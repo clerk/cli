@@ -147,10 +147,13 @@ export function toIsoDate(value: unknown, epochMillis = false): unknown {
 }
 
 /**
- * The hasher for a self-describing bcrypt or argon2 digest, or undefined.
- * Platforms that accept imported hashes (Supabase, Better Auth) can hold
- * either, so the hasher is read per user rather than assumed per source.
+ * Unpadded base64 that decodes without loss. `Buffer.from` drops a trailing
+ * character it can't use, so a damaged value would decode to other bytes.
  */
+export function canonicalBase64(value: string | undefined): boolean {
+  return !!value && Buffer.from(value, "base64").toString("base64").replace(/=+$/, "") === value;
+}
+
 /**
  * The argon2 variant of a digest Clerk can decode, or undefined.
  *
@@ -168,17 +171,20 @@ export function argon2Variant(hash: string): "argon2id" | "argon2i" | undefined 
   const [, variant, memory, passes, lanes, salt, key] = match;
   const within = (value: string | undefined, max: number) =>
     Number(value) >= 1 && Number(value) <= max;
-  const canonical = (value: string | undefined) =>
-    !!value && Buffer.from(value, "base64").toString("base64").replace(/=+$/, "") === value;
   return within(memory, 1 << 20) &&
     within(passes, 20) &&
     within(lanes, 16) &&
-    canonical(salt) &&
-    canonical(key)
+    canonicalBase64(salt) &&
+    canonicalBase64(key)
     ? (variant as "argon2id" | "argon2i")
     : undefined;
 }
 
+/**
+ * The hasher for a self-describing bcrypt or argon2 digest, or undefined.
+ * Platforms that accept imported hashes (Supabase, Better Auth) can hold
+ * either, so the hasher is read per user rather than assumed per source.
+ */
 export function detectStandardHasher(hash: string): "bcrypt" | "argon2id" | "argon2i" | undefined {
   // The whole digest, not the prefix: a malformed one is dropped like any
   // other unusable hash, where a prefix match would see the user rejected.
@@ -186,4 +192,24 @@ export function detectStandardHasher(hash: string): "bcrypt" | "argon2id" | "arg
   // refuses any cost under 4 at sign-in, so such a digest could never be used.
   if (/^\$2[aby]\$(0[4-9]|1[0-5])\$[./A-Za-z0-9]{53}$/.test(hash)) return "bcrypt";
   return argon2Variant(hash);
+}
+
+/**
+ * Sets the password and hasher `detect` names for `user.password`. A hash it
+ * can't name is dropped and flagged rather than rejected: the checks then treat
+ * the user like any other without a password.
+ */
+export function applyDetectedHash(
+  user: Record<string, unknown>,
+  detect: (hash: string) => { password: string; passwordHasher: string } | undefined,
+): void {
+  if (typeof user.password !== "string" || !user.password) return;
+  const detected = detect(user.password);
+  if (detected) {
+    user.password = detected.password;
+    user.passwordHasher = detected.passwordHasher;
+  } else {
+    delete user.password;
+    user.passwordDropped = true;
+  }
 }

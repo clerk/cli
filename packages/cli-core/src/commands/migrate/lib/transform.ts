@@ -9,6 +9,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { Transform } from "node:stream";
 import csvParser from "csv-parser";
 import { CliError, ERROR_CODE, throwUsageError } from "../../../lib/errors.ts";
 import { CUSTOM_SOURCES_URL } from "../sources/load-custom.ts";
@@ -437,18 +438,48 @@ export function transformUsers(
  *
  * @param headers - Column names, for a CSV with no header row.
  */
-async function readCsv(filePath: string, headers?: string[]): Promise<Record<string, unknown>[]> {
+export async function readCsv(
+  filePath: string,
+  headers?: string[],
+  required: string[] = [],
+): Promise<Record<string, unknown>[]> {
+  const lacking = (names: string[]) => required.find((name) => !names.includes(name));
+  // csv-parser emits no "headers" event for headers it's given, so check them here.
+  const absent = headers && lacking(headers);
+  if (absent !== undefined) throw new Error(`the CSV has no "${absent}" column`);
   return new Promise((resolve, reject) => {
     const users: Record<string, unknown>[] = [];
+    // Excel's "CSV UTF-8" starts with a BOM. Stripped after parsing, it
+    // leaves a quoted first header as `"email"`, quotes and all, so it goes
+    // before the parser sees it.
+    let first = true;
+    const stripBom = new Transform({
+      transform(chunk: Buffer, _encoding, done) {
+        const bom = first && chunk[0] === 0xef && chunk[1] === 0xbb && chunk[2] === 0xbf;
+        first = false;
+        done(null, bom ? chunk.subarray(3) : chunk);
+      },
+    });
+    const parser = csvParser(headers ? { headers } : {});
     fs.createReadStream(filePath)
-      // Excel's "CSV UTF-8" starts with a BOM, which would otherwise become
-      // part of the first header and hide that column from every row.
-      .pipe(
-        csvParser({
-          ...(headers ? { headers } : {}),
-          mapHeaders: ({ header }) => header.replace(/^\uFEFF/, ""),
-        }),
-      )
+      // pipe() doesn't forward read errors (a directory, a revoked
+      // permission), so the file stream rejects on its own.
+      .on("error", reject)
+      .pipe(stripBom)
+      .pipe(parser)
+      // csv-parser keeps the last of two same-named columns, so one row's
+      // email could pair with another column's value.
+      .on("headers", (names: string[]) => {
+        // Blank names are spreadsheet padding (`id,email,,`), not data.
+        const repeated = names.find((name, index) => name && names.indexOf(name) !== index);
+        // Checked here, not on a row: csv-parser leaves out the cells a short row lacks.
+        const missing = lacking(names);
+        if (repeated !== undefined) {
+          parser.destroy(new Error(`the header row has the column "${repeated}" twice`));
+        } else if (missing !== undefined) {
+          parser.destroy(new Error(`the header row has no "${missing}" column`));
+        }
+      })
       .on("data", (row: Record<string, unknown>) => users.push(row))
       .on("error", reject)
       .on("end", () => resolve(users));
@@ -487,7 +518,14 @@ async function readUsersFromFile(
 
   // A pre-transform's rows win over the file, CSV or not.
   if (preExtracted) return assertUserRows(preExtracted, file);
-  if (type === "text/csv") return readCsv(filePath, csvHeaders);
+  if (type === "text/csv") {
+    try {
+      return await readCsv(filePath, csvHeaders);
+    } catch (error) {
+      // fs and csv-parser messages name the file or the fault, never a row.
+      throwUsageError(`Couldn't read ${file}: ${(error as Error).message}`);
+    }
+  }
 
   return assertUserRows(readJsonFile(filePath), file);
 }

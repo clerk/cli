@@ -12,6 +12,7 @@ import {
   getFileType,
   loadUsersFromFile,
   normalizeUserData,
+  readCsv,
   transformKeys,
   transformUsers,
   validatePreparedUsers,
@@ -339,6 +340,36 @@ describe("loadUsersFromFile", () => {
     )) as CliError;
     expect(error).toBeInstanceOf(CliError);
     expect(error.message).toContain("broken.json is not valid JSON");
+  });
+
+  test("rejects a CSV whose header repeats a column, as a usage error naming the file", async () => {
+    fs.writeFileSync(path.join(workDir, "repeat.csv"), "id,id\nu8,u9\n");
+    const error = (await loadUsersFromFile("repeat.csv", "clerk").catch(
+      (e: unknown) => e,
+    )) as CliError;
+    expect(error).toBeInstanceOf(CliError);
+    expect(error.exitCode).toBe(EXIT_CODE.USAGE);
+    expect(error.message).toContain(
+      'Couldn\'t read repeat.csv: the header row has the column "id" twice',
+    );
+  });
+
+  // csv-parser emits no "headers" event for headers it's given.
+  test("checks required columns against headers it's given", async () => {
+    fs.writeFileSync(path.join(workDir, "given.csv"), "u1,a@x.dev\n");
+    await expect(
+      readCsv(path.join(workDir, "given.csv"), ["id", "mail"], ["email"]),
+    ).rejects.toThrow('the CSV has no "email" column');
+  });
+
+  // Spreadsheets pad rows with empty columns.
+  test("reads a CSV with repeated blank header columns", async () => {
+    fs.writeFileSync(
+      path.join(workDir, "blank.csv"),
+      "id,primary_email_address,,\nu10,a@x.dev,,\n",
+    );
+    const { users } = await loadUsersFromFile("blank.csv", "clerk");
+    expect(users.map((user) => user.userId)).toEqual(["u10"]);
   });
 
   // `#` starts a value, not a comment: dropping the row would lose the user
