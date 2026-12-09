@@ -9,9 +9,9 @@
  *   bun run scripts/run-e2e-op.ts                          # run the full suite
  *   bun run scripts/run-e2e-op.ts -- -t "project builds"  # forward flags to `bun test`
  *
- * Args after `--` are forwarded to `bun test`, not a custom runner. The suite's
- * `test/e2e/` pattern is fixed, so a forwarded positional path is OR'd with it
- * (broadening the run); use flags like `-t <name>` to narrow instead.
+ * Args after `--` are forwarded to `bun test`, not a custom runner. The suite
+ * runs from `test/e2e` (so Bun reads its own bunfig.toml), so a forwarded test
+ * path is relative to it and narrows the run: `-- ./react.test.ts`.
  */
 
 import { ensureOpInstalled, runWithOpSecrets } from "./lib/op.ts";

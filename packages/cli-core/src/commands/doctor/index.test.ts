@@ -31,6 +31,7 @@ mock.module("./checks.ts", () => ({
   checkLinkedAppExists: stubCheck("linkedAppExists"),
   checkInstances: stubCheck("instances"),
   checkEnvVars: stubCheck("envVars"),
+  checkJwtKey: stubCheck("jwtKey"),
   checkConfigFile: stubCheck("configFile"),
   checkShellCompletion: stubCheck("shellCompletion"),
 }));

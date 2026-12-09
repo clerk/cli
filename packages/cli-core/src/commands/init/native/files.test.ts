@@ -3,14 +3,14 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setupError } from "../android/types.ts";
-import { fileOperations } from "./files.ts";
+import { fileOperations, REPOSITORY_GIT_VARIABLES } from "./files.ts";
 
 const { gitStatus, gitTracked } = fileOperations(setupError);
 
 const roots: string[] = [];
 const inheritedGitEnv: Record<string, string | undefined> = {};
 beforeAll(() => {
-  for (const name of Object.keys(process.env).filter((key) => key.startsWith("GIT_"))) {
+  for (const name of Object.keys(process.env).filter((key) => REPOSITORY_GIT_VARIABLES.has(key))) {
     inheritedGitEnv[name] = process.env[name];
     delete process.env[name];
   }

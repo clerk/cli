@@ -156,6 +156,7 @@ describe("init", () => {
     track(
       spyOn(skillsMod, "installSkills").mockImplementation(async () => {
         callOrder.push("installSkills");
+        return { outcome: "installed", installed: [], alreadyPresent: [] };
       }),
     );
     track(
