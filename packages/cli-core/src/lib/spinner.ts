@@ -18,6 +18,17 @@ const logUiOutput = new Writable({
     callback();
   },
 });
+// Clack hard-wraps spinner frames at `output.columns` (80 when missing), read
+// once when the spinner starts. If the terminal is narrower than that width,
+// or shrinks below it mid-spin, the terminal re-wraps each frame onto rows
+// clack never erases. Capping at 80 keeps frames inside any terminal at least
+// 80 wide; narrower terminals get their real width.
+// A resize below 80 can still stack frames; AIE-2174 tracks patching clack to
+// reread the width each frame.
+Object.defineProperty(logUiOutput, "columns", {
+  // `||`, not `??`: a PTY with no window size reports 0.
+  get: () => Math.min(process.stderr.columns || 80, 80),
+});
 
 function getOutput() {
   return getUiOutput() ?? logUiOutput;

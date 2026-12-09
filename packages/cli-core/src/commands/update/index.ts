@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { dirname } from "node:path";
 import type { Program } from "../../cli-program.ts";
 import { isAgent, isHuman } from "../../mode.ts";
 import { green, cyan, yellow, dim } from "../../lib/color.ts";
@@ -38,12 +40,12 @@ export type UpdateOptions = {
 type Target = {
   /** Path as it appears on PATH (shown to the user). */
   displayPath: string;
-  /** Underlying binary after asdf-shim resolution; equal to displayPath for non-shim targets. */
+  /** Underlying binary after symlink and asdf-shim resolution. */
   resolvedPath: string;
   owner: Installer | null;
 };
 
-async function resolveTargets(
+export async function resolveTargets(
   runningPath: string,
   installDirs: Awaited<ReturnType<typeof getInstallerPackageDirs>>,
 ): Promise<{ primary: Target; others: Target[] }> {
@@ -52,11 +54,12 @@ async function resolveTargets(
     safeRealpath(runningPath),
   ]);
 
-  const resolved = await Promise.all(onPath.map(async (p) => resolveAsdfShim(p)));
-  const candidates = onPath.map((displayPath, i) => ({
-    displayPath,
-    resolvedPath: resolved[i]!,
-  }));
+  const candidates = await Promise.all(
+    onPath.map(async ({ path, real }) => ({
+      displayPath: path,
+      resolvedPath: await resolveAsdfShim(real),
+    })),
+  );
 
   // Dedupe by resolvedPath: a shim and its resolved target shouldn't both appear.
   const seen = new Set<string>();
@@ -196,6 +199,25 @@ function formatTarget(target: Target): string {
   return `${target.displayPath} ${dim(`(${target.owner ?? "unknown"})`)}`;
 }
 
+/** The shell's command-path cache reset, or null when the shell keeps none. */
+export function rehashCommand(): string | null {
+  if (process.platform === "win32") return null;
+  const shell = (process.env.SHELL ?? "").toLowerCase();
+  // fish rehashes on its own; pwsh has no command-path cache.
+  if (shell.endsWith("/fish") || process.env.FISH_VERSION || shell.endsWith("/pwsh")) return null;
+  return shell.endsWith("/tcsh") || shell.endsWith("/csh") ? "rehash" : "hash -r";
+}
+
+/** How to fix an updated install whose PATH entry the upgrade removed. */
+export function removedPathAdvice(displayPath: string, rehash: string | null): string {
+  const dir = dirname(displayPath);
+  // A surviving folder can hold other commands; only the dangling `clerk` link needs fixing.
+  const fix = existsSync(dir)
+    ? `Delete or relink \`${displayPath}\``
+    : `Remove \`${dir}\` from your PATH`;
+  return `${fix}, ${rehash ? `then run \`${rehash}\` or open a new shell` : "then open a new shell"}.`;
+}
+
 function reportOtherInstalls(others: Target[], channel: string): void {
   if (others.length === 0) return;
   log.blank();
@@ -206,23 +228,6 @@ function reportOtherInstalls(others: Target[], channel: string): void {
     log.info(`  ${formatTarget(t)}${suffix}`);
   }
   log.info(`Run ${cyan("clerk update --all")} to update them too.`);
-}
-
-/** Hint for invalidating the current shell's command-hash cache after update. */
-function hashHint(): string | null {
-  // Windows native shells (cmd.exe, PowerShell) don't cache command paths.
-  // On Windows, $SHELL is typically unset, so nothing below would match anyway —
-  // but return early to be explicit.
-  if (process.platform === "win32") return null;
-  const shell = (process.env.SHELL ?? "").toLowerCase();
-  if (shell.endsWith("/fish") || process.env.FISH_VERSION) return null; // auto-rehashes
-  // pwsh can run on Linux/macOS via $SHELL=/usr/bin/pwsh; no command-hash cache.
-  if (shell.endsWith("/pwsh")) return null;
-  if (shell.endsWith("/tcsh") || shell.endsWith("/csh")) {
-    return "If `clerk` still points to the old binary, run `rehash` or open a new shell.";
-  }
-  // bash, zsh, sh, dash, ksh all support `hash -r`.
-  return "If `clerk` still points to the old binary, run `hash -r` or open a new shell.";
 }
 
 /**
@@ -270,18 +275,20 @@ export async function update(options: UpdateOptions): Promise<void> {
   if (isHuman()) intro("Checking for updates");
 
   const [latest, installDirs] = await Promise.all([
-    withSpinner("Checking for updates...", async () => fetchLatestVersion(channel)).catch(
-      (error: unknown) => {
-        // A registry that answered — badly, or without the requested channel —
-        // already carries its own code, and a Ctrl-C is the user's decision,
-        // not the network's. Only transport and timeout failures are genuinely
-        // "unreachable", and retrying is only right for those.
-        if (error instanceof CliError || isCancelled(error)) throw error;
-        throw new CliError("Could not reach npm registry. Check your network connection.", {
-          code: ERROR_CODE.REGISTRY_UNREACHABLE,
-        });
-      },
-    ),
+    withSpinner(
+      "Fetching latest version...",
+      async () => fetchLatestVersion(channel),
+      "Fetched latest version",
+    ).catch((error: unknown) => {
+      // A registry that answered — badly, or without the requested channel —
+      // already carries its own code, and a Ctrl-C is the user's decision,
+      // not the network's. Only transport and timeout failures are genuinely
+      // "unreachable", and retrying is only right for those.
+      if (error instanceof CliError || isCancelled(error)) throw error;
+      throw new CliError("Could not reach npm registry. Check your network connection.", {
+        code: ERROR_CODE.REGISTRY_UNREACHABLE,
+      });
+    }),
     getInstallerPackageDirs(),
   ]);
 
@@ -297,7 +304,6 @@ export async function update(options: UpdateOptions): Promise<void> {
   log.info(`  Current: ${CURRENT_VERSION}`);
   log.info(`  Latest:  ${cyan(latest)}${formatChannelLabel(channel)}`);
   log.info(`  Target:  ${formatTarget(primary)}`);
-  log.blank();
 
   // Build the ordered updatable list. Without --all, only the primary counts;
   // with --all, include every on-PATH install whose owner we can update.
@@ -374,9 +380,14 @@ export async function update(options: UpdateOptions): Promise<void> {
   for (const t of toUpdate) {
     // `owner` is non-null here because whyCantUpdate returned null for it.
     const owner = t.owner as Installer;
+    // The primary's Target line printed above; name each --all install too, so
+    // a slow or interrupted install still shows which path it was changing.
+    if (t !== primary) log.info(`  Target:  ${formatTarget(t)}`);
     try {
       await withSpinner(
-        `Installing ${packageSpec} via ${owner} (${t.displayPath})...`,
+        // Path stays out of the spinner: it's on the Target line already, and
+        // a long frame that wraps garbles clack's redraw in narrow terminals.
+        `Installing ${packageSpec} via ${owner}...`,
         async () => runGlobalInstall(owner, packageSpec, latest),
         `Updated ${owner}: ${t.displayPath}`,
       );
@@ -434,10 +445,19 @@ export async function update(options: UpdateOptions): Promise<void> {
     reportOtherInstalls(others, channel);
   }
 
-  const hint = hashHint();
-  if (hint) {
+  // Installers upgrade in place, so the PATH entry the shell cached normally
+  // survives. It doesn't when that entry sat inside a versioned folder the
+  // upgrade removed (e.g. `Cellar/clerk/<old>/bin` on PATH ahead of
+  // `/opt/homebrew/bin`), or was a hand-made link into that folder, and the
+  // shell then fails with "no such file".
+  const gone = results.filter((r) => r.ok && !existsSync(r.target.displayPath));
+  if (gone.length > 0) {
+    const rehash = rehashCommand();
     log.blank();
-    log.info(hint);
+    for (const r of gone) {
+      log.warn(`${r.target.displayPath} no longer exists after the update.`);
+      log.info(removedPathAdvice(r.target.displayPath, rehash));
+    }
   }
 
   if (isHuman()) {
