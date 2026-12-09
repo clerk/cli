@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { dirname } from "node:path";
 import type { Program } from "../../cli-program.ts";
 import { isAgent, isHuman } from "../../mode.ts";
 import { green, cyan, yellow, dim } from "../../lib/color.ts";
@@ -439,11 +440,14 @@ export async function update(options: UpdateOptions): Promise<void> {
   // upgrade removed (e.g. `Cellar/clerk/<old>/bin` on PATH ahead of
   // `/opt/homebrew/bin`), and the shell then fails with "no such file".
   const gone = results.filter((r) => r.ok && !existsSync(r.target.displayPath));
-  const rehash = gone.length > 0 ? rehashCommand() : null;
-  if (rehash) {
+  if (gone.length > 0) {
+    const rehash = rehashCommand();
+    const then = rehash ? `then run \`${rehash}\` or open a new shell` : "then open a new shell";
     log.blank();
-    for (const r of gone) log.warn(`${r.target.displayPath} no longer exists after the update.`);
-    log.info(`Run \`${rehash}\` or open a new shell so \`clerk\` finds the new install.`);
+    for (const r of gone) {
+      log.warn(`${r.target.displayPath} no longer exists after the update.`);
+      log.info(`Remove \`${dirname(r.target.displayPath)}\` from your PATH, ${then}.`);
+    }
   }
 
   if (isHuman()) {
