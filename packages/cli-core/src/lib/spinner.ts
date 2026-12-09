@@ -24,8 +24,9 @@ const logUiOutput = new Writable({
 // clack never erases. Capping at 80 keeps frames inside any terminal at least
 // 80 wide; narrower terminals get their real width.
 // A resize below 80 can still stack frames; AIE-2174 tracks patching clack to
-// reread the width each frame. `||` also maps 0 (a PTY with no window size) to 80.
+// reread the width each frame.
 Object.defineProperty(logUiOutput, "columns", {
+  // `||`, not `??`: a PTY with no window size reports 0.
   get: () => Math.min(process.stderr.columns || 80, 80),
 });
 
