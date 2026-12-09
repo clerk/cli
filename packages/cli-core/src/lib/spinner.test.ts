@@ -244,6 +244,7 @@ test.each([
   [80, 80],
   [60, 60],
   [undefined, 80],
+  [0, 80],
 ])("spinner output wraps at min(stderr width, 80): %p -> %p", async (stderrColumns, expected) => {
   const saved = Object.getOwnPropertyDescriptor(process.stderr, "columns");
   Object.defineProperty(process.stderr, "columns", { value: stderrColumns, configurable: true });
