@@ -2,7 +2,7 @@ import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { rehashCommand, resolveTargets } from "./index.ts";
+import { rehashCommand, removedPathAdvice, resolveTargets } from "./index.ts";
 
 describe.skipIf(process.platform === "win32")("resolveTargets (Homebrew layout)", () => {
   let sandbox: string;
@@ -73,5 +73,31 @@ describe("rehashCommand", () => {
   ])("%s -> %p", (shell, expected) => {
     process.env.SHELL = shell;
     expect(rehashCommand()).toBe(expected);
+  });
+});
+
+describe("removedPathAdvice", () => {
+  let sandbox: string;
+
+  beforeEach(async () => {
+    sandbox = await mkdtemp(join(tmpdir(), "clerk-advice-"));
+  });
+
+  afterEach(async () => {
+    await rm(sandbox, { recursive: true, force: true });
+  });
+
+  test("a removed folder on PATH: drop the folder from PATH", () => {
+    const dir = join(sandbox, "Cellar", "clerk", "3.4.0", "bin");
+    expect(removedPathAdvice(join(dir, "clerk"), "hash -r")).toBe(
+      `Remove \`${dir}\` from your PATH, then run \`hash -r\` or open a new shell.`,
+    );
+  });
+
+  test("a dangling link in a surviving folder: fix the link, keep the folder", () => {
+    const link = join(sandbox, "clerk");
+    expect(removedPathAdvice(link, null)).toBe(
+      `Delete or relink \`${link}\`, then open a new shell.`,
+    );
   });
 });

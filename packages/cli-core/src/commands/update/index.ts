@@ -208,6 +208,16 @@ export function rehashCommand(): string | null {
   return shell.endsWith("/tcsh") || shell.endsWith("/csh") ? "rehash" : "hash -r";
 }
 
+/** How to fix an updated install whose PATH entry the upgrade removed. */
+export function removedPathAdvice(displayPath: string, rehash: string | null): string {
+  const dir = dirname(displayPath);
+  // A surviving folder can hold other commands; only the dangling `clerk` link needs fixing.
+  const fix = existsSync(dir)
+    ? `Delete or relink \`${displayPath}\``
+    : `Remove \`${dir}\` from your PATH`;
+  return `${fix}, ${rehash ? `then run \`${rehash}\` or open a new shell` : "then open a new shell"}.`;
+}
+
 function reportOtherInstalls(others: Target[], channel: string): void {
   if (others.length === 0) return;
   log.blank();
@@ -438,15 +448,15 @@ export async function update(options: UpdateOptions): Promise<void> {
   // Installers upgrade in place, so the PATH entry the shell cached normally
   // survives. It doesn't when that entry sat inside a versioned folder the
   // upgrade removed (e.g. `Cellar/clerk/<old>/bin` on PATH ahead of
-  // `/opt/homebrew/bin`), and the shell then fails with "no such file".
+  // `/opt/homebrew/bin`), or was a hand-made link into that folder, and the
+  // shell then fails with "no such file".
   const gone = results.filter((r) => r.ok && !existsSync(r.target.displayPath));
   if (gone.length > 0) {
     const rehash = rehashCommand();
-    const then = rehash ? `then run \`${rehash}\` or open a new shell` : "then open a new shell";
     log.blank();
     for (const r of gone) {
       log.warn(`${r.target.displayPath} no longer exists after the update.`);
-      log.info(`Remove \`${dirname(r.target.displayPath)}\` from your PATH, ${then}.`);
+      log.info(removedPathAdvice(r.target.displayPath, rehash));
     }
   }
 
