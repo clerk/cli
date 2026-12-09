@@ -653,7 +653,7 @@ export async function exportWorkOs(options: ExportWorkOsOptions): Promise<void> 
 
     if (unverifiableHashes > 0) {
       log.warn(
-        `Clerk can't verify the hash format of ${plural(unverifiableHashes, "user")} in ${options.passwordHashes}, so the coverage row leaves them out. They import without a password and reset it.`,
+        `Clerk can't verify the hash format of ${plural(unverifiableHashes, "user")} in ${options.passwordHashes}, so the coverage row leaves them out. They lose their WorkOS password, and the import's checks show how your instance handles them.`,
       );
     }
 
