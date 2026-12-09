@@ -1,5 +1,15 @@
 # clerk
 
+## 4.7.0
+
+### Minor Changes
+
+- Add `--password-hashes <path>` to `clerk migrate export workos`. It takes the password hash CSV that WorkOS support sends and adds each hash to the user with the same email, so imported users keep their WorkOS passwords. The `workos` source picks the hasher for each user from the hash prefix: supported bcrypt, Argon2, and PBKDF2 variants carry over. Users with other formats, such as `$bcrypt-ssha$`, `$scrypt$`, or `$argon2d$`, lose their WorkOS password. `clerk migrate import` also reads a CSV that starts with a BOM and a quoted header. Before, the first column kept its quotes, so `email` didn't match. It also rejects a CSV whose header row repeats a column. Before, the last one won. ([#651](https://github.com/clerk/cli/pull/651)) by [@royanger](https://github.com/royanger)
+
+### Patch Changes
+
+- Fix `clerk update` output: the spinner no longer prints a new line on every frame in terminals 80 columns or wider, installs show their `PATH` entry (for example `/opt/homebrew/bin/clerk`) instead of the Homebrew Cellar folder the upgrade removes, and when an updated install's path no longer exists, `clerk update` says so on every shell and tells you how to fix the `PATH` entry. ([#650](https://github.com/clerk/cli/pull/650)) by [@royanger](https://github.com/royanger)
+
 ## 4.6.0
 
 ### Minor Changes
