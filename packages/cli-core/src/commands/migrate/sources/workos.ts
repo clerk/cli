@@ -16,7 +16,7 @@ import {
  * unsafe metadata, and an ID other records key on must not be editable.
  *
  * **Password hashes come only from WorkOS support.** The API returns none, and
- * returns TOTP secrets only at enrolment. WorkOS support sends hashes on
+ * returns TOTP secrets only at enrollment. WorkOS support sends hashes on
  * request as a CSV, which `export workos --password-hashes` merges in as
  * `password_hash`. There is no `passwordHasher` default: one export can hold
  * several formats, so `detectWorkOsHash` names the hasher per user.
@@ -100,7 +100,7 @@ const workosSource = {
       level: "partial",
       note: "Only from the CSV WorkOS support sends, merged in by `export workos --password-hashes`. bcrypt, argon2, and most pbkdf2 hashes carry over. Users with any other format reset their password.",
     },
-    mfa: { level: "no", note: "WorkOS returns TOTP secrets at enrolment only." },
+    mfa: { level: "no", note: "WorkOS returns TOTP secrets at enrollment only." },
     metadata: {
       level: "yes",
       note: "`metadata` → private metadata, with WorkOS's `external_id` as `workosExternalId`; the WorkOS `id` becomes the Clerk external ID. Keys an app exposed through a WorkOS JWT template belong in public metadata: move them after the import.",

@@ -10,7 +10,7 @@
  * bring-your-own-database option — apps mirror WorkOS users into their own
  * store through webhooks, but that mirror is a derived copy holding no secrets,
  * which is why this has no `--db-url` sibling. The API never returns password
- * hashes, and returns TOTP secrets on enrol only, never on list or get.
+ * hashes, and returns TOTP secrets on enroll only, never on list or get.
  *
  * Password hashes come only from WorkOS support, as a CSV of
  * `email,password_hash,first_name,last_name`. That file has no WorkOS ID,
@@ -662,7 +662,7 @@ export async function exportWorkOs(options: ExportWorkOsOptions): Promise<void> 
         ? "WorkOS's API does not return TOTP secrets. Imported users whose hash is missing from the CSV, or is in a format Clerk can't verify, must reset their password on their first Clerk sign-in."
         : "WorkOS's API does not return password hashes or TOTP secrets. Imported users who signed in with a password must reset it on their first Clerk sign-in. To keep their passwords, ask WorkOS support for a password hash export and pass the CSV with --password-hashes.";
       log.warn(
-        `${passwords} Anyone using an authenticator app has to re-enrol. SSO and social users don't need a reset, but set up those providers in Clerk first: social accounts link by verified email, and SSO needs an enterprise connection.`,
+        `${passwords} Anyone using an authenticator app has to re-enroll. SSO and social users don't need a reset, but set up those providers in Clerk first: social accounts link by verified email, and SSO needs an enterprise connection.`,
       );
       log.info(dim(`See ${DOCS_URL}`));
     }
