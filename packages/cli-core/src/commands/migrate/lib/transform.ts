@@ -243,8 +243,12 @@ export function normalizeUserData(user: Record<string, unknown>): Record<string,
 
   for (const field of ARRAY_FIELDS) {
     const value = normalizeStringArrayField(normalized[field]);
-    // Unlike the identifier fields, the schema and the API take only an array here.
-    setOrDelete(field, field === "backupCodes" && typeof value === "string" ? [value] : value);
+    if (field === "backupCodes" && typeof value === "string") {
+      // Unlike the identifier fields, the schema and the API take only an array here.
+      setOrDelete(field, value ? [value] : undefined);
+    } else {
+      setOrDelete(field, value);
+    }
   }
   for (const field of BOOLEAN_FIELDS) {
     normalized[field] = normalizeBooleanField(normalized[field]);

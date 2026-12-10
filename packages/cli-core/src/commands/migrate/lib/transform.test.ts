@@ -131,6 +131,7 @@ describe("normalizeUserData", () => {
 
   test("deletes empty backup codes", () => {
     expect("backupCodes" in normalizeUserData({ backupCodes: "" })).toBe(false);
+    expect("backupCodes" in normalizeUserData({ backupCodes: '""' })).toBe(false);
   });
 
   // Only backup codes are wrapped: the identifier fields keep taking a bare string.
