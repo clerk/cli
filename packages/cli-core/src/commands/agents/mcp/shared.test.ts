@@ -22,6 +22,7 @@ describe("setupPrompt", () => {
     expect(prompt).toContain("protectedResourceMetadataHandler");
     expect(prompt).toContain(`options = { resourceUrl: ${JSON.stringify(resource)} }`);
     expect(prompt).toContain("clerkInstrumentHandler(handler, options)");
+    expect(prompt).toContain("In Express, mount express.json() before the wrapped MCP handler");
     expect(prompt).toContain("export const GET = protectedResourceMetadataHandler(options)");
     expect(prompt).toContain("export const OPTIONS = metadataCorsHandler()");
   });
