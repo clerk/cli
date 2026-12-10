@@ -21,11 +21,22 @@ describe("setupPrompt", () => {
   test("pairs clerkInstrumentHandler with protectedResourceMetadataHandler in Express, Hono and Next.js", () => {
     expect(prompt).toContain("protectedResourceMetadataHandler");
     expect(prompt).toContain(`options = { resourceUrl: ${JSON.stringify(resource)} }`);
-    expect(prompt).toContain(
-      "clerkInstrumentHandler(handler, { ...options, discoverable: false })",
-    );
+    expect(prompt).toContain("clerkInstrumentHandler(handler, options)");
     expect(prompt).toContain("export const GET = protectedResourceMetadataHandler(options)");
     expect(prompt).toContain("export const OPTIONS = metadataCorsHandler()");
+  });
+
+  test("keeps discovery public and challenges protected calls without a valid token", () => {
+    expect(prompt).toContain(
+      "Keep MCP discovery and listing (initialize, tools/list) public by default",
+    );
+    expect(prompt).toContain(
+      "Answer tools/call or any other protected request without a valid token with HTTP 401",
+    );
+    expect(prompt).toContain(
+      "WWW-Authenticate: Bearer header whose resource_metadata parameter points to that metadata URL",
+    );
+    expect(prompt).not.toContain("discoverable: false");
   });
 
   test.each(["express", "hono", "next"])(
@@ -38,7 +49,7 @@ describe("setupPrompt", () => {
   test("routes the metadata URL to the fetch entry's clerkInstrumentHandler", () => {
     expect(prompt).toContain("@clerk/mcp-tools/fetch");
     expect(prompt).toContain(
-      `wrapped = clerkInstrumentHandler(handler, { resourceUrl: ${JSON.stringify(resource)}, discoverable: false })`,
+      `wrapped = clerkInstrumentHandler(handler, { resourceUrl: ${JSON.stringify(resource)} })`,
     );
     expect(prompt).toContain(
       `Route both ${resource} and https://mcp.example.com/.well-known/oauth-protected-resource/mcp to wrapped(request, env, ctx)`,
