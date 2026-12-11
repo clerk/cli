@@ -1,5 +1,11 @@
 # clerk
 
+## 4.7.1
+
+### Patch Changes
+
+- Update the `clerk agents mcp configure` setup prompt to guide agents through protecting Express, Hono, Next.js, and fetch Worker servers with `@clerk/mcp-tools` 1.1.0 or later. ([#652](https://github.com/clerk/cli/pull/652)) by [@wyattjoh](https://github.com/wyattjoh)
+
 ## 4.7.0
 
 ### Minor Changes
