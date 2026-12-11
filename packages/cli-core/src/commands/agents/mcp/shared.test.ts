@@ -12,15 +12,32 @@ const resource = "https://mcp.example.com/mcp";
 describe("setupPrompt", () => {
   const prompt = setupPrompt(target, resource);
 
-  test("teaches mcpAuth for Express and Hono and withClerkMcpAuth for Next.js", () => {
-    expect(prompt).toContain("mcpAuth(options)");
-    expect(prompt).toContain("withClerkMcpAuth(handler, options)");
+  test("teaches clerkInstrumentHandler, not the deprecated mcpAuth or withClerkMcpAuth", () => {
+    expect(prompt).toContain("clerkInstrumentHandler");
+    expect(prompt).not.toContain("mcpAuth");
+    expect(prompt).not.toContain("withClerkMcpAuth");
   });
 
-  test("pairs the auth wrappers with protectedResourceMetadataHandler and the same resourceUrl", () => {
-    expect(prompt).toContain("protectedResourceMetadataHandler(options)");
-    expect(prompt).toContain("metadataCorsHandler()");
-    expect(prompt).toContain(`resourceUrl ${JSON.stringify(resource)}`);
+  test("pairs clerkInstrumentHandler with protectedResourceMetadataHandler in Express, Hono and Next.js", () => {
+    expect(prompt).toContain("protectedResourceMetadataHandler");
+    expect(prompt).toContain(`options = { resourceUrl: ${JSON.stringify(resource)} }`);
+    expect(prompt).toContain("clerkInstrumentHandler(handler, options)");
+    expect(prompt).toContain("In Express, mount express.json() before the wrapped MCP handler");
+    expect(prompt).toContain("export const GET = protectedResourceMetadataHandler(options)");
+    expect(prompt).toContain("export const OPTIONS = metadataCorsHandler()");
+  });
+
+  test("keeps discovery public and challenges protected calls without a valid token", () => {
+    expect(prompt).toContain(
+      "Keep MCP discovery and listing (initialize, tools/list) public by default",
+    );
+    expect(prompt).toContain(
+      "Answer tools/call or any other protected request without a valid token with HTTP 401",
+    );
+    expect(prompt).toContain(
+      "WWW-Authenticate: Bearer header whose resource_metadata parameter points to that metadata URL",
+    );
+    expect(prompt).not.toContain("discoverable: false");
   });
 
   test.each(["express", "hono", "next"])(
@@ -30,20 +47,17 @@ describe("setupPrompt", () => {
     },
   );
 
-  test("serves Cloudflare Workers through the Hono adapter", () => {
-    expect(prompt).toContain("On Cloudflare Workers, use the Hono adapter");
+  test("routes the metadata URL to the fetch entry's clerkInstrumentHandler", () => {
+    expect(prompt).toContain("@clerk/mcp-tools/fetch");
+    expect(prompt).toContain(
+      `wrapped = clerkInstrumentHandler(handler, { resourceUrl: ${JSON.stringify(resource)} })`,
+    );
+    expect(prompt).toContain(
+      `Route both ${resource} and https://mcp.example.com/.well-known/oauth-protected-resource/mcp to wrapped(request, env, ctx)`,
+    );
+    expect(prompt).toContain("env.CLERK_PUBLISHABLE_KEY");
+    expect(prompt).toContain("env.CLERK_SECRET_KEY");
   });
-
-  test("points the challenge at the metadata URL", () => {
-    expect(prompt).toContain("https://mcp.example.com/.well-known/oauth-protected-resource/mcp");
-  });
-
-  test.each(["clerkInstrumentHandler", "@clerk/mcp-tools/fetch"])(
-    "names no @clerk/mcp-tools 1.1.0 API: %s",
-    (name) => {
-      expect(prompt).not.toContain(name);
-    },
-  );
 
   test("leaves activity reporting out", () => {
     expect(prompt).not.toContain("clerkInstrumentServer");
