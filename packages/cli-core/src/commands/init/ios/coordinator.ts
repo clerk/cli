@@ -15,7 +15,8 @@ import {
 import { isUnchangedStarter } from "./starter.ts";
 import { planAppleSetup } from "./plan.ts";
 import { sdkLinked } from "./sdk.ts";
-import { inspectSelectedProject } from "./xcode.ts";
+import { inspectSelectedProject, nativePlatform, unsupportedPlatformsLabel } from "./xcode.ts";
+import { platformLabel } from "./types.ts";
 import { signedByPersonalTeam } from "./teams.ts";
 import { nonDefaultXcodeNote } from "./xcode-tools.ts";
 import { SelectionNeeded } from "./discovery.ts";
@@ -24,6 +25,7 @@ import { profileLabel } from "../../../lib/config.ts";
 import {
   PublishableKeyMismatch,
   checkConfiguredKeys,
+  keyContextLabel,
   describeMismatch,
   type ConfiguredKeyCheck,
   type LinkedApplication,
@@ -95,9 +97,11 @@ export function setupNextSteps(
 }
 
 export function printSetupPreview(preview: SetupPreview): void {
-  const { selection } = preview.inspection.input;
+  const { inspection } = preview;
+  const { selection } = inspection.input;
+  const configurations = [...new Set(inspection.contexts.map((c) => c.selection.configuration))];
   log.info(
-    `\nSet up ${selection.targetName} (${preview.inspection.contexts.map((c) => c.selection.configuration).join(", ")})`,
+    `\nSet up ${selection.targetName}${nativePlatform(inspection) === "multiplatform" ? ` for ${platformLabel(nativePlatform(inspection))}` : ""} (${configurations.join(", ")})`,
   );
   const xcodeNote = nonDefaultXcodeNote();
   if (xcodeNote) log.info(`  ${xcodeNote}`);
@@ -123,9 +127,11 @@ export function printSetupPreview(preview: SetupPreview): void {
   if (preview.dirtyFiles.length) log.info("  Existing edits will be preserved in backups.");
   if (preview.capabilities?.status === "manual")
     log.warn(preview.capabilities.reason ?? "Some capabilities need manual setup.");
-  if (preview.inspection.uncheckedConfigurations.length)
+  if (inspection.uncheckedConfigurations.length)
+    log.warn(`Other configurations need review: ${inspection.uncheckedConfigurations.join(", ")}`);
+  if (inspection.unsupportedPlatforms.length)
     log.warn(
-      `Other configurations need review: ${preview.inspection.uncheckedConfigurations.join(", ")}`,
+      `Clerk sets up only iOS and macOS, so this target's ${unsupportedPlatformsLabel(inspection)} build isn't set up or checked; it still links the same packages and signs with any entitlements file it shares with them.`,
     );
   if (!preview.starter?.tasks.length)
     log.info("  Swift integration remains: initialize Clerk and connect your sign-in flow.");
@@ -165,17 +171,20 @@ function printConfiguredKeyNotes(
   const unverified = new Map<string, string[]>();
   for (const check of checks)
     if (check.status === "unverified")
-      unverified.set(check.reason, [...(unverified.get(check.reason) ?? []), check.configuration]);
+      unverified.set(check.reason, [
+        ...(unverified.get(check.reason) ?? []),
+        keyContextLabel(check),
+      ]);
   for (const [reason, configurations] of unverified)
     log.info(
       `  Publishable key not checked against ${current} (${configurations.join(", ")}): ${reason}.`,
     );
   // Release builds usually use production, so only the primary configuration is called out.
-  const first = checks.find((check) => check.configuration === primary);
-  if (first?.status === "verified" && first.instance === "production")
-    log.warn(
-      `${first.configuration} passes Clerk.configure ${current}'s production publishable key (from ${first.source}), so it signs in against production; clerk init sets up the development instance.`,
-    );
+  for (const first of checks.filter((check) => check.configuration === primary))
+    if (first.status === "verified" && first.instance === "production")
+      log.warn(
+        `${keyContextLabel(first)} passes Clerk.configure ${current}'s production publishable key (from ${first.source}), so it signs in against production; clerk init sets up the development instance.`,
+      );
 }
 
 /** The `application-required` status, naming the Xcode project setup configures. */
@@ -357,7 +366,7 @@ export async function runAppleInit(
       setup.signInUI = true;
     if (interactive) {
       log.success(
-        `Found ${inspection.input.selection.sdk === "macosx" ? "macOS" : "iOS"} app: ${inspection.input.selection.targetName}`,
+        `Found ${platformLabel(nativePlatform(inspection))} app: ${inspection.input.selection.targetName}`,
       );
       if (!options.appleSdk && !options.prebuiltAuthUi && !installedProducts && !starter)
         setup.products = await select({
