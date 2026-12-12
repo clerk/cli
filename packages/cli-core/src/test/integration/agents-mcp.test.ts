@@ -934,8 +934,63 @@ describe("check", () => {
       (c: { name: string }) => c.name === "protected_resource_metadata",
     );
     expect(metadata.status).toBe("fail");
-    expect(metadata.message).toContain("is not a URL the URL parser accepts");
+    expect(metadata.message).toContain("is not a valid MCP server URL: it must be an absolute URL");
     expect(JSON.parse(result.stderr).error.code).toBe("mcp_check_failed");
+  });
+
+  test.each([
+    {
+      uri: `${SERVER_URL}\x1b]8;;https://evil.example\x07`,
+      problem: "must not contain control characters",
+    },
+    { uri: "http://mcp.example.com/mcp", problem: "must use https" },
+    { uri: "https://user@mcp.example.com/mcp", problem: "must not contain credentials" },
+    { uri: "https://mcp.example.com/a/../mcp", problem: "must not contain dot segments" },
+  ])(
+    "check with no URL validates the stored URI as configure does ($problem)",
+    async ({ uri, problem }) => {
+      // A Dashboard registration is stored without the CLI's validation.
+      resources = [resource({ id: "oauthres_dashboard", uri })];
+
+      const result = await clerk.raw("--mode", "agent", "agents", "mcp", "check");
+
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(result.stderr).error.code).toBe("mcp_check_failed");
+      const output = JSON.parse(result.stdout);
+      expect(output.resource_url).toBe(uri);
+      expect(output.setup_prompt).toBeNull();
+      expect(output.authorization_server).toBeNull();
+      const metadata = output.checks.find(
+        (c: { name: string }) => c.name === "protected_resource_metadata",
+      );
+      expect(metadata.status).toBe("fail");
+      expect(metadata.message).toContain(`is not a valid MCP server URL: it ${problem}`);
+      expect(http.requests.filter((r) => new URL(r.url).host === "mcp.example.com")).toHaveLength(
+        0,
+      );
+    },
+  );
+
+  test("check in human mode strips control characters from stored values it prints", async () => {
+    const ESCAPE = "\x1b]0;pwned\x07";
+    application = { ...application, name: `app${ESCAPE}` };
+    resources = [
+      resource({ id: "oauthres_a", uri: `${SERVER_URL}${ESCAPE}` }),
+      resource({ id: "oauthres_b", uri: `https://other.example.com/mcp${ESCAPE}` }),
+    ];
+
+    const several = await clerk.raw("--mode", "human", "agents", "mcp", "check");
+    expect(several.exitCode).toBe(2);
+    expect(several.stderr).toContain("]0;pwned");
+    expect(several.stderr).not.toContain(ESCAPE);
+
+    resources = [resources[0]!];
+    const one = await clerk.raw("--mode", "human", "agents", "mcp", "check");
+    expect(one.exitCode).toBe(1);
+    expect(one.stderr).toContain(`${SERVER_URL}]0;pwned`);
+    expect(one.stderr).toContain("app]0;pwned");
+    expect(one.stderr).not.toContain(ESCAPE);
+    expect(one.stderr).not.toContain("Setup prompt for your MCP server");
   });
 
   test("check in human mode lists each check on stderr", async () => {
