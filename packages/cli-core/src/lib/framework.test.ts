@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   detectPublishableKeyName,
+  detectSecretKeyName,
+  detectEnvFile,
   detectFramework,
   lookupFramework,
   isNpmFramework,
@@ -113,6 +115,16 @@ describe("detectFramework", () => {
     expect(fw!.envVar).toBe("CLERK_PUBLISHABLE_KEY");
   });
 
+  test("detects Hono and uses server-side keys in .env", async () => {
+    await writePkg(tempDir, { hono: "^4.0.0" });
+    const fw = await detectFramework(tempDir);
+    expect(fw!.name).toBe("Hono");
+    expect(fw!.sdk).toBe("@clerk/hono");
+    expect(await detectPublishableKeyName(tempDir)).toBe("CLERK_PUBLISHABLE_KEY");
+    expect(await detectSecretKeyName(tempDir)).toBe("CLERK_SECRET_KEY");
+    expect(await detectEnvFile(tempDir)).toBe(".env");
+  });
+
   // --- Priority / ordering ---
 
   test("prefers Next.js over React", async () => {
@@ -138,6 +150,16 @@ describe("detectFramework", () => {
   test("prefers Expo over React", async () => {
     await writePkg(tempDir, { expo: "52.0.0", react: "18.0.0" });
     expect((await detectFramework(tempDir))!.name).toBe("Expo");
+  });
+
+  test("prefers Hono over generic React and Vite dependencies", async () => {
+    await writePkg(tempDir, { hono: "^4.0.0", react: "^19.0.0" }, { vite: "^7.0.0" });
+    expect((await detectFramework(tempDir))!.dep).toBe("hono");
+  });
+
+  test("prefers Next.js over Hono when both are present", async () => {
+    await writePkg(tempDir, { next: "^16.0.0", react: "^19.0.0", hono: "^4.0.0" });
+    expect((await detectFramework(tempDir))!.dep).toBe("next");
   });
 
   // --- Edge cases ---
@@ -226,6 +248,11 @@ describe("detectFramework", () => {
 });
 
 describe("native framework lookup", () => {
+  test("lookupFramework and --framework choices include Hono", () => {
+    expect(lookupFramework("hono")!.sdk).toBe("@clerk/hono");
+    expect(FRAMEWORK_NAMES).toContain("hono");
+  });
+
   test.each(["ios", "android"])("lookupFramework resolves %s", (name) => {
     expect(lookupFramework(name)!.dep).toBe(name);
   });

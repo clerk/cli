@@ -477,6 +477,34 @@ describe("init", () => {
     expect(pullMod.pull).toHaveBeenCalledWith({ file: ".env.local", cwd: mockCtx.cwd });
   });
 
+  test("--framework hono installs the SDK and pulls keys into .env", async () => {
+    const { gatherContextSpy } = setup({ email: "test@test.com" });
+    const honoFramework = frameworkMod.FRAMEWORK_MAP.find((framework) => framework.dep === "hono")!;
+    const honoCtx = {
+      ...FAKE_CTX,
+      cwd: process.cwd(),
+      framework: honoFramework,
+      existingClerk: false,
+      deps: { hono: "^4.0.0" },
+      envFile: ".env",
+    };
+
+    spyOn(frameworkMod, "lookupFramework").mockReturnValue(honoFramework);
+    spyOn(context, "hasPackageJson").mockResolvedValue(true);
+    gatherContextSpy.mockResolvedValue(honoCtx);
+    spyOn(scaffoldMod, "scaffold").mockResolvedValue({
+      actions: [{ type: "modify", path: "src/index.ts", content: "", description: "" }],
+      postInstructions: [],
+    });
+
+    await init({ framework: "hono", yes: true });
+
+    expect(gatherContextSpy).toHaveBeenCalledWith(process.cwd(), honoFramework, undefined);
+    expect(heuristics.installSdk).toHaveBeenCalledWith(honoCtx);
+    expect(scaffoldMod.scaffold).toHaveBeenCalledWith(honoCtx);
+    expect(pullMod.pull).toHaveBeenCalledWith({ file: ".env", cwd: honoCtx.cwd });
+  });
+
   test("native framework skips npm SDK install and runs native setup instead of pulling env keys", async () => {
     setup({ email: "test@test.com" });
 

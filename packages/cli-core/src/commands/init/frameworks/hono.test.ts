@@ -1,0 +1,126 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { hono } from "./hono.ts";
+import type { ProjectContext } from "./types.ts";
+
+let tempDir: string;
+
+function makeCtx(): ProjectContext {
+  return {
+    cwd: tempDir,
+    framework: {
+      dep: "hono",
+      name: "Hono",
+      sdk: "@clerk/hono",
+      envVar: "CLERK_PUBLISHABLE_KEY",
+      envFile: ".env",
+    },
+    typescript: true,
+    srcDir: true,
+    packageManager: "npm",
+    existingClerk: false,
+    deps: { hono: "^4.0.0" },
+    envFile: ".env",
+  };
+}
+
+beforeEach(async () => {
+  tempDir = await mkdtemp(join(tmpdir(), "clerk-hono-"));
+  await mkdir(join(tempDir, "src"));
+});
+
+afterEach(async () => {
+  await rm(tempDir, { recursive: true, force: true });
+});
+
+test("wires a Hono app before its routes", async () => {
+  await Bun.write(
+    join(tempDir, "src/index.ts"),
+    `import { Hono } from "hono";
+
+const app = new Hono();
+app.get("/", (c) => c.json({ ok: true }));
+export default app;
+`,
+  );
+
+  const plan = await hono.scaffold(makeCtx());
+  const entry = plan.actions.find((action) => action.path === "src/index.ts");
+  expect(entry?.type).toBe("modify");
+  if (entry?.type !== "modify") return;
+
+  expect(entry.content).toContain('import { clerkMiddleware } from "@clerk/hono";');
+  expect(entry.content).toContain('app.use("*", clerkMiddleware());');
+  expect(entry.content.indexOf("app.use(")).toBeLessThan(entry.content.indexOf('app.get("/"'));
+  expect(plan.postInstructions.join("\n")).toContain("c.get('clerk')");
+  expect(plan.postInstructions.join("\n")).not.toContain("clerkClient");
+});
+
+test("handles the typed Worker binding shape from the quickstart", async () => {
+  await Bun.write(
+    join(tempDir, "src/index.ts"),
+    `import { Hono } from "hono";
+
+type Bindings = { CLERK_SECRET_KEY: string };
+const app = new Hono<{ Bindings: Bindings }>();
+app.get("/", (c) => c.text("Hello"));
+export default app;
+`,
+  );
+
+  const entry = (await hono.scaffold(makeCtx())).actions[0];
+  expect(entry?.type).toBe("modify");
+  if (entry?.type !== "modify") return;
+  expect(entry.content).toContain(
+    'new Hono<{ Bindings: Bindings }>();\napp.use("*", clerkMiddleware());',
+  );
+});
+
+test("adds middleware when the SDK is imported but not attached", async () => {
+  await Bun.write(
+    join(tempDir, "src/index.ts"),
+    `import { getAuth } from "@clerk/hono";
+import { Hono } from "hono";
+
+const app = new Hono();
+app.get("/", (c) => c.json(getAuth(c)));
+`,
+  );
+
+  const entry = (await hono.scaffold(makeCtx())).actions[0];
+  expect(entry?.type).toBe("modify");
+  if (entry?.type !== "modify") return;
+  expect(entry.content).toMatch(/import \{[^}]*clerkMiddleware[^}]*\} from "@clerk\/hono"/);
+  expect(entry.content).toContain('app.use("*", clerkMiddleware());');
+});
+
+test("a repeated scaffold does not add another middleware registration", async () => {
+  await Bun.write(
+    join(tempDir, "src/index.ts"),
+    `import { Hono } from "hono";
+const app = new Hono();
+export default app;
+`,
+  );
+
+  const first = (await hono.scaffold(makeCtx())).actions[0];
+  expect(first?.type).toBe("modify");
+  if (first?.type !== "modify") return;
+  await Bun.write(join(tempDir, "src/index.ts"), first.content);
+
+  const second = (await hono.scaffold(makeCtx())).actions[0];
+  expect(second?.type).toBe("skip");
+});
+
+test("prints manual wiring when the entry has no Hono creation", async () => {
+  await Bun.write(
+    join(tempDir, "src/index.ts"),
+    `export default { fetch: () => new Response() };\n`,
+  );
+
+  const plan = await hono.scaffold(makeCtx());
+  expect(plan.actions[0]?.type).toBe("skip");
+  expect(plan.postInstructions.join("\n")).toContain("app.use('*', clerkMiddleware())");
+});

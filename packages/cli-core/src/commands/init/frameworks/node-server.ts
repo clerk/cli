@@ -1,10 +1,10 @@
 /**
- * Shared scaffolding for Node.js server frameworks (Express, Fastify).
+ * Shared scaffolding for server frameworks (Express, Fastify, Hono).
  *
- * Both follow the same quickstart shape: find the server entry file, add a
+ * They follow the same quickstart shape: find the server entry file, add a
  * Clerk import, and attach the Clerk middleware/plugin right after the app
- * instance is created. Only the package name, creation pattern, and attach
- * statement differ, so both scaffolders delegate here.
+ * instance is created. Framework-specific instructions can override the
+ * Node.js defaults below.
  */
 import { join } from "node:path";
 import { safeAddImport } from "./transformations.js";
@@ -29,6 +29,10 @@ export type ServerFrameworkConfig = {
   docsUrl: string;
   /** How to wire Clerk by hand, printed when the entry couldn't be wired. */
   manualWiring: string;
+  /** Detect a completed integration when an SDK import alone is insufficient. */
+  isAlreadyConfigured?(content: string): boolean;
+  /** Override Node.js instructions for frameworks with other runtime or API conventions. */
+  postInstructions?(ctx: ProjectContext, wired: boolean, entryPath: string | null): string[];
 };
 
 /**
@@ -38,7 +42,7 @@ export type ServerFrameworkConfig = {
  */
 type ServerEntry = { action: FileAction | null; wired: boolean; entryPath: string | null };
 
-/** Entry file candidates for Node server projects, most specific first. */
+/** Entry file candidates for server projects, most specific first. */
 const ENTRY_BASENAMES = ["index", "server", "app", "main"];
 const ENTRY_EXTS = ["ts", "mts", "js", "mjs", "cjs"];
 
@@ -107,7 +111,7 @@ function isCommonJs(masked: string): boolean {
   return masked.includes("require(") && !/^\s*import\s/m.test(masked);
 }
 
-/** Scaffold the Clerk middleware/plugin into a Node server entry file. */
+/** Scaffold the Clerk middleware/plugin into a server entry file. */
 async function scaffoldServerEntry(
   ctx: ProjectContext,
   config: ServerFrameworkConfig,
@@ -123,7 +127,7 @@ async function scaffoldServerEntry(
   // the package name normally lives inside an import specifier or `require(...)`
   // string, which masking would blank out, breaking detection of legitimately
   // already-wired projects.
-  if (content.includes(config.clerkPackage)) {
+  if (config.isAlreadyConfigured?.(content) ?? content.includes(config.clerkPackage)) {
     const action: FileAction = {
       type: "skip",
       path: entryPath,
@@ -171,7 +175,7 @@ async function scaffoldServerEntry(
 }
 
 /**
- * Build the full scaffold plan for a Node server framework: wire the entry
+ * Build the full scaffold plan for a server framework: wire the entry
  * file and print the setup instructions that wiring can't cover.
  */
 export async function scaffoldServerFramework(
@@ -182,7 +186,7 @@ export async function scaffoldServerFramework(
 
   return {
     actions: action ? [action] : [],
-    postInstructions: [
+    postInstructions: config.postInstructions?.(ctx, wired, entryPath) ?? [
       ...(wired ? [] : [`${config.manualWiring} See: ${config.docsUrl}`]),
       `Ensure ${ctx.framework.envVar} and CLERK_SECRET_KEY are set in your ${ctx.envFile} (pulled via \`clerk env pull\`), and load them before Clerk imports — e.g. \`node --env-file=${ctx.envFile} ${entryPath ?? "index.js"}\``,
       `Protect routes with \`getAuth()\` and \`clerkClient\`: ${config.docsUrl}`,

@@ -10,6 +10,7 @@ import { javascriptVite } from "./frameworks/javascript.js";
 import { expo } from "./frameworks/expo.js";
 import { express } from "./frameworks/express.js";
 import { fastify } from "./frameworks/fastify.js";
+import { hono } from "./frameworks/hono.js";
 import { ios } from "./frameworks/ios.js";
 import { android } from "./frameworks/android.js";
 import { parseMajorVersion } from "./frameworks/helpers.js";
@@ -28,6 +29,7 @@ const SCAFFOLDERS = [
   expo,
   express,
   fastify,
+  hono,
   ios,
   android,
 ] satisfies FrameworkScaffold[];
