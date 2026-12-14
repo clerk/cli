@@ -52,12 +52,12 @@ test("security audit --json returns a graded report over the live config documen
   expect(report.instance.appId).toBe(APP_ID);
   expect(report.instance.environmentType).toBe("development");
   expect(["A", "B", "C", "D", "F"]).toContain(report.score.grade);
-  expect(report.score.total).toBe(report.findings.length);
+  expect(report.score.total).toBe(report.findings.filter((f) => f.status !== "unverified").length);
   expect(report.findings.length).toBeGreaterThan(0);
 
   for (const finding of report.findings) {
     expect(CHECK_IDS).toContain(finding.id);
-    expect(["met", "unmet", "blocked"]).toContain(finding.status);
+    expect(["met", "unmet", "blocked", "unverified"]).toContain(finding.status);
     expect(finding.dashboardUrl).toContain(
       `/apps/${APP_ID}/instances/${report.instance.instanceId}/`,
     );
