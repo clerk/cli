@@ -1098,12 +1098,11 @@ refused one is lost.
 
 #### Throughput
 
-The CLI defaults to 100 req/s for production instances and 10 req/s for
-development. Clerk's general Backend API limit, which the import shares with the
-instance's other traffic, is 2000 requests per 10s for production (so the
-default uses half) and 100 per 10s for development (all of it). `POST /v1/users`
-has no endpoint-specific limit. Concurrency defaults to ~95% of the rate,
-assuming ~100ms of API latency. Both are overridable:
+The import defaults to 100 req/s on production instances and 10 req/s on
+development. The production default is half of Clerk's Backend API limit (2000
+requests per 10s), which leaves room for the app's other requests. Concurrency
+defaults to ~95% of the rate, assuming ~100ms of API latency. Both are
+overridable:
 
 | Variable                          | Effect                                                                                     |
 | --------------------------------- | ------------------------------------------------------------------------------------------ |

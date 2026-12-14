@@ -70,11 +70,9 @@ export function detectInstanceType(secretKey: string): InstanceType {
 }
 
 /**
- * The CLI's default import rate, in requests per second: 100 for production,
- * 10 for development. Clerk's general Backend API limit, which the import
- * shares with the instance's other traffic, is 2000 per 10s for production
- * (so the default uses half) and 100 per 10s for development (all of it).
- * `POST /v1/users` has no endpoint-specific limit.
+ * Default import rate, in requests per second. Production is half of Clerk's
+ * Backend API limit (2000 per 10s), leaving room for the app's other requests.
+ * Development uses its whole limit (100 per 10s).
  */
 export function getDefaultRateLimit(instanceType: InstanceType): number {
   return instanceType === "prod" ? 100 : 10;
