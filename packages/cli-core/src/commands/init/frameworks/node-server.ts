@@ -31,6 +31,8 @@ export type ServerFrameworkConfig = {
   manualWiring: string;
   /** Detect a completed integration when an SDK import alone is insufficient. */
   isAlreadyConfigured?(content: string): boolean;
+  /** Find the file that creates the app when the server entry imports it. */
+  preferAppCreationFile?: boolean;
   /** Override Node.js instructions for frameworks with other runtime or API conventions. */
   postInstructions?(ctx: ProjectContext, wired: boolean, entryPath: string | null): string[];
 };
@@ -73,9 +75,30 @@ async function readPackageMain(cwd: string): Promise<string | null> {
   }
 }
 
-async function findEntryFile(ctx: ProjectContext): Promise<string | null> {
+async function findEntryFile(
+  ctx: ProjectContext,
+  config: ServerFrameworkConfig,
+): Promise<string | null> {
   const main = await readPackageMain(ctx.cwd);
   const candidates = main ? [main, ...entryCandidates()] : entryCandidates();
+
+  if (config.preferAppCreationFile) {
+    for (const candidate of candidates) {
+      const file = Bun.file(join(ctx.cwd, candidate));
+      if (!(await file.exists())) continue;
+      const content = await file.text();
+      const masked = maskCommentsAndStrings(content);
+      const creation = new RegExp(config.creationPattern.source, "g");
+      if (
+        [...content.matchAll(creation)].some(
+          (match) => masked[match.index] === content[match.index],
+        )
+      ) {
+        return candidate;
+      }
+    }
+  }
+
   return findFirstFile(ctx.cwd, candidates);
 }
 
@@ -116,7 +139,7 @@ async function scaffoldServerEntry(
   ctx: ProjectContext,
   config: ServerFrameworkConfig,
 ): Promise<ServerEntry> {
-  const entryPath = await findEntryFile(ctx);
+  const entryPath = await findEntryFile(ctx, config);
   if (!entryPath) return { action: null, wired: false, entryPath: null };
 
   const content = await Bun.file(join(ctx.cwd, entryPath)).text();

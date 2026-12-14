@@ -11,6 +11,7 @@ const HONO_CONFIG: ServerFrameworkConfig = {
   creationPattern:
     /(?:const|let|var)\s+(\w+)(?:\s*:\s*[\w$.]+(?:<[^>]*>)?)?\s*=\s*new\s+Hono(?:\s*<[^>]*>)?\s*\(/,
   frameworkPackage: "hono",
+  preferAppCreationFile: true,
   attachStatement: (appVar) => `${appVar}.use("*", clerkMiddleware());`,
   description: "Add clerkMiddleware() to Hono app",
   docsUrl: HONO_DOCS_URL,

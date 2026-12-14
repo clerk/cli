@@ -58,6 +58,36 @@ export default app;
   expect(plan.postInstructions.join("\n")).not.toContain("clerkClient");
 });
 
+test("wires the app file when the Node.js entry imports it", async () => {
+  const server = `import { serve } from "@hono/node-server";
+import app from "./app.js";
+
+serve({ fetch: app.fetch, port: 3000 });
+`;
+  await Bun.write(join(tempDir, "src/index.ts"), server);
+  await Bun.write(
+    join(tempDir, "src/app.ts"),
+    `import { Hono } from "hono";
+
+const app = new Hono();
+app.get("/", (c) => c.json({ ok: true }));
+export default app;
+`,
+  );
+
+  const plan = await hono.scaffold(makeCtx());
+  const appAction = plan.actions.find((action) => action.path === "src/app.ts");
+  expect(appAction?.type).toBe("modify");
+  if (appAction?.type !== "modify") return;
+  expect(appAction.content).toContain('app.use("*", clerkMiddleware());');
+  expect(appAction.content.indexOf("app.use(")).toBeLessThan(
+    appAction.content.indexOf('app.get("/"'),
+  );
+  expect(plan.actions).not.toContainEqual(expect.objectContaining({ path: "src/index.ts" }));
+  expect(await Bun.file(join(tempDir, "src/index.ts")).text()).toBe(server);
+  expect(plan.postInstructions.join("\n")).not.toContain("Add `app.use");
+});
+
 test("handles the typed Worker binding shape from the quickstart", async () => {
   await Bun.write(
     join(tempDir, "src/index.ts"),
