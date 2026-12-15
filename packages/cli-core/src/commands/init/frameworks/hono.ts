@@ -34,7 +34,9 @@ const HONO_CONFIG: ServerFrameworkConfig = {
   },
   postInstructions: (ctx, wired) => [
     ...(wired ? [] : [`${HONO_CONFIG.manualWiring} See: ${HONO_DOCS_URL}`]),
-    `Set ${ctx.framework.envVar} and CLERK_SECRET_KEY in ${ctx.envFile} (pulled via \`clerk env pull\`). Load the file when running Node.js; Wrangler reads it locally when no .dev.vars exists. Configure Worker secrets for deployment.`,
+    `Set ${ctx.framework.envVar} and CLERK_SECRET_KEY in ${ctx.envFile} (pulled via \`clerk env pull\`). Bun loads the file automatically.`,
+    `On Node.js, load the file in your \`dev\` script, e.g. \`tsx watch --env-file=${ctx.envFile} src/index.ts\`. Without it, every request returns a 500.`,
+    "On Cloudflare Workers, Wrangler loads the file when there's no `.dev.vars`. If your project has a `cloudflare.config.ts`, also declare both keys in its `env` with `bindings.secret()`. Add both keys as Worker secrets before you deploy.",
     `Protect routes with \`getAuth(c)\` and access the Backend API client through \`c.get('clerk')\`: ${HONO_DOCS_URL}`,
   ],
 };
