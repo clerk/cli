@@ -80,6 +80,7 @@ describe("rejects", () => {
   // Each one is a user POST /v1/users refuses (clerk_go create_service.go).
   describe("what the create refuses", () => {
     const EMAIL_ON = { email_address: { enabled: true } };
+    const SMS_MFA = { phone_number: { enabled: true, used_for_second_factor: true } };
 
     test.each([
       ["first_name", { lastName: "L" }, "no first name, which this instance requires"],
@@ -104,7 +105,8 @@ describe("rejects", () => {
       const checks = await checkImport(
         input({
           users: [user("a", { [field]: value })],
-          settings: settings({ ...EMAIL_ON, [attribute]: { enabled: false } }),
+          // SMS codes as a second factor, so backup codes can be turned on alone.
+          settings: settings({ ...EMAIL_ON, ...SMS_MFA, [attribute]: { enabled: false } }),
         }),
       );
       expect(checks.rejects).toEqual([{ sourceId: "a", reason }]);
@@ -112,6 +114,26 @@ describe("rejects", () => {
         `"auth_multi_factor":{"${attribute}":{"enabled":true}}`,
       );
     });
+
+    // Clerk refuses backup codes as the only second factor: a lone "Enable
+    // backup codes" patch would fail.
+    test.each<[string, Partial<User>]>([
+      ["backup codes only", { backupCodes: ["code1"] }],
+      ["backup codes and TOTP", { backupCodes: ["code1"], totpSecret: "SECRET" }],
+    ])(
+      "%s with no other second factor, turning authenticator apps on in the same patch",
+      async (_, fields) => {
+        const checks = await checkImport(
+          input({ users: [user("a", fields)], settings: settings(EMAIL_ON) }),
+        );
+        expect(checks.fixes.map((fix) => fix.label)).toEqual([
+          "Enable authenticator apps and backup codes",
+        ]);
+        expect(checks.fixes[0]?.command).toContain(
+          `"auth_multi_factor":{"authenticator_app":{"enabled":true},"backup_code":{"enabled":true}}`,
+        );
+      },
+    );
 
     test("no password where password is the only way to sign in", async () => {
       const passwordOnly = bare({

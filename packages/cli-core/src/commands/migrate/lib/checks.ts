@@ -989,10 +989,28 @@ function buildFixes(input: CheckInput, users: User[], importable: User[]): Fix[]
   const named = isClerkInstanceId(instanceId);
   const flags = ` --app ${appId ?? APP_ID_PLACEHOLDER} --instance ${instanceId}`;
   const settings = input.settings;
-  const mfa = MFA_SETTINGS.filter(
+  const mfaOff = MFA_SETTINGS.filter(
     ({ field, attribute }) =>
       !isEnabled(settings, attribute) && users.some((user) => hasValue(user[field])),
-  ).map(({ label, path }) => ({ label, writes: [{ path: [...path], value: true }] }));
+  );
+  // Clerk refuses backup codes as the only second factor, so with none on, a
+  // lone "Enable backup codes" patch fails. A file of SMS-MFA users has backup
+  // codes but no TOTP secrets, and would get only that patch. Turn
+  // authenticator apps on in the same patch.
+  // ponytail: always picks authenticator apps; SMS codes also work, which
+  // only the user can choose.
+  const otherSecondFactor = Object.entries(settings.attributes).some(
+    ([name, attr]) => name !== "backup_code" && attr?.enabled && attr.used_for_second_factor,
+  );
+  const mfa =
+    !otherSecondFactor && mfaOff.some(({ attribute }) => attribute === "backup_code")
+      ? [
+          {
+            label: "Enable authenticator apps and backup codes",
+            writes: MFA_SETTINGS.map(({ path }) => ({ path: [...path], value: true })),
+          },
+        ]
+      : mfaOff.map(({ label, path }) => ({ label, writes: [{ path: [...path], value: true }] }));
   // Usernames off are not checked by these rejects; see `dropRefusedOffUsername`.
   const rules = (settings as { username_settings?: UsernameSettings }).username_settings ?? {};
   const usernames = isEnabled(settings, "username")
