@@ -94,6 +94,12 @@ describe("ensureGitignoreEntry", () => {
     expect(await Bun.file(gitignorePath).text()).toBe("node_modules\n.clerk/\n");
   });
 
+  test("ignores a root env file in a Bun Hono template", async () => {
+    await Bun.write(gitignorePath, "node_modules/\n");
+    await ensureGitignoreEntry(tempDir, "/.env");
+    expect(await Bun.file(gitignorePath).text()).toBe("node_modules/\n/.env\n");
+  });
+
   test("adds a newline before appending when the file lacks a trailing one", async () => {
     await Bun.write(gitignorePath, "node_modules");
     await ensureGitignoreEntry(tempDir, ".clerk/");

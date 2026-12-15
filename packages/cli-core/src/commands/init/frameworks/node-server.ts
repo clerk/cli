@@ -6,9 +6,9 @@
  * instance is created. Framework-specific instructions can override the
  * Node.js defaults below.
  */
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { safeAddImport } from "./transformations.js";
-import { maskCommentsAndStrings } from "./source-scan.js";
+import { findMatchingDelimiter, maskCommentsAndStrings } from "./source-scan.js";
 import { findFirstFile } from "./helpers.js";
 import type { FileAction, ProjectContext, ScaffoldPlan } from "./types.js";
 
@@ -32,11 +32,15 @@ export type ServerFrameworkConfig = {
   /** How to wire Clerk by hand, printed when the entry couldn't be wired. */
   manualWiring: string;
   /** Detect a completed integration when an SDK import alone is insufficient. */
-  isAlreadyConfigured?(content: string): boolean;
+  isAlreadyConfigured?(content: string, appVar: string, creationEnd: number): boolean | "manual";
+  /** Choose a creation when a file contains subrouters as well as the served app. */
+  selectCreation?(content: string, matches: RegExpMatchArray[]): RegExpMatchArray | null;
   /** Find the file that creates the app when the server entry imports it. */
   preferAppCreationFile?: boolean;
   /** Leave chained app creation for manual wiring when routes may already be registered. */
   skipChainedCreation?: boolean;
+  /** A basePath-only chain still has no registered routes or middleware. */
+  allowBasePathChain?: boolean;
   /** Override Node.js instructions for frameworks with other runtime or API conventions. */
   postInstructions?(ctx: ProjectContext, wired: boolean, entryPath: string | null): string[];
 };
@@ -84,23 +88,55 @@ async function findEntryFile(
   config: ServerFrameworkConfig,
 ): Promise<string | null> {
   const main = await readPackageMain(ctx.cwd);
-  const candidates = main ? [main, ...entryCandidates()] : entryCandidates();
+  const candidates = [...new Set(main ? [main, ...entryCandidates()] : entryCandidates())];
 
   if (config.preferAppCreationFile) {
+    const appFiles: { candidate: string; content: string; matches: RegExpMatchArray[] }[] = [];
     for (const candidate of candidates) {
       const file = Bun.file(join(ctx.cwd, candidate));
       if (!(await file.exists())) continue;
       const content = await file.text();
       const masked = maskCommentsAndStrings(content);
       const creation = new RegExp(config.creationPattern.source, "g");
-      if (
-        [...content.matchAll(creation)].some(
-          (match) => masked[match.index] === content[match.index],
-        )
-      ) {
-        return candidate;
-      }
+      const matches = [...content.matchAll(creation)].filter(
+        (match) => masked[match.index] === content[match.index],
+      );
+      if (matches.length) appFiles.push({ candidate, content, matches });
     }
+    if (appFiles.length === 1) return appFiles[0]!.candidate;
+    if (appFiles.length > 1 && config.selectCreation) {
+      const selected = appFiles.map(({ candidate, content, matches }) => ({
+        candidate,
+        content,
+        match: config.selectCreation!(content, matches),
+      }));
+      const served = selected.filter(
+        ({ content, match }) =>
+          match && new RegExp(`fetch\\s*:\\s*${match[1]}\\.fetch\\b`).test(content),
+      );
+      if (served.length === 1) return served[0]!.candidate;
+      const stripExtension = (path: string) => path.replace(/\.(?:tsx?|jsx?|mts|mjs|cjs)$/, "");
+      const imported = new Set(
+        selected.flatMap(({ candidate, content }) => {
+          const masked = maskCommentsAndStrings(content);
+          return [...content.matchAll(/(?:from\s*|require\s*\()\s*["'](\.[^"']+)["']/g)]
+            .filter((match) => masked[match.index] === content[match.index])
+            .map((match) => stripExtension(join(dirname(candidate), match[1]!)));
+        }),
+      );
+      const exported = selected
+        .filter(
+          ({ content, match }) =>
+            match &&
+            new RegExp(
+              `(?:export\\s+default\\s+${match[1]}\\b|module\\.exports\\s*=\\s*${match[1]}\\b)`,
+            ).test(content),
+        )
+        .filter(({ candidate }) => !imported.has(stripExtension(candidate)));
+      if (exported.length === 1) return exported[0]!.candidate;
+      return null;
+    }
+    if (appFiles.length) return appFiles[0]!.candidate;
   }
 
   return findFirstFile(ctx.cwd, candidates);
@@ -138,17 +174,22 @@ function hasChainedCallAfterCreation(
   masked: string,
   openParenIdx: number,
   statementEnd: number,
+  allowBasePathChain = false,
 ): boolean {
   let depth = 0;
   for (let i = openParenIdx; i < statementEnd; i++) {
     if (masked[i] === "(") depth++;
     if (masked[i] !== ")") continue;
     depth--;
-    if (depth === 0)
-      return masked
-        .slice(i + 1, statementEnd)
-        .trimStart()
-        .startsWith(".");
+    if (depth === 0) {
+      const chain = masked.slice(i + 1, statementEnd).trim();
+      if (allowBasePathChain && /^\.basePath\s*\(/.test(chain)) {
+        const open = chain.indexOf("(");
+        const end = findMatchingDelimiter(chain, open, "(", ")");
+        if (end && /^;?$/.test(chain.slice(end).trim())) return false;
+      }
+      return chain.startsWith(".");
+    }
   }
   return false;
 }
@@ -167,21 +208,6 @@ async function scaffoldServerEntry(
 
   const content = await Bun.file(join(ctx.cwd, entryPath)).text();
 
-  // Only the framework's own SDK counts as already-configured — an unrelated
-  // Clerk package (e.g. @clerk/backend for manual token checks) must not
-  // suppress the middleware wiring. This intentionally checks raw content:
-  // the package name normally lives inside an import specifier or `require(...)`
-  // string, which masking would blank out, breaking detection of legitimately
-  // already-wired projects.
-  if (config.isAlreadyConfigured?.(content) ?? content.includes(config.clerkPackage)) {
-    const action: FileAction = {
-      type: "skip",
-      path: entryPath,
-      skipReason: `Already has ${config.clerkPackage}`,
-    };
-    return { action, wired: true, entryPath };
-  }
-
   // A creation statement inside a comment or string (e.g. a commented-out
   // `const app = express();`) must not hijack the insertion point. Matching
   // runs on the real content — the pattern may legitimately span a string
@@ -189,7 +215,10 @@ async function scaffoldServerEntry(
   // is commented-out/quoted code and is rejected.
   const masked = maskCommentsAndStrings(content);
   const creation = new RegExp(config.creationPattern.source, "g");
-  const match = [...content.matchAll(creation)].find((m) => masked[m.index] === content[m.index]);
+  const matches = [...content.matchAll(creation)].filter(
+    (m) => masked[m.index] === content[m.index],
+  );
+  const match = config.selectCreation ? config.selectCreation(content, matches) : matches[0];
   if (!match) {
     const action: FileAction = {
       type: "skip",
@@ -200,10 +229,32 @@ async function scaffoldServerEntry(
   }
 
   const appVar = match[1]!;
-  const statementEnd = findStatementEnd(masked, match.index);
+  const matchIndex = match.index!;
+  const statementEnd = findStatementEnd(masked, matchIndex);
+  // Only the framework's own SDK counts as configured. Hono can also request
+  // manual wiring when a locally imported auth middleware cannot be verified.
+  const configured =
+    config.isAlreadyConfigured?.(content, appVar, statementEnd) ??
+    content.includes(config.clerkPackage);
+  if (configured) {
+    const action: FileAction = {
+      type: "skip",
+      path: entryPath,
+      skipReason:
+        configured === "manual"
+          ? "Could not verify the existing auth middleware"
+          : `Already has ${config.clerkPackage}`,
+    };
+    return { action, wired: configured === true, entryPath };
+  }
   if (
     config.skipChainedCreation &&
-    hasChainedCallAfterCreation(masked, match.index + match[0].length - 1, statementEnd)
+    hasChainedCallAfterCreation(
+      masked,
+      matchIndex + match[0].length - 1,
+      statementEnd,
+      config.allowBasePathChain,
+    )
   ) {
     const action: FileAction = {
       type: "skip",

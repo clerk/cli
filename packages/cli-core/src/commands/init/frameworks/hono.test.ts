@@ -56,6 +56,22 @@ export default app;
   expect(entry.content.indexOf("app.use(")).toBeLessThan(entry.content.indexOf('app.get("/"'));
   expect(plan.postInstructions.join("\n")).toContain("c.get('clerk')");
   expect(plan.postInstructions.join("\n")).not.toContain("clerkClient");
+  expect(plan.postInstructions.join("\n")).toContain("--env-file=.env");
+  expect(plan.postInstructions.join("\n")).toContain("bindings.secret()");
+  expect(plan.postInstructions.join("\n")).toContain("Bun loads the file automatically");
+});
+
+test.each(["tsx", "jsx"])("finds a Hono app in an %s entry", async (extension) => {
+  await Bun.write(
+    join(tempDir, `src/index.${extension}`),
+    `import { Hono } from "hono";
+const app = new Hono();
+export default app;
+`,
+  );
+  const entry = (await hono.scaffold(makeCtx())).actions[0];
+  expect(entry?.path).toBe(`src/index.${extension}`);
+  expect(entry?.type).toBe("modify");
 });
 
 test("leaves chained route declarations for manual wiring", async () => {
@@ -71,6 +87,129 @@ export default app;
   const plan = await hono.scaffold(makeCtx());
   expect(plan.actions[0]?.type).toBe("skip");
   expect(plan.postInstructions.join("\n")).toContain("before registering routes");
+});
+
+test("wires a basePath-only chain before routes", async () => {
+  await Bun.write(
+    join(tempDir, "src/index.ts"),
+    `import { Hono } from "hono";
+const app = new Hono().basePath("/api");
+app.get("/protected", (c) => c.text("ok"));
+export default app;
+`,
+  );
+  const entry = (await hono.scaffold(makeCtx())).actions[0];
+  expect(entry?.type).toBe("modify");
+  if (entry?.type !== "modify") return;
+  expect(entry.content.indexOf("app.use(")).toBeLessThan(
+    entry.content.indexOf('app.get("/protected"'),
+  );
+});
+
+test.each([
+  ['app.use("*", logger(), clerkMiddleware());', 'import { clerkMiddleware } from "@clerk/hono";'],
+  [
+    'const clerk = clerkMiddleware();\napp.use("*", clerk);',
+    'import { clerkMiddleware } from "@clerk/hono";',
+  ],
+  ['app.use("*", clerk());', 'import { clerkMiddleware as clerk } from "@clerk/hono";'],
+  ['app.use("*", clerkMiddleware());', 'import { clerkMiddleware } from "@clerk/hono";'],
+])("recognizes existing middleware: %s", async (registration, clerkImport) => {
+  await Bun.write(
+    join(tempDir, "src/index.ts"),
+    `${clerkImport}
+import { Hono } from "hono";
+const app = new Hono();
+${registration}
+export default app;
+`,
+  );
+  const plan = await hono.scaffold(makeCtx());
+  expect(plan.actions[0]?.type).toBe("skip");
+  expect(plan.postInstructions.join("\n")).not.toContain("Add `app.use");
+});
+
+test("recognizes Clerk middleware on a chained app", async () => {
+  await Bun.write(
+    join(tempDir, "src/index.ts"),
+    `import { Hono } from "hono";
+import { clerkMiddleware } from "@clerk/hono";
+const app = new Hono().use("*", clerkMiddleware()).get("/", (c) => c.text("ok"));
+export default app;
+`,
+  );
+  const plan = await hono.scaffold(makeCtx());
+  expect(plan.actions[0]?.type).toBe("skip");
+  expect(plan.postInstructions.join("\n")).not.toContain("Add `app.use");
+});
+
+test("asks for manual wiring when auth middleware comes from another file", async () => {
+  await Bun.write(
+    join(tempDir, "src/index.ts"),
+    `import { Hono } from "hono";
+import { auth } from "./auth";
+const app = new Hono();
+app.use("*", auth);
+export default app;
+`,
+  );
+  const plan = await hono.scaffold(makeCtx());
+  expect(plan.actions[0]?.type).toBe("skip");
+  expect(plan.postInstructions.join("\n")).toContain("Add `app.use");
+});
+
+test("wires the exported app rather than an earlier subrouter", async () => {
+  await Bun.write(
+    join(tempDir, "src/app.ts"),
+    `import { Hono } from "hono";
+const users = new Hono();
+const app = new Hono();
+app.route("/users", users);
+export default app;
+`,
+  );
+  const entry = (await hono.scaffold(makeCtx())).actions[0];
+  expect(entry?.type).toBe("modify");
+  if (entry?.type !== "modify") return;
+  expect(entry.content).toContain('const app = new Hono();\napp.use("*", clerkMiddleware());');
+  expect(entry.content).not.toContain('users.use("*", clerkMiddleware())');
+});
+
+test("wires the main app in another file rather than a subrouter", async () => {
+  await Bun.write(
+    join(tempDir, "src/app.ts"),
+    `import { Hono } from "hono";
+const users = new Hono();
+export default users;
+`,
+  );
+  await Bun.write(
+    join(tempDir, "src/main.ts"),
+    `import { Hono } from "hono";
+import users from "./app";
+const app = new Hono();
+app.route("/users", users);
+export default app;
+`,
+  );
+  const plan = await hono.scaffold(makeCtx());
+  expect(plan.actions[0]?.path).toBe("src/main.ts");
+  expect(plan.actions[0]?.type).toBe("modify");
+});
+
+test("leaves ambiguous exported apps for manual wiring", async () => {
+  for (const file of ["app", "main"]) {
+    await Bun.write(
+      join(tempDir, `src/${file}.ts`),
+      `import { Hono } from "hono";
+const app = new Hono();
+export default app;
+`,
+    );
+  }
+  const plan = await hono.scaffold(makeCtx());
+  expect(plan.actions).toHaveLength(0);
+  expect(plan.postInstructions.join("\n")).toContain("Add `app.use");
 });
 
 test.each([

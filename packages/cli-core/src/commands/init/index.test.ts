@@ -474,7 +474,11 @@ describe("init", () => {
 
     await init({ yes: true });
 
-    expect(pullMod.pull).toHaveBeenCalledWith({ file: ".env.local", cwd: mockCtx.cwd });
+    expect(pullMod.pull).toHaveBeenCalledWith({
+      file: ".env.local",
+      cwd: mockCtx.cwd,
+      framework: mockCtx.framework,
+    });
   });
 
   test("--framework hono installs the SDK and pulls keys into .env", async () => {
@@ -502,7 +506,11 @@ describe("init", () => {
     expect(gatherContextSpy).toHaveBeenCalledWith(process.cwd(), honoFramework, undefined);
     expect(heuristics.installSdk).toHaveBeenCalledWith(honoCtx);
     expect(scaffoldMod.scaffold).toHaveBeenCalledWith(honoCtx);
-    expect(pullMod.pull).toHaveBeenCalledWith({ file: ".env", cwd: honoCtx.cwd });
+    expect(pullMod.pull).toHaveBeenCalledWith({
+      file: ".env",
+      cwd: honoCtx.cwd,
+      framework: honoCtx.framework,
+    });
   });
 
   test("native framework skips npm SDK install and runs native setup instead of pulling env keys", async () => {

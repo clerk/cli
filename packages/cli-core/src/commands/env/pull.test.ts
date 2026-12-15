@@ -2,6 +2,7 @@ import { test, expect, describe, beforeEach, afterEach, spyOn, mock } from "bun:
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { lookupFramework, type FrameworkInfo } from "../../lib/framework.ts";
 import {
   credentialStoreStubs,
   gitStubs,
@@ -188,7 +189,14 @@ describe("env pull", () => {
   });
 
   async function runEnvPull(
-    options: { app?: string; instance?: string; file?: string; cwd?: string; print?: boolean } = {},
+    options: {
+      app?: string;
+      instance?: string;
+      file?: string;
+      cwd?: string;
+      print?: boolean;
+      framework?: FrameworkInfo;
+    } = {},
   ) {
     const { pull } = await import("./pull.ts");
     return pull(options);
@@ -222,6 +230,28 @@ describe("env pull", () => {
     expect(content).toContain("CLERK_PUBLISHABLE_KEY=pk_test_abc123");
     expect(content).toContain("CLERK_SECRET_KEY=sk_test_xyz789");
   });
+
+  test.each([
+    ["react", "VITE_CLERK_PUBLISHABLE_KEY", ".env.local"],
+    ["hono", "CLERK_PUBLISHABLE_KEY", ".env"],
+  ])(
+    "uses the framework selected by init in a mixed project: %s",
+    async (framework, keyName, envFile) => {
+      await setProfile(tempDir, {
+        workspaceId: "org_1",
+        appId: "app_1",
+        instances: { development: "ins_dev" },
+      });
+      await Bun.write(
+        join(tempDir, "package.json"),
+        JSON.stringify({ dependencies: { react: "19", vite: "7", hono: "5" } }),
+      );
+      await runEnvPull({ framework: lookupFramework(framework)! });
+      const content = await Bun.file(join(tempDir, envFile)).text();
+      expect(content).toContain(`${keyName}=pk_test_abc123`);
+      expect(content).toContain("CLERK_SECRET_KEY=sk_test_xyz789");
+    },
+  );
 
   test("updates existing .env.local preserving other vars", async () => {
     await setProfile(tempDir, {
