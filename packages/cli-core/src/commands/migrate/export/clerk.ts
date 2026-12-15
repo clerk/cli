@@ -65,6 +65,7 @@ type BapiUser = {
   unsafe_metadata?: Record<string, unknown>;
   password_enabled?: boolean;
   totp_enabled?: boolean;
+  backup_code_enabled?: boolean;
   banned?: boolean;
   create_organization_enabled?: boolean;
   create_organizations_limit?: number | null;
@@ -229,13 +230,24 @@ export type ClerkExportResult = {
   coverage: { label: string; count: number }[];
 };
 
+/** A second factor the export can't carry: BAPI returns only these flags. */
+const hasMfa = (user: BapiUser) => Boolean(user.totp_enabled || user.backup_code_enabled);
+
 /** Maps every user and counts what the export actually contains. */
 export function buildClerkExport(
   users: BapiUser[],
   record: (line: UserLine) => void = () => {},
 ): ClerkExportResult {
   const exported: Record<string, unknown>[] = [];
-  const counts = { email: 0, username: 0, firstName: 0, lastName: 0, phone: 0, password: 0 };
+  const counts = {
+    email: 0,
+    username: 0,
+    firstName: 0,
+    lastName: 0,
+    phone: 0,
+    password: 0,
+    mfa: 0,
+  };
 
   for (const user of users) {
     try {
@@ -248,6 +260,7 @@ export function buildClerkExport(
       if (mapped.last_name) counts.lastName++;
       if (mapped.primary_phone_number) counts.phone++;
       if (user.password_enabled) counts.password++;
+      if (hasMfa(user)) counts.mfa++;
 
       record({ sourceId: user.id, status: "exported" });
     } catch (error) {
@@ -264,6 +277,7 @@ export function buildClerkExport(
       { label: "have a first name", count: counts.firstName },
       { label: "have a last name", count: counts.lastName },
       { label: "have a password (not exportable — see below)", count: counts.password },
+      { label: "have TOTP or backup codes (not exportable — see below)", count: counts.mfa },
     ],
   };
 }
@@ -314,10 +328,17 @@ export async function exportClerk(options: ExportClerkOptions): Promise<void> {
     const { users: exported, coverage } = buildClerkExport(users, run.append);
     finishExport({ run, options, users: exported, coverage });
 
-    if (users.some((user) => user.password_enabled)) {
+    const withPassword = users.some((user) => user.password_enabled);
+    const withMfa = users.some(hasMfa);
+    if (withPassword || withMfa) {
+      const lost = [
+        withPassword && "users with a password must reset it",
+        withMfa && "users with TOTP or backup codes must set up MFA again",
+      ].filter(Boolean);
       log.warn(
         "Clerk's API never returns password digests, TOTP secrets or backup codes, so they are not in this file. " +
-          "Users will need to reset their password in the destination instance.",
+          `In the destination instance, ${lost.join(", and ")}. ` +
+          "To keep them, import a Clerk Dashboard CSV export instead: `clerk migrate import <file>.csv --source clerk`.",
       );
     }
     // The import makes each user's ID here its external_id, which undo and a
