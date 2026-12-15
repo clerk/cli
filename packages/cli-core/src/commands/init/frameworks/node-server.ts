@@ -33,6 +33,8 @@ export type ServerFrameworkConfig = {
   isAlreadyConfigured?(content: string): boolean;
   /** Find the file that creates the app when the server entry imports it. */
   preferAppCreationFile?: boolean;
+  /** Leave chained app creation for manual wiring when routes may already be registered. */
+  skipChainedCreation?: boolean;
   /** Override Node.js instructions for frameworks with other runtime or API conventions. */
   postInstructions?(ctx: ProjectContext, wired: boolean, entryPath: string | null): string[];
 };
@@ -130,8 +132,48 @@ export function findStatementEnd(masked: string, startIdx: number): number {
   return masked.length;
 }
 
+function hasChainedCallAfterCreation(
+  masked: string,
+  openParenIdx: number,
+  statementEnd: number,
+): boolean {
+  let depth = 0;
+  for (let i = openParenIdx; i < statementEnd; i++) {
+    if (masked[i] === "(") depth++;
+    if (masked[i] !== ")") continue;
+    depth--;
+    if (depth === 0)
+      return masked
+        .slice(i + 1, statementEnd)
+        .trimStart()
+        .startsWith(".");
+  }
+  return false;
+}
+
 function isCommonJs(masked: string): boolean {
   return masked.includes("require(") && !/^\s*import\s/m.test(masked);
+}
+
+const COMMON_JS_NAMED_REQUIRE =
+  /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\(\s*(["'])([^"']+)\2\s*\)/g;
+
+function hasCommonJsBinding(
+  content: string,
+  masked: string,
+  config: ServerFrameworkConfig,
+): boolean {
+  return [...content.matchAll(COMMON_JS_NAMED_REQUIRE)].some((match) => {
+    if (masked[match.index] !== content[match.index] || match[3] !== config.clerkPackage)
+      return false;
+    return match[1]!.split(",").some((specifier) => {
+      const binding = /^\s*(\w+)(?:\s*:\s*(\w+))?\s*$/.exec(specifier);
+      return (
+        binding?.[1] === config.clerkImport &&
+        (binding[2] === undefined || binding[2] === config.clerkImport)
+      );
+    });
+  });
 }
 
 /** Scaffold the Clerk middleware/plugin into a server entry file. */
@@ -178,14 +220,27 @@ async function scaffoldServerEntry(
 
   const appVar = match[1]!;
   const statementEnd = findStatementEnd(masked, match.index);
+  if (
+    config.skipChainedCreation &&
+    hasChainedCallAfterCreation(masked, match.index + match[0].length - 1, statementEnd)
+  ) {
+    const action: FileAction = {
+      type: "skip",
+      path: entryPath,
+      skipReason: `The ${config.frameworkPackage} app uses a chained creation statement`,
+    };
+    return { action, wired: false, entryPath };
+  }
 
   // CJS files get the require right next to the attach statement — inserting
   // relative to the framework's own require line could land inside a
   // multi-line creation statement like `require("fastify")({\n ... })`.
   const cjs = isCommonJs(masked);
-  const attach = cjs
-    ? `\nconst { ${config.clerkImport} } = require("${config.clerkPackage}");\n${config.attachStatement(appVar)}`
-    : `\n${config.attachStatement(appVar)}`;
+  const needsRequire = cjs && !hasCommonJsBinding(content, masked, config);
+  const requireStatement = needsRequire
+    ? `\nconst { ${config.clerkImport} } = require("${config.clerkPackage}");`
+    : "";
+  const attach = `${requireStatement}\n${config.attachStatement(appVar)}`;
   const injected = content.slice(0, statementEnd) + attach + content.slice(statementEnd);
 
   const action: FileAction = {

@@ -12,11 +12,12 @@ const HONO_CONFIG: ServerFrameworkConfig = {
     /(?:const|let|var)\s+(\w+)(?:\s*:\s*[\w$.]+(?:<[^>]*>)?)?\s*=\s*new\s+Hono(?:\s*<[^>]*>)?\s*\(/,
   frameworkPackage: "hono",
   preferAppCreationFile: true,
+  skipChainedCreation: true,
   attachStatement: (appVar) => `${appVar}.use("*", clerkMiddleware());`,
   description: "Add clerkMiddleware() to Hono app",
   docsUrl: HONO_DOCS_URL,
   manualWiring:
-    "Add `app.use('*', clerkMiddleware())` from @clerk/hono after creating your Hono app.",
+    "Add `app.use('*', clerkMiddleware())` from @clerk/hono after creating your Hono app and before registering routes.",
   isAlreadyConfigured: (content) => {
     const masked = maskCommentsAndStrings(content);
     return (

@@ -58,6 +58,42 @@ export default app;
   expect(plan.postInstructions.join("\n")).not.toContain("clerkClient");
 });
 
+test("leaves chained route declarations for manual wiring", async () => {
+  await Bun.write(
+    join(tempDir, "src/index.ts"),
+    `import { Hono } from "hono";
+
+const app = new Hono().get("/", (c) => c.text("ok"));
+export default app;
+`,
+  );
+
+  const plan = await hono.scaffold(makeCtx());
+  expect(plan.actions[0]?.type).toBe("skip");
+  expect(plan.postInstructions.join("\n")).toContain("before registering routes");
+});
+
+test("reuses a CommonJS clerkMiddleware binding", async () => {
+  await Bun.write(
+    join(tempDir, "src/index.cjs"),
+    `const { Hono } = require("hono");
+const { clerkMiddleware } = require('@clerk/hono');
+
+const app = new Hono();
+app.get("/", (c) => c.text("ok"));
+module.exports = app;
+`,
+  );
+
+  const entry = (await hono.scaffold(makeCtx())).actions[0];
+  expect(entry?.type).toBe("modify");
+  if (entry?.type !== "modify") return;
+  expect(entry.content.match(/const \{ clerkMiddleware \} = require/g)).toHaveLength(1);
+  expect(entry.content.indexOf('app.use("*", clerkMiddleware());')).toBeLessThan(
+    entry.content.indexOf('app.get("/"'),
+  );
+});
+
 test("wires the app file when the Node.js entry imports it", async () => {
   const server = `import { serve } from "@hono/node-server";
 import app from "./app.js";
