@@ -22,11 +22,13 @@ const HONO_CONFIG: ServerFrameworkConfig = {
     "Add `app.use('*', clerkMiddleware())` from @clerk/hono after creating your Hono app and before registering routes.",
   isAlreadyConfigured: (content) => {
     const masked = maskCommentsAndStrings(content);
+    const inlineRegistration =
+      /\b\w+\.use\s*\(\s*["'][^"']*["']\s*,\s*require\s*\(\s*(["'])@clerk\/hono\1\s*\)\.clerkMiddleware\s*\(/g;
     return (
       content.includes("@clerk/hono") &&
       (/\b\w+\.use\s*\([^)]*\bclerkMiddleware\s*\(/.test(masked) ||
-        /\b\w+\.use\s*\(\s*["'][^"']*["']\s*,\s*require\s*\(\s*["'][^"']*["']\s*\)\.clerkMiddleware\s*\(/.test(
-          masked,
+        [...content.matchAll(inlineRegistration)].some(
+          (match) => masked[match.index] === content[match.index],
         ))
     );
   },

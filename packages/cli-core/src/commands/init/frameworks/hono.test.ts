@@ -126,6 +126,23 @@ module.exports = makeApp();
   expect(entry.content.match(/const \{ clerkMiddleware \} = require/g)).toHaveLength(1);
 });
 
+test("does not treat a local middleware as Clerk's registration", async () => {
+  await Bun.write(
+    join(tempDir, "src/index.cjs"),
+    `const { Hono } = require("hono");
+const { getAuth } = require("@clerk/hono");
+const app = new Hono();
+app.use("*", require("./local-auth").clerkMiddleware());
+module.exports = app;
+`,
+  );
+
+  const entry = (await hono.scaffold(makeCtx())).actions[0];
+  expect(entry?.type).toBe("modify");
+  if (entry?.type !== "modify") return;
+  expect(entry.content).toContain('app.use("*", require("@clerk/hono").clerkMiddleware());');
+});
+
 test("wires the app file when the Node.js entry imports it", async () => {
   const server = `import { serve } from "@hono/node-server";
 import app from "./app.js";
