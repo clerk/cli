@@ -14,6 +14,8 @@ const HONO_CONFIG: ServerFrameworkConfig = {
   preferAppCreationFile: true,
   skipChainedCreation: true,
   attachStatement: (appVar) => `${appVar}.use("*", clerkMiddleware());`,
+  commonJsAttachStatement: (appVar) =>
+    `${appVar}.use("*", require("@clerk/hono").clerkMiddleware());`,
   description: "Add clerkMiddleware() to Hono app",
   docsUrl: HONO_DOCS_URL,
   manualWiring:
@@ -21,7 +23,11 @@ const HONO_CONFIG: ServerFrameworkConfig = {
   isAlreadyConfigured: (content) => {
     const masked = maskCommentsAndStrings(content);
     return (
-      content.includes("@clerk/hono") && /\b\w+\.use\s*\([^)]*\bclerkMiddleware\s*\(/.test(masked)
+      content.includes("@clerk/hono") &&
+      (/\b\w+\.use\s*\([^)]*\bclerkMiddleware\s*\(/.test(masked) ||
+        /\b\w+\.use\s*\(\s*["'][^"']*["']\s*,\s*require\s*\(\s*["'][^"']*["']\s*\)\.clerkMiddleware\s*\(/.test(
+          masked,
+        ))
     );
   },
   postInstructions: (ctx, wired) => [

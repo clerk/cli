@@ -23,6 +23,8 @@ export type ServerFrameworkConfig = {
   frameworkPackage: string;
   /** Statement attaching Clerk to the app, given the captured variable name. */
   attachStatement(appVar: string): string;
+  /** Attach Clerk without a new binding in CommonJS files. */
+  commonJsAttachStatement?(appVar: string): string;
   /** Human-readable description for the file action. */
   description: string;
   /** Quickstart URL for this framework. */
@@ -155,40 +157,6 @@ function isCommonJs(masked: string): boolean {
   return masked.includes("require(") && !/^\s*import\s/m.test(masked);
 }
 
-const COMMON_JS_NAMED_REQUIRE =
-  /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\(\s*(["'])([^"']+)\2\s*\)/g;
-
-function commonJsBindingPositions(
-  content: string,
-  masked: string,
-  config: ServerFrameworkConfig,
-): number[] {
-  return [...content.matchAll(COMMON_JS_NAMED_REQUIRE)].flatMap((match) => {
-    if (masked[match.index] !== content[match.index] || match[3] !== config.clerkPackage) return [];
-    const bindsImport = match[1]!.split(",").some((specifier) => {
-      const binding = /^\s*(\w+)(?:\s*:\s*(\w+))?\s*$/.exec(specifier);
-      return (
-        binding?.[1] === config.clerkImport &&
-        (binding[2] === undefined || binding[2] === config.clerkImport)
-      );
-    });
-    return bindsImport ? [match.index] : [];
-  });
-}
-
-function braceScopeAt(masked: string, position: number): number[] {
-  const scope: number[] = [];
-  for (let i = 0; i < position; i++) {
-    if (masked[i] === "{") scope.push(i);
-    else if (masked[i] === "}") scope.pop();
-  }
-  return scope;
-}
-
-function sameBraceScope(a: number[], b: number[]): boolean {
-  return a.length === b.length && a.every((brace, index) => brace === b[index]);
-}
-
 /** Scaffold the Clerk middleware/plugin into a server entry file. */
 async function scaffoldServerEntry(
   ctx: ProjectContext,
@@ -249,25 +217,12 @@ async function scaffoldServerEntry(
   // relative to the framework's own require line could land inside a
   // multi-line creation statement like `require("fastify")({\n ... })`.
   const cjs = isCommonJs(masked);
-  const appScope = braceScopeAt(masked, match.index);
-  const sameScopeBindings = cjs
-    ? commonJsBindingPositions(content, masked, config).filter((position) =>
-        sameBraceScope(braceScopeAt(masked, position), appScope),
-      )
-    : [];
-  if (sameScopeBindings.some((position) => position > match.index)) {
-    const action: FileAction = {
-      type: "skip",
-      path: entryPath,
-      skipReason: `${config.clerkImport} is declared after the ${config.frameworkPackage} app is created`,
-    };
-    return { action, wired: false, entryPath };
-  }
-  const needsRequire = cjs && sameScopeBindings.length === 0;
-  const requireStatement = needsRequire
-    ? `\nconst { ${config.clerkImport} } = require("${config.clerkPackage}");`
-    : "";
-  const attach = `${requireStatement}\n${config.attachStatement(appVar)}`;
+  const cjsAttach = cjs ? config.commonJsAttachStatement?.(appVar) : undefined;
+  const requireStatement =
+    cjs && !cjsAttach
+      ? `\nconst { ${config.clerkImport} } = require("${config.clerkPackage}");`
+      : "";
+  const attach = `${requireStatement}\n${cjsAttach ?? config.attachStatement(appVar)}`;
   const injected = content.slice(0, statementEnd) + attach + content.slice(statementEnd);
 
   const action: FileAction = {
