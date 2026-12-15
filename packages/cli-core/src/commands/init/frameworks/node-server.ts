@@ -50,7 +50,7 @@ type ServerEntry = { action: FileAction | null; wired: boolean; entryPath: strin
 
 /** Entry file candidates for server projects, most specific first. */
 const ENTRY_BASENAMES = ["index", "server", "app", "main"];
-const ENTRY_EXTS = ["ts", "mts", "js", "mjs", "cjs"];
+const ENTRY_EXTS = ["ts", "tsx", "mts", "js", "jsx", "mjs", "cjs"];
 
 // Interleaved by basename, not grouped by directory: putting every `src/` name
 // first lets an unrelated `src/app.ts` outrank a root `index.js` real entry.
