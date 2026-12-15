@@ -94,6 +94,66 @@ module.exports = app;
   );
 });
 
+test("does not reuse a CommonJS binding inside another function", async () => {
+  await Bun.write(
+    join(tempDir, "src/index.cjs"),
+    `const { Hono } = require("hono");
+function helper() {
+  const { clerkMiddleware } = require("@clerk/hono");
+  return clerkMiddleware;
+}
+
+const app = new Hono();
+app.get("/", (c) => c.text("ok"));
+module.exports = app;
+`,
+  );
+
+  const entry = (await hono.scaffold(makeCtx())).actions[0];
+  expect(entry?.type).toBe("modify");
+  if (entry?.type !== "modify") return;
+  expect(entry.content.match(/const \{ clerkMiddleware \} = require/g)).toHaveLength(2);
+  expect(entry.content).toContain(
+    'const app = new Hono();\nconst { clerkMiddleware } = require("@clerk/hono");\napp.use',
+  );
+});
+
+test("reuses a CommonJS binding earlier in the app's function", async () => {
+  await Bun.write(
+    join(tempDir, "src/index.cjs"),
+    `const { Hono } = require("hono");
+function makeApp() {
+  const { clerkMiddleware } = require("@clerk/hono");
+  const app = new Hono();
+  return app;
+}
+module.exports = makeApp();
+`,
+  );
+
+  const entry = (await hono.scaffold(makeCtx())).actions[0];
+  expect(entry?.type).toBe("modify");
+  if (entry?.type !== "modify") return;
+  expect(entry.content.match(/const \{ clerkMiddleware \} = require/g)).toHaveLength(1);
+  expect(entry.content).toContain('const app = new Hono();\napp.use("*", clerkMiddleware());');
+});
+
+test("leaves a CommonJS binding declared after app creation for manual wiring", async () => {
+  await Bun.write(
+    join(tempDir, "src/index.cjs"),
+    `const { Hono } = require("hono");
+const app = new Hono();
+const { clerkMiddleware } = require("@clerk/hono");
+app.get("/", (c) => c.text("ok"));
+module.exports = app;
+`,
+  );
+
+  const plan = await hono.scaffold(makeCtx());
+  expect(plan.actions[0]?.type).toBe("skip");
+  expect(plan.postInstructions.join("\n")).toContain("before registering routes");
+});
+
 test("wires the app file when the Node.js entry imports it", async () => {
   const server = `import { serve } from "@hono/node-server";
 import app from "./app.js";

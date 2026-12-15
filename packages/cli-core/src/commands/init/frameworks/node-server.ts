@@ -158,22 +158,35 @@ function isCommonJs(masked: string): boolean {
 const COMMON_JS_NAMED_REQUIRE =
   /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\(\s*(["'])([^"']+)\2\s*\)/g;
 
-function hasCommonJsBinding(
+function commonJsBindingPositions(
   content: string,
   masked: string,
   config: ServerFrameworkConfig,
-): boolean {
-  return [...content.matchAll(COMMON_JS_NAMED_REQUIRE)].some((match) => {
-    if (masked[match.index] !== content[match.index] || match[3] !== config.clerkPackage)
-      return false;
-    return match[1]!.split(",").some((specifier) => {
+): number[] {
+  return [...content.matchAll(COMMON_JS_NAMED_REQUIRE)].flatMap((match) => {
+    if (masked[match.index] !== content[match.index] || match[3] !== config.clerkPackage) return [];
+    const bindsImport = match[1]!.split(",").some((specifier) => {
       const binding = /^\s*(\w+)(?:\s*:\s*(\w+))?\s*$/.exec(specifier);
       return (
         binding?.[1] === config.clerkImport &&
         (binding[2] === undefined || binding[2] === config.clerkImport)
       );
     });
+    return bindsImport ? [match.index] : [];
   });
+}
+
+function braceScopeAt(masked: string, position: number): number[] {
+  const scope: number[] = [];
+  for (let i = 0; i < position; i++) {
+    if (masked[i] === "{") scope.push(i);
+    else if (masked[i] === "}") scope.pop();
+  }
+  return scope;
+}
+
+function sameBraceScope(a: number[], b: number[]): boolean {
+  return a.length === b.length && a.every((brace, index) => brace === b[index]);
 }
 
 /** Scaffold the Clerk middleware/plugin into a server entry file. */
@@ -236,7 +249,21 @@ async function scaffoldServerEntry(
   // relative to the framework's own require line could land inside a
   // multi-line creation statement like `require("fastify")({\n ... })`.
   const cjs = isCommonJs(masked);
-  const needsRequire = cjs && !hasCommonJsBinding(content, masked, config);
+  const appScope = braceScopeAt(masked, match.index);
+  const sameScopeBindings = cjs
+    ? commonJsBindingPositions(content, masked, config).filter((position) =>
+        sameBraceScope(braceScopeAt(masked, position), appScope),
+      )
+    : [];
+  if (sameScopeBindings.some((position) => position > match.index)) {
+    const action: FileAction = {
+      type: "skip",
+      path: entryPath,
+      skipReason: `${config.clerkImport} is declared after the ${config.frameworkPackage} app is created`,
+    };
+    return { action, wired: false, entryPath };
+  }
+  const needsRequire = cjs && sameScopeBindings.length === 0;
   const requireStatement = needsRequire
     ? `\nconst { ${config.clerkImport} } = require("${config.clerkPackage}");`
     : "";
