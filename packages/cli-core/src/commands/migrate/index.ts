@@ -122,8 +122,8 @@ export function registerMigrate(program: Program): void {
         description: "Import a file. Run it again to continue after a failure",
       },
       {
-        command: "clerk migrate import users.json --source clerk --allow-partial --yes",
-        description: "Import a Clerk Dashboard export, skipping users that would be rejected",
+        command: "clerk migrate import users.csv --source clerk --allow-partial --yes",
+        description: "Import a Clerk Dashboard CSV export, skipping users that would be rejected",
       },
       {
         command: "clerk migrate import users.json --source ./my-source.ts --yes",
