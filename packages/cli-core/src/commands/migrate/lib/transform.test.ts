@@ -342,6 +342,20 @@ describe("loadUsersFromFile", () => {
     expect(users[0]?.email).toEqual(["a@x.dev", "b@x.dev"]);
   });
 
+  test("reads a Dashboard CSV with one, several, or no backup codes", async () => {
+    fs.writeFileSync(
+      path.join(workDir, "dash.csv"),
+      `id,primary_email_address,backup_codes\nu1,a@x.dev,${BCRYPT_A}\nu2,b@x.dev,${BCRYPT_A}|${BCRYPT_B}\nu3,c@x.dev,\n`,
+    );
+    const { users, validationFailed } = await loadUsersFromFile("dash.csv", "clerk");
+    expect(validationFailed).toBe(0);
+    expect(users.map((user) => user.backupCodes)).toEqual([
+      [BCRYPT_A],
+      [BCRYPT_A, BCRYPT_B],
+      undefined,
+    ]);
+  });
+
   // Excel's "CSV UTF-8" starts with a BOM, which hid the first column.
   test("reads a CSV that starts with a BOM", async () => {
     fs.writeFileSync(path.join(workDir, "bom.csv"), "\uFEFFid,primary_email_address\nu3,a@x.dev\n");
