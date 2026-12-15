@@ -400,6 +400,7 @@ describe("exportClerk", () => {
     expect(captured.err).toContain("must set up MFA again");
     expect(captured.err).not.toContain("must reset it");
     expect(captured.err).toContain("Clerk Dashboard CSV export");
+    expect(captured.err).toContain("no metadata, bans or legal acceptance");
   });
 
   test("warns about backup codes on their own", async () => {
