@@ -8,14 +8,14 @@
     "start": "next start"
   },
   "dependencies": {
-    "next": "16.3.6",
-    "react": "19.2.8",
-    "react-dom": "19.2.8",
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "@clerk/nextjs": "latest"
   },
   "devDependencies": {
     "@types/node": "20.19.43",
-    "@types/react": "19.3.0",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "typescript": "5.9.3"
   }
