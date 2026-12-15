@@ -102,7 +102,6 @@ export const FRAMEWORK_MAP: FrameworkInfo[] = [
     envFile: ".env.local",
   },
   {
-    // Hono may use Vite for development, but its Clerk integration belongs on the server.
     dep: "hono",
     name: "Hono",
     sdk: "@clerk/hono",
