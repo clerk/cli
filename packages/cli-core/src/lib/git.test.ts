@@ -185,6 +185,7 @@ describe("ensureGitignoredFile", () => {
 
   test("adds a rule when Git does not ignore the file", async () => {
     await Bun.$`git init -q ${tempDir}`.quiet();
+    await Bun.$`git -C ${tempDir} config core.excludesFile /dev/null`.quiet();
     await ensureGitignoredFile(tempDir, ".env");
     expect(await Bun.file(join(tempDir, ".gitignore")).text()).toBe("/.env\n");
   });
