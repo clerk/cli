@@ -339,7 +339,7 @@ export async function exportClerk(options: ExportClerkOptions): Promise<void> {
         "Clerk's API never returns password digests, TOTP secrets or backup codes, so they are not in this file. " +
           `In the destination instance, ${lost.join(", and ")}. ` +
           "To keep them, import a new Clerk Dashboard CSV export instead: `clerk migrate import <file>.csv --source clerk`. " +
-          "That CSV has no metadata, bans or legal acceptance.",
+          "That CSV has no metadata, bans, legal acceptance, organization or self-delete permissions, or `external_id`.",
       );
     }
     // The import makes each user's ID here its external_id, which undo and a
