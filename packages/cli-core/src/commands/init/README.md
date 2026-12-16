@@ -271,7 +271,7 @@ Express, Fastify, and Hono share the server-entry scaffolding in [`node-server.t
 | ------ | ------------------------- | ----------------------------------------------- |
 | MODIFY | Hono app file (see below) | Add `clerkMiddleware()` before the app's routes |
 
-Hono looks for the app even when the Node.js entry imports it from another file. It edits the app only when it finds exactly one Hono instance and no existing auth middleware it cannot identify. Otherwise, it prints manual wiring instructions. Node.js, Cloudflare Workers, and Bun can use the same Hono app. The default env file is `.env`.
+Init looks for the Hono app even when the Node.js entry imports it from another file. It edits the app only when it finds exactly one Hono instance and no auth middleware. If it recognizes `clerkMiddleware()`, it skips the file. Otherwise, it prints manual wiring instructions. The default env file is `.env`.
 
 ### Android (Kotlin)
 
