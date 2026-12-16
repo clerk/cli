@@ -1,5 +1,15 @@
 # clerk
 
+## 4.8.0
+
+### Minor Changes
+
+- Add Hono detection and `clerk init --framework hono`, install `@clerk/hono`, and wire `clerkMiddleware()` into an existing Hono app. `clerk env pull` now adds the env file to `.gitignore` when Git doesn't already ignore it. ([#676](https://github.com/clerk/cli/pull/676)) by [@SarahSoutoul](https://github.com/SarahSoutoul)
+
+- Set up Xcode Multiplatform App targets for iOS and macOS in `clerk init` and `clerk doctor`. ([#623](https://github.com/clerk/cli/pull/623)) by [@seanperez29](https://github.com/seanperez29)
+
+  With a Personal Team, iOS keeps passkeys and password AutoFill, and the Mac build signs without Associated Domains: init gives it its own entitlements file when it would otherwise share one with iOS. When it can't, it leaves the shared file unchanged, so iOS doesn't get the domain either, and says to give macOS its own file in Xcode. A Mac file of its own that already has Associated Domains keeps them, and init and doctor report it.
+
 ## 4.7.1
 
 ### Patch Changes
