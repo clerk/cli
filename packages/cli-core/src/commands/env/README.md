@@ -103,6 +103,7 @@ Reads `package.json` dependencies to determine the correct publishable key env v
 | `expo`               | `EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY` |
 | `astro`              | `PUBLIC_CLERK_PUBLISHABLE_KEY`      |
 | `nuxt`               | `NUXT_PUBLIC_CLERK_PUBLISHABLE_KEY` |
+| `hono`               | `CLERK_PUBLISHABLE_KEY`             |
 | `vite`               | `VITE_CLERK_PUBLISHABLE_KEY`        |
 | fallback             | `CLERK_PUBLISHABLE_KEY`             |
 

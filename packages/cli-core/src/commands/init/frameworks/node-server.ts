@@ -19,7 +19,7 @@ export type ServerFrameworkConfig = {
   clerkImport: string;
   /** Matches the app-creation statement and captures the variable name. */
   creationPattern: RegExp;
-  /** Count app instances that the creation pattern cannot safely modify. */
+  /** Matches every app instance, including ones `creationPattern` can't modify. */
   appInstancePattern?: RegExp;
   /** The framework package to co-locate a CJS require next to, e.g. "express". */
   frameworkPackage: string;
