@@ -139,3 +139,16 @@ export async function ensureGitignoreEntry(cwd: string, entry: string): Promise<
   await Bun.write(gitignorePath, `${content}${separator}${entry}\n`);
   log.debug(`git: added ${entry} to .gitignore`);
 }
+
+/** Add an ignore rule for a project file only when Git does not already ignore it. */
+export async function ensureGitignoredFile(cwd: string, relativePath: string): Promise<void> {
+  let exitCode: number;
+  try {
+    const result = await $`git check-ignore -q -- ${relativePath}`.cwd(cwd).quiet().nothrow();
+    exitCode = result.exitCode;
+  } catch {
+    // Outside a Git repository, there is no ignore file to update.
+    return;
+  }
+  if (exitCode === 1) await ensureGitignoreEntry(cwd, `/${relativePath}`);
+}

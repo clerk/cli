@@ -2,7 +2,7 @@ import { join } from "node:path";
 import type { FixtureConfig } from "./lib/types.ts";
 
 /**
- * Express and Fastify have no official scaffolder, so their fixtures come from
+ * Express, Fastify, and Hono use hand-authored fixtures, which come from
  * hand-authored templates checked in under `test/e2e/templates/<name>/`. The
  * scaffoldCmd copies the template; the refresh script then resolves the
  * template's `latest` dependency specs to exact pins and generates the
@@ -78,6 +78,12 @@ export const fixtures = {
     // --experimental-strip-types: default-on since Node 23.6, but the explicit
     // flag keeps the fixture running on Node >= 22.6 too.
     devCmd: ["node", "--experimental-strip-types", "--env-file=.env.local", "index.ts"],
+  },
+  hono: {
+    scaffoldCmd: copyTemplateCmd("hono"),
+    clerkSdk: "@clerk/hono",
+    buildCmd: ["tsc", "--noEmit"],
+    devCmd: ["node", "--experimental-strip-types", "--env-file=.env", "index.ts"],
   },
   "nextjs-app-router": {
     scaffoldCmd: [

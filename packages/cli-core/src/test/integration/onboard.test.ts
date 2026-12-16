@@ -91,6 +91,12 @@ const FRAMEWORK_CASES: FrameworkCase[] = [
     envFile: ".env.local",
   },
   {
+    framework: "Hono",
+    deps: { hono: "4.0.0" },
+    expectedKey: "CLERK_PUBLISHABLE_KEY",
+    envFile: ".env",
+  },
+  {
     framework: "No framework (fallback)",
     deps: { lodash: "4.0.0" },
     expectedKey: "CLERK_PUBLISHABLE_KEY",

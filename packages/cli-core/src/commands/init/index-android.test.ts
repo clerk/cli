@@ -78,7 +78,9 @@ describe("clerk init for Android projects", () => {
     await init({ json: true });
 
     expect(run).toHaveBeenCalled();
-    expect(pullMod.pull).toHaveBeenCalledWith({ file: ".env", cwd: "/tmp/test" });
+    expect(pullMod.pull).toHaveBeenCalledWith(
+      expect.objectContaining({ file: ".env", cwd: "/tmp/test", framework: expect.any(Object) }),
+    );
     expect(captured.err).toContain("the build declares product flavors.");
     expect(captured.err).toContain("Pulling the publishable key into the env file");
     expect(scaffold.mock.calls[0]![0].nativeFallback).toBe("the build declares product flavors.");

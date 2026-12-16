@@ -2,6 +2,8 @@
 
 Pulls Clerk API keys for the linked instance and merges them into the project's `.env` file.
 
+When writing a file inside a Git repository, `env pull` checks whether Git already ignores it, including through a parent folder's `.gitignore`. If not, it adds a rule to the project's `.gitignore` before writing the keys.
+
 `--print` writes `KEY=value` lines to stdout instead of touching any file, for piping into a hosting provider (`clerk env pull --instance prod --print | …`). It always includes the secret key, because nothing lands on disk, and it fails with `no_secret_key` without printing anything when the API returns none: a host given only the publishable key would pair it with the secret key it already has. It cannot be combined with `--file`.
 
 For an unclaimed **accountless** application there is no account to pull from — its keys only exist on this machine. When the directory isn't linked and no `--app` is passed, `env pull` instead copies the keys it finds locally (env var, `.env`/`.env.local`, or the `.clerk/.tmp/keyless.json` an SDK wrote for itself) into the env file the framework reads. This is what materializes an SDK-created accountless app into `.env.local`. If only the secret key can be found, it's written and a warning names the missing publishable key. Resolution order lives in [`lib/keyless-target.ts`](../../lib/keyless-target.ts).
@@ -101,10 +103,11 @@ Reads `package.json` dependencies to determine the correct publishable key env v
 | `expo`               | `EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY` |
 | `astro`              | `PUBLIC_CLERK_PUBLISHABLE_KEY`      |
 | `nuxt`               | `NUXT_PUBLIC_CLERK_PUBLISHABLE_KEY` |
+| `hono`               | `CLERK_PUBLISHABLE_KEY`             |
 | `vite`               | `VITE_CLERK_PUBLISHABLE_KEY`        |
 | fallback             | `CLERK_PUBLISHABLE_KEY`             |
 
-Priority is top-to-bottom (e.g., a Next.js project that also has Vite will use `NEXT_PUBLIC_*`).
+Priority is top-to-bottom (e.g., a Next.js project that also has Vite will use `NEXT_PUBLIC_*`). If Hono is present without `@clerk/hono`, another framework with its Clerk SDK installed takes precedence.
 
 ## .env Merge Behavior
 

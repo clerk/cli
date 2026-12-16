@@ -1128,7 +1128,7 @@ async function runStrategy(
       printBootstrapManualSetupInfo(ctx);
       return;
     case "authenticate":
-      await pull({ file: ctx.envFile, cwd: ctx.cwd });
+      await pull({ file: ctx.envFile, cwd: ctx.cwd, framework: ctx.framework });
       return;
     case "keyless":
       await setupKeylessApp(ctx.cwd, ctx.framework.dep, ctx.envFile, keylessOptions);

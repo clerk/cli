@@ -1,14 +1,14 @@
 /**
- * Shared scaffolding for Node.js server frameworks (Express, Fastify).
+ * Shared scaffolding for server frameworks (Express, Fastify, Hono).
  *
- * Both follow the same quickstart shape: find the server entry file, add a
+ * They follow the same quickstart shape: find the server entry file, add a
  * Clerk import, and attach the Clerk middleware/plugin right after the app
- * instance is created. Only the package name, creation pattern, and attach
- * statement differ, so both scaffolders delegate here.
+ * instance is created. Framework-specific instructions can override the
+ * Node.js defaults below.
  */
 import { join } from "node:path";
 import { safeAddImport } from "./transformations.js";
-import { maskCommentsAndStrings } from "./source-scan.js";
+import { findMatchingDelimiter, maskCommentsAndStrings } from "./source-scan.js";
 import { findFirstFile } from "./helpers.js";
 import type { FileAction, ProjectContext, ScaffoldPlan } from "./types.js";
 
@@ -19,16 +19,30 @@ export type ServerFrameworkConfig = {
   clerkImport: string;
   /** Matches the app-creation statement and captures the variable name. */
   creationPattern: RegExp;
+  /** Matches every app instance, including ones `creationPattern` can't modify. */
+  appInstancePattern?: RegExp;
   /** The framework package to co-locate a CJS require next to, e.g. "express". */
   frameworkPackage: string;
   /** Statement attaching Clerk to the app, given the captured variable name. */
   attachStatement(appVar: string): string;
+  /** Attach Clerk without a new binding in CommonJS files. */
+  commonJsAttachStatement?(appVar: string): string;
   /** Human-readable description for the file action. */
   description: string;
   /** Quickstart URL for this framework. */
   docsUrl: string;
   /** How to wire Clerk by hand, printed when the entry couldn't be wired. */
   manualWiring: string;
+  /** Detect a completed integration when an SDK import alone is insufficient. */
+  isAlreadyConfigured?(content: string): boolean | "manual";
+  /** Find the file that creates the app when the server entry imports it. */
+  preferAppCreationFile?: boolean;
+  /** Leave chained app creation for manual wiring when routes may already be registered. */
+  skipChainedCreation?: boolean;
+  /** A basePath-only chain still has no registered routes or middleware. */
+  allowBasePathChain?: boolean;
+  /** Override Node.js instructions for frameworks with other runtime or API conventions. */
+  postInstructions?(ctx: ProjectContext, wired: boolean, entryPath: string | null): string[];
 };
 
 /**
@@ -38,15 +52,16 @@ export type ServerFrameworkConfig = {
  */
 type ServerEntry = { action: FileAction | null; wired: boolean; entryPath: string | null };
 
-/** Entry file candidates for Node server projects, most specific first. */
+/** Entry file candidates for server projects, most specific first. */
 const ENTRY_BASENAMES = ["index", "server", "app", "main"];
 const ENTRY_EXTS = ["ts", "mts", "js", "mjs", "cjs"];
 
 // Interleaved by basename, not grouped by directory: putting every `src/` name
 // first lets an unrelated `src/app.ts` outrank a root `index.js` real entry.
-function entryCandidates(): string[] {
+function entryCandidates(includeJsx: boolean): string[] {
+  const extensions = includeJsx ? ["ts", "tsx", "mts", "js", "jsx", "mjs", "cjs"] : ENTRY_EXTS;
   return ENTRY_BASENAMES.flatMap((base) =>
-    ENTRY_EXTS.flatMap((ext) => [`src/${base}.${ext}`, `${base}.${ext}`]),
+    extensions.flatMap((ext) => [`src/${base}.${ext}`, `${base}.${ext}`]),
   );
 }
 
@@ -69,9 +84,53 @@ async function readPackageMain(cwd: string): Promise<string | null> {
   }
 }
 
-async function findEntryFile(ctx: ProjectContext): Promise<string | null> {
+async function findEntryFile(
+  ctx: ProjectContext,
+  config: ServerFrameworkConfig,
+): Promise<string | null> {
   const main = await readPackageMain(ctx.cwd);
-  const candidates = main ? [main, ...entryCandidates()] : entryCandidates();
+  const entryFiles = entryCandidates(!!config.preferAppCreationFile);
+  const candidates = [...new Set(main ? [main, ...entryFiles] : entryFiles)];
+
+  if (config.preferAppCreationFile) {
+    const appFiles: { candidate: string; matches: RegExpMatchArray[] }[] = [];
+    const candidateContents: { candidate: string; content: string }[] = [];
+    const isAlreadyConfigured = config.isAlreadyConfigured;
+    let appInstances = 0;
+    for (const candidate of candidates) {
+      const file = Bun.file(join(ctx.cwd, candidate));
+      if (!(await file.exists())) continue;
+      const content = await file.text();
+      candidateContents.push({ candidate, content });
+      const masked = maskCommentsAndStrings(content);
+      if (config.appInstancePattern) {
+        const instances = new RegExp(config.appInstancePattern.source, "g");
+        appInstances += [...masked.matchAll(instances)].length;
+      }
+      const creation = new RegExp(config.creationPattern.source, "g");
+      const matches = [...content.matchAll(creation)].filter(
+        (match) => masked[match.index] === content[match.index],
+      );
+      if (matches.length) appFiles.push({ candidate, matches });
+    }
+    if (config.appInstancePattern && appInstances > 1) return null;
+    if (appFiles.reduce((count, file) => count + file.matches.length, 0) > 1) return null;
+    if (appFiles.length === 1) {
+      const appFile = appFiles[0]!.candidate;
+      if (
+        isAlreadyConfigured &&
+        candidateContents.some(
+          ({ candidate, content }) =>
+            candidate !== appFile &&
+            content.includes(config.clerkPackage) &&
+            isAlreadyConfigured(content),
+        )
+      )
+        return null;
+      return appFile;
+    }
+  }
+
   return findFirstFile(ctx.cwd, candidates);
 }
 
@@ -103,33 +162,52 @@ export function findStatementEnd(masked: string, startIdx: number): number {
   return masked.length;
 }
 
+function hasChainedCallAfterCreation(
+  masked: string,
+  openParenIdx: number,
+  statementEnd: number,
+  allowBasePathChain = false,
+): boolean {
+  let depth = 0;
+  for (let i = openParenIdx; i < statementEnd; i++) {
+    if (masked[i] === "(") depth++;
+    if (masked[i] !== ")") continue;
+    depth--;
+    if (depth === 0) {
+      const chain = masked.slice(i + 1, statementEnd).trim();
+      if (allowBasePathChain && /^\.basePath\s*\(/.test(chain)) {
+        const open = chain.indexOf("(");
+        const end = findMatchingDelimiter(chain, open, "(", ")");
+        if (end && /^;?$/.test(chain.slice(end).trim())) return false;
+      }
+      return chain.startsWith(".");
+    }
+  }
+  return false;
+}
+
 function isCommonJs(masked: string): boolean {
   return masked.includes("require(") && !/^\s*import\s/m.test(masked);
 }
 
-/** Scaffold the Clerk middleware/plugin into a Node server entry file. */
+/** Scaffold the Clerk middleware/plugin into a server entry file. */
 async function scaffoldServerEntry(
   ctx: ProjectContext,
   config: ServerFrameworkConfig,
 ): Promise<ServerEntry> {
-  const entryPath = await findEntryFile(ctx);
+  const entryPath = await findEntryFile(ctx, config);
   if (!entryPath) return { action: null, wired: false, entryPath: null };
 
   const content = await Bun.file(join(ctx.cwd, entryPath)).text();
 
-  // Only the framework's own SDK counts as already-configured — an unrelated
-  // Clerk package (e.g. @clerk/backend for manual token checks) must not
-  // suppress the middleware wiring. This intentionally checks raw content:
-  // the package name normally lives inside an import specifier or `require(...)`
-  // string, which masking would blank out, breaking detection of legitimately
-  // already-wired projects.
-  if (content.includes(config.clerkPackage)) {
-    const action: FileAction = {
-      type: "skip",
-      path: entryPath,
-      skipReason: `Already has ${config.clerkPackage}`,
+  // Express and Fastify have always treated their SDK import as configured,
+  // even when a custom app shape has no recognizable creation statement.
+  if (!config.isAlreadyConfigured && content.includes(config.clerkPackage)) {
+    return {
+      action: { type: "skip", path: entryPath, skipReason: `Already has ${config.clerkPackage}` },
+      wired: true,
+      entryPath,
     };
-    return { action, wired: true, entryPath };
   }
 
   // A creation statement inside a comment or string (e.g. a commented-out
@@ -139,7 +217,10 @@ async function scaffoldServerEntry(
   // is commented-out/quoted code and is rejected.
   const masked = maskCommentsAndStrings(content);
   const creation = new RegExp(config.creationPattern.source, "g");
-  const match = [...content.matchAll(creation)].find((m) => masked[m.index] === content[m.index]);
+  const matches = [...content.matchAll(creation)].filter(
+    (m) => masked[m.index] === content[m.index],
+  );
+  const match = config.preferAppCreationFile && matches.length !== 1 ? null : matches[0];
   if (!match) {
     const action: FileAction = {
       type: "skip",
@@ -150,15 +231,49 @@ async function scaffoldServerEntry(
   }
 
   const appVar = match[1]!;
-  const statementEnd = findStatementEnd(masked, match.index);
+  const matchIndex = match.index!;
+  const statementEnd = findStatementEnd(masked, matchIndex);
+  // Only the framework's own SDK counts as configured. Hono can also request
+  // manual wiring when a locally imported auth middleware cannot be verified.
+  const configured = config.isAlreadyConfigured?.(content) ?? false;
+  if (configured) {
+    const action: FileAction = {
+      type: "skip",
+      path: entryPath,
+      skipReason:
+        configured === "manual"
+          ? "Could not verify the existing auth middleware"
+          : `Already has ${config.clerkPackage}`,
+    };
+    return { action, wired: configured === true, entryPath };
+  }
+  if (
+    config.skipChainedCreation &&
+    hasChainedCallAfterCreation(
+      masked,
+      matchIndex + match[0].length - 1,
+      statementEnd,
+      config.allowBasePathChain,
+    )
+  ) {
+    const action: FileAction = {
+      type: "skip",
+      path: entryPath,
+      skipReason: `The ${config.frameworkPackage} app uses a chained creation statement`,
+    };
+    return { action, wired: false, entryPath };
+  }
 
   // CJS files get the require right next to the attach statement — inserting
   // relative to the framework's own require line could land inside a
   // multi-line creation statement like `require("fastify")({\n ... })`.
   const cjs = isCommonJs(masked);
-  const attach = cjs
-    ? `\nconst { ${config.clerkImport} } = require("${config.clerkPackage}");\n${config.attachStatement(appVar)}`
-    : `\n${config.attachStatement(appVar)}`;
+  const cjsAttach = cjs ? config.commonJsAttachStatement?.(appVar) : undefined;
+  const requireStatement =
+    cjs && !cjsAttach
+      ? `\nconst { ${config.clerkImport} } = require("${config.clerkPackage}");`
+      : "";
+  const attach = `${requireStatement}\n${cjsAttach ?? config.attachStatement(appVar)}`;
   const injected = content.slice(0, statementEnd) + attach + content.slice(statementEnd);
 
   const action: FileAction = {
@@ -171,7 +286,7 @@ async function scaffoldServerEntry(
 }
 
 /**
- * Build the full scaffold plan for a Node server framework: wire the entry
+ * Build the full scaffold plan for a server framework: wire the entry
  * file and print the setup instructions that wiring can't cover.
  */
 export async function scaffoldServerFramework(
@@ -182,7 +297,7 @@ export async function scaffoldServerFramework(
 
   return {
     actions: action ? [action] : [],
-    postInstructions: [
+    postInstructions: config.postInstructions?.(ctx, wired, entryPath) ?? [
       ...(wired ? [] : [`${config.manualWiring} See: ${config.docsUrl}`]),
       `Ensure ${ctx.framework.envVar} and CLERK_SECRET_KEY are set in your ${ctx.envFile} (pulled via \`clerk env pull\`), and load them before Clerk imports — e.g. \`node --env-file=${ctx.envFile} ${entryPath ?? "index.js"}\``,
       `Protect routes with \`getAuth()\` and \`clerkClient\`: ${config.docsUrl}`,

@@ -102,6 +102,13 @@ export const FRAMEWORK_MAP: FrameworkInfo[] = [
     envFile: ".env.local",
   },
   {
+    dep: "hono",
+    name: "Hono",
+    sdk: "@clerk/hono",
+    envVar: "CLERK_PUBLISHABLE_KEY",
+    envFile: ".env",
+  },
+  {
     dep: "react",
     name: "React",
     sdk: "@clerk/react",
@@ -237,6 +244,14 @@ export async function detectFramework(cwd: string): Promise<FrameworkInfo | null
   if (allDeps) {
     for (const fw of FRAMEWORK_MAP) {
       if (fw.dep in allDeps) {
+        // A Hono backend can share a package with a client. Use the client when
+        // only its Clerk SDK is installed.
+        if (fw.dep === "hono" && !(fw.sdk in allDeps)) {
+          const configured = FRAMEWORK_MAP.find(
+            (candidate) => candidate.dep in allDeps && candidate.sdk in allDeps,
+          );
+          if (configured) return configured;
+        }
         log.debug(`framework: detected "${fw.name}" via dependency "${fw.dep}"`);
         return fw;
       }

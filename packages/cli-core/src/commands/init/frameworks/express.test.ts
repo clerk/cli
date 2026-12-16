@@ -75,6 +75,31 @@ test("adds clerkMiddleware() after app creation in index.ts", async () => {
   }
 });
 
+test("keeps an existing Clerk integration with a custom app shape", async () => {
+  await Bun.write(
+    join(tempDir, "index.ts"),
+    `import { clerkMiddleware } from "@clerk/express";
+import express from "express";
+const app = createServer(express);
+app.use(clerkMiddleware());
+`,
+  );
+  const plan = await express.scaffold(makeCtx());
+  expect(findAction(plan.actions, "index.ts").type).toBe("skip");
+  expect(plan.postInstructions.join("\n")).not.toContain("Add `clerkMiddleware");
+});
+
+test("does not choose a React JSX file as the Express entry", async () => {
+  await mkdir(join(tempDir, "src"), { recursive: true });
+  await Bun.write(
+    join(tempDir, "src/index.tsx"),
+    "export default function App() { return <div /> }\n",
+  );
+  await Bun.write(join(tempDir, "server.js"), ESM_SERVER);
+  const plan = await express.scaffold(makeCtx());
+  expect(findAction(plan.actions, "server.js").type).toBe("modify");
+});
+
 test("finds the entry under src/", async () => {
   await mkdir(join(tempDir, "src"), { recursive: true });
   await Bun.write(join(tempDir, "src/server.ts"), ESM_SERVER);

@@ -1,4 +1,4 @@
-import { resolve, join, basename } from "node:path";
+import { resolve, join, basename, relative, isAbsolute } from "node:path";
 import { resolveAppContext, type AppContextOptions } from "../../lib/config.ts";
 import { fetchApplication } from "../../lib/plapi.ts";
 import { parseEnvFile, mergeEnvVars, serializeEnvFile } from "../../lib/dotenv.ts";
@@ -8,7 +8,9 @@ import {
   detectEnvFile,
   detectFramework,
   isNpmFramework,
+  type FrameworkInfo,
 } from "../../lib/framework.ts";
+import { ensureGitignoredFile } from "../../lib/git.ts";
 import { CliError, ERROR_CODE, throwUsageError, withApiContext } from "../../lib/errors.ts";
 import {
   findLocalPublishableKey,
@@ -23,6 +25,8 @@ const DEV_LOCAL_ENV_FILE = ".env.development.local";
 
 interface EnvPullOptions extends AppContextOptions {
   file?: string;
+  /** Framework already selected by init; standalone env pull still detects it. */
+  framework?: FrameworkInfo;
   /** Print `KEY=value` lines to stdout instead of writing an env file. */
   print?: boolean;
 }
@@ -100,15 +104,18 @@ export async function pull(options: EnvPullOptions): Promise<void> {
           );
         }
 
-        const publishableKeyName = await detectPublishableKeyName(cwd);
-        const secretKeyName = await detectSecretKeyName(cwd);
+        const publishableKeyName =
+          options.framework?.envVar ?? (await detectPublishableKeyName(cwd));
+        const secretKeyName = options.framework
+          ? (options.framework.secretKeyEnvVar ?? "CLERK_SECRET_KEY")
+          : await detectSecretKeyName(cwd);
         // Native platforms (iOS/Android) configure Clerk with only the publishable
         // key in client source; a secret key has no use there and their default
         // .gitignore templates don't cover .env, so skip writing it entirely
         // rather than leaving a live credential in a tracked file. --print
         // writes nothing, so it always includes the key.
         const includeSecretKey =
-          options.print || isNpmFramework((await detectFramework(cwd)) ?? {});
+          options.print || isNpmFramework(options.framework ?? (await detectFramework(cwd)) ?? {});
 
         return {
           [publishableKeyName]: matched.publishable_key,
@@ -122,8 +129,12 @@ export async function pull(options: EnvPullOptions): Promise<void> {
       return;
     }
 
-    const targetFile = await resolveTargetFile(cwd, options.file, await detectEnvFile(cwd));
-    await mergeKeysIntoEnvFile(targetFile, vars);
+    const targetFile = await resolveTargetFile(
+      cwd,
+      options.file,
+      options.framework?.envFile ?? (await detectEnvFile(cwd)),
+    );
+    await mergeKeysIntoEnvFile(cwd, targetFile, vars);
     log.info(`Environment variables written to ${options.file ?? basename(targetFile)}`);
   });
 }
@@ -137,9 +148,14 @@ function formatEnvLines(vars: Record<string, string>): string {
 
 /** Merges keys into an env file, preserving everything already in it. */
 async function mergeKeysIntoEnvFile(
+  cwd: string,
   targetFile: string,
   vars: Record<string, string>,
 ): Promise<void> {
+  const pathFromProject = relative(cwd, targetFile);
+  if (pathFromProject && !pathFromProject.startsWith("..") && !isAbsolute(pathFromProject)) {
+    await ensureGitignoredFile(cwd, pathFromProject);
+  }
   const file = Bun.file(targetFile);
   const existingContent = (await file.exists()) ? await file.text() : "";
 
@@ -154,11 +170,13 @@ async function mergeKeysIntoEnvFile(
 async function pullKeylessKeys(
   cwd: string,
   keyless: KeylessTarget,
-  options: Pick<EnvPullOptions, "file" | "print">,
+  options: Pick<EnvPullOptions, "file" | "print" | "framework">,
 ): Promise<void> {
   const [publishableKeyName, secretKeyName, publishableKey] = await Promise.all([
-    detectPublishableKeyName(cwd),
-    detectSecretKeyName(cwd),
+    options.framework?.envVar ?? detectPublishableKeyName(cwd),
+    options.framework
+      ? (options.framework.secretKeyEnvVar ?? "CLERK_SECRET_KEY")
+      : detectSecretKeyName(cwd),
     findLocalPublishableKey(cwd),
   ]);
 
@@ -189,8 +207,12 @@ async function pullKeylessKeys(
   if (options.print) {
     log.data(formatEnvLines(vars));
   } else {
-    const targetFile = await resolveTargetFile(cwd, options.file, await detectEnvFile(cwd));
-    await mergeKeysIntoEnvFile(targetFile, vars);
+    const targetFile = await resolveTargetFile(
+      cwd,
+      options.file,
+      options.framework?.envFile ?? (await detectEnvFile(cwd)),
+    );
+    await mergeKeysIntoEnvFile(cwd, targetFile, vars);
     log.info(
       `Accountless application keys from \`${keyless.source}\` written to ${options.file ?? basename(targetFile)}`,
     );
