@@ -10,7 +10,7 @@ import {
   isNpmFramework,
   type FrameworkInfo,
 } from "../../lib/framework.ts";
-import { ensureGitignoreEntry } from "../../lib/git.ts";
+import { ensureGitignoredFile } from "../../lib/git.ts";
 import { CliError, ERROR_CODE, throwUsageError, withApiContext } from "../../lib/errors.ts";
 import {
   findLocalPublishableKey,
@@ -154,7 +154,7 @@ async function mergeKeysIntoEnvFile(
 ): Promise<void> {
   const pathFromProject = relative(cwd, targetFile);
   if (pathFromProject && !pathFromProject.startsWith("..") && !isAbsolute(pathFromProject)) {
-    await ensureGitignoreEntry(cwd, `/${pathFromProject}`);
+    await ensureGitignoredFile(cwd, pathFromProject);
   }
   const file = Bun.file(targetFile);
   const existingContent = (await file.exists()) ? await file.text() : "";

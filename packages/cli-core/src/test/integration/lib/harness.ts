@@ -97,6 +97,7 @@ mock.module(
       getGitNormalizedRemote: async () => mockState.gitNormalizedRemote,
       normalizeGitRemoteUrl: (url: string) => url,
       ensureGitignoreEntry: async () => {},
+      ensureGitignoredFile: async () => {},
     }) satisfies typeof import("../../../lib/git.ts"),
 );
 

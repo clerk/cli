@@ -263,15 +263,15 @@ A post-instruction reminds the user that `types/globals.d.ts` must be covered by
 | ------ | ------------------------ | -------------------------------------------------------------- |
 | MODIFY | server entry (see below) | Register `clerkPlugin` right after the `Fastify(...)` creation |
 
+Express, Fastify, and Hono share the server-entry scaffolding in [`node-server.ts`](./frameworks/node-server.ts). The entry file is resolved from `package.json#main` (ignored when it points at build output like `dist/`) and common candidates (`[src/]index|server|app|main` with `.ts/.mts/.js/.mjs/.cjs`, ordered by basename so an unrelated `src/app.ts` can't outrank a root `index.js`). Hono also searches `.tsx/.jsx` candidates for its app. For Express and Fastify, the resolved path is the one named in the `--env-file` post-instruction. Both ESM (`import`) and CommonJS (`require`, including the inline `require("fastify")(...)` form) are supported; injection lands after the full creation statement, so multi-line options objects and safe chained calls (e.g. `.withTypeProvider()` for Fastify and `.basePath()` for Hono) are handled. When no entry or creation call is found, a post-instruction with the quickstart link is printed instead.
+
 ### Hono
 
 | Action | File                      | Description                                     |
 | ------ | ------------------------- | ----------------------------------------------- |
 | MODIFY | Hono app file (see below) | Add `clerkMiddleware()` before the app's routes |
 
-Hono uses the same server-entry scaffolding as Express and Fastify, but looks for the Hono app even when the Node.js entry imports it from another file. If there are multiple Hono instances, it selects the exported or served app; when that is ambiguous, it prints manual wiring instructions. Node.js, Cloudflare Workers, and Bun can use the same Hono app. The default env file is `.env`.
-
-Express, Fastify, and Hono share the server-entry scaffolding in [`node-server.ts`](./frameworks/node-server.ts). It checks `package.json#main` (except build output such as `dist/`) and common `[src/]index|server|app|main` candidates with `.ts`, `.tsx`, `.mts`, `.js`, `.jsx`, `.mjs`, or `.cjs` extensions. For Hono, it looks for the exported or served app when more than one app exists and leaves ambiguous projects for manual wiring. Both ESM (`import`) and CommonJS (`require`) are supported; injection lands after the full creation statement, so multiline options and safe chains can be handled. When no entry or creation call is found, the CLI prints a manual step with the quickstart link.
+Hono looks for the app even when the Node.js entry imports it from another file. It edits the app only when it finds exactly one Hono instance and no existing auth middleware it cannot identify. Otherwise, it prints manual wiring instructions. Node.js, Cloudflare Workers, and Bun can use the same Hono app. The default env file is `.env`.
 
 ### Android (Kotlin)
 

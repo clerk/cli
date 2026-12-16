@@ -245,6 +245,7 @@ export const gitStubs = {
   getGitNormalizedRemote: async () => undefined,
   normalizeGitRemoteUrl: (url: string) => url,
   ensureGitignoreEntry: async () => {},
+  ensureGitignoredFile: async () => {},
 };
 
 /**

@@ -2,7 +2,7 @@ import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { ensureGitignoreEntry, normalizeGitRemoteUrl } from "./git.ts";
+import { ensureGitignoreEntry, ensureGitignoredFile, normalizeGitRemoteUrl } from "./git.ts";
 
 describe("normalizeGitRemoteUrl", () => {
   test("normalizes SSH SCP-style URL", () => {
@@ -164,5 +164,44 @@ describe("ensureGitignoreEntry", () => {
     await Bun.write(gitignorePath, "apps/web/.clerk/\n");
     await ensureGitignoreEntry(tempDir, ".clerk/");
     expect(await Bun.file(gitignorePath).text()).toBe("apps/web/.clerk/\n.clerk/\n");
+  });
+});
+
+describe("ensureGitignoredFile", () => {
+  let tempDir: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), "clerk-env-ignore-test-"));
+  });
+
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  test("does not create .gitignore outside a Git repository", async () => {
+    await ensureGitignoredFile(tempDir, ".env");
+    expect(await Bun.file(join(tempDir, ".gitignore")).exists()).toBe(false);
+  });
+
+  test("adds a rule when Git does not ignore the file", async () => {
+    await Bun.$`git init -q ${tempDir}`.quiet();
+    await ensureGitignoredFile(tempDir, ".env");
+    expect(await Bun.file(join(tempDir, ".gitignore")).text()).toBe("/.env\n");
+  });
+
+  test.each([".env*", "*.local"])("respects an existing %s pattern", async (pattern) => {
+    await Bun.$`git init -q ${tempDir}`.quiet();
+    await Bun.write(join(tempDir, ".gitignore"), `${pattern}\n`);
+    await ensureGitignoredFile(tempDir, pattern === "*.local" ? ".env.local" : ".env");
+    expect(await Bun.file(join(tempDir, ".gitignore")).text()).toBe(`${pattern}\n`);
+  });
+
+  test("respects a parent repository's ignore rule", async () => {
+    await Bun.$`git init -q ${tempDir}`.quiet();
+    await Bun.write(join(tempDir, ".gitignore"), ".env*\n");
+    const app = join(tempDir, "app");
+    await Bun.$`mkdir -p ${app}`.quiet();
+    await ensureGitignoredFile(app, ".env");
+    expect(await Bun.file(join(app, ".gitignore")).exists()).toBe(false);
   });
 });

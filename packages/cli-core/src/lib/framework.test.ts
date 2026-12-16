@@ -157,6 +157,26 @@ describe("detectFramework", () => {
     expect((await detectFramework(tempDir))!.dep).toBe("hono");
   });
 
+  test("uses the configured React client when Hono has no Clerk SDK", async () => {
+    await writePkg(tempDir, {
+      hono: "^4.0.0",
+      react: "^19.0.0",
+      "@clerk/react": "^5.0.0",
+    });
+    expect((await detectFramework(tempDir))!.dep).toBe("react");
+    expect(await detectEnvFile(tempDir)).toBe(".env.local");
+  });
+
+  test("keeps Hono when both the Hono and React Clerk SDKs are installed", async () => {
+    await writePkg(tempDir, {
+      hono: "^4.0.0",
+      react: "^19.0.0",
+      "@clerk/hono": "^1.0.0",
+      "@clerk/react": "^5.0.0",
+    });
+    expect((await detectFramework(tempDir))!.dep).toBe("hono");
+  });
+
   test("prefers Next.js over Hono when both are present", async () => {
     await writePkg(tempDir, { next: "^16.0.0", react: "^19.0.0", hono: "^4.0.0" });
     expect((await detectFramework(tempDir))!.dep).toBe("next");

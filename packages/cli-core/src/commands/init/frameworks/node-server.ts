@@ -6,7 +6,7 @@
  * instance is created. Framework-specific instructions can override the
  * Node.js defaults below.
  */
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { safeAddImport } from "./transformations.js";
 import { findMatchingDelimiter, maskCommentsAndStrings } from "./source-scan.js";
 import { findFirstFile } from "./helpers.js";
@@ -33,8 +33,6 @@ export type ServerFrameworkConfig = {
   manualWiring: string;
   /** Detect a completed integration when an SDK import alone is insufficient. */
   isAlreadyConfigured?(content: string, appVar: string, creationEnd: number): boolean | "manual";
-  /** Choose a creation when a file contains subrouters as well as the served app. */
-  selectCreation?(content: string, matches: RegExpMatchArray[]): RegExpMatchArray | null;
   /** Find the file that creates the app when the server entry imports it. */
   preferAppCreationFile?: boolean;
   /** Leave chained app creation for manual wiring when routes may already be registered. */
@@ -54,13 +52,14 @@ type ServerEntry = { action: FileAction | null; wired: boolean; entryPath: strin
 
 /** Entry file candidates for server projects, most specific first. */
 const ENTRY_BASENAMES = ["index", "server", "app", "main"];
-const ENTRY_EXTS = ["ts", "tsx", "mts", "js", "jsx", "mjs", "cjs"];
+const ENTRY_EXTS = ["ts", "mts", "js", "mjs", "cjs"];
 
 // Interleaved by basename, not grouped by directory: putting every `src/` name
 // first lets an unrelated `src/app.ts` outrank a root `index.js` real entry.
-function entryCandidates(): string[] {
+function entryCandidates(includeJsx: boolean): string[] {
+  const extensions = includeJsx ? ["ts", "tsx", "mts", "js", "jsx", "mjs", "cjs"] : ENTRY_EXTS;
   return ENTRY_BASENAMES.flatMap((base) =>
-    ENTRY_EXTS.flatMap((ext) => [`src/${base}.${ext}`, `${base}.${ext}`]),
+    extensions.flatMap((ext) => [`src/${base}.${ext}`, `${base}.${ext}`]),
   );
 }
 
@@ -88,10 +87,11 @@ async function findEntryFile(
   config: ServerFrameworkConfig,
 ): Promise<string | null> {
   const main = await readPackageMain(ctx.cwd);
-  const candidates = [...new Set(main ? [main, ...entryCandidates()] : entryCandidates())];
+  const entryFiles = entryCandidates(!!config.preferAppCreationFile);
+  const candidates = [...new Set(main ? [main, ...entryFiles] : entryFiles)];
 
   if (config.preferAppCreationFile) {
-    const appFiles: { candidate: string; content: string; matches: RegExpMatchArray[] }[] = [];
+    const appFiles: { candidate: string; matches: RegExpMatchArray[] }[] = [];
     for (const candidate of candidates) {
       const file = Bun.file(join(ctx.cwd, candidate));
       if (!(await file.exists())) continue;
@@ -101,42 +101,10 @@ async function findEntryFile(
       const matches = [...content.matchAll(creation)].filter(
         (match) => masked[match.index] === content[match.index],
       );
-      if (matches.length) appFiles.push({ candidate, content, matches });
+      if (matches.length) appFiles.push({ candidate, matches });
     }
+    if (appFiles.reduce((count, file) => count + file.matches.length, 0) > 1) return null;
     if (appFiles.length === 1) return appFiles[0]!.candidate;
-    if (appFiles.length > 1 && config.selectCreation) {
-      const selected = appFiles.map(({ candidate, content, matches }) => ({
-        candidate,
-        content,
-        match: config.selectCreation!(content, matches),
-      }));
-      const served = selected.filter(
-        ({ content, match }) =>
-          match && new RegExp(`fetch\\s*:\\s*${match[1]}\\.fetch\\b`).test(content),
-      );
-      if (served.length === 1) return served[0]!.candidate;
-      const stripExtension = (path: string) => path.replace(/\.(?:tsx?|jsx?|mts|mjs|cjs)$/, "");
-      const imported = new Set(
-        selected.flatMap(({ candidate, content }) => {
-          const masked = maskCommentsAndStrings(content);
-          return [...content.matchAll(/(?:from\s*|require\s*\()\s*["'](\.[^"']+)["']/g)]
-            .filter((match) => masked[match.index] === content[match.index])
-            .map((match) => stripExtension(join(dirname(candidate), match[1]!)));
-        }),
-      );
-      const exported = selected
-        .filter(
-          ({ content, match }) =>
-            match &&
-            new RegExp(
-              `(?:export\\s+default\\s+${match[1]}\\b|module\\.exports\\s*=\\s*${match[1]}\\b)`,
-            ).test(content),
-        )
-        .filter(({ candidate }) => !imported.has(stripExtension(candidate)));
-      if (exported.length === 1) return exported[0]!.candidate;
-      return null;
-    }
-    if (appFiles.length) return appFiles[0]!.candidate;
   }
 
   return findFirstFile(ctx.cwd, candidates);
@@ -208,6 +176,16 @@ async function scaffoldServerEntry(
 
   const content = await Bun.file(join(ctx.cwd, entryPath)).text();
 
+  // Express and Fastify have always treated their SDK import as configured,
+  // even when a custom app shape has no recognizable creation statement.
+  if (!config.isAlreadyConfigured && content.includes(config.clerkPackage)) {
+    return {
+      action: { type: "skip", path: entryPath, skipReason: `Already has ${config.clerkPackage}` },
+      wired: true,
+      entryPath,
+    };
+  }
+
   // A creation statement inside a comment or string (e.g. a commented-out
   // `const app = express();`) must not hijack the insertion point. Matching
   // runs on the real content — the pattern may legitimately span a string
@@ -218,7 +196,7 @@ async function scaffoldServerEntry(
   const matches = [...content.matchAll(creation)].filter(
     (m) => masked[m.index] === content[m.index],
   );
-  const match = config.selectCreation ? config.selectCreation(content, matches) : matches[0];
+  const match = config.preferAppCreationFile && matches.length !== 1 ? null : matches[0];
   if (!match) {
     const action: FileAction = {
       type: "skip",
