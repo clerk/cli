@@ -1184,6 +1184,36 @@ describe("checkJwtKey", () => {
     expectCheck(result, { name: "Pinned JWT key", status, message: version, fix: false });
   });
 
+  const MULTIPLE_VERSION_CASES: Array<[string, CheckStatus]> = [
+    ["2.35.0", "warn"],
+    ["2.36.0", "pass"],
+    ["3.37.9", "warn"],
+    ["3.38.0-canary.1", "warn"],
+    ["3.38.0", "pass"],
+    ["4.0.0", "pass"],
+  ];
+
+  test.each(MULTIPLE_VERSION_CASES)(
+    "checks multiple pinned keys against %s",
+    async (version, status) => {
+      process.env.CLERK_JWT_KEY = `${PEM},${PEM}`;
+      await writeBackend(tempDir, version);
+      const result = await checkJwtKey();
+      expect(result.status).toBe(status);
+      expect(result.message).toContain("multiple pinned keys");
+      expect(JSON.stringify(result)).not.toContain("secret-ish");
+    },
+  );
+
+  test("checks multiple keys from an env file even with a single exported key", async () => {
+    await Bun.write(join(tempDir, ".env"), `CLERK_JWT_KEY="${PEM},${PEM}"\n`);
+    process.env.CLERK_JWT_KEY = PEM;
+    await writeBackend(tempDir, "2.35.0");
+    const result = await checkJwtKey();
+    expect(result.status).toBe("warn");
+    expect(result.remedy).toContain("2.36.0+");
+  });
+
   test("an outdated 2.x points at the Core 2 release and the JWKS fallback", async () => {
     await Bun.write(join(tempDir, ".env"), `CLERK_JWT_KEY="${PEM}"\n`);
     await writeBackend(tempDir, "2.20.0");
