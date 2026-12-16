@@ -110,7 +110,7 @@ When running in agent mode (`--mode agent`, `CLERK_MODE=agent`, a recognized age
 
 ## Framework Detection
 
-Detects the project's framework from `package.json` dependencies (checked top-to-bottom, first match wins):
+Detects the project's framework from `package.json` dependencies (checked top-to-bottom). If Hono is present without `@clerk/hono`, another framework with its Clerk SDK installed takes precedence:
 
 | Dependency              | Framework      | Clerk SDK                     | Publishable Key Env Var             | Accountless |
 | ----------------------- | -------------- | ----------------------------- | ----------------------------------- | ----------- |

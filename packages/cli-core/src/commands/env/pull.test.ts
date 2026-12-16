@@ -12,7 +12,11 @@ import {
 } from "../../test/lib/stubs.ts";
 
 mock.module("../../lib/credential-store.ts", () => credentialStoreStubs);
-mock.module("../../lib/git.ts", () => gitStubs);
+const ensureGitignoredFileMock = mock(async (_cwd: string, _relativePath: string) => {});
+mock.module("../../lib/git.ts", () => ({
+  ...gitStubs,
+  ensureGitignoredFile: ensureGitignoredFileMock,
+}));
 mock.module("../../lib/spinner.ts", () => ({
   intro: () => {},
   outro: () => {},
@@ -154,6 +158,7 @@ describe("env pull", () => {
   };
 
   beforeEach(async () => {
+    ensureGitignoredFileMock.mockClear();
     Object.keys(_profiles).forEach((k) => delete _profiles[k]);
     tempDir = await mkdtemp(join(tmpdir(), "clerk-env-pull-test-"));
     _setConfigDir(tempDir);
@@ -229,6 +234,7 @@ describe("env pull", () => {
     const content = await Bun.file(join(tempDir, ".env.local")).text();
     expect(content).toContain("CLERK_PUBLISHABLE_KEY=pk_test_abc123");
     expect(content).toContain("CLERK_SECRET_KEY=sk_test_xyz789");
+    expect(ensureGitignoredFileMock).toHaveBeenCalledWith(tempDir, ".env.local");
   });
 
   test.each([

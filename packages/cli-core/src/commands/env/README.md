@@ -2,7 +2,7 @@
 
 Pulls Clerk API keys for the linked instance and merges them into the project's `.env` file.
 
-When writing a file inside a Git repository, `env pull` checks whether Git already ignores it. If not, it adds a rule to the project's `.gitignore` before writing the keys. Existing ignore patterns, including those in a parent repository, are respected.
+When writing a file inside a Git repository, `env pull` checks whether Git already ignores it, including through a parent folder's `.gitignore`. If not, it adds a rule to the project's `.gitignore` before writing the keys.
 
 `--print` writes `KEY=value` lines to stdout instead of touching any file, for piping into a hosting provider (`clerk env pull --instance prod --print | …`). It always includes the secret key, because nothing lands on disk, and it fails with `no_secret_key` without printing anything when the API returns none: a host given only the publishable key would pair it with the secret key it already has. It cannot be combined with `--file`.
 
@@ -106,7 +106,7 @@ Reads `package.json` dependencies to determine the correct publishable key env v
 | `vite`               | `VITE_CLERK_PUBLISHABLE_KEY`        |
 | fallback             | `CLERK_PUBLISHABLE_KEY`             |
 
-Priority is top-to-bottom (e.g., a Next.js project that also has Vite will use `NEXT_PUBLIC_*`).
+Priority is top-to-bottom (e.g., a Next.js project that also has Vite will use `NEXT_PUBLIC_*`). If Hono is present without `@clerk/hono`, another framework with its Clerk SDK installed takes precedence.
 
 ## .env Merge Behavior
 

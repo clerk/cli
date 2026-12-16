@@ -19,6 +19,8 @@ export type ServerFrameworkConfig = {
   clerkImport: string;
   /** Matches the app-creation statement and captures the variable name. */
   creationPattern: RegExp;
+  /** Count app instances that the creation pattern cannot safely modify. */
+  appInstancePattern?: RegExp;
   /** The framework package to co-locate a CJS require next to, e.g. "express". */
   frameworkPackage: string;
   /** Statement attaching Clerk to the app, given the captured variable name. */
@@ -32,7 +34,7 @@ export type ServerFrameworkConfig = {
   /** How to wire Clerk by hand, printed when the entry couldn't be wired. */
   manualWiring: string;
   /** Detect a completed integration when an SDK import alone is insufficient. */
-  isAlreadyConfigured?(content: string, appVar: string, creationEnd: number): boolean | "manual";
+  isAlreadyConfigured?(content: string): boolean | "manual";
   /** Find the file that creates the app when the server entry imports it. */
   preferAppCreationFile?: boolean;
   /** Leave chained app creation for manual wiring when routes may already be registered. */
@@ -92,19 +94,41 @@ async function findEntryFile(
 
   if (config.preferAppCreationFile) {
     const appFiles: { candidate: string; matches: RegExpMatchArray[] }[] = [];
+    const candidateContents: { candidate: string; content: string }[] = [];
+    const isAlreadyConfigured = config.isAlreadyConfigured;
+    let appInstances = 0;
     for (const candidate of candidates) {
       const file = Bun.file(join(ctx.cwd, candidate));
       if (!(await file.exists())) continue;
       const content = await file.text();
+      candidateContents.push({ candidate, content });
       const masked = maskCommentsAndStrings(content);
+      if (config.appInstancePattern) {
+        const instances = new RegExp(config.appInstancePattern.source, "g");
+        appInstances += [...masked.matchAll(instances)].length;
+      }
       const creation = new RegExp(config.creationPattern.source, "g");
       const matches = [...content.matchAll(creation)].filter(
         (match) => masked[match.index] === content[match.index],
       );
       if (matches.length) appFiles.push({ candidate, matches });
     }
+    if (config.appInstancePattern && appInstances > 1) return null;
     if (appFiles.reduce((count, file) => count + file.matches.length, 0) > 1) return null;
-    if (appFiles.length === 1) return appFiles[0]!.candidate;
+    if (appFiles.length === 1) {
+      const appFile = appFiles[0]!.candidate;
+      if (
+        isAlreadyConfigured &&
+        candidateContents.some(
+          ({ candidate, content }) =>
+            candidate !== appFile &&
+            content.includes(config.clerkPackage) &&
+            isAlreadyConfigured(content),
+        )
+      )
+        return null;
+      return appFile;
+    }
   }
 
   return findFirstFile(ctx.cwd, candidates);
@@ -211,9 +235,7 @@ async function scaffoldServerEntry(
   const statementEnd = findStatementEnd(masked, matchIndex);
   // Only the framework's own SDK counts as configured. Hono can also request
   // manual wiring when a locally imported auth middleware cannot be verified.
-  const configured =
-    config.isAlreadyConfigured?.(content, appVar, statementEnd) ??
-    content.includes(config.clerkPackage);
+  const configured = config.isAlreadyConfigured?.(content) ?? false;
   if (configured) {
     const action: FileAction = {
       type: "skip",

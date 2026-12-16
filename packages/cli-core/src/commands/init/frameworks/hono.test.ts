@@ -108,11 +108,6 @@ export default app;
 
 test.each([
   ['app.use("*", logger(), clerkMiddleware());', 'import { clerkMiddleware } from "@clerk/hono";'],
-  [
-    'const clerk = clerkMiddleware();\napp.use("*", clerk);',
-    'import { clerkMiddleware } from "@clerk/hono";',
-  ],
-  ['app.use("*", clerk());', 'import { clerkMiddleware as clerk } from "@clerk/hono";'],
   ['app.use("*", clerkMiddleware());', 'import { clerkMiddleware } from "@clerk/hono";'],
 ])("recognizes existing middleware: %s", async (registration, clerkImport) => {
   await Bun.write(
@@ -126,7 +121,7 @@ export default app;
   );
   const plan = await hono.scaffold(makeCtx());
   expect(plan.actions[0]?.type).toBe("skip");
-  expect(plan.postInstructions.join("\n")).not.toContain("Add `app.use");
+  expect(plan.postInstructions.join("\n")).not.toContain("only if it is missing");
 });
 
 test("recognizes Clerk middleware on a chained app", async () => {
@@ -140,7 +135,7 @@ export default app;
   );
   const plan = await hono.scaffold(makeCtx());
   expect(plan.actions[0]?.type).toBe("skip");
-  expect(plan.postInstructions.join("\n")).not.toContain("Add `app.use");
+  expect(plan.postInstructions.join("\n")).not.toContain("only if it is missing");
 });
 
 test("asks for manual wiring when auth middleware comes from another file", async () => {
@@ -159,6 +154,10 @@ export default app;
 });
 
 test.each([
+  'import { clerkMiddleware } from "@clerk/hono";\nconst clerk = clerkMiddleware();\napp.use("*", clerk);',
+  'import { clerkMiddleware as clerk } from "@clerk/hono";\napp.use("*", clerk);',
+  'import { clerkMiddleware } from "@clerk/hono";\nconst mw = clerkMiddleware({ secretKey: "sk_test", publishableKey: "pk_test" });\napp.use("*", mw);',
+  'import { clerkMiddleware } from "@clerk/hono";\napp.all("*", clerkMiddleware());',
   'import * as clerk from "@clerk/hono";\napp.use("*", clerk.clerkMiddleware());',
   'const clerk = require("@clerk/hono");\napp.use("*", clerk.clerkMiddleware());',
   'app.use("*", basicAuth({ username: "a", password: "b" }));',
@@ -267,7 +266,7 @@ test("does not shadow an enclosing CommonJS binding", async () => {
     `const { Hono } = require("hono");
 const { clerkMiddleware } = require("@clerk/hono");
 function makeApp() {
-  const auth = clerkMiddleware();
+  const auth = clerkMiddleware;
   const app = new Hono();
   return app;
 }
@@ -324,7 +323,66 @@ export default app;
   );
   expect(plan.actions).not.toContainEqual(expect.objectContaining({ path: "src/index.ts" }));
   expect(await Bun.file(join(tempDir, "src/index.ts")).text()).toBe(server);
-  expect(plan.postInstructions.join("\n")).not.toContain("Add `app.use");
+  expect(plan.postInstructions.join("\n")).not.toContain("only if it is missing");
+});
+
+test("leaves middleware registered in the Node.js entry for manual review", async () => {
+  await Bun.write(
+    join(tempDir, "src/index.ts"),
+    `import { serve } from "@hono/node-server";
+import { clerkMiddleware } from "@clerk/hono";
+import app from "./app.js";
+app.use("*", clerkMiddleware());
+serve({ fetch: app.fetch, port: 3000 });
+`,
+  );
+  await Bun.write(
+    join(tempDir, "src/app.ts"),
+    `import { Hono } from "hono";
+const app = new Hono();
+export default app;
+`,
+  );
+
+  const plan = await hono.scaffold(makeCtx());
+  expect(plan.actions).toHaveLength(0);
+  expect(plan.postInstructions.join("\n")).toContain("only if it is missing");
+});
+
+test("leaves an inline root app and a named subrouter for manual review", async () => {
+  await Bun.write(
+    join(tempDir, "src/index.ts"),
+    `import { Hono } from "hono";
+import users from "./app.js";
+export default new Hono().route("/users", users);
+`,
+  );
+  await Bun.write(
+    join(tempDir, "src/app.ts"),
+    `import { Hono } from "hono";
+const users = new Hono();
+export default users;
+`,
+  );
+
+  const plan = await hono.scaffold(makeCtx());
+  expect(plan.actions).toHaveLength(0);
+  expect(plan.postInstructions.join("\n")).toContain("only if it is missing");
+});
+
+test("leaves an inline subrouter in the app file for manual review", async () => {
+  await Bun.write(
+    join(tempDir, "src/app.ts"),
+    `import { Hono } from "hono";
+const app = new Hono();
+app.route("/users", new Hono());
+export default app;
+`,
+  );
+
+  const plan = await hono.scaffold(makeCtx());
+  expect(plan.actions).toHaveLength(0);
+  expect(plan.postInstructions.join("\n")).toContain("only if it is missing");
 });
 
 test("handles the typed Worker binding shape from the quickstart", async () => {

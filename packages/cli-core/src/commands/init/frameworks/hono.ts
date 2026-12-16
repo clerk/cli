@@ -10,6 +10,7 @@ const HONO_CONFIG: ServerFrameworkConfig = {
   // Matches `new Hono()` and `new Hono<{ Bindings: Bindings }>()`.
   creationPattern:
     /(?:const|let|var)\s+(\w+)(?:\s*:\s*[\w$.]+(?:<[^>]*>)?)?\s*=\s*new\s+Hono(?:\s*<[^>]*>)?\s*\(/,
+  appInstancePattern: /\bnew\s+\w*Hono\b/,
   frameworkPackage: "hono",
   preferAppCreationFile: true,
   skipChainedCreation: true,
@@ -37,7 +38,9 @@ const HONO_CONFIG: ServerFrameworkConfig = {
       );
     if (hasClerkMiddleware && useArgs.some((args) => /\bclerkMiddleware\s*\(/.test(args)))
       return true;
-    return useArgs.some((args) => /auth|clerk/i.test(args)) ? "manual" : false;
+    // `clerkMiddleware()` may be registered through a variable or an alias.
+    const mayRegisterClerk = /\bclerkMiddleware\s*(?:\(|:|as\b)/.test(masked);
+    return mayRegisterClerk || useArgs.some((args) => /auth|clerk/i.test(args)) ? "manual" : false;
   },
   postInstructions: (ctx, wired) => [
     ...(wired ? [] : [`${HONO_CONFIG.manualWiring} See: ${HONO_DOCS_URL}`]),
