@@ -1000,7 +1000,7 @@ function buildFixes(input: CheckInput, users: User[], importable: User[]): Fix[]
   // ponytail: always picks authenticator apps; SMS codes also work, which
   // only the user can choose.
   const otherSecondFactor = Object.entries(settings.attributes).some(
-    ([name, attr]) => name !== "backup_code" && attr?.enabled && attr.used_for_second_factor,
+    ([name, attr]) => name !== "backup_code" && attr?.used_for_second_factor,
   );
   const mfa =
     !otherSecondFactor && mfaOff.some(({ attribute }) => attribute === "backup_code")
