@@ -18,6 +18,9 @@ import {
   validatePreparedUsers,
 } from "./transform.ts";
 
+const BCRYPT_A = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAdg.HtgaJq7ZzFa6bTkQ3oPLwuvK";
+const BCRYPT_B = "$2a$10$wT0xGq1Zr5eHk7Ls9Vb2uOyD4nCjA8fPiXmR3tYhE6vQzNsKd1lBe";
+
 let workDir: string;
 let originalCwd: string;
 
@@ -114,6 +117,29 @@ describe("normalizeUserData", () => {
   test("leaves an unparseable date as-is for the schema to reject", () => {
     expect(normalizeUserData({ createdAt: "yesterday" }).createdAt).toBe("yesterday");
   });
+
+  test("normalizes a single backup code to a one-element array", () => {
+    expect(normalizeUserData({ backupCodes: BCRYPT_A }).backupCodes).toEqual([BCRYPT_A]);
+  });
+
+  test("splits pipe-joined backup codes", () => {
+    expect(normalizeUserData({ backupCodes: `${BCRYPT_A}|${BCRYPT_B}` }).backupCodes).toEqual([
+      BCRYPT_A,
+      BCRYPT_B,
+    ]);
+  });
+
+  test("deletes empty backup codes", () => {
+    expect("backupCodes" in normalizeUserData({ backupCodes: "" })).toBe(false);
+    expect("backupCodes" in normalizeUserData({ backupCodes: '""' })).toBe(false);
+  });
+
+  // Only backup codes are wrapped: the identifier fields keep taking a bare string.
+  test("leaves a single identifier as a bare string", () => {
+    expect(normalizeUserData({ emailAddresses: "a@example.com" }).emailAddresses).toBe(
+      "a@example.com",
+    );
+  });
 });
 
 describe("consolidateClerkIdentifiers", () => {
@@ -203,6 +229,15 @@ describe("transformUsers", () => {
       email: ["a@x.dev", "b@x.dev"],
       firstName: "Alice",
     });
+  });
+
+  test("accepts a Dashboard row with a single backup code", () => {
+    const { transformedData, validationFailed } = transformUsers(
+      [{ id: "u1", primary_email_address: "a@example.com", backup_codes: BCRYPT_A }],
+      "clerk",
+    );
+    expect(validationFailed).toBe(0);
+    expect(transformedData[0]).toMatchObject({ userId: "u1", backupCodes: [BCRYPT_A] });
   });
 
   test("rejects an async postTransform rather than lose its changes", () => {
@@ -305,6 +340,20 @@ describe("loadUsersFromFile", () => {
     const { users } = await loadUsersFromFile("users.csv", "clerk");
     expect(users[0]?.userId).toBe("u2");
     expect(users[0]?.email).toEqual(["a@x.dev", "b@x.dev"]);
+  });
+
+  test("reads a Dashboard CSV with one, several, or no backup codes", async () => {
+    fs.writeFileSync(
+      path.join(workDir, "dash.csv"),
+      `id,primary_email_address,backup_codes\nu1,a@x.dev,${BCRYPT_A}\nu2,b@x.dev,${BCRYPT_A}|${BCRYPT_B}\nu3,c@x.dev,\n`,
+    );
+    const { users, validationFailed } = await loadUsersFromFile("dash.csv", "clerk");
+    expect(validationFailed).toBe(0);
+    expect(users.map((user) => user.backupCodes)).toEqual([
+      [BCRYPT_A],
+      [BCRYPT_A, BCRYPT_B],
+      undefined,
+    ]);
   });
 
   // Excel's "CSV UTF-8" starts with a BOM, which hid the first column.

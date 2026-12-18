@@ -1619,15 +1619,15 @@ reject the user as invalid. Each accepts a single value or an array.
 
 **Profile, password, and 2FA.**
 
-| Field                | Type       | Description                                         |
-| -------------------- | ---------- | --------------------------------------------------- |
-| `firstName`          | `string`   | First name                                          |
-| `lastName`           | `string`   | Last name                                           |
-| `password`           | `string`   | The hashed password from the auth platform          |
-| `passwordHasher`     | `enum`     | **Required whenever `password` is set** (see below) |
-| `totpSecret`         | `string`   | TOTP secret                                         |
-| `backupCodesEnabled` | `boolean`  | Whether backup codes are enabled                    |
-| `backupCodes`        | `string[]` | Backup codes                                        |
+| Field                | Type                 | Description                                         |
+| -------------------- | -------------------- | --------------------------------------------------- |
+| `firstName`          | `string`             | First name                                          |
+| `lastName`           | `string`             | Last name                                           |
+| `password`           | `string`             | The hashed password from the auth platform          |
+| `passwordHasher`     | `enum`               | **Required whenever `password` is set** (see below) |
+| `totpSecret`         | `string`             | TOTP secret                                         |
+| `backupCodesEnabled` | `boolean`            | Whether backup codes are enabled                    |
+| `backupCodes`        | `string \| string[]` | Backup codes                                        |
 
 Clerk verifies the digest as-is, so `passwordHasher` must name the algorithm the
 source actually used:
