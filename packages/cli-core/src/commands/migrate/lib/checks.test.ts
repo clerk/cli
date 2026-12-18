@@ -156,6 +156,26 @@ describe("rejects", () => {
       expect(checks.fixes.map((fix) => fix.label)).toEqual([
         "Enable authenticator apps and backup codes",
       ]);
+      expect(checks.fixes[0]?.command).toContain(
+        `"auth_multi_factor":{"authenticator_app":{"enabled":true},"backup_code":{"enabled":true}}`,
+      );
+    });
+
+    test("authenticator apps on, offering backup codes alone", async () => {
+      const checks = await checkImport(
+        input({
+          users: [user("a", { backupCodes: ["code1"] })],
+          settings: settings({
+            ...EMAIL_ON,
+            authenticator_app: {
+              enabled: true,
+              used_for_second_factor: true,
+              second_factors: ["totp"],
+            },
+          }),
+        }),
+      );
+      expect(checks.fixes.map((fix) => fix.label)).toEqual(["Enable backup codes"]);
     });
 
     test("no password where password is the only way to sign in", async () => {
