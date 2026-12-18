@@ -1214,6 +1214,38 @@ describe("checkJwtKey", () => {
     expect(result.remedy).toContain("2.36.0+");
   });
 
+  test("reads multiple keys from a quoted env value that spans lines", async () => {
+    const pem = "-----BEGIN PUBLIC KEY-----\nMIIBIjAN-secret-ish\n-----END PUBLIC KEY-----";
+    await Bun.write(join(tempDir, ".env"), `CLERK_JWT_KEY="${pem},${pem}"\n`);
+    await writeBackend(tempDir, "3.37.0");
+    const result = await checkJwtKey();
+    expect(result.status).toBe("warn");
+    expect(result.message).toContain("multiple pinned keys");
+    expect(result.remedy).toContain("3.38.0+");
+    expect(JSON.stringify(result)).not.toContain("secret-ish");
+  });
+
+  test.each([
+    ["3.37.9", "upgrade to `@clerk/backend` 3.38.0+"],
+    ["2.35.0", "upgrade to `@clerk/backend` 2.36.0+"],
+    ["3.38.0", "pin both keys and deploy"],
+    ["2.36.0", "pin both keys and deploy"],
+  ])("one pinned key on %s shows the next rotation step", async (version, step) => {
+    await Bun.write(join(tempDir, ".env"), `CLERK_JWT_KEY="${PEM}"\n`);
+    await writeBackend(tempDir, version);
+    const result = await checkJwtKey();
+    expect(result.status).toBe("pass");
+    expect(result.message).toContain(step);
+  });
+
+  test("multiple keys with an unknown SDK version name the minimums", async () => {
+    process.env.CLERK_JWT_KEY = `${PEM},${PEM}`;
+    await writeNextApp(tempDir);
+    const result = await checkJwtKey();
+    expect(result.status).toBe("warn");
+    expect(result.remedy).toContain("3.38.0+ (Core 3) or 2.36.0+ (Core 2)");
+  });
+
   test("an outdated 2.x points at the Core 2 release and the JWKS fallback", async () => {
     await Bun.write(join(tempDir, ".env"), `CLERK_JWT_KEY="${PEM}"\n`);
     await writeBackend(tempDir, "2.20.0");

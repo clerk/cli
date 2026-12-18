@@ -11,7 +11,7 @@ import {
   detectSecretKeyName,
   readDeps,
 } from "../../lib/framework.ts";
-import { parseEnvFile } from "../../lib/dotenv.ts";
+import { readEnvValues } from "../../lib/dotenv.ts";
 import { MULTIPLE_KEY_MINIMUMS } from "../../lib/pinned-keys.ts";
 import type { KeylessTarget } from "../../lib/keyless-target.ts";
 import { CURRENT_VERSION, IS_DEV_BUILD } from "../../lib/version.ts";
@@ -400,11 +400,7 @@ const ENV_FILES = [".env.local", ".env"] as const;
 async function readEnvEntries(path: string): Promise<Record<string, string> | null> {
   const file = Bun.file(path);
   if (!(await file.exists())) return null;
-  const entries: Record<string, string> = {};
-  for (const line of parseEnvFile(await file.text())) {
-    if (line.type === "entry") entries[line.key] = line.value;
-  }
-  return entries;
+  return readEnvValues(await file.text());
 }
 
 async function findEnvFile(
@@ -562,15 +558,17 @@ export async function checkJwtKey(): Promise<CheckResult> {
       {
         detail: multiple ? MULTIPLE_KEY_DETAIL : JWT_KEY_DETAIL,
         remedy: multiple
-          ? `Upgrade to the required SDK version or ${removeKey}.`
+          ? `Make sure \`@clerk/backend\` is ${MULTIPLE_KEY_MINIMUMS.core_3}+ (Core 3) or ${MULTIPLE_KEY_MINIMUMS.core_2}+ (Core 2), or ${removeKey}.`
           : `Make sure \`@clerk/backend\` is 3.36.0+ (Core 3) or 2.35.0+ (Core 2), or ${removeKey}.`,
       },
     );
   }
 
+  const multipleMin =
+    parsed.major === 2 ? MULTIPLE_KEY_MINIMUMS.core_2 : MULTIPLE_KEY_MINIMUMS.core_3;
+  const supportsMultiple = semver.gte(parsed, multipleMin);
   if (multiple) {
-    const min = parsed.major === 2 ? MULTIPLE_KEY_MINIMUMS.core_2 : MULTIPLE_KEY_MINIMUMS.core_3;
-    if (semver.gte(parsed, min)) {
+    if (supportsMultiple) {
       return check.pass(
         `\`@clerk/backend\` ${version} supports multiple pinned keys in ${keyLabel}`,
       );
@@ -579,7 +577,7 @@ export async function checkJwtKey(): Promise<CheckResult> {
       `\`@clerk/backend\` ${version} cannot use multiple pinned keys in ${keyLabel}`,
       {
         detail: MULTIPLE_KEY_DETAIL,
-        remedy: `Upgrade to a Clerk SDK built on \`@clerk/backend\` ${min}+, or ${removeKey}.`,
+        remedy: `Upgrade to a Clerk SDK built on \`@clerk/backend\` ${multipleMin}+, or ${removeKey}.`,
       },
     );
   }
@@ -588,8 +586,11 @@ export async function checkJwtKey(): Promise<CheckResult> {
     parsed.major > JWT_KEY_LATEST_LISTED_MAJOR || (min !== undefined && semver.gte(parsed, min));
 
   if (supported) {
+    const rotation = supportsMultiple
+      ? "Before switching signing keys, pin both keys and deploy."
+      : `Before pinning both keys to switch signing keys, upgrade to \`@clerk/backend\` ${multipleMin}+.`;
     return check.pass(
-      `\`@clerk/backend\` ${version} supports one pinned RSA-3072 key in ${keyLabel}. Before switching, deploy both keys.`,
+      `\`@clerk/backend\` ${version} verifies one pinned key of any size in ${keyLabel}. ${rotation}`,
       MULTIPLE_KEY_DETAIL,
     );
   }

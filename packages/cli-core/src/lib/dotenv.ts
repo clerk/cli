@@ -55,6 +55,39 @@ export function parseEnvFile(content: string): EnvLine[] {
   });
 }
 
+/**
+ * Reads the values in an env file, joining a quoted value that spans lines,
+ * such as a pasted PEM. `parseEnvFile` keeps one entry per line so files can be
+ * rewritten in place; it only sees the first line of such a value.
+ */
+export function readEnvValues(content: string): Record<string, string> {
+  const values: Record<string, string> = {};
+  const lines = parseEnvFile(content);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (line.type !== "entry") continue;
+    values[line.key] = line.value;
+    const opening = line.raw.slice(line.raw.indexOf("=") + 1);
+    const quote = opening[0];
+    if ((quote !== '"' && quote !== "'") || (opening.length > 1 && opening.endsWith(quote))) {
+      continue;
+    }
+    const parts = [opening.slice(1)];
+    for (let j = i + 1; j < lines.length; j++) {
+      const next = lines[j]!;
+      const text = next.type === "blank" ? "" : next.raw;
+      if (text.endsWith(quote)) {
+        parts.push(text.slice(0, -1));
+        values[line.key] = parts.join("\n");
+        i = j;
+        break;
+      }
+      parts.push(text);
+    }
+  }
+  return values;
+}
+
 export function mergeEnvVars(lines: EnvLine[], vars: Record<string, string>): EnvLine[] {
   const remaining = { ...vars };
   const result = lines.map((line): EnvLine => {
