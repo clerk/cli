@@ -9,10 +9,11 @@ import type { CheckDecision, CheckDef, ConfigPatch, InstanceConfig } from "./typ
 const DOCS = "https://clerk.com/docs/guides";
 const DOCS_SIGN_IN_OPTIONS = `${DOCS}/configure/auth-strategies/sign-up-sign-in-options`;
 const DOCS_PASSWORDS = `${DOCS}/secure/password-protection-and-rules`;
-const DOCS_LOCKOUT = `${DOCS}/secure/user-lockout`;
+const DOCS_LOCKOUT = `${DOCS}/protect/user-lockout`;
 const DOCS_SESSIONS = `${DOCS}/secure/session-options`;
 const DOCS_RESTRICTIONS = `${DOCS}/secure/restricting-access`;
 const FLOWS = `${DOCS}/development/custom-flows/authentication`;
+const LEGACY_CAPTCHA = "auth_attack_protection.bot_protection.captcha_enabled";
 
 // Backend minimum for session durations.
 const MIN_SESSION_SECONDS = 300;
@@ -189,19 +190,26 @@ export const CHECKS: CheckDef[] = [
   {
     id: "bot-protection",
     title: "Bot sign-up protection",
-    description: "Require a CAPTCHA challenge to block automated sign-ups.",
+    description: "Challenge suspicious sign-ups to block automated accounts.",
     severity: "critical",
-    dashboardPath: "user-authentication",
-    docsUrl: `${DOCS}/secure/bot-protection`,
-    ...booleanCheck("auth_attack_protection.bot_protection.captcha_enabled"),
-    patch: () => ({
-      auth_attack_protection: {
-        bot_protection: { captcha_enabled: true, captcha_widget_type: "smart" },
-      },
-    }),
+    dashboardPath: "protect/protections",
+    docsUrl: `${DOCS}/protect/bot-protection`,
+    path: LEGACY_CAPTCHA,
+    // Protect's sign-up challenge isn't in the config document; no patch, so legacy can't stack on it.
+    unverifiedWhenUnmet: true,
+    evaluate({ config }) {
+      const legacy = flag(config, LEGACY_CAPTCHA);
+      return {
+        met: legacy,
+        current: legacy ? "Legacy CAPTCHA on" : "Legacy CAPTCHA off",
+        recommended: "Sign-up challenge on",
+      };
+    },
+    manualRemedy:
+      "Legacy CAPTCHA is off; Clerk Protect may be challenging sign-ups instead. Check the Protections page in the Clerk Dashboard.",
     customFlows: {
-      note: "Custom sign-up flows must render the CAPTCHA widget or sign-ups fail.",
-      docsUrl: `${FLOWS}/bot-sign-up-protection`,
+      note: "Custom sign-up flows must handle the sign-up challenge before it is turned on.",
+      docsUrl: `${FLOWS}/bot-sign-up-protection#requirements`,
     },
   },
   {
@@ -232,7 +240,7 @@ export const CHECKS: CheckDef[] = [
       "Challenge sign-ins from unrecognized devices, a key defense against credential stuffing.",
     severity: "critical",
     dashboardPath: "user-authentication",
-    docsUrl: `${DOCS}/secure/device-trust`,
+    docsUrl: `${DOCS}/protect/device-trust`,
     appliesTo: ({ config }) => passwordEnabled(config),
     ...booleanCheck("auth_password.device_trust.enabled"),
     patch: () => ({ auth_password: { device_trust: { enabled: true } } }),

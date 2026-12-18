@@ -15,7 +15,7 @@ import type {
 } from "./types.ts";
 
 export const SEVERITY_ORDER: Severity[] = ["critical", "recommended", "good-to-have"];
-const STATUS_RANK: Record<FindingStatus, number> = { unmet: 0, blocked: 1, met: 2 };
+const STATUS_RANK: Record<FindingStatus, number> = { unmet: 0, blocked: 1, unverified: 2, met: 3 };
 
 export function targetFlags(ref: InstanceRef): string {
   return ` --app ${ref.appId} --instance ${ref.instanceId}`;
@@ -85,9 +85,11 @@ export function evaluate(input: CheckInput, ref: InstanceRef): Finding[] {
     const prerequisite = check.blockedBy ? evaluations.get(check.blockedBy) : undefined;
     const status: FindingStatus = evaluation.met
       ? "met"
-      : prerequisite && !prerequisite.met
-        ? "blocked"
-        : "unmet";
+      : check.unverifiedWhenUnmet
+        ? "unverified"
+        : prerequisite && !prerequisite.met
+          ? "blocked"
+          : "unmet";
     const patch = status === "unmet" && check.patch ? check.patch(input) : null;
     const decision = status === "unmet" && !check.patch ? check.decision : undefined;
     return {

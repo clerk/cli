@@ -14,15 +14,18 @@ function gradeForRatio(ratio: number): SecurityGrade {
   return "F";
 }
 
-// Blocked counts as a gap; not-applicable never reaches this list.
-export function computeScore(findings: Finding[]): SecurityScore {
+export const isGap = (f: Finding): boolean => f.status === "unmet" || f.status === "blocked";
+
+// Unverified is left out like not-applicable, which never reaches this list.
+export function computeScore(all: Finding[]): SecurityScore {
+  const findings = all.filter((f) => f.status !== "unverified");
   const totalWeight = findings.reduce((sum, f) => sum + SEVERITY_WEIGHT[f.severity], 0);
   const metWeight = findings.reduce(
     (sum, f) => sum + (f.status === "met" ? SEVERITY_WEIGHT[f.severity] : 0),
     0,
   );
   const ratio = totalWeight === 0 ? 1 : metWeight / totalWeight;
-  const hasCriticalGap = findings.some((f) => f.severity === "critical" && f.status !== "met");
+  const hasCriticalGap = findings.some((f) => f.severity === "critical" && isGap(f));
 
   let grade = gradeForRatio(ratio);
   // A green grade must mean no critical gaps, whatever the weighted ratio says.

@@ -13,6 +13,7 @@ import {
 } from "../../test/lib/stubs.ts";
 import { INSECURE_CONFIG, SECURE_CONFIG } from "./fixtures.ts";
 import { deepMerge } from "./merge.ts";
+import { isGap } from "./score.ts";
 import type { FixOptions, FixSummary } from "./types.ts";
 
 mock.module("../../lib/credential-store.ts", () => credentialStoreStubs);
@@ -235,6 +236,13 @@ describe("security fix", () => {
     });
   });
 
+  test("bot-protection is never patched: legacy CAPTCHA could stack on Protect's", async () => {
+    await expect(run(["bot-protection"], { yes: true })).rejects.toThrow(
+      /manual change:.*bot-protection: Legacy CAPTCHA is off.*Protections page/s,
+    );
+    expect(patches()).toHaveLength(0);
+  });
+
   test("applies one merged patch for several ids", async () => {
     await run(["user-lockout", "lockout-threshold", "device-trust"], { yes: true });
     expect(patches()).toHaveLength(1);
@@ -274,7 +282,8 @@ describe("security fix", () => {
     const remaining = evaluate(
       { config: projected, environmentType: "development" },
       { appId: "app_1", instanceId: "ins_dev", environmentType: "development", label: "" },
-    ).filter((f) => f.status !== "met");
+    ).filter(isGap);
+    expect(body.auth_attack_protection).not.toHaveProperty("bot_protection");
     // Enabling passkeys also satisfies the passwordless check.
     expect(remaining.map((f) => f.id).sort()).toEqual(["mfa", "mfa-required"]);
   });
@@ -302,17 +311,18 @@ describe("security fix", () => {
 
   test("agent mode prints a JSON summary with the score change on stdout", async () => {
     process.env.CLERK_MODE = "agent";
-    await run(["user-lockout", "bot-protection"], { yes: true });
+    await run(["device-trust", "user-lockout"], { yes: true });
     const summary = readSummary();
     expect(summary).toMatchObject({
       changed: true,
       dryRun: false,
-      applied: ["bot-protection", "user-lockout"],
+      applied: ["user-lockout", "device-trust"],
       skipped: [],
     });
     expect(summary.score.after.met).toBe(summary.score.before.met + 2);
     expect(summary.remaining).not.toContain("user-lockout");
-    expect(summary.remaining).toContain("device-trust");
+    expect(summary.remaining).toContain("mfa");
+    expect(summary.remaining).not.toContain("bot-protection");
     expect(captured.err).toContain("Grade");
   });
 
@@ -724,11 +734,9 @@ describe("security fix", () => {
 
   describe("custom flow warning", () => {
     test("names the checks a custom flow must accommodate before confirming", async () => {
-      await run(["bot-protection", "user-lockout"], { yes: true });
+      await run(["device-trust", "user-lockout"], { yes: true });
       expect(captured.err).toContain("custom flows must be updated");
-      expect(captured.err).toContain(
-        "bot-protection: Custom sign-up flows must render the CAPTCHA widget",
-      );
+      expect(captured.err).toContain("device-trust: Password sign-ins from a new device");
       expect(captured.err).not.toContain("user-lockout:");
     });
 

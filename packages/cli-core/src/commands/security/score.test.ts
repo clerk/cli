@@ -26,6 +26,11 @@ describe("computeScore", () => {
     expect(score).toEqual({ grade: "A", percent: 100, met: 2, total: 2, hasCriticalGap: false });
   });
 
+  test("unverified is left out of the score and is not a critical gap", () => {
+    const score = computeScore([finding("critical", "met"), finding("critical", "unverified")]);
+    expect(score).toEqual({ grade: "A", percent: 100, met: 1, total: 1, hasCriticalGap: false });
+  });
+
   test("an empty list scores 100", () => {
     expect(computeScore([]).percent).toBe(100);
   });

@@ -130,18 +130,22 @@ test("security fix applies the patch and reports it as JSON in agent mode", asyn
 });
 
 test("bare security fix in human mode applies the picked recommendations", async () => {
-  mockPrompts.multiselect(["user-lockout", "bot-protection"]);
+  mockPrompts.multiselect(["user-lockout", "lockout-threshold"]);
   mockPrompts.confirm(true);
   const { stderr } = await clerk("--mode", "human", "security", "fix");
   const patch = http.requests.find((r) => r.method === "PATCH")!;
   expect(JSON.parse(patch.body as string)).toEqual({
-    auth_attack_protection: {
-      user_lockout: { enabled: true },
-      bot_protection: { captcha_enabled: true, captcha_widget_type: "smart" },
-    },
+    auth_attack_protection: { user_lockout: { enabled: true, max_attempts: 10 } },
   });
-  expect(stderr).toContain("Applied: bot-protection, user-lockout");
+  expect(stderr).toContain("Applied: user-lockout, lockout-threshold");
   expect(stderr).toContain("Grade");
+});
+
+test("human audit marks bot protection unverified when the legacy CAPTCHA is off", async () => {
+  const result = await clerk.raw("--mode", "human", "security", "audit");
+  expect(Bun.stripANSI(result.stderr)).toMatch(
+    /\? Bot sign-up protection\s+bot-protection\s+unverified: Legacy CAPTCHA is off/,
+  );
 });
 
 test("human audit rows show the id next to the title", async () => {

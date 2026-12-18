@@ -2,7 +2,7 @@ import type { KnownDashboardPath } from "../open/dashboard-paths.ts";
 
 export type Severity = "critical" | "recommended" | "good-to-have";
 
-export type FindingStatus = "met" | "unmet" | "blocked";
+export type FindingStatus = "met" | "unmet" | "blocked" | "unverified";
 
 export type InstanceConfig = Record<string, unknown>;
 
@@ -32,6 +32,8 @@ export interface CheckDef {
   /** False excludes the check from report and score. */
   appliesTo?(input: CheckInput): boolean;
   evaluate(input: CheckInput): CheckEvaluation;
+  // The control may live outside the config document, so unmet can't be confirmed.
+  unverifiedWhenUnmet?: boolean;
   /** Prerequisite check id. Still scored while blocked. */
   blockedBy?: string;
   patch?(input: CheckInput): ConfigPatch;

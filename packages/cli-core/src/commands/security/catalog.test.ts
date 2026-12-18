@@ -428,6 +428,20 @@ describe("effective protection", () => {
   });
 });
 
+describe("bot-protection", () => {
+  test("legacy CAPTCHA on is met", () => {
+    expect(findingFor(SECURE_CONFIG, "bot-protection")!.status).toBe("met");
+  });
+
+  test("legacy CAPTCHA off is unverified, with no patch and a dashboard remedy", () => {
+    const finding = findingFor(INSECURE_CONFIG, "bot-protection")!;
+    expect(finding).toMatchObject({ status: "unverified", patch: null });
+    expect(finding.remedy).toContain("Protections page");
+    expect(finding.dashboardUrl).toEndWith("/protect/protections");
+    expect(finding.customFlows?.docsUrl).toEndWith("/bot-sign-up-protection#requirements");
+  });
+});
+
 describe("custom flow notes", () => {
   test.each([
     "bot-protection",

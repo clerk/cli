@@ -38,6 +38,7 @@ export const KNOWN_DASHBOARD_PATHS = [
   "account-portal",
   "paths",
   "plan-billing",
+  "protect/protections",
 ] as const;
 
 export type KnownDashboardPath = (typeof KNOWN_DASHBOARD_PATHS)[number];

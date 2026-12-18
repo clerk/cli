@@ -18,6 +18,7 @@ const SEVERITY_LABEL: Record<Severity, string> = {
 const STATUS_ICON: Record<FindingStatus, string> = {
   met: green("✓"),
   blocked: yellow("!"),
+  unverified: yellow("?"),
   unmet: red("✗"),
 };
 
@@ -61,8 +62,8 @@ function formatFindingLine(finding: Finding, widths: { title: number; id: number
   const title = finding.title.padEnd(widths.title);
   const id = finding.id.padEnd(widths.id);
   if (finding.status === "met") return `${STATUS_ICON.met} ${dim(title)}  ${dim(id)}`;
-  if (finding.status === "blocked") {
-    return `${STATUS_ICON.blocked} ${title}  ${cyan(id)}  ${dim(`blocked: ${finding.remedy}`)}`;
+  if (finding.status === "blocked" || finding.status === "unverified") {
+    return `${STATUS_ICON[finding.status]} ${title}  ${cyan(id)}  ${dim(`${finding.status}: ${finding.remedy}`)}`;
   }
   const change = `${finding.current} ${dim("→")} ${finding.recommended}`;
   return `${STATUS_ICON.unmet} ${title}  ${cyan(id)}  ${change}${fixHint(finding)}`;
