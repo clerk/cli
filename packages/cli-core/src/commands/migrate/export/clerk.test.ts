@@ -286,6 +286,18 @@ describe("buildClerkExport", () => {
     expect(byLabel["have a password (not exportable — see below)"]).toBe(1);
   });
 
+  test("counts users with TOTP or backup codes", () => {
+    const { coverage } = buildClerkExport([
+      user({ id: "u1", totp_enabled: true }),
+      user({ id: "u2", backup_code_enabled: true }),
+      user({ id: "u3", totp_enabled: true, backup_code_enabled: true }),
+      user({ id: "u4" }),
+    ]);
+
+    const byLabel = Object.fromEntries(coverage.map((c) => [c.label, c.count]));
+    expect(byLabel["have TOTP or backup codes (not exportable — see below)"]).toBe(3);
+  });
+
   test("records one line per exported user", () => {
     const lines: UserLine[] = [];
     buildClerkExport([user({ id: "u1" }), user({ id: "u2" })], (line) => lines.push(line));
@@ -380,6 +392,32 @@ describe("exportClerk", () => {
     expect(captured.err).toContain("never returns password digests");
   });
 
+  // MFA without a password is the case the password-only warning missed:
+  // users who sign in with an email code and an authenticator app.
+  test("warns about MFA when nobody has a password", async () => {
+    stubPages([[user({ password_enabled: false, totp_enabled: true })], []]);
+    await exportClerk({ secretKey: "sk_test_x" });
+    expect(captured.err).toContain("must set up MFA again");
+    expect(captured.err).not.toContain("must reset it");
+    expect(captured.err).toContain("Clerk Dashboard CSV export");
+    expect(captured.err).toContain("no metadata, bans, legal acceptance");
+    expect(captured.err).toContain("organization or self-delete permissions, or `external_id`");
+  });
+
+  test("warns about backup codes on their own", async () => {
+    stubPages([[user({ backup_code_enabled: true })], []]);
+    await exportClerk({ secretKey: "sk_test_x" });
+    expect(captured.err).toContain("must set up MFA again");
+  });
+
+  test("names both losses when users have a password and MFA", async () => {
+    stubPages([[user({ password_enabled: true }), user({ id: "u2", totp_enabled: true })], []]);
+    await exportClerk({ secretKey: "sk_test_x" });
+    expect(captured.err).toContain(
+      "must reset it, and users with TOTP or backup codes must set up MFA again",
+    );
+  });
+
   test("says nothing about passwords when nobody had one", async () => {
     stubPages([[user({ password_enabled: false })], []]);
     await exportClerk({ secretKey: "sk_test_x" });
@@ -391,6 +429,7 @@ describe("exportClerk", () => {
     stubPages([[user({ id: "u1", external_id: "app-1" }), user({ id: "u2" })], []]);
     await exportClerk({ secretKey: "sk_test_x" });
     expect(captured.err).toContain("1 user has an external_id");
+    expect(captured.err).toContain("When you import this file");
     expect(captured.err).toContain("private_metadata.clerkExternalId");
   });
 
