@@ -431,7 +431,7 @@ Each prints a warning whenever it exports anyone, except `clerk`, which warns
 only when some user has a password, TOTP, or backup codes. `clerk`'s and
 `workos`'s coverage also counts users who _have_ a password, and `clerk`'s
 counts users with TOTP or backup codes, so the size of the gap is visible up
-front — without `--password-hashes`, `workos` prints that row at
+front — without `--password-hashes`, `workos` prints its password row at
 zero and names the flag.
 
 #### Database-backed exports (`supabase`, `authjs`, `betterauth`)
