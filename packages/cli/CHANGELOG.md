@@ -1,5 +1,15 @@
 # clerk
 
+## 4.8.1
+
+### Patch Changes
+
+- Make `clerk migrate import` offer one patch that turns on authenticator apps and backup codes together when a file has backup codes and the destination has no other second factor on. ([#680](https://github.com/clerk/cli/pull/680)) by [@royanger](https://github.com/royanger)
+
+  - Clerk refuses backup codes as the only second factor, so turning them on alone failed.
+
+- `clerk migrate import` no longer rejects a user with exactly one unused backup code in a Clerk Dashboard export. Backup codes come only from that export: `clerk migrate export clerk` can't include them. ([#673](https://github.com/clerk/cli/pull/673)) by [@dmoerner](https://github.com/dmoerner)
+
 ## 4.8.0
 
 ### Minor Changes
