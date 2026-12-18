@@ -80,7 +80,14 @@ describe("rejects", () => {
   // Each one is a user POST /v1/users refuses (clerk_go create_service.go).
   describe("what the create refuses", () => {
     const EMAIL_ON = { email_address: { enabled: true } };
-    const SMS_MFA = { phone_number: { enabled: true, used_for_second_factor: true } };
+    // Phone sign-up is off: SMS codes still count as a second factor.
+    const SMS_MFA = {
+      phone_number: {
+        enabled: false,
+        used_for_second_factor: true,
+        second_factors: ["phone_code"],
+      },
+    };
 
     test.each([
       ["first_name", { lastName: "L" }, "no first name, which this instance requires"],
@@ -134,6 +141,22 @@ describe("rejects", () => {
         );
       },
     );
+
+    test("SMS marked as a second factor with no strategies, turning authenticator apps on too", async () => {
+      // Clerk allows this with phone sign-up off, and counts no second factor.
+      const checks = await checkImport(
+        input({
+          users: [user("a", { backupCodes: ["code1"] })],
+          settings: settings({
+            ...EMAIL_ON,
+            phone_number: { enabled: false, used_for_second_factor: true, second_factors: [] },
+          }),
+        }),
+      );
+      expect(checks.fixes.map((fix) => fix.label)).toEqual([
+        "Enable authenticator apps and backup codes",
+      ]);
+    });
 
     test("no password where password is the only way to sign in", async () => {
       const passwordOnly = bare({
