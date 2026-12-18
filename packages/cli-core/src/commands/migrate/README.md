@@ -963,7 +963,9 @@ after them. They sort the users four ways:
   - it lacks a first or last name the instance requires
   - it has an authenticator app secret or backup codes, and the instance has
     that turned off. Importing it without them would take away its second
-    factor, so the checks offer to turn the setting on instead
+    factor, so the checks offer to turn the setting on instead. Clerk refuses
+    backup codes as the only second factor, so when the instance has no other
+    one on, that fix turns authenticator apps on in the same patch
   - it has no password, and password is the instance's only way to sign in
     (no code, link, social, or SSO sign-in; a passkey or a password reset does
     not count, as in Clerk)
