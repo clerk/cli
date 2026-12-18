@@ -348,7 +348,7 @@ export async function exportClerk(options: ExportClerkOptions): Promise<void> {
     const withExternalId = users.filter((user) => user.external_id).length;
     if (withExternalId > 0) {
       log.warn(
-        `${withExternalId} user${withExternalId === 1 ? " has" : "s have"} an external_id. The import sets each user's external_id to its ID in this instance, ` +
+        `${withExternalId} user${withExternalId === 1 ? " has" : "s have"} an external_id. When you import this file, the import sets each user's external_id to its ID in this instance, ` +
           "and keeps the app's own value as `private_metadata.clerkExternalId`: update anything that looks users up by external_id.",
       );
     }

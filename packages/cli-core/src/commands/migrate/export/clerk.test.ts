@@ -400,6 +400,7 @@ describe("exportClerk", () => {
     expect(captured.err).toContain("must set up MFA again");
     expect(captured.err).not.toContain("must reset it");
     expect(captured.err).toContain("Clerk Dashboard CSV export");
+    expect(captured.err).toContain("no metadata, bans, legal acceptance");
     expect(captured.err).toContain("organization or self-delete permissions, or `external_id`");
   });
 
@@ -428,6 +429,7 @@ describe("exportClerk", () => {
     stubPages([[user({ id: "u1", external_id: "app-1" }), user({ id: "u2" })], []]);
     await exportClerk({ secretKey: "sk_test_x" });
     expect(captured.err).toContain("1 user has an external_id");
+    expect(captured.err).toContain("When you import this file");
     expect(captured.err).toContain("private_metadata.clerkExternalId");
   });
 

@@ -411,7 +411,8 @@ alongside imports.
   password and set up MFA again in the destination instance. Only a Clerk
   Dashboard CSV export carries them: import it with `--source clerk`. A CSV
   with no `backup_codes` column predates backup codes in the export: export it
-  again. The CSV has no metadata, bans, legal acceptance, organization or self-delete permissions, or `external_id`.
+  again. The CSV has no metadata, bans, legal acceptance, organization or
+  self-delete permissions, or `external_id`.
 - **Auth0**'s Management API does not return password hashes either; they come
   only from a support request. That file has no `user_id`: a user's ID is
   `auth0|` plus `alt_id`, or `_id` when there's no `alt_id`. Copy each
