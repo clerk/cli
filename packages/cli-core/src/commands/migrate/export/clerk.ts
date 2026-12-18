@@ -48,6 +48,7 @@ type BapiIdentifier = {
   email_address?: string;
   phone_number?: string;
   verification?: { status?: string } | null;
+  reserved_for_second_factor?: boolean;
 };
 
 type BapiUser = {
@@ -230,8 +231,12 @@ export type ClerkExportResult = {
   coverage: { label: string; count: number }[];
 };
 
-/** A second factor the export can't carry: BAPI returns only these flags. */
+/** A second factor the export can't carry: BAPI returns these flags, never the secrets. */
 const hasMfa = (user: BapiUser) => Boolean(user.totp_enabled || user.backup_code_enabled);
+
+/** SMS codes as a second factor: neither export records which phone it is. */
+const hasSmsMfa = (user: BapiUser) =>
+  Boolean(user.phone_numbers?.some((phone) => phone.reserved_for_second_factor));
 
 /** Maps every user and counts what the export actually contains. */
 export function buildClerkExport(
@@ -247,6 +252,7 @@ export function buildClerkExport(
     phone: 0,
     password: 0,
     mfa: 0,
+    sms: 0,
   };
 
   for (const user of users) {
@@ -261,6 +267,7 @@ export function buildClerkExport(
       if (mapped.primary_phone_number) counts.phone++;
       if (user.password_enabled) counts.password++;
       if (hasMfa(user)) counts.mfa++;
+      if (hasSmsMfa(user)) counts.sms++;
 
       record({ sourceId: user.id, status: "exported" });
     } catch (error) {
@@ -278,6 +285,7 @@ export function buildClerkExport(
       { label: "have a last name", count: counts.lastName },
       { label: "have a password (not exportable — see below)", count: counts.password },
       { label: "have TOTP or backup codes (not exportable — see below)", count: counts.mfa },
+      { label: "have SMS two-factor (not exportable — see below)", count: counts.sms },
     ],
   };
 }
@@ -340,6 +348,14 @@ export async function exportClerk(options: ExportClerkOptions): Promise<void> {
           `In the destination instance, ${lost.join(", and ")}. ` +
           "To keep them, import a new Clerk Dashboard CSV export instead: `clerk migrate import <file>.csv --source clerk`. " +
           "That CSV has no metadata, bans, legal acceptance, organization or self-delete permissions, or `external_id`.",
+      );
+    }
+    // A Dashboard CSV doesn't help here: it has no column for it either.
+    const withSms = users.filter(hasSmsMfa).length;
+    if (withSms > 0) {
+      log.warn(
+        `${withSms} user${withSms === 1 ? " uses" : "s use"} SMS codes as a second factor. Neither this file nor a Clerk Dashboard CSV records which phone that is, ` +
+          "so in the destination instance they must add it again. Until they do, those with no authenticator app have no second factor, and Clerk won't ask them for the backup codes a Dashboard CSV carries.",
       );
     }
     // The import makes each user's ID here its external_id, which undo and a
