@@ -10,17 +10,17 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "react": "19.3.0",
-    "react-dom": "19.3.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "@clerk/react": "latest"
   },
   "devDependencies": {
-    "@types/node": "24.13.6",
-    "@types/react": "19.3.0",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "6.1.1",
-    "oxlint": "1.85.0",
-    "typescript": "6.0.3",
-    "vite": "8.3.1"
+    "@vitejs/plugin-react": "6.3.1",
+    "oxlint": "1.98.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.4"
   }
 }
