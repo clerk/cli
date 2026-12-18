@@ -93,6 +93,7 @@ Commands:
   migrate                                         Migrate users into Clerk from another auth platform or another Clerk instance
   open                                            Open Clerk resources in your browser
   security                                        Audit an instance against Clerk's security recommendations
+  signing-keys     [options]                      Inspect and rotate instance signing keys
   telemetry                                       Control CLI usage telemetry (status, disable, enable)
   unlink           [options]                      Unlink this project from its Clerk application
   update           [options]                      Update the Clerk CLI to the latest version

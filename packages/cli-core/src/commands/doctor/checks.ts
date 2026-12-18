@@ -11,7 +11,8 @@ import {
   detectSecretKeyName,
   readDeps,
 } from "../../lib/framework.ts";
-import { parseEnvFile } from "../../lib/dotenv.ts";
+import { readEnvValues } from "../../lib/dotenv.ts";
+import { MULTIPLE_KEY_MINIMUMS } from "../../lib/pinned-keys.ts";
 import type { KeylessTarget } from "../../lib/keyless-target.ts";
 import { CURRENT_VERSION, IS_DEV_BUILD } from "../../lib/version.ts";
 import {
@@ -399,11 +400,7 @@ const ENV_FILES = [".env.local", ".env"] as const;
 async function readEnvEntries(path: string): Promise<Record<string, string> | null> {
   const file = Bun.file(path);
   if (!(await file.exists())) return null;
-  const entries: Record<string, string> = {};
-  for (const line of parseEnvFile(await file.text())) {
-    if (line.type === "entry") entries[line.key] = line.value;
-  }
-  return entries;
+  return readEnvValues(await file.text());
 }
 
 async function findEnvFile(
@@ -491,10 +488,7 @@ const JWT_KEY_LATEST_LISTED_MAJOR = 3;
 const JWT_KEY_DETAIL =
   "Signing key size differs per instance; newer instances use 3072-bit keys. With a pinned JWT key, `@clerk/backend` before 3.36.0 (Core 3) or 2.35.0 (Core 2) rejects tokens signed with those keys (`token-invalid-signature`).";
 
-/** Names of the non-empty `*CLERK_JWT_KEY` variables. Values are never read out. */
-function pinnedJwtKeyNames(entries: Record<string, string | undefined>): string[] {
-  return Object.keys(entries).filter((key) => key.endsWith("CLERK_JWT_KEY") && !!entries[key]);
-}
+const MULTIPLE_KEY_DETAIL = `During rotation, every verifier must accept both pinned keys. Multiple keys require \`@clerk/backend\` ${MULTIPLE_KEY_MINIMUMS.core_3}+ (Core 3) or ${MULTIPLE_KEY_MINIMUMS.core_2}+ (Core 2).`;
 
 /** Node-style lookup of `node_modules/<name>` from `startDir` upward. */
 async function findPackageDir(startDir: string, name: string): Promise<string | null> {
@@ -537,18 +531,17 @@ export async function checkJwtKey(): Promise<CheckResult> {
   // Unlike the env-file check, read every env file: a key pinned in `.env`
   // still applies when `.env.local` exists.
   const fileEntries = await Promise.all(ENV_FILES.map(async (f) => readEnvEntries(join(cwd, f))));
-  const names = [
-    ...new Set([
-      ...fileEntries.flatMap((entries) => pinnedJwtKeyNames(entries ?? {})),
-      ...pinnedJwtKeyNames(process.env),
-    ]),
-  ].sort();
+  const pinned = [...fileEntries, process.env].flatMap((entries) =>
+    Object.entries(entries ?? {}).filter(([key, value]) => key.endsWith("CLERK_JWT_KEY") && value),
+  );
+  const names = [...new Set(pinned.map(([name]) => name))].sort();
 
   if (names.length === 0) {
     return check.pass("Skipped (no pinned JWT key configured)");
   }
 
   const keyLabel = names.join(", ");
+  const multiple = pinned.some(([, value]) => value?.includes(","));
   const removeKey = `remove ${keyLabel} so tokens are verified through the JWKS with your secret key`;
   const backendDir = await findBackendDir(cwd);
   // Without a package.json this isn't a JavaScript project (Go, Python, ...),
@@ -563,19 +556,42 @@ export async function checkJwtKey(): Promise<CheckResult> {
     return check.warn(
       `${keyLabel} is set, but the installed \`@clerk/backend\` version could not be determined`,
       {
-        detail: JWT_KEY_DETAIL,
-        remedy: `Make sure \`@clerk/backend\` is 3.36.0+ (Core 3) or 2.35.0+ (Core 2), or ${removeKey}.`,
+        detail: multiple ? MULTIPLE_KEY_DETAIL : JWT_KEY_DETAIL,
+        remedy: multiple
+          ? `Make sure \`@clerk/backend\` is ${MULTIPLE_KEY_MINIMUMS.core_3}+ (Core 3) or ${MULTIPLE_KEY_MINIMUMS.core_2}+ (Core 2), or ${removeKey}.`
+          : `Make sure \`@clerk/backend\` is 3.36.0+ (Core 3) or 2.35.0+ (Core 2), or ${removeKey}.`,
       },
     );
   }
 
+  const multipleMin =
+    parsed.major === 2 ? MULTIPLE_KEY_MINIMUMS.core_2 : MULTIPLE_KEY_MINIMUMS.core_3;
+  const supportsMultiple = semver.gte(parsed, multipleMin);
+  if (multiple) {
+    if (supportsMultiple) {
+      return check.pass(
+        `\`@clerk/backend\` ${version} supports multiple pinned keys in ${keyLabel}`,
+      );
+    }
+    return check.warn(
+      `\`@clerk/backend\` ${version} cannot use multiple pinned keys in ${keyLabel}`,
+      {
+        detail: MULTIPLE_KEY_DETAIL,
+        remedy: `Upgrade to a Clerk SDK built on \`@clerk/backend\` ${multipleMin}+, or ${removeKey}.`,
+      },
+    );
+  }
   const min = JWT_KEY_MIN_BACKEND[parsed.major];
   const supported =
     parsed.major > JWT_KEY_LATEST_LISTED_MAJOR || (min !== undefined && semver.gte(parsed, min));
 
   if (supported) {
+    const rotation = supportsMultiple
+      ? "Before switching signing keys, pin both keys and deploy."
+      : `Before pinning both keys to switch signing keys, upgrade to \`@clerk/backend\` ${multipleMin}+.`;
     return check.pass(
-      `\`@clerk/backend\` ${version} verifies ${keyLabel} for every signing key size`,
+      `\`@clerk/backend\` ${version} verifies one pinned key of any size in ${keyLabel}. ${rotation}`,
+      MULTIPLE_KEY_DETAIL,
     );
   }
 
