@@ -7,20 +7,34 @@
  * fetches the dev instance secret key via the Platform API, then lists and
  * deletes any users matching the test email pattern.
  *
+ * CI runs share one instance, so only users older than an hour are deleted (a
+ * younger one may belong to a run in progress), and rate-limited requests back
+ * off for as long as `Retry-After` asks.
+ *
  * Required env vars: CLERK_PLATFORM_API_KEY, CLERK_CLI_TEST_APP_ID.
  */
 
 const PLAPI_BASE = process.env.CLERK_PLATFORM_API_URL ?? "https://api.clerk.com";
 const BAPI_BASE = process.env.CLERK_BACKEND_API_URL ?? "https://api.clerk.com";
 const TEST_EMAIL_SUFFIX = "+clerk_test@clerkcookie.com";
+// Longer than the E2E job's 30-minute timeout, so a live run's users survive.
+const MIN_USER_AGE_MS = 60 * 60 * 1000;
+const MAX_RETRY_DELAY_MS = 60_000;
 const DEFAULT_RETRY_OPTIONS = {
-  attempts: 3,
+  attempts: 5,
   delayMs: 500,
 };
 
 type RetryOptions = {
   attempts?: number;
   delayMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+};
+
+type User = {
+  id: string;
+  created_at: number;
+  email_addresses: { email_address: string }[];
 };
 
 async function sleep(ms: number): Promise<void> {
@@ -32,6 +46,23 @@ function isRetriableStatus(status: number): boolean {
   return status === 429 || (status >= 500 && status <= 599);
 }
 
+/** `Retry-After` is either a number of seconds or an HTTP date (RFC 9110, section 10.2.3). */
+function parseRetryAfterMs(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const seconds = Number(header);
+  const ms = Number.isNaN(seconds) ? Date.parse(header) - Date.now() : seconds * 1000;
+  return Number.isNaN(ms) ? undefined : Math.max(ms, 0);
+}
+
+/**
+ * Waits as long as the server asks, or exponentially longer per attempt when it
+ * doesn't say. The jitter keeps parallel runs from retrying in lockstep.
+ */
+function retryDelayMs(attempt: number, baseMs: number, retryAfterMs?: number): number {
+  const waitMs = retryAfterMs ?? baseMs * 2 ** (attempt - 1);
+  return Math.min(waitMs + Math.random() * baseMs, MAX_RETRY_DELAY_MS);
+}
+
 async function fetchWithRetry(
   input: string,
   init: RequestInit,
@@ -39,20 +70,23 @@ async function fetchWithRetry(
 ): Promise<Response> {
   const attempts = options.attempts ?? DEFAULT_RETRY_OPTIONS.attempts;
   const delayMs = options.delayMs ?? DEFAULT_RETRY_OPTIONS.delayMs;
+  const wait = options.sleep ?? sleep;
   let lastError: unknown;
 
   for (let attempt = 1; attempt <= attempts; attempt++) {
+    let retryAfterMs: number | undefined;
     try {
       const res = await fetch(input, init);
       if (!isRetriableStatus(res.status) || attempt === attempts) {
         return res;
       }
+      retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"));
     } catch (err) {
       lastError = err;
       if (attempt === attempts) throw err;
     }
 
-    await sleep(delayMs * attempt);
+    await wait(retryDelayMs(attempt, delayMs, retryAfterMs));
   }
 
   throw lastError instanceof Error ? lastError : new Error("Request failed");
@@ -96,6 +130,14 @@ async function bapiDelete(path: string, secretKey: string): Promise<boolean> {
   return res.ok;
 }
 
+export function findStaleTestUsers(users: User[], now: number): { id: string; email: string }[] {
+  return users.flatMap((user) => {
+    const testEmail = user.email_addresses.find((e) => e.email_address.endsWith(TEST_EMAIL_SUFFIX));
+    if (!testEmail || !(now - user.created_at > MIN_USER_AGE_MS)) return [];
+    return [{ id: user.id, email: testEmail.email_address }];
+  });
+}
+
 async function main() {
   const platformKey = process.env.CLERK_PLATFORM_API_KEY;
   const appId = process.env.CLERK_CLI_TEST_APP_ID;
@@ -123,21 +165,11 @@ async function main() {
   const testUsers: { id: string; email: string }[] = [];
 
   while (true) {
-    const users = (await bapiGet(`/v1/users?limit=${limit}&offset=${offset}`, secretKey)) as {
-      id: string;
-      email_addresses: { email_address: string }[];
-    }[];
+    const users = (await bapiGet(`/v1/users?limit=${limit}&offset=${offset}`, secretKey)) as User[];
 
     if (users.length === 0) break;
 
-    for (const user of users) {
-      const testEmail = user.email_addresses.find((e) =>
-        e.email_address.endsWith(TEST_EMAIL_SUFFIX),
-      );
-      if (testEmail) {
-        testUsers.push({ id: user.id, email: testEmail.email_address });
-      }
-    }
+    testUsers.push(...findStaleTestUsers(users, Date.now()));
 
     if (users.length < limit) break;
     offset += limit;
