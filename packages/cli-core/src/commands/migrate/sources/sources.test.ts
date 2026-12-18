@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { createCipheriv, scryptSync } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -341,6 +342,21 @@ describe("workos", () => {
   });
 });
 
+// Firebase's scrypt: AES-256-CTR with a zero IV encrypts the signer key under
+// scrypt(password, salt + salt separator, N = 2^memCost, r = rounds, p = 1).
+// Takes scrypt_firebase's layout, hash$salt$signerKey$saltSeparator$rounds$memCost.
+function verifyFirebaseScrypt(password: string, encoded: string): boolean {
+  const [hash, salt, signerKey, separator, rounds, memCost] = encoded.split("$");
+  const bytes = (value = "") => Buffer.from(value, "base64");
+  const key = scryptSync(password, Buffer.concat([bytes(salt), bytes(separator)]), 32, {
+    N: 2 ** Number(memCost),
+    r: Number(rounds),
+    p: 1,
+  });
+  const cipher = createCipheriv("aes-256-ctr", key, Buffer.alloc(16));
+  return Buffer.concat([cipher.update(bytes(signerKey)), cipher.final()]).equals(bytes(hash));
+}
+
 // These hashes follow the layouts in WorkOS's export guide
 // (https://workos.com/docs/migrate/export-from-workos), not a real export:
 // WorkOS won't export a test app. When a real migration shows a new layout,
@@ -396,9 +412,44 @@ describe("detectWorkOsHash", () => {
     expect<unknown>(detectWorkOsHash(hash)).toEqual({ password, passwordHasher: hasher });
   });
 
+  // Built with @phc/format exactly as https://workos.com/docs/migrate/firebase
+  // does, from clerk_go's scrypt_firebase test vector for "user1password".
+  const firebase =
+    "$firebase-scrypt$v=1$r=8,m=14,ss=Bw,sk=jxspr8Ki0RYycVU8zykbdLGjFQ3McFUH0uiiTvC8pVMXAn210wjLNmdZJzxUECKbm0QsEmYUSDzZvpjeJ9WmXA$42xEC+ixf3L2lw$lSrfV15cpx95/sZS2W9c9Kp6i/LVgQNDNC/qzrCnh1SAyZvqmZqAjTdn3aoItz+VHjoZilo78198JAdRuid5lQ";
+  const firebaseWith = (params: string) => firebase.replace("r=8,m=14", params);
+
+  test("rewrites firebase-scrypt into scrypt_firebase's layout", () => {
+    const result = detectWorkOsHash(firebase);
+    expect<unknown>(result).toEqual({
+      password:
+        "lSrfV15cpx95/sZS2W9c9Kp6i/LVgQNDNC/qzrCnh1SAyZvqmZqAjTdn3aoItz+VHjoZilo78198JAdRuid5lQ==$42xEC+ixf3L2lw==$jxspr8Ki0RYycVU8zykbdLGjFQ3McFUH0uiiTvC8pVMXAn210wjLNmdZJzxUECKbm0QsEmYUSDzZvpjeJ9WmXA==$Bw==$8$14",
+      passwordHasher: "scrypt_firebase",
+    });
+    expect(verifyFirebaseScrypt("user1password", result?.password ?? "")).toBe(true);
+    expect(verifyFirebaseScrypt("wrong password", result?.password ?? "")).toBe(false);
+  });
+
+  test("reads firebase-scrypt params in any order", () => {
+    const reordered = firebase.replace(/r=8,m=14,(ss=[^,]+),(sk=[^$]+)/, "$2,m=14,$1,r=8");
+    expect(detectWorkOsHash(reordered)).toEqual(detectWorkOsHash(firebase));
+  });
+
   test.each([
     ["argon2d", ARGON2ID.replace("argon2id", "argon2d")],
-    ["firebase-scrypt", `$firebase-scrypt$v=1$r=8,m=14,ss=Bw,sk=c2lnbmVy$${b64(salt)}$abc`],
+    // clerk_go's limits for scrypt_firebase.
+    ["firebase-scrypt with 17 rounds", firebaseWith("r=17,m=14")],
+    ["firebase-scrypt with a mem cost of 0", firebaseWith("r=8,m=0")],
+    [
+      "firebase-scrypt with a signer key under 16 bytes",
+      `$firebase-scrypt$v=1$r=8,m=14,ss=Bw,sk=c2lnbmVy$${b64(salt)}$c2lnbmVy`,
+    ],
+    ["firebase-scrypt with a digest shorter than the signer key", firebase.slice(0, -4)],
+    ["firebase-scrypt without a signer key", firebase.replace(/,sk=[^$]+/, "")],
+    ["firebase-scrypt with an extra param", firebaseWith("r=8,m=14,p=1")],
+    [
+      "firebase-scrypt with a damaged salt",
+      firebase.replace("$42xEC+ixf3L2lw$", "$42xEC+ixf3L2lw1$"),
+    ],
     // Until clerk_go's `_workos` hashers ship (DOCS-12473, DOCS-12484).
     ["bcrypt-pbkdf2-sha1", `$bcrypt-pbkdf2-sha1$v=1$i=1000,kl=20$${b64(salt)}$${wrapped}`],
     ["bcrypt-pbkdf2-sha256", `$bcrypt-pbkdf2-sha256$v=1$i=1000,kl=32$${b64(salt)}$${wrapped}`],
