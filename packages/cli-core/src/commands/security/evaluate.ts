@@ -60,7 +60,9 @@ function remedyFor(
   ref: InstanceRef,
   input: CheckInput,
 ): string {
+  const manual = check.manualRemedy ?? "Configure this in the Clerk Dashboard.";
   if (status === "met") return "Nothing to do.";
+  if (status === "unverified") return manual;
   if (status === "blocked") {
     const prerequisite = findCheck(check.blockedBy!)!;
     const decisions = prerequisite.decision
@@ -73,7 +75,7 @@ function remedyFor(
     const values = check.decision.defaults(input);
     return `Run \`${fixCommand([check.id], ref, { [check.id]: values })}\` (or pick other ${check.decision.options.map((o) => o.value).join(", ")}).`;
   }
-  return check.manualRemedy ?? "Configure this in the Clerk Dashboard.";
+  return manual;
 }
 
 export function evaluate(input: CheckInput, ref: InstanceRef): Finding[] {
