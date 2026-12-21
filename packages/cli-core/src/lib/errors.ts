@@ -153,6 +153,7 @@ export const ERROR_CODE = {
   LOG_TYPES_UNAVAILABLE: "log_types_unavailable",
   /** BAPI returned a response the CLI could not use. */
   BAPI_UNEXPECTED_RESPONSE: "bapi_unexpected_response",
+  SIGNING_KEY_ACTION_UNAVAILABLE: "signing_key_action_unavailable",
   /** The command needs a TTY that isn't available. */
   NO_INTERACTIVE_TERMINAL: "no_interactive_terminal",
   /** Named environment isn't configured. */

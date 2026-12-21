@@ -20,6 +20,7 @@ import { registerFeedback } from "./commands/feedback/index.ts";
 import { registerToggles } from "./commands/toggles/index.ts";
 import { registerApi } from "./commands/api/index.ts";
 import { registerDoctor } from "./commands/doctor/index.ts";
+import { registerSigningKeys } from "./commands/signing-keys/index.ts";
 import { registerSecurity } from "./commands/security/index.ts";
 import { registerMcp } from "./commands/mcp/index.ts";
 import { registerAgents } from "./commands/agents/index.ts";
@@ -86,6 +87,7 @@ const registrants: CommandRegistrant[] = [
   registerApi,
   registerDoctor,
   registerSecurity,
+  registerSigningKeys,
   registerMcp,
   registerAgents,
   registerSwitchEnv,

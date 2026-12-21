@@ -1,5 +1,5 @@
 import { test, expect, describe } from "bun:test";
-import { parseEnvFile, mergeEnvVars, serializeEnvFile } from "./dotenv.ts";
+import { parseEnvFile, mergeEnvVars, readEnvValues, serializeEnvFile } from "./dotenv.ts";
 
 describe("parseEnvFile", () => {
   test("returns empty array for empty string", () => {
@@ -143,5 +143,31 @@ describe("serializeEnvFile", () => {
     const input = "# Header\nFOO=bar\n\nBAZ=qux\n";
     const lines = parseEnvFile(input);
     expect(serializeEnvFile(lines)).toBe(input);
+  });
+});
+
+describe("readEnvValues", () => {
+  test("reads single-line values with quotes stripped", () => {
+    expect(readEnvValues("A=1\nB=\"two\"\nexport C='three'\n")).toEqual({
+      A: "1",
+      B: "two",
+      C: "three",
+    });
+  });
+
+  test("joins a double-quoted value that spans lines", () => {
+    const content = 'KEY="-----BEGIN PUBLIC KEY-----\nMIIB=\n\n-----END PUBLIC KEY-----"\nNEXT=1\n';
+    expect(readEnvValues(content)).toEqual({
+      KEY: "-----BEGIN PUBLIC KEY-----\nMIIB=\n\n-----END PUBLIC KEY-----",
+      NEXT: "1",
+    });
+  });
+
+  test("joins a single-quoted value that spans lines", () => {
+    expect(readEnvValues("KEY='a\nb'\n")).toEqual({ KEY: "a\nb" });
+  });
+
+  test("keeps the first line of an unterminated quoted value", () => {
+    expect(readEnvValues('KEY="a\nOTHER=1\n')).toEqual({ KEY: '"a', OTHER: "1" });
   });
 });
