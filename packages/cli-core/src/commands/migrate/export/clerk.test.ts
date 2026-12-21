@@ -298,6 +298,19 @@ describe("buildClerkExport", () => {
     expect(byLabel["have TOTP or backup codes (not exportable — see below)"]).toBe(3);
   });
 
+  test("counts users with SMS two-factor", () => {
+    const { coverage } = buildClerkExport([
+      user({
+        id: "u1",
+        phone_numbers: [{ phone_number: "+15555550100", reserved_for_second_factor: true }],
+      }),
+      user({ id: "u2", phone_numbers: [{ phone_number: "+15555550101" }] }),
+    ]);
+
+    const byLabel = Object.fromEntries(coverage.map((c) => [c.label, c.count]));
+    expect(byLabel["have SMS two-factor (not exportable — see below)"]).toBe(1);
+  });
+
   test("records one line per exported user", () => {
     const lines: UserLine[] = [];
     buildClerkExport([user({ id: "u1" }), user({ id: "u2" })], (line) => lines.push(line));
@@ -416,6 +429,38 @@ describe("exportClerk", () => {
     expect(captured.err).toContain(
       "must reset it, and users with TOTP or backup codes must set up MFA again",
     );
+  });
+
+  // No export keeps SMS two-factor, so the Dashboard CSV advice would mislead.
+  test("warns about SMS two-factor without offering the Dashboard CSV", async () => {
+    stubPages([
+      [
+        user({
+          phone_numbers: [{ phone_number: "+15555550100", reserved_for_second_factor: true }],
+        }),
+      ],
+      [],
+    ]);
+    await exportClerk({ secretKey: "sk_test_x" });
+    expect(captured.err).toContain("1 user uses SMS codes as a second factor");
+    expect(captured.err).toContain("Neither this file nor a Clerk Dashboard CSV");
+    expect(captured.err).not.toContain("To keep them");
+  });
+
+  // SMS plus backup codes: the CSV keeps the codes, but Clerk never asks for them.
+  test("says imported backup codes don't help SMS users", async () => {
+    stubPages([
+      [
+        user({
+          backup_code_enabled: true,
+          phone_numbers: [{ phone_number: "+15555550100", reserved_for_second_factor: true }],
+        }),
+      ],
+      [],
+    ]);
+    await exportClerk({ secretKey: "sk_test_x" });
+    expect(captured.err).toContain("To keep them");
+    expect(captured.err).toContain("won't ask them for the backup codes a Dashboard CSV carries");
   });
 
   test("says nothing about passwords when nobody had one", async () => {
