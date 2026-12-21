@@ -34,7 +34,7 @@ import {
  * base64 with the padding trimmed.
  *
  * @returns `undefined` for a hash Clerk can't verify: argon2d,
- *   firebase-scrypt, pbkdf2 outside clerk_go's limits, and the formats that
+ *   firebase-scrypt and pbkdf2 outside clerk_go's limits, and the formats that
  *   wait on clerk_go's `_workos` hashers (`$bcrypt-pbkdf2-*$`,
  *   `$bcrypt-ssha*$`, `$scrypt$`). WorkOS re-hashes sha1 pbkdf2 into
  *   `$bcrypt-pbkdf2-sha1$` at import, so a plain sha1 `$pbkdf2$` never comes.
@@ -42,11 +42,20 @@ import {
 export function detectWorkOsHash(hash: string):
   | {
       password: string;
-      passwordHasher: "bcrypt" | "argon2id" | "argon2i" | "pbkdf2_sha256" | "pbkdf2_sha512_hex";
+      passwordHasher:
+        | "bcrypt"
+        | "argon2id"
+        | "argon2i"
+        | "pbkdf2_sha256"
+        | "pbkdf2_sha512_hex"
+        | "scrypt_firebase";
     }
   | undefined {
   const standard = detectStandardHasher(hash);
   if (standard) return { password: hash, passwordHasher: standard };
+
+  const firebase = firebaseScrypt(hash);
+  if (firebase) return { password: firebase, passwordHasher: "scrypt_firebase" };
 
   // $pbkdf2$i=600000,d=sha256$<salt>$<key>, with the params in any order.
   const pbkdf2 = /^\$pbkdf2\$([^$]+)\$([A-Za-z0-9+/]+)\$([A-Za-z0-9+/]+)$/.exec(hash);
@@ -90,6 +99,50 @@ export function detectWorkOsHash(hash: string):
   }
 }
 
+/**
+ * Rewrites a WorkOS `$firebase-scrypt$` hash into `scrypt_firebase`'s layout,
+ * `hash$salt$signerKey$saltSeparator$rounds$memCost` in padded base64, or
+ * returns `undefined`.
+ *
+ * WorkOS documents only the `@phc/format` call that builds the string
+ * (https://workos.com/docs/migrate/firebase):
+ * `$firebase-scrypt$v=1$r=<rounds>,m=<mem_cost>,ss=<salt separator>,sk=<signer key>$<salt>$<hash>`.
+ * `m` is taken to be Firebase's `mem_cost` (log2 of N, 14 by default), which
+ * is what the guide passes in and what `scrypt_firebase` expects. No real
+ * WorkOS export has confirmed it.
+ */
+function firebaseScrypt(hash: string): string | undefined {
+  const match = /^\$firebase-scrypt\$v=1\$([^$]+)\$([A-Za-z0-9+/]+)\$([A-Za-z0-9+/]+)$/.exec(hash);
+  if (!match) return undefined;
+  const [, rawParams = "", salt = "", digest = ""] = match;
+  const params = new Map(
+    rawParams.split(",").map((param) => param.split("=", 2) as [string, string]),
+  );
+  const rounds = params.get("r") ?? "";
+  const memCost = params.get("m") ?? "";
+  const saltSeparator = params.get("ss");
+  const signerKey = params.get("sk");
+  if (params.size !== 4 || !saltSeparator || !signerKey) return undefined;
+  if (![salt, digest, saltSeparator, signerKey].every(canonicalBase64)) return undefined;
+
+  // clerk_go's limits (pkg/hash/scrypt.go): rounds and mem cost 1 to 16, a
+  // signer key of at least 16 bytes, and a digest as long as the signer key.
+  const inRange = (value: string) => /^\d+$/.test(value) && +value >= 1 && +value <= 16;
+  const key = Buffer.from(signerKey, "base64");
+  if (!inRange(rounds) || !inRange(memCost) || key.length < 16) return undefined;
+  if (Buffer.from(digest, "base64").length !== key.length) return undefined;
+
+  const padded = (value: string) => Buffer.from(value, "base64").toString("base64");
+  return [
+    padded(digest),
+    padded(salt),
+    padded(signerKey),
+    padded(saltSeparator),
+    rounds,
+    memCost,
+  ].join("$");
+}
+
 const workosSource = {
   key: "workos",
   label: "WorkOS",
@@ -98,7 +151,7 @@ const workosSource = {
   carries: {
     passwords: {
       level: "partial",
-      note: "Only from the CSV WorkOS support sends, merged in by `export workos --password-hashes`. bcrypt, argon2id, argon2i, and most pbkdf2 hashes carry over. Users with any other format lose their WorkOS password.",
+      note: "Only from the CSV WorkOS support sends, merged in by `export workos --password-hashes`. bcrypt, argon2id, argon2i, firebase-scrypt, and most pbkdf2 hashes carry over. Users with any other format lose their WorkOS password.",
     },
     mfa: { level: "no", note: "WorkOS returns TOTP secrets at enrollment only." },
     metadata: {

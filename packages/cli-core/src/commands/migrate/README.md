@@ -746,7 +746,8 @@ import time would leave that match unchanged, and a re-run would say
 gitignored run folder, as Better Auth's do; `--output` writes them wherever it
 points. Keep the CSV and the export out of source control: both hold
 credentials, and the export keeps every hash, including formats the import
-later drops, such as a `$firebase-scrypt$` hash that carries its signer key.
+later drops. Each `$firebase-scrypt$` hash also carries the Firebase project's
+signer key.
 
 The `workos` source then names the hasher per user from the hash prefix:
 
@@ -755,6 +756,7 @@ The `workos` source then names the hasher per user from the hash prefix:
 | `$2a$`, `$2b$`, `$2y$` (cost 4 to 15)                                | `bcrypt`                                         |
 | `$argon2id$`, `$argon2i$` (`v=19`, up to 1 GiB, 20 passes, 16 lanes) | `argon2id`, `argon2i`                            |
 | `$pbkdf2$` (`d=sha256`, `sha512`)                                    | `pbkdf2_sha256`, `pbkdf2_sha512_hex`, re-encoded |
+| `$firebase-scrypt$` (rounds and mem cost 1 to 16)                    | `scrypt_firebase`, re-encoded                    |
 
 Passwords set in WorkOS, at signup or reset, are bcrypt at cost 10, so the
 first row covers most users. bcrypt and argon2 go to Clerk unchanged.
@@ -762,6 +764,14 @@ The source rewrites `$pbkdf2$` into the matching Clerk layout: padded base64
 for `pbkdf2_sha256`, hex for `pbkdf2_sha512_hex`. WorkOS re-hashes sha1 pbkdf2
 into `$bcrypt-pbkdf2-sha1$` at import, so a plain sha1 `$pbkdf2$` never shows
 up in the CSV.
+
+`$firebase-scrypt$` is a Firebase hash that WorkOS imported. Its PHC string
+carries the Firebase project's hash config, so the source rewrites it into
+`scrypt_firebase`'s `hash$salt$signerKey$saltSeparator$rounds$memCost` with
+padded base64, and needs no `--firebase-*` flags. WorkOS documents only the
+`@phc/format` call that builds the string
+([Firebase guide](https://workos.com/docs/migrate/firebase)), and the source
+reads `m` as Firebase's `mem_cost`, as that call sets it.
 
 The source drops anything else. The [checks](#checks) treat that user like any
 other without a password, the same as Better Auth's: they import without one
@@ -772,7 +782,9 @@ rejects them, or `--require-password` skips them.
   `$bcrypt-ssha256$`, and `$scrypt$`: WorkOS's own layouts, which no Clerk
   hasher reads yet.
 - `$argon2d$`: Go's argon2 package has no argon2d.
-- `$firebase-scrypt$`: not converted yet.
+- `$firebase-scrypt$` with rounds or mem cost outside 1 to 16, a signer key
+  under 16 bytes, or a digest that isn't as long as the signer key:
+  `scrypt_firebase`'s limits.
 - `$pbkdf2$` sha256 over 2,000,000 iterations, or whose key isn't 32 bytes,
   the only length `pbkdf2_sha256` derives.
 - `$pbkdf2$` sha512 over 420,000 iterations, with a salt outside 1 to 1,024
