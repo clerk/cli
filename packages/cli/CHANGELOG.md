@@ -1,5 +1,19 @@
 # clerk
 
+## 4.8.1
+
+### Patch Changes
+
+- Make `clerk migrate import` offer one patch that turns on authenticator apps and backup codes together when a file has backup codes and the destination has no other second factor on. ([#680](https://github.com/clerk/cli/pull/680)) by [@royanger](https://github.com/royanger)
+
+  - Clerk refuses backup codes as the only second factor, so turning them on alone failed.
+
+- `clerk migrate import` no longer rejects a user with exactly one unused backup code in a Clerk Dashboard export. Backup codes come only from that export: `clerk migrate export clerk` can't include them. ([#673](https://github.com/clerk/cli/pull/673)) by [@dmoerner](https://github.com/dmoerner)
+
+- Stop `clerk security` from flagging bot protection as a critical gap when the legacy CAPTCHA is off, since Clerk Protect's sign-up challenge replaces it, and stop `clerk security fix` from turning the legacy CAPTCHA back on. ([#677](https://github.com/clerk/cli/pull/677)) by [@dominic-clerk](https://github.com/dominic-clerk)
+
+  - The audit now reports bot protection as unverified in that case, leaves it out of the grade, and points to the Protections page in the Clerk Dashboard.
+
 ## 4.8.0
 
 ### Minor Changes
