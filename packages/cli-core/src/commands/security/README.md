@@ -34,7 +34,7 @@ recommended value, so the id `fix` takes is right there:
 ```
 Critical
 ✗ Two-factor authentication   mfa            Not available → Available  (asks --factors)
-✓ Bot sign-up protection      bot-protection
+? Bot sign-up protection      bot-protection unverified: Legacy CAPTCHA is off; Clerk Protect may be challenging sign-ups instead. …
 Recommended
 ! Require two-factor auth     mfa-required   blocked: make "Two-factor authentication" available first (`mfa`)
 ✗ Passkeys                    passkeys       Disabled → Enabled
@@ -80,7 +80,7 @@ recommendations are product decisions rather than pure config changes: `mfa`
 (which second factors) and `passwordless-auth` (which sign-in method). `fix`
 asks in human mode and takes `--factors` / `--strategy` in agent mode, then
 patches like any other check. `oauth-custom-credentials` needs credentials
-from the provider and stays manual. A blocked id (`mfa-required`) is accepted
+from the provider and stays manual, as does `bot-protection` (see Checks). A blocked id (`mfa-required`) is accepted
 when its prerequisite is in the same call, e.g.
 `clerk security fix mfa mfa-required --factors authenticator`, and `--all`
 pulls it in automatically once `--factors` is given. Anything else that cannot
@@ -144,7 +144,7 @@ and breach detection are what count.
 
 | Id                         | Severity     | Met when                                                                                                       | Fix                               |
 | -------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------- | --------------------------------- |
-| `bot-protection`           | critical     | `auth_attack_protection.bot_protection.captcha_enabled`                                                        | patch                             |
+| `bot-protection`           | critical     | `auth_attack_protection.bot_protection.captcha_enabled` (legacy CAPTCHA); unverified when off                  | manual                            |
 | `breach-detection`         | critical     | `auth_password.disable_hibp` is false                                                                          | patch                             |
 | `user-lockout`             | critical     | `auth_attack_protection.user_lockout.enabled`                                                                  | patch                             |
 | `device-trust`             | critical     | `auth_password.device_trust.enabled`                                                                           | patch                             |
@@ -164,15 +164,29 @@ and breach detection are what count.
 | `block-disposable-email`   | good-to-have | `auth_access_control.block_disposable_email_domains` (email only)                                              | patch                             |
 | `block-email-subaddresses` | good-to-have | `auth_access_control.block_email_subaddresses` (email only)                                                    | patch                             |
 
-Three states per finding:
+Four states per finding:
 
 - **met**: nothing to do.
 - **unmet**: a real gap. Has a `patch` when the fix is a pure config change.
 - **blocked**: a real gap that cannot be applied until a prerequisite is met
   (`mfa-required` needs `mfa`). Still counts against the score.
+- **unverified**: the config document can't say whether the control is on.
+  Shown with a manual remedy, left out of the score, `fixCommand`, and
+  `remaining`.
+
+`bot-protection` is the only unverified check. `captcha_enabled` is the legacy
+Bot sign-up protection. Clerk Protect's Sign-up CAPTCHA ("Challenge suspicious
+sign-ups") replaces it on every instance created since 2026-10-09 and on
+instances moved over with the Dashboard's Update flow, and its state is not in
+the Platform API config document. So legacy on is met, and legacy off is
+unverified: the remedy points at the Dashboard's Protections page. There is no
+patch: turning legacy back on would stack a second challenge on an instance
+that moved to Protect, and on one created into Protect the Platform API
+ignores it. The Backend API's `/v1/instance/protect` (`rules_enabled`) doesn't
+say whether the challenge is enforcing either.
 
 `fix --all` applies the unmet critical and recommended checks that have a
-patch: bot protection (CAPTCHA on sign-up), breached-password detection on
+patch: breached-password detection on
 sign-up and sign-in, brute-force lockout and its threshold, device trust (a
 second-factor challenge for password sign-ins from new devices), email and
 phone verification at sign-up, passkey sign-in, an 8-character password
@@ -182,8 +196,7 @@ users sign in; preview with `--dry-run` first. The **good-to-have** tier
 lifetime) counts toward the score but is left out of `--all` and unticked in
 the picker; opt in with `--good-to-have` or by naming ids.
 
-Some fixes change what a sign-in or sign-up flow has to handle: a CAPTCHA
-widget, a verification step, a second-factor step, a forced password reset,
+Some fixes change what a sign-in or sign-up flow has to handle: a verification step, a second-factor step, a forced password reset,
 or a pending `setup-mfa` session task. Prebuilt components handle all of
 these; custom flows built on the frontend API do not until updated. Those
 checks carry a `customFlows` note with a docs link, `fix` prints the notes
@@ -218,7 +231,7 @@ score.
 
 Weighted by severity (critical 3, recommended 2, good-to-have 1). A is 95 %
 or more, B 80 %, C 60 %, D 40 %, F below. Any unmet or blocked critical
-recommendation caps the grade at C.
+recommendation caps the grade at C. Unverified findings count neither way.
 
 ## Agent / CI Usage
 
@@ -255,7 +268,7 @@ The report:
       "recommended": "Enabled",
       "patch": { "auth_attack_protection": { "user_lockout": { "enabled": true } } },
       "remedy": "Run `clerk security fix user-lockout --app app_… --instance ins_…`.",
-      "docsUrl": "https://clerk.com/docs/guides/secure/user-lockout.md",
+      "docsUrl": "https://clerk.com/docs/guides/protect/user-lockout.md",
       "dashboardUrl": "https://dashboard.clerk.com/apps/app_…/instances/ins_…/user-authentication"
     },
     {
@@ -306,7 +319,7 @@ options, suggested, features? }`. Pass the values with `--<flag>` to `fix`;
 - Errors are JSON on stderr with a `code`; stdout stays a single JSON document.
 
 Findings are ordered critical, recommended, good-to-have, and within a severity
-unmet, blocked, met.
+unmet, blocked, unverified, met.
 
 Check ids are validated by the command rather than by Commander's `.choices()`
 so an unknown id produces a structured usage error listing the valid ids;

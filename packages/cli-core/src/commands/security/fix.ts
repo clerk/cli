@@ -17,7 +17,7 @@ import { evaluate, fixCommand, fixableIds, inTier } from "./evaluate.ts";
 import { formatScoreTransition } from "./format.ts";
 import { loadAudit } from "./load.ts";
 import { deepMerge, projectPatches, withoutGated, type ProjectedPatches } from "./merge.ts";
-import { computeScore } from "./score.ts";
+import { computeScore, isGap } from "./score.ts";
 import type {
   AuditReport,
   CheckDef,
@@ -55,8 +55,7 @@ const byCatalogOrder = (checks: CheckDef[]): CheckDef[] =>
 
 type Supplied = Partial<Record<DecisionFlag, string[]>>;
 
-const openIds = (findings: Finding[]): string[] =>
-  findings.filter((f) => f.status !== "met").map((f) => f.id);
+const openIds = (findings: Finding[]): string[] => findings.filter(isGap).map((f) => f.id);
 
 function suppliedDecisions(options: FixOptions): Supplied {
   const factors = options.factors
@@ -83,6 +82,7 @@ function selectByIds(ids: string[], findings: Finding[], ref: InstanceRef): Sele
     } else if (
       // Blocked is allowed when the prerequisite is fixed in the same call.
       (finding.status === "blocked" && !ids.includes(finding.blockedBy!)) ||
+      finding.status === "unverified" ||
       (!check.patch && !check.decision)
     ) {
       problems.push(`${id}: ${finding.remedy}`);

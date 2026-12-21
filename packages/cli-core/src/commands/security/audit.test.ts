@@ -118,7 +118,7 @@ describe("security audit", () => {
       "Run `clerk security fix user-lockout --app app_1 --instance ins_dev`.",
     );
     expect(lockout.dashboardUrl).toContain("/apps/app_1/instances/ins_dev/user-authentication");
-    expect(lockout.docsUrl).toBe("https://clerk.com/docs/guides/secure/user-lockout");
+    expect(lockout.docsUrl).toBe("https://clerk.com/docs/guides/protect/user-lockout");
 
     const mfa = parsed.findings.find((f) => f.id === "mfa")!;
     expect(mfa.patch).toBeNull();

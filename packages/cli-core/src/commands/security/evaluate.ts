@@ -15,7 +15,7 @@ import type {
 } from "./types.ts";
 
 export const SEVERITY_ORDER: Severity[] = ["critical", "recommended", "good-to-have"];
-const STATUS_RANK: Record<FindingStatus, number> = { unmet: 0, blocked: 1, met: 2 };
+const STATUS_RANK: Record<FindingStatus, number> = { unmet: 0, blocked: 1, unverified: 2, met: 3 };
 
 export function targetFlags(ref: InstanceRef): string {
   return ` --app ${ref.appId} --instance ${ref.instanceId}`;
@@ -60,7 +60,9 @@ function remedyFor(
   ref: InstanceRef,
   input: CheckInput,
 ): string {
+  const manual = check.manualRemedy ?? "Configure this in the Clerk Dashboard.";
   if (status === "met") return "Nothing to do.";
+  if (status === "unverified") return manual;
   if (status === "blocked") {
     const prerequisite = findCheck(check.blockedBy!)!;
     const decisions = prerequisite.decision
@@ -73,7 +75,7 @@ function remedyFor(
     const values = check.decision.defaults(input);
     return `Run \`${fixCommand([check.id], ref, { [check.id]: values })}\` (or pick other ${check.decision.options.map((o) => o.value).join(", ")}).`;
   }
-  return check.manualRemedy ?? "Configure this in the Clerk Dashboard.";
+  return manual;
 }
 
 export function evaluate(input: CheckInput, ref: InstanceRef): Finding[] {
@@ -85,9 +87,11 @@ export function evaluate(input: CheckInput, ref: InstanceRef): Finding[] {
     const prerequisite = check.blockedBy ? evaluations.get(check.blockedBy) : undefined;
     const status: FindingStatus = evaluation.met
       ? "met"
-      : prerequisite && !prerequisite.met
-        ? "blocked"
-        : "unmet";
+      : check.unverifiedWhenUnmet
+        ? "unverified"
+        : prerequisite && !prerequisite.met
+          ? "blocked"
+          : "unmet";
     const patch = status === "unmet" && check.patch ? check.patch(input) : null;
     const decision = status === "unmet" && !check.patch ? check.decision : undefined;
     return {
