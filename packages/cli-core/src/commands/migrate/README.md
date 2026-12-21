@@ -380,6 +380,7 @@ Field coverage
   ✗ 0/3 have a phone number
   ! 1/3 have a username
   ! 2/3 have a password (not exportable — see below)
+  ! 1/3 have TOTP or backup codes (not exportable — see below)
 
 Exported 3 users to /project/.clerk/migrate/20260929-141502-a1b2/export.json
 Run 20260929-141502-a1b2. See each user with `clerk migrate runs 20260929-141502-a1b2`.
@@ -407,7 +408,11 @@ alongside imports.
 
 - **Clerk** never returns password digests, TOTP secrets, or backup codes over
   the API — only the `*_enabled` booleans. Migrated users must reset their
-  password in the destination instance.
+  password and set up MFA again in the destination instance. Only a Clerk
+  Dashboard CSV export carries them: import it with `--source clerk`. A CSV
+  with no `backup_codes` column predates backup codes in the export: export it
+  again. The CSV has no metadata, bans, legal acceptance, organization or
+  self-delete permissions, or `external_id`.
 - **Auth0**'s Management API does not return password hashes either; they come
   only from a support request. That file has no `user_id`: a user's ID is
   `auth0|` plus `alt_id`, or `_id` when there's no `alt_id`. Copy each
@@ -423,9 +428,11 @@ alongside imports.
   even a password column on the user table: migrate those separately, or have
   those users reset their password.
 
-Each prints a warning whenever it exports anyone. `clerk`'s and `workos`'s
-coverage also counts users who _have_ a password, so the size of the gap is
-visible up front — without `--password-hashes`, `workos` prints that row at
+Each prints a warning whenever it exports anyone, except `clerk`, which warns
+only when some user has a password, TOTP, or backup codes. `clerk`'s and
+`workos`'s coverage also counts users who _have_ a password, and `clerk`'s
+counts users with TOTP or backup codes, so the size of the gap is visible up
+front — without `--password-hashes`, `workos` prints its password row at
 zero and names the flag.
 
 #### Database-backed exports (`supabase`, `authjs`, `betterauth`)

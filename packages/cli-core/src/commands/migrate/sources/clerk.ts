@@ -22,7 +22,7 @@ const clerkSource = {
     },
     metadata: {
       level: "partial",
-      note: "With `clerk migrate export clerk`, public, private, and unsafe metadata keep their places; a Dashboard CSV carries no metadata, ban, or legal acceptance. `export clerk` moves each user's external_id to private metadata as `clerkExternalId`, because the import uses external_id for the old Clerk ID.",
+      note: "With `clerk migrate export clerk`, public, private, and unsafe metadata keep their places; a Dashboard CSV carries no metadata, bans, legal acceptance, organization or self-delete permissions, or `external_id`. `export clerk` moves each user's external_id to private metadata as `clerkExternalId`, because the import uses external_id for the old Clerk ID.",
     },
   },
   transformer: {
@@ -44,7 +44,8 @@ const clerkSource = {
     public_metadata: "publicMetadata",
     unsafe_metadata: "unsafeMetadata",
     private_metadata: "privateMetadata",
-    // Account state a Dashboard export carries and `POST /v1/users` accepts.
+    // Account state `export clerk` carries and `POST /v1/users` accepts (a
+    // Dashboard CSV has only created_at).
     // Unmapped, these survive the export and are then silently stripped at
     // validation — losing original signup dates on a dev → prod migration.
     created_at: "createdAt",
