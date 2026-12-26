@@ -31,12 +31,16 @@ interface EnvPullOptions extends AppContextOptions {
   print?: boolean;
 }
 
+const CLERK_KEY_NAME_RE = /^(?:\w+_)?CLERK_(?:SECRET|PUBLISHABLE)_KEY$/;
+
 /** Check whether a file contains Clerk keys (for backwards compat detection). */
 async function hasClerkKeys(path: string): Promise<boolean> {
   const file = Bun.file(path);
   if (!(await file.exists())) return false;
   const content = await file.text();
-  return /(?:CLERK_SECRET_KEY|(?:\w+_)?CLERK_PUBLISHABLE_KEY)=/.test(content);
+  return parseEnvFile(content).some(
+    (line) => line.type === "entry" && CLERK_KEY_NAME_RE.test(line.key),
+  );
 }
 
 async function resolveTargetFile(

@@ -72,6 +72,84 @@ describe("parseEnvFile", () => {
       raw: "FOO=bar=baz",
     });
   });
+
+  test("handles indented lines", () => {
+    const lines = parseEnvFile("  FOO=bar\n\texport BAZ=qux\n");
+    expect(lines).toEqual([
+      { type: "entry", key: "FOO", value: "bar", raw: "  FOO=bar" },
+      { type: "entry", key: "BAZ", value: "qux", raw: "\texport BAZ=qux" },
+    ]);
+  });
+
+  test("handles spaces around equals sign and trims unquoted values", () => {
+    const lines = parseEnvFile("FOO = bar\nBAR= baz  \nQUX =qux\n");
+    expect(lines).toEqual([
+      { type: "entry", key: "FOO", value: "bar", raw: "FOO = bar" },
+      { type: "entry", key: "BAR", value: "baz", raw: "BAR= baz  " },
+      { type: "entry", key: "QUX", value: "qux", raw: "QUX =qux" },
+    ]);
+  });
+
+  test("preserves spaces inside quoted values", () => {
+    const lines = parseEnvFile("FOO=\"  bar  \"\nBAR='  baz  '\n");
+    expect(lines).toEqual([
+      { type: "entry", key: "FOO", value: "  bar  ", raw: 'FOO="  bar  "' },
+      { type: "entry", key: "BAR", value: "  baz  ", raw: "BAR='  baz  '" },
+    ]);
+  });
+
+  test("handles Windows CRLF line endings", () => {
+    const lines = parseEnvFile("FOO=bar\r\nBAZ=qux\r\n");
+    expect(lines).toEqual([
+      { type: "entry", key: "FOO", value: "bar", raw: "FOO=bar" },
+      { type: "entry", key: "BAZ", value: "qux", raw: "BAZ=qux" },
+    ]);
+  });
+
+  test("strips trailing inline comments from unquoted values", () => {
+    const lines = parseEnvFile("FOO=bar # note\nBAR=baz\t# note\nEMPTY= # comment only\n");
+    expect(lines).toEqual([
+      { type: "entry", key: "FOO", value: "bar", raw: "FOO=bar # note" },
+      { type: "entry", key: "BAR", value: "baz", raw: "BAR=baz\t# note" },
+      { type: "entry", key: "EMPTY", value: "", raw: "EMPTY= # comment only" },
+    ]);
+  });
+
+  test("preserves # inside quoted values and unspaced unquoted values", () => {
+    const lines = parseEnvFile('FOO="bar # not a comment"\nBAR=foo#bar\n');
+    expect(lines).toEqual([
+      { type: "entry", key: "FOO", value: "bar # not a comment", raw: 'FOO="bar # not a comment"' },
+      { type: "entry", key: "BAR", value: "foo#bar", raw: "BAR=foo#bar" },
+    ]);
+  });
+
+  test("strips trailing inline comments after quoted values", () => {
+    const lines = parseEnvFile(
+      'CLERK_SECRET_KEY="sk_test_x" # note\nFOO="a # b" # note\nBAR="a" # see "b"\nBAZ=\'c # d\' # note\n',
+    );
+    expect(lines).toEqual([
+      {
+        type: "entry",
+        key: "CLERK_SECRET_KEY",
+        value: "sk_test_x",
+        raw: 'CLERK_SECRET_KEY="sk_test_x" # note',
+      },
+      { type: "entry", key: "FOO", value: "a # b", raw: 'FOO="a # b" # note' },
+      { type: "entry", key: "BAR", value: "a", raw: 'BAR="a" # see "b"' },
+      { type: "entry", key: "BAZ", value: "c # d", raw: "BAZ='c # d' # note" },
+    ]);
+  });
+
+  test("handles escaped quotes and backslashes inside double-quoted values", () => {
+    const lines = parseEnvFile(
+      'JSON="{\\"a\\":1}"\nMSG="di \\"hola\\" # x"\nSLASH="a\\\\" # nota\n',
+    );
+    expect(lines).toEqual([
+      { type: "entry", key: "JSON", value: '{\\"a\\":1}', raw: 'JSON="{\\"a\\":1}"' },
+      { type: "entry", key: "MSG", value: 'di \\"hola\\" # x', raw: 'MSG="di \\"hola\\" # x"' },
+      { type: "entry", key: "SLASH", value: "a\\\\", raw: 'SLASH="a\\\\" # nota' },
+    ]);
+  });
 });
 
 describe("mergeEnvVars", () => {
@@ -130,6 +208,42 @@ describe("mergeEnvVars", () => {
     expect(output).toContain("NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test\n");
     // Should not add header since a Clerk key already existed
     expect(output).not.toContain("# Clerk");
+  });
+
+  test("rewrites indented, spaced, and inline-comment keys in-place without duplicates", () => {
+    const input =
+      "# App\n  NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY = pk_test_old # old key\nCLERK_SECRET_KEY= sk_test_old\nOTHER=1\n";
+    const lines = parseEnvFile(input);
+    const merged = mergeEnvVars(lines, {
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_test_new",
+      CLERK_SECRET_KEY: "sk_test_new",
+    });
+    const output = serializeEnvFile(merged);
+    expect(output).toBe(
+      "# App\nNEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_new\nCLERK_SECRET_KEY=sk_test_new\nOTHER=1\n",
+    );
+  });
+
+  test("rewrites CRLF env files in-place without appending duplicates", () => {
+    const input =
+      "DB_URL=postgres://localhost\r\nNEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_old\r\nCLERK_SECRET_KEY=sk_test_old\r\n";
+    const lines = parseEnvFile(input);
+    const merged = mergeEnvVars(lines, {
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_test_new",
+      CLERK_SECRET_KEY: "sk_test_new",
+    });
+    const output = serializeEnvFile(merged);
+    expect(output).toBe(
+      "DB_URL=postgres://localhost\nNEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_new\nCLERK_SECRET_KEY=sk_test_new\n",
+    );
+  });
+
+  test("updates all existing occurrences when duplicate keys already exist", () => {
+    const input = "  CLERK_SECRET_KEY = viejo\nOTHER=1\nCLERK_SECRET_KEY=prev\n";
+    const lines = parseEnvFile(input);
+    const merged = mergeEnvVars(lines, { CLERK_SECRET_KEY: "nuevo" });
+    const output = serializeEnvFile(merged);
+    expect(output).toBe("CLERK_SECRET_KEY=nuevo\nOTHER=1\nCLERK_SECRET_KEY=nuevo\n");
   });
 });
 

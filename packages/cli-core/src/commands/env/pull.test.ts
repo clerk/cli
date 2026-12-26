@@ -372,6 +372,55 @@ describe("env pull", () => {
     expect(content).toContain("CLERK_SECRET_KEY=sk_test_xyz789");
   });
 
+  test("falls back to .env when Clerk keys are indented, spaced, or use CRLF", async () => {
+    await setProfile(tempDir, {
+      workspaceId: "org_1",
+      appId: "app_1",
+      instances: { development: "ins_dev" },
+    });
+    await Bun.write(join(tempDir, ".env"), "EXISTING=value\r\n  CLERK_SECRET_KEY = old_sk\r\n");
+
+    await runEnvPull();
+
+    const content = await Bun.file(join(tempDir, ".env")).text();
+    expect(content).toContain("EXISTING=value\n");
+    expect(content).toContain("CLERK_SECRET_KEY=sk_test_xyz789\n");
+    expect(content).not.toContain("old_sk");
+    expect(content).not.toContain("# Clerk");
+    expect(await Bun.file(join(tempDir, ".env.local")).exists()).toBe(false);
+  });
+
+  test("ignores commented-out Clerk keys when deciding fallback file", async () => {
+    await setProfile(tempDir, {
+      workspaceId: "org_1",
+      appId: "app_1",
+      instances: { development: "ins_dev" },
+    });
+    await Bun.write(join(tempDir, ".env"), "# CLERK_SECRET_KEY=old_sk\nEXISTING=value\n");
+
+    await runEnvPull();
+
+    expect(await Bun.file(join(tempDir, ".env.local")).exists()).toBe(true);
+    const content = await Bun.file(join(tempDir, ".env.local")).text();
+    expect(content).toContain("CLERK_SECRET_KEY=sk_test_xyz789");
+  });
+
+  test("falls back to .env when it contains prefixed secret key like NUXT_CLERK_SECRET_KEY", async () => {
+    await setProfile(tempDir, {
+      workspaceId: "org_1",
+      appId: "app_1",
+      instances: { development: "ins_dev" },
+    });
+    await Bun.write(join(tempDir, ".env"), "EXISTING=value\nNUXT_CLERK_SECRET_KEY=old_sk\n");
+
+    await runEnvPull();
+
+    const content = await Bun.file(join(tempDir, ".env")).text();
+    expect(content).toContain("EXISTING=value");
+    expect(content).toContain("CLERK_SECRET_KEY=sk_test_xyz789");
+    expect(await Bun.file(join(tempDir, ".env.local")).exists()).toBe(false);
+  });
+
   test("writes to .env.development.local when it exists (highest priority)", async () => {
     await setProfile(tempDir, {
       workspaceId: "org_1",
