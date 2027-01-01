@@ -4,12 +4,12 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@hono/node-server": "2.1.12",
-    "hono": "5.0.3",
+    "@hono/node-server": "2.2.0",
+    "hono": "5.0.8",
     "@clerk/hono": "latest"
   },
   "devDependencies": {
     "@types/node": "26.6.12",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   }
 }

@@ -1,8 +1,9 @@
 # Hono e2e fixture
 
 Minimal TypeScript Hono server used to verify that `clerk init` wires
-`clerkMiddleware()` into a real project. The fixture refresh script copies
-the hand-authored template and pins its dependencies.
+`clerkMiddleware()` into a real project. This template is checked in by hand;
+the fixture refresh script copies it and resolves the `latest` dependency
+specs to exact pins.
 
 Notes:
 
